@@ -75,6 +75,7 @@ func (e *Tracker) NoteNodeTurnJSON(machine string, p json.RawMessage) {
 		Joined      bool   `json:"joined"`
 		Ended       bool   `json:"ended"`
 		Held        bool   `json:"held"`
+		Queued      bool   `json:"queued"`
 	}
 	if json.Unmarshal(p, &r) != nil {
 		return
@@ -85,6 +86,10 @@ func (e *Tracker) NoteNodeTurnJSON(machine string, p json.RawMessage) {
 	}
 	if r.Held {
 		e.NoteHeldInput(machine, r.SessionID, id)
+		return
+	}
+	if r.Queued { // the runtime queued an input behind its running turn: the answer to its send (queued_inputs.go)
+		e.InputQueued(machine, r.SessionID, id, "", time.Time{})
 		return
 	}
 	t := nodeTurn{process: strings.TrimSpace(r.Process), seq: r.Turn}

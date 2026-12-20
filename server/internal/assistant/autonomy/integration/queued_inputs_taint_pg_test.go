@@ -110,28 +110,181 @@ func TestAQueueTheListShowsKeepsTheMarkThroughAnEarlyTurnEnd(t *testing.T) {
 	}
 }
 
-// A runtime that takes its queue into one turn (a CLI's own queue): the owner's messages queued while a turn ran have
-// places in the line, which the list showed queued. Once it shows the queue empty, the places go: a third-party
-// message queued after them taints its own turn and at most the one after (fail closed, as a message whose own turn
-// start was not shown), not one turn more for each of the owner's messages.
-func TestAQueueTheListShowsEmptyEndsTheQueuedInputsPlaces(t *testing.T) {
+// A runtime that takes its queue into one turn (a CLI's own queue): the owner's messages queued while a turn ran,
+// ahead of a third-party message, keep their places whatever the list shows, since what a list shows only keeps a
+// mark: the message's mark lasts one turn longer for each place a turn start did not take (fail closed). The places
+// of the owner's messages behind the line's last mark go once the list shows the queue empty: a third-party message
+// sent after that is not kept behind them.
+func TestPlacesAheadOfAMarkStayWhateverTheListShows(t *testing.T) {
+	t.Run("ahead_of_the_mark", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		svc, hub, _, _ := relayService(t, relayAnswers{})
+		listedQueue(svc, hub, proto.StatusIdle)
+		listedQueue(svc, hub, proto.StatusWorking)
+		sendOwners(t, ctx, svc, "owner-1")
+		sendOwners(t, ctx, svc, "owner-2")
+		sendQuote(t, ctx, svc, "quote-1")
+		listedQueue(svc, hub, proto.StatusWorking, "owner-1", "owner-2", "quote-1")
+		listedQueue(svc, hub, proto.StatusDone)
+		for i, want := range []bool{true, true, true, false} { // the merged turn, owner-2's place, the mark's, the next
+			if got := turnAsks(t, ctx, svc, hub, fmt.Sprintf("ix_merged_%d", i)); got != want {
+				t.Fatalf("turn %d after the merged queue asked the owner: %v, want %v", i, got, want)
+			}
+		}
+	})
+	t.Run("behind_the_last_mark", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		svc, hub, _, _ := relayService(t, relayAnswers{})
+		listedQueue(svc, hub, proto.StatusIdle)
+		listedQueue(svc, hub, proto.StatusWorking)
+		sendOwners(t, ctx, svc, "owner-3")
+		sendOwners(t, ctx, svc, "owner-4")
+		listedQueue(svc, hub, proto.StatusWorking, "owner-3", "owner-4")
+		listedQueue(svc, hub, proto.StatusDone)
+		listedQueue(svc, hub, proto.StatusWorking) // one turn takes both, the queue shown empty
+		sendQuote(t, ctx, svc, "quote-2")
+		listedQueue(svc, hub, proto.StatusDone)
+		if !turnAsks(t, ctx, svc, hub, "ix_trimmed_own") {
+			t.Fatal("the third-party message's own turn did not ask the owner")
+		}
+		if turnAsks(t, ctx, svc, hub, "ix_trimmed_next") {
+			t.Fatal("a place the list showed leaving the queue kept the mark of a message sent after it")
+		}
+	})
+}
+
+// sendOwnerText sends main-sess the owner's message text from the app, under client_msg_id id ("": none).
+func sendOwnerText(t *testing.T, ctx context.Context, svc *assistant.Service, id, text string) {
+	t.Helper()
+	params := map[string]any{"text": text}
+	if id != "" {
+		params["client_msg_id"] = id
+	}
+	if _, err := svc.SendParams(ctx, assistant.SendParams{MachineID: "server", SessionID: "main-sess", Human: true, Params: params}); err != nil {
+		t.Fatalf("SendParams(%q): %v", id, err)
+	}
+}
+
+// What a list shows of a runtime's queue is a count, not which inputs wait, and only keeps a mark. A third-party
+// message still queued keeps its mark through a turn end while the list shows an input queued, though the line also
+// holds the owner's input sent after it (taken into the running turn, not queued); and a list showing fewer inputs
+// queued than the line holds ends no place of the owner's input queued ahead of the message.
+func TestAQueueTheListShowsOnlyKeepsAMark(t *testing.T) {
+	t.Run("an_owner_input_the_queue_does_not_show", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		svc, hub, _, _ := relayService(t, relayAnswers{})
+		listedQueue(svc, hub, proto.StatusIdle)
+		listedQueue(svc, hub, proto.StatusWorking)
+		sendQuote(t, ctx, svc, "quote-1")
+		sendOwnerText(t, ctx, svc, "owner-after", "owner follow-up")
+		listedQueue(svc, hub, proto.StatusWorking, "quote-1")
+		listedQueue(svc, hub, proto.StatusDone) // released early
+		if !turnAsks(t, ctx, svc, hub, "ix_resumed", "quote-1") {
+			t.Fatal("the turn seen starting again, the message still queued, did not ask the owner")
+		}
+		if !turnAsks(t, ctx, svc, hub, "ix_quote_own") {
+			t.Fatal("the message's own turn wrote outward without the owner")
+		}
+	})
+	t.Run("an_owner_input_queued_ahead_of_the_message", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		svc, hub, _, _ := relayService(t, relayAnswers{})
+		listedQueue(svc, hub, proto.StatusIdle)
+		listedQueue(svc, hub, proto.StatusWorking)
+		sendOwnerText(t, ctx, svc, "owner-ahead", "owner message ahead")
+		listedQueue(svc, hub, proto.StatusWorking, "owner-ahead")
+		sendQuote(t, ctx, svc, "quote-1")
+		sendOwnerText(t, ctx, svc, "owner-behind", "owner message behind")
+		listedQueue(svc, hub, proto.StatusWorking, "owner-ahead") // before the list shows the others
+		listedQueue(svc, hub, proto.StatusDone)
+		if !turnAsks(t, ctx, svc, hub, "ix_owner_ahead", "quote-1") {
+			t.Fatal("the owner's turn, the message queued behind it, did not ask the owner")
+		}
+		if !turnAsks(t, ctx, svc, hub, "ix_quote_own") {
+			t.Fatal("the message's own turn wrote outward without the owner")
+		}
+	})
+}
+
+// The owner's message or a wake with no id, sent again with the same text while a turn runs (a recurring wake,
+// "Continue"), takes a place of its own each time: queued ahead of a third-party message, the second one keeps the
+// message's mark for the message's own turn.
+func TestTheSameTextSentAgainTakesAPlaceOfItsOwn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	clock := &testClock{now: time.Now().UTC()}
+	svc, hub, _, _ := relayService(t, relayAnswers{clock: clock.Now})
+	listedQueue(svc, hub, proto.StatusIdle)
+	listedQueue(svc, hub, proto.StatusWorking)
+	sendOwnerText(t, ctx, svc, "", "Continue")
+	listedQueue(svc, hub, proto.StatusDone)
+	turnAsks(t, ctx, svc, hub, "ix_first_continue")
+	clock.add(5 * time.Minute)
+	listedQueue(svc, hub, proto.StatusWorking)
+	sendOwnerText(t, ctx, svc, "", "Continue")
+	sendQuote(t, ctx, svc, "quote-1")
+	listedQueue(svc, hub, proto.StatusDone)
+	for i, want := range []bool{true, true, false} { // the second "Continue", the message's own, the next
+		if got := turnAsks(t, ctx, svc, hub, fmt.Sprintf("ix_again_%d", i)); got != want {
+			t.Fatalf("turn %d after the second \"Continue\" asked the owner: %v, want %v", i, got, want)
+		}
+	}
+}
+
+// The owner's message from an app goes in while the manager has not seen the turn running ahead of it yet, and the
+// runtime queues it. The node reports that it queued it (session.send answered queued, for any sender's message), and
+// whether that report comes before or after a third-party message sent behind it is marked, the owner's message takes
+// its place ahead of the message: the message keeps its mark for its own turn, and the turn after it asks nothing.
+func TestAnAppMessageQueuedBehindAnUnseenTurnKeepsTheMarkBehindIt(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		t.Run(fmt.Sprintf("report_after_the_message=%v", late), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			svc, hub, _, _ := relayService(t, relayAnswers{})
+			listedQueue(svc, hub, proto.StatusIdle)
+			queued := json.RawMessage(`{"session_id":"main-sess","client_msg_id":"app-owner","queued":true}`)
+			sendOwnerText(t, ctx, svc, "app-owner", "owner message while the turn ahead is not listed yet")
+			if !late {
+				svc.NodeEvent("server", "session.turn", queued)
+			}
+			sendQuote(t, ctx, svc, "quote-1")
+			if late {
+				svc.NodeEvent("server", "session.turn", queued)
+			}
+			for i, want := range []bool{true, true, true, false} { // the turn ahead, the owner's, the message's own, the next
+				if got := turnAsks(t, ctx, svc, hub, fmt.Sprintf("ix_app_owner_%d", i)); got != want {
+					t.Fatalf("turn %d (the turn ahead, the owner's, the message's own, the next) asked the owner: %v, want %v", i, got, want)
+				}
+			}
+		})
+	}
+}
+
+// With no third-party message, the owner's inputs ask nothing in any turn, in every way they take places: sent while a
+// turn runs, the same text again, an app's message the node reports queued, a queue the list shows through an early
+// turn end, a stopped row: a place marks nothing.
+func TestOwnerOnlyInputsAskNothingThroughPlacesAndQueues(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	svc, hub, _, _ := relayService(t, relayAnswers{})
 	listedQueue(svc, hub, proto.StatusIdle)
 	listedQueue(svc, hub, proto.StatusWorking)
-	sendOwners(t, ctx, svc, "owner-1")
-	sendOwners(t, ctx, svc, "owner-2")
-	sendQuote(t, ctx, svc, "quote-1")
-	listedQueue(svc, hub, proto.StatusWorking, "owner-1", "owner-2", "quote-1")
-	listedQueue(svc, hub, proto.StatusDone)
-	if !turnAsks(t, ctx, svc, hub, "ix_merged") { // one turn runs all three
-		t.Fatal("the turn that ran the queue, the third-party message with it, did not ask the owner")
-	}
-	listedQueue(svc, hub, proto.StatusWorking) // the next one (fail closed: the message's mark was still in the line)
-	listedQueue(svc, hub, proto.StatusDone)
-	if turnAsks(t, ctx, svc, hub, "ix_merged_later") {
-		t.Fatal("the places of the owner's messages outlived the queue the list showed empty")
+	sendOwnerText(t, ctx, svc, "", "Continue")
+	sendOwnerText(t, ctx, svc, "", "Continue")
+	sendOwnerText(t, ctx, svc, "own-1", "first owner message")
+	listedQueue(svc, hub, proto.StatusWorking, "Continue", "Continue", "first owner message")
+	listedQueue(svc, hub, proto.StatusDone) // released early, the queue still shown
+	listedQueue(svc, hub, proto.StatusIdle)
+	sendOwnerText(t, ctx, svc, "own-2", "second owner message")
+	svc.NodeEvent("server", "session.turn", json.RawMessage(`{"session_id":"main-sess","client_msg_id":"own-2","queued":true}`))
+	for i, queue := range [][]string{{"Continue", "first owner message"}, {"first owner message"}, nil, nil, nil} {
+		if turnAsks(t, ctx, svc, hub, fmt.Sprintf("ix_owner_only_%d", i), queue...) {
+			t.Fatalf("owner-only turn %d asked the owner", i)
+		}
 	}
 }
 
