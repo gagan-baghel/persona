@@ -424,30 +424,6 @@ func TestTurnContextIsWholeAfterCompactionAndRestart(t *testing.T) {
 	}
 }
 
-// sectionDeltaBefore is contextDelta as it was before rows were told apart (#9078): a changed section whole, with
-// the section keys of then. The measurement below compares against it.
-func sectionDeltaBefore(seen map[string]string, snapshot string) (string, map[string]string) {
-	key := func(line string) string {
-		k, _, _ := strings.Cut(line, "：")
-		k, _, _ = strings.Cut(k, "今天")
-		return strings.TrimSpace(k)
-	}
-	next := map[string]string{}
-	for k, v := range seen {
-		next[k] = v
-	}
-	c := prompts.TurnContext{Full: seen == nil}
-	for _, s := range snapshotSections(snapshot) {
-		head, _, _ := strings.Cut(s.text, "\n")
-		k := key(head)
-		if seen == nil || k == timeSection || seen[k] != s.text {
-			c.Sections = append(c.Sections, prompts.TurnSection{Text: s.text})
-		}
-		next[k] = s.text
-	}
-	return prompts.RenderTurnContext(c), next
-}
-
 // shapedSnapshots is a synthetic main conversation's snapshots, rendered by the real templates: tasks to-dos with
 // an agent each, of which one says something new before every message, one more now and then; the working agents'
 // plans move on every third message; every eighth a task ends and a new one starts, and an agent needs the user.

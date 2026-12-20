@@ -29,19 +29,6 @@ func (m codexCachedModel) efforts() (levels []string, def string, tiers []proto.
 	return m.CachedModel.Efforts()
 }
 
-func codexCachedModelsFromLeaf(in []codexmodel.CachedModel) []codexCachedModel {
-	out := make([]codexCachedModel, len(in))
-	for i, m := range in {
-		out[i] = codexCachedModel{CachedModel: m}
-	}
-	return out
-}
-
-func readCodexCacheEntries(home string) ([]codexCachedModel, bool) {
-	entries, ok := codexmodel.ReadCacheEntries(home)
-	return codexCachedModelsFromLeaf(entries), ok
-}
-
 // readCodexConfigDefault reads top-level `model` and `model_reasoning_effort` from <home>/config.toml without touching it.
 func readCodexConfigDefault(home string) (model, effort string) {
 	return codexmodel.ReadConfigDefault(home)
@@ -60,8 +47,6 @@ func readCodexConfigRawModel(home string) string {
 func readCodexConfigTopLevelAll(home string) (model, rawModel, effort, catalog string) {
 	return codexmodel.ReadConfigTopLevelAll(home)
 }
-
-func hyphenateSlugKey(s string) string { return codexmodel.HyphenateSlugKey(s) }
 
 func matchCachedModelSlug(entries []codexCachedModel, query string, visibleOnly bool) string {
 	leaf := make([]codexmodel.CachedModel, len(entries))
