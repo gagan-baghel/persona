@@ -1251,6 +1251,11 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			return "", err
 		}
 		if err := gate.RequireReport(readonly && supervised, t.Supervision != nil && !t.Supervision.Investigation.unreportedEmpty(), a.Findings != nil); err != nil {
+			if supervised && t.Supervision != nil && t.Supervision.Investigation.unreportedEmpty() {
+				if blocked, berr := s.readonlyPipelineCloseBlocked(ctx, t, false); berr == nil && blocked {
+					_ = s.ensureInvestigationRequired(ctx, t.ID)
+				}
+			}
 			return "", err
 		}
 	}

@@ -234,107 +234,197 @@ func TestStageSummaryShowsCurrentBlocker(t *testing.T) {
 	}
 }
 
-func TestCancelForNewRound(t *testing.T) {
-	now := time.Now().UTC()
-	t.Run("cancels_non_cancelled_states", func(t *testing.T) {
-		for _, state := range []assistantwire.RolePipelineState{
-			assistantwire.RolePipelineCompleted,
-			assistantwire.RolePipelinePendingReview,
-			assistantwire.RolePipelineRunning,
-			assistantwire.RolePipelineStateRework,
-			assistantwire.RolePipelineNeedsUser,
+func TestCurrentRoundPredicates(t *testing.T) {
+	base := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	head := strings.Repeat("a", 40)
+	ptr := func(ts time.Time) *time.Time { return &ts }
+
+	t.Run("final_passed_at", func(t *testing.T) {
+		p := testPipeline(t, 2)
+		p.CreatedAt = base
+		if _, err := Decide(p, assistantwire.RolePipelineReceipt{StageIndex: 0, Kind: assistantwire.RoleReceiptDone, ArtifactRef: "a.md"}, base.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := FinalPassedAt(p); ok {
+			t.Fatal("running pipeline reported FinalPassedAt")
+		}
+		finalAt := base.Add(2 * time.Second)
+		if _, err := Decide(p, assistantwire.RolePipelineReceipt{StageIndex: 1, Kind: assistantwire.RoleReceiptDone, Head: head}, finalAt); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Decide(p, assistantwire.RolePipelineReceipt{StageIndex: 2, Kind: assistantwire.RoleReceiptDone, Head: head, Verdict: assistantwire.RoleVerdictPass}, finalAt.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := FinalPassedAt(p); !ok || !got.Equal(finalAt.Add(time.Second)) {
+			t.Fatalf("FinalPassedAt = (%v, %t), want %v", got, ok, finalAt.Add(time.Second))
+		}
+		// Pre-rework attempt cannot prove a later pass.
+		preRework := Clone(p)
+		preRework.Reworks = []assistantwire.RolePipelineRework{{FromStage: 2, ToStage: 1, Round: 1, At: finalAt.Add(2 * time.Second)}}
+		if _, ok := FinalPassedAt(preRework); ok {
+			t.Fatal("pre-rework attempt satisfied FinalPassedAt")
+		}
+		// Missing attempts fails closed.
+		empty := Clone(p)
+		empty.Attempts = nil
+		if _, ok := FinalPassedAt(empty); ok {
+			t.Fatal("missing attempts satisfied FinalPassedAt")
+		}
+		// Parallel verification seats must all be passed.
+		par := Clone(p)
+		par.Stages[2].ParallelRoles = []assistantwire.CollaborationRoleSlug{"@review", "@codeinsight"}
+		par.Stages[2].VerifySeats = []assistantwire.RolePipelineVerifySeat{
+			{Role: "@review", State: assistantwire.RolePipelineSeatStatePassed},
+			{Role: "@codeinsight", State: assistantwire.RolePipelineSeatStateFailed},
+		}
+		if _, ok := FinalPassedAt(par); ok {
+			t.Fatal("partial parallel seats satisfied FinalPassedAt")
+		}
+		par.Stages[2].VerifySeats[1].State = assistantwire.RolePipelineSeatStatePassed
+		if _, ok := FinalPassedAt(par); !ok {
+			t.Fatal("all-passed parallel seats rejected by FinalPassedAt")
+		}
+	})
+
+	t.Run("owns_agent", func(t *testing.T) {
+		p := testPipeline(t, 2)
+		p.CreatedAt = base
+		p.StageSessions = []assistantwire.RolePipelineStageSession{{StageIndex: 0, MachineID: "box", SessionID: "s0", At: base}}
+		p.Stages[2].VerifySeats = []assistantwire.RolePipelineVerifySeat{{Role: "@review", MachineID: "box", SessionID: "seat-1", State: assistantwire.RolePipelineSeatStateRunning}}
+		p.Delivery = &assistantwire.RoleStageDelivery{Target: assistantwire.RolePipelineStageSession{MachineID: "box", SessionID: "deliv-1"}}
+		for _, tc := range []struct {
+			name string
+			ag   RoundAgent
+			want bool
+		}{
+			{"stage_session", RoundAgent{MachineID: "box", SessionID: "s0", Source: "plan"}, true},
+			{"verify_seat", RoundAgent{MachineID: "box", SessionID: "seat-1", Source: "manual"}, true},
+			{"delivery_target", RoundAgent{MachineID: "box", SessionID: "deliv-1", Source: "manual"}, true},
+			{"role_stage_after_created", RoundAgent{MachineID: "box", SessionID: "swap-1", Source: "role-stage", LinkedAt: base}, true},
+			{"role_seat_before_created", RoundAgent{MachineID: "box", SessionID: "old-seat", Source: "role-seat", LinkedAt: base.Add(-time.Microsecond)}, false},
+			{"external_manual", RoundAgent{MachineID: "box", SessionID: "rep-1", Source: "manual", LinkedAt: base.Add(time.Second)}, false},
+			{"external_plan", RoundAgent{MachineID: "box", SessionID: "rep-2", Source: "plan", LinkedAt: base.Add(time.Second)}, false},
 		} {
-			t.Run(string(state), func(t *testing.T) {
-				p := testPipeline(t, 2)
-				p.State = state
-				p.Revision = 3
-				p.PersonalTurn = &assistantwire.RolePersonalTurn{ID: "turn-1"}
-				p.Delivery = &assistantwire.RoleStageDelivery{Key: "deliv-1"}
-				var saved *assistantwire.RolePipeline
-				var gotExpected int64
-				seats, err := Cancel(
-					func() (*assistantwire.RolePipeline, error) { return Clone(p), nil },
-					func(next *assistantwire.RolePipeline, expected int64, _ time.Time) (*assistantwire.RolePipeline, error) {
-						gotExpected = expected
-						next.Revision = expected + 1
-						saved = Clone(next)
-						return Clone(next), nil
-					}, now)
-				if err != nil {
-					t.Fatalf("Cancel(%s): %v", state, err)
-				}
-				if len(seats) != 0 || gotExpected != 3 || saved == nil {
-					t.Fatalf("Cancel(%s): seats=%v expected=%d saved=%+v", state, seats, gotExpected, saved)
-				}
-				if saved.State != assistantwire.RolePipelineCancelled || saved.PersonalTurn != nil || saved.Delivery == nil || saved.Delivery.Key != "deliv-1" {
-					t.Fatalf("Cancel(%s): saved=%+v (must cancel, clear PersonalTurn, preserve Delivery)", state, saved)
-				}
-			})
+			if got := OwnsAgent(p, tc.ag); got != tc.want {
+				t.Fatalf("OwnsAgent(%s) = %t, want %t", tc.name, got, tc.want)
+			}
 		}
 	})
 
-	t.Run("noop_for_cancelled_and_missing", func(t *testing.T) {
-		p := testPipeline(t, 1)
-		p.State = assistantwire.RolePipelineCancelled
-		saves := 0
-		seats, err := Cancel(
-			func() (*assistantwire.RolePipeline, error) { return Clone(p), nil },
-			func(*assistantwire.RolePipeline, int64, time.Time) (*assistantwire.RolePipeline, error) {
-				saves++
-				return nil, nil
-			}, now)
-		if err != nil || len(seats) != 0 || saves != 0 {
-			t.Fatalf("already cancelled: seats=%v saves=%d err=%v", seats, saves, err)
+	t.Run("current_active", func(t *testing.T) {
+		p := testPipeline(t, 2)
+		p.CreatedAt = base
+		p.StageSessions = []assistantwire.RolePipelineStageSession{{StageIndex: 0, MachineID: "box", SessionID: "s0", At: base}}
+		for _, st := range []assistantwire.RolePipelineState{assistantwire.RolePipelineReady, assistantwire.RolePipelineRunning, assistantwire.RolePipelineStateRework} {
+			p.State = st
+			if !CurrentActive(p, RoundState{}) {
+				t.Fatalf("CurrentActive(%s) = false", st)
+			}
 		}
-		seats, err = Cancel(
-			func() (*assistantwire.RolePipeline, error) { return nil, nil },
-			func(*assistantwire.RolePipeline, int64, time.Time) (*assistantwire.RolePipeline, error) {
-				saves++
-				return nil, nil
-			}, now)
-		if err != nil || len(seats) != 0 || saves != 0 {
-			t.Fatalf("missing: seats=%v saves=%d err=%v", seats, saves, err)
+		for _, st := range []assistantwire.RolePipelineState{assistantwire.RolePipelinePendingReview, assistantwire.RolePipelineCompleted, assistantwire.RolePipelineNeedsUser, assistantwire.RolePipelineCancelled} {
+			p.State = st
+			if CurrentActive(p, RoundState{}) {
+				t.Fatalf("CurrentActive(%s) = true", st)
+			}
 		}
-	})
-
-	t.Run("retries_cas_conflict_and_returns_parallel_seats", func(t *testing.T) {
-		p := testPipeline(t, 1)
-		p.Current = 2
-		p.Revision = 4
 		p.State = assistantwire.RolePipelineRunning
-		p.Stages[2].VerifySeats = []assistantwire.RolePipelineVerifySeat{
-			{Role: "@review", MachineID: "box", SessionID: "seat-1", State: assistantwire.RolePipelineSeatStateRunning},
-			{Role: "@codeinsight", MachineID: "box", SessionID: "seat-2", State: assistantwire.RolePipelineSeatStateRunning},
+		// Same-microsecond reopen fails closed.
+		if CurrentActive(p, RoundState{ReopenedAt: ptr(base)}) {
+			t.Fatal("same-microsecond reopen stayed active")
 		}
-		loads, saves := 0, 0
-		seats, err := Cancel(
-			func() (*assistantwire.RolePipeline, error) {
-				loads++
-				cp := Clone(p)
-				if loads > 1 {
-					cp.Revision = 5
-				}
-				return cp, nil
-			},
-			func(next *assistantwire.RolePipeline, expected int64, _ time.Time) (*assistantwire.RolePipeline, error) {
-				saves++
-				if saves == 1 {
-					return nil, ErrConflict
-				}
-				if expected != 5 || next.State != assistantwire.RolePipelineCancelled {
-					t.Fatalf("retry saw expected=%d state=%s", expected, next.State)
-				}
-				next.Revision = expected + 1
-				return Clone(next), nil
-			}, now)
-		if err != nil {
-			t.Fatalf("Cancel retry failed: %v", err)
+		if !CurrentActive(p, RoundState{ReopenedAt: ptr(base.Add(-time.Microsecond))}) {
+			t.Fatal("earlier reopen invalidated newer active pipeline")
 		}
-		if loads != 2 || saves != 2 {
-			t.Fatalf("loads=%d saves=%d, want 2/2", loads, saves)
+		// Non-pipeline replacement after bound work invalidates; same-round hot-swap role-stage stays active.
+		if CurrentActive(p, RoundState{Agents: []RoundAgent{{MachineID: "box", SessionID: "rep", Source: "manual", LinkedAt: base.Add(time.Second)}}}) {
+			t.Fatal("manual replacement agent left pipeline active")
 		}
-		if len(seats) != 2 || seats[0].SessionID != "seat-1" || seats[1].SessionID != "seat-2" {
-			t.Fatalf("returned seats = %+v, want seat-1 and seat-2", seats)
+		if !CurrentActive(p, RoundState{Agents: []RoundAgent{{MachineID: "box", SessionID: "swap", Source: "role-stage", LinkedAt: base.Add(time.Second)}}}) {
+			t.Fatal("same-round role-stage hot-swap invalidated active pipeline")
+		}
+	})
+
+	t.Run("current_final_passed", func(t *testing.T) {
+		p := testPipeline(t, 1)
+		p.CreatedAt = base
+		passedAt := base.Add(5 * time.Second)
+		if _, err := Decide(p, assistantwire.RolePipelineReceipt{StageIndex: 0, Kind: assistantwire.RoleReceiptDone, ArtifactRef: "a.md"}, base.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Decide(p, assistantwire.RolePipelineReceipt{StageIndex: 1, Kind: assistantwire.RoleReceiptDone, Head: head}, base.Add(2*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Decide(p, assistantwire.RolePipelineReceipt{StageIndex: 2, Kind: assistantwire.RoleReceiptDone, Head: head, Verdict: assistantwire.RoleVerdictPass}, passedAt); err != nil {
+			t.Fatal(err)
+		}
+		if !CurrentFinalPassed(p, RoundState{}) {
+			t.Fatal("valid pending_review rejected")
+		}
+		// Completed on an open to-do must never exempt closeout.
+		completed := Clone(p)
+		completed.State = assistantwire.RolePipelineCompleted
+		if CurrentFinalPassed(completed, RoundState{Done: false}) {
+			t.Fatal("completed pipeline exempted open todo")
+		}
+		if !CurrentFinalPassed(completed, RoundState{Done: true}) {
+			t.Fatal("completed pipeline rejected on closed todo")
+		}
+		// ReopenedAt / ResumedAt / SentAfterReviewAt boundaries (same microsecond fails closed).
+		for _, tc := range []struct {
+			name string
+			st   RoundState
+			want bool
+		}{
+			{"reopened_same_us", RoundState{ReopenedAt: ptr(passedAt)}, false},
+			{"reopened_before", RoundState{ReopenedAt: ptr(passedAt.Add(-time.Microsecond))}, true},
+			{"resumed_same_us", RoundState{ResumedAt: ptr(passedAt)}, false},
+			{"sent_after_review_same_us", RoundState{SentAfterReviewAt: ptr(passedAt)}, false},
+			{"post_final_agent_link", RoundState{Agents: []RoundAgent{{MachineID: "box", SessionID: "s0", Source: "manual", LinkedAt: passedAt.Add(time.Microsecond)}}}, false},
+			{"pre_final_agent_link", RoundState{Agents: []RoundAgent{{MachineID: "box", SessionID: "s0", Source: "manual", LinkedAt: passedAt}}}, true},
+		} {
+			if got := CurrentFinalPassed(p, tc.st); got != tc.want {
+				t.Fatalf("CurrentFinalPassed(%s) = %t, want %t", tc.name, got, tc.want)
+			}
+		}
+		// BuildRoundState marks SentAfterReviewAt when followedUpAt > latest review or a review invalidated the pass.
+		st := BuildRoundState(false, nil, nil, ptr(passedAt.Add(time.Second)), []RoundReview{{At: passedAt}}, nil)
+		if st.SentAfterReviewAt == nil || CurrentFinalPassed(p, st) {
+			t.Fatalf("BuildRoundState failed to flag follow-up send after review: %+v", st)
+		}
+		stNoFollow := BuildRoundState(false, nil, nil, ptr(passedAt), []RoundReview{{At: passedAt}}, nil)
+		if stNoFollow.SentAfterReviewAt != nil || !CurrentFinalPassed(p, stNoFollow) {
+			t.Fatalf("BuildRoundState wrongly flagged review timestamp as follow-up: %+v", stNoFollow)
+		}
+		stInvalidated := BuildRoundState(false, nil, nil, ptr(passedAt.Add(time.Second)), []RoundReview{{At: passedAt.Add(time.Second), Invalidates: true}}, nil)
+		if stInvalidated.SentAfterReviewAt == nil || CurrentFinalPassed(p, stInvalidated) {
+			t.Fatalf("BuildRoundState failed to invalidate pass after rework/cancel review: %+v", stInvalidated)
+		}
+		stNeedsUser := BuildRoundState(false, nil, nil, ptr(passedAt), []RoundReview{{At: passedAt.Add(time.Second), Invalidates: false}}, nil)
+		if stNeedsUser.SentAfterReviewAt != nil || !CurrentFinalPassed(p, stNeedsUser) {
+			t.Fatalf("BuildRoundState wrongly invalidated pass on needs_user review: %+v", stNeedsUser)
+		}
+		// ClampAfter + CheckReplace + ReadonlyCloseBlocked + CancelManual.
+		if clamped := ClampAfter(base, ptr(base)); !clamped.Equal(base.Add(time.Microsecond)) {
+			t.Fatalf("ClampAfter = %v, want %v", clamped, base.Add(time.Microsecond))
+		}
+		if err := CheckReplace(p, RoundState{}); !errors.Is(err, ErrConflict) {
+			t.Fatalf("CheckReplace current = %v, want ErrConflict", err)
+		}
+		if err := CheckReplace(p, RoundState{ReopenedAt: ptr(passedAt)}); err != nil {
+			t.Fatalf("CheckReplace stale = %v, want nil", err)
+		}
+		if !ReadonlyCloseBlocked(p, RoundState{}, false, false) || ReadonlyCloseBlocked(nil, RoundState{}, false, false) {
+			t.Fatal("ReadonlyCloseBlocked collab-off/nil mismatch")
+		}
+		if !ReadonlyCloseBlocked(p, RoundState{ReopenedAt: ptr(passedAt)}, true, false) {
+			t.Fatal("ReadonlyCloseBlocked allowed reopened stale pipeline")
+		}
+		if CancelManual(p) {
+			t.Fatal("CancelManual allowed pending_review")
+		}
+		runP := testPipeline(t, 1)
+		if !CancelManual(runP) || runP.State != assistantwire.RolePipelineCancelled {
+			t.Fatalf("CancelManual running failed: %+v", runP)
 		}
 	})
 }

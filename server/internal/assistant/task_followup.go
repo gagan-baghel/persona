@@ -22,6 +22,14 @@ func (s *Service) noteTaskFollowup(ctx context.Context, self, mid, sid string) {
 	now := time.Now().UTC()
 	v := t.Supervision.clone()
 	v.FollowedUpAt = &now
+	requireInv := false
+	if v.Investigation.unreportedEmpty() {
+		t.Supervision = v
+		if blocked, _ := s.readonlyPipelineCloseBlocked(ctx, t, true); blocked {
+			v.requireInvestigation()
+			requireInv = true
+		}
+	}
 	// UpdatedAt identifies the review round. A send is follow-up, not a new review.
 	if st := s.supervisionDB(); st != nil && s.todoDB() != nil {
 		if err := st.PutTodoSupervision(ctx, v.row(t.ID)); err != nil {
@@ -33,6 +41,9 @@ func (s *Service) noteTaskFollowup(ctx context.Context, self, mid, sid string) {
 	if cur := s.todos.todos[t.ID]; cur != nil && cur.Supervision != nil {
 		next := cur.Supervision.clone()
 		next.FollowedUpAt = &now
+		if requireInv && next.Investigation.unreportedEmpty() {
+			next.requireInvestigation()
+		}
 		cur.Supervision = next
 	}
 	s.todos.mu.Unlock()

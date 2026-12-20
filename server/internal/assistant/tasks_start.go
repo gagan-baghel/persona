@@ -805,7 +805,8 @@ func (s *Service) failPlanSupervision(ctx context.Context, todo Todo, t *PlanTas
 // supervisePlanTask keeps a continuation's ledger in step with its brief even
 // if the scope changed between accepting the card and preparing dispatch.
 func (s *Service) supervisePlanTask(ctx context.Context, id, supervisor string, t *PlanTask) error {
-	requireInv, err := s.readonlyNeedsFindings(ctx, id, !t.MultiIssueReport && dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability), false)
+	cur, _ := s.todoNow(id)
+	requireInv, err := s.readonlyNeedsFindings(ctx, cur, !t.MultiIssueReport && dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability), false)
 	if err != nil {
 		return err
 	}
@@ -1194,10 +1195,6 @@ func (s *Service) takeTodoForTask(ctx context.Context, planID, conversation stri
 		}
 	}
 	// The new Agent's work is a new round of its supervision: an earlier round's acceptance is history now (#11553).
-	if err := s.cancelRolePipeline(ctx, id); err != nil {
-		s.releaseTakenTodo(id)
-		return Todo{}, err
-	}
 	s.startSupervisionRound(ctx, id)
 	t, _ := s.todoNow(id)
 	return formatTodo(t), nil

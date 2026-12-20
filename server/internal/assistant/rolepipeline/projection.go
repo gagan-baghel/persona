@@ -2,7 +2,6 @@ package rolepipeline
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -114,28 +113,283 @@ func Active(p *assistantwire.RolePipeline) bool {
 	return p != nil && p.State != assistantwire.RolePipelineCancelled
 }
 
-// Cancel supersedes any non-cancelled pipeline (e.g. when a new supervision round starts) using CAS retries.
-// Missing or already-cancelled pipelines succeed as a no-op; active verification seats of the cancelled stage are returned.
-func Cancel(load func() (*assistantwire.RolePipeline, error),
-	save func(p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error),
-	now time.Time,
-) ([]assistantwire.RolePipelineVerifySeat, error) {
-	var seats []assistantwire.RolePipelineVerifySeat
-	_, _, err := Update(load, save, now, func(p *assistantwire.RolePipeline) (assistantwire.RolePipelineDecision, bool, error) {
-		if p.State == assistantwire.RolePipelineCancelled {
-			return assistantwire.RolePipelineDecision{}, false, nil
+type roundAgent struct {
+	MachineID, SessionID, Source string
+	LinkedAt                     time.Time
+	Dismissed, StartError        bool
+}
+
+type RoundAgent = roundAgent
+
+type roundReview struct {
+	At          time.Time
+	Invalidates bool
+}
+
+type RoundReview = roundReview
+
+type roundState struct {
+	Done                                     bool
+	ReopenedAt, ResumedAt, SentAfterReviewAt *time.Time
+	Agents                                   []RoundAgent
+}
+
+type RoundState = roundState
+
+// BuildRoundState derives the round validity facts from the to-do's timestamps, review history, and agents.
+func BuildRoundState(done bool, reopenedAt, resumedAt, followedUpAt *time.Time, reviews []RoundReview, agents []RoundAgent) RoundState {
+	st := RoundState{Done: done, ReopenedAt: reopenedAt, ResumedAt: resumedAt, Agents: agents}
+	var latest, invalidated time.Time
+	for _, r := range reviews {
+		if r.At.After(latest) {
+			latest = r.At
 		}
-		if p.Current >= 0 && p.Current < len(p.Stages) {
-			seats = append(seats[:0], p.Stages[p.Current].VerifySeats...)
+		if r.Invalidates && r.At.After(invalidated) {
+			invalidated = r.At
 		}
-		p.State = assistantwire.RolePipelineCancelled
-		p.PersonalTurn = nil
-		return assistantwire.RolePipelineDecision{}, true, nil
-	})
-	if errors.Is(err, ErrNotFound) {
-		return nil, nil
 	}
-	return seats, err
+	if !invalidated.IsZero() {
+		st.SentAfterReviewAt = &invalidated
+	}
+	if followedUpAt != nil && followedUpAt.Truncate(time.Microsecond).After(latest.Truncate(time.Microsecond)) &&
+		(st.SentAfterReviewAt == nil || followedUpAt.Truncate(time.Microsecond).After(st.SentAfterReviewAt.Truncate(time.Microsecond))) {
+		st.SentAfterReviewAt = followedUpAt
+	}
+	return st
+}
+
+// ClampAfter ensures a newly created post-reopen pipeline timestamp is strictly after reopenedAt at microsecond precision.
+func ClampAfter(now time.Time, reopenedAt *time.Time) time.Time {
+	if reopenedAt != nil && !now.Truncate(time.Microsecond).After(reopenedAt.Truncate(time.Microsecond)) {
+		return reopenedAt.Truncate(time.Microsecond).Add(time.Microsecond)
+	}
+	return now
+}
+
+// IsCurrent reports whether p still governs the task's current round (active, final-passed, or blocked post-reopen).
+func IsCurrent(p *assistantwire.RolePipeline, st RoundState) bool {
+	return CurrentActive(p, st) || CurrentFinalPassed(p, st) ||
+		p != nil && p.State == assistantwire.RolePipelineNeedsUser && afterMicros(p.CreatedAt, st.ReopenedAt)
+}
+
+// CheckReplace refuses overwriting a current-round pipeline that already holds receipts, deliveries, or a live turn.
+func CheckReplace(prev *assistantwire.RolePipeline, st RoundState) error {
+	if prev != nil && prev.State != assistantwire.RolePipelineCancelled && IsCurrent(prev, st) &&
+		(prev.Delivery != nil || len(prev.Attempts) > 0 || prev.PersonalTurn != nil) {
+		return fmt.Errorf("%w: it already has receipts; cancel it first", ErrConflict)
+	}
+	return nil
+}
+
+// ReadonlyCloseBlocked reports whether a persisted pipeline prevents an empty investigation closeout on a readonly task.
+func ReadonlyCloseBlocked(p *assistantwire.RolePipeline, st RoundState, collabOn, forPark bool) bool {
+	if p == nil {
+		return false
+	}
+	if !collabOn {
+		return true
+	}
+	return !(CurrentFinalPassed(p, st) || forPark && CurrentActive(p, st))
+}
+
+// SeatsToRelease returns the verification seats recorded on p's current stage, if any.
+func SeatsToRelease(p *assistantwire.RolePipeline) []assistantwire.RolePipelineVerifySeat {
+	if p == nil || p.Current < 0 || p.Current >= len(p.Stages) {
+		return nil
+	}
+	return p.Stages[p.Current].VerifySeats
+}
+
+// RevisionOf returns p's revision, or zero when p is nil.
+func RevisionOf(p *assistantwire.RolePipeline) int64 {
+	if p == nil {
+		return 0
+	}
+	return p.Revision
+}
+
+// DecodeRow unmarshals a persisted pipeline JSON body and attaches its revision.
+func DecodeRow(raw []byte, rev int64) (*assistantwire.RolePipeline, error) {
+	var p assistantwire.RolePipeline
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, err
+	}
+	p.Revision = rev
+	return &p, nil
+}
+
+// FillMissing copies loaded pipeline clones into dst for ids not already cached.
+func FillMissing(dst, loaded map[string]*assistantwire.RolePipeline) map[string]*assistantwire.RolePipeline {
+	if len(loaded) == 0 {
+		return dst
+	}
+	if dst == nil {
+		dst = map[string]*assistantwire.RolePipeline{}
+	}
+	for id, p := range loaded {
+		if dst[id] == nil {
+			dst[id] = Clone(p)
+		}
+	}
+	return dst
+}
+
+// ApplyMemoryCAS stores p in an in-memory pipeline map when expected revision matches.
+func ApplyMemoryCAS(dst map[string]*assistantwire.RolePipeline, p *assistantwire.RolePipeline, expected int64) (map[string]*assistantwire.RolePipeline, error) {
+	if dst == nil {
+		dst = map[string]*assistantwire.RolePipeline{}
+	}
+	cur := dst[string(p.TodoID)]
+	if expected == 0 && cur != nil || expected != 0 && (cur == nil || cur.Revision != expected) {
+		return dst, ErrConflict
+	}
+	p.Revision = expected + 1
+	dst[string(p.TodoID)] = Clone(p)
+	return dst, nil
+}
+
+// CancelManual transitions a running, rework, ready, or blocked pipeline to cancelled.
+func CancelManual(p *assistantwire.RolePipeline) bool {
+	if p == nil || p.State == assistantwire.RolePipelinePendingReview || p.State == assistantwire.RolePipelineCompleted || p.State == assistantwire.RolePipelineCancelled {
+		return false
+	}
+	p.State, p.PersonalTurn = assistantwire.RolePipelineCancelled, nil
+	return true
+}
+
+// ApplyHotSwap records a resolved non-personal hot-swap on p and caps history at 20 entries.
+func ApplyHotSwap(p *assistantwire.RolePipeline, idx int, from assistantwire.CollaborationRoleSlug, in assistantwire.RolePipelineHotSwapRequest, role assistantwire.CollaborationRole, reason string, now time.Time) {
+	st := &p.Stages[idx]
+	st.Launcher, st.Runtime, st.Model = cmpOr(in.Launcher, role.Launcher), cmpOr(in.Runtime, role.Runtime), cmpOr(in.Model, role.Model)
+	p.HotSwaps = append(p.HotSwaps, assistantwire.RolePipelineHotSwap{StageIndex: idx, FromRole: from, ToRole: in.Role, Runtime: in.Runtime, Launcher: in.Launcher, Model: in.Model, Reason: reason, At: now})
+	if len(p.HotSwaps) > 20 {
+		p.HotSwaps = p.HotSwaps[len(p.HotSwaps)-20:]
+	}
+}
+
+func afterMicros(at time.Time, bound *time.Time) bool {
+	if bound == nil || bound.IsZero() {
+		return true
+	}
+	return !at.IsZero() && at.Truncate(time.Microsecond).After(bound.Truncate(time.Microsecond))
+}
+
+// OwnsAgent reports whether agent a belongs to pipeline p (bound stage session, verification seat, active delivery,
+// or a role-stage/role-seat agent linked at or after p.CreatedAt).
+func OwnsAgent(p *assistantwire.RolePipeline, a RoundAgent) bool {
+	if p == nil || a.SessionID == "" {
+		return false
+	}
+	mid, sid := assistantwire.RolePipelineMachineID(a.MachineID), assistantwire.RolePipelineSessionID(a.SessionID)
+	for _, ss := range p.StageSessions {
+		if ss.MachineID == mid && ss.SessionID == sid {
+			return true
+		}
+	}
+	for i := range p.Stages {
+		if _, ok := SeatForSession(&p.Stages[i], mid, sid); ok {
+			return true
+		}
+	}
+	if p.Delivery != nil && p.Delivery.Target.MachineID == mid && p.Delivery.Target.SessionID == sid {
+		return true
+	}
+	return (a.Source == "role-stage" || a.Source == "role-seat") && !a.LinkedAt.IsZero() && !a.LinkedAt.Truncate(time.Microsecond).Before(p.CreatedAt.Truncate(time.Microsecond))
+}
+
+func hasBoundPipelineWork(p *assistantwire.RolePipeline) bool {
+	if len(p.StageSessions) > 0 || len(p.Attempts) > 0 {
+		return true
+	}
+	for i := range p.Stages {
+		for _, seat := range p.Stages[i].VerifySeats {
+			if seat.SessionID != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// FinalPassedAt returns the accepted final-stage receipt timestamp proving p passed its last stage.
+func FinalPassedAt(p *assistantwire.RolePipeline) (time.Time, bool) {
+	if !FinalPassed(p) || len(p.Stages) == 0 {
+		return time.Time{}, false
+	}
+	last := len(p.Stages) - 1
+	if len(p.Stages[last].ParallelRoles) > 0 {
+		seats := p.Stages[last].VerifySeats
+		if len(seats) == 0 {
+			return time.Time{}, false
+		}
+		for _, seat := range seats {
+			if seat.State != assistantwire.RolePipelineSeatStatePassed {
+				return time.Time{}, false
+			}
+		}
+	}
+	for i := len(p.Attempts) - 1; i >= 0; i-- {
+		a := p.Attempts[i]
+		if a.StageIndex != last || !a.Accepted || a.Kind != assistantwire.RoleReceiptDone || a.At.IsZero() {
+			continue
+		}
+		if len(p.Reworks) > 0 && a.At.Before(p.Reworks[len(p.Reworks)-1].At) {
+			return time.Time{}, false
+		}
+		return a.At, true
+	}
+	return time.Time{}, false
+}
+
+// CurrentActive reports whether p is actively running for the current supervision round (not invalidated by a reopen
+// or a later non-pipeline replacement agent link).
+func CurrentActive(p *assistantwire.RolePipeline, st RoundState) bool {
+	if p == nil || (p.State != assistantwire.RolePipelineReady && p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework) {
+		return false
+	}
+	if !afterMicros(p.CreatedAt, st.ReopenedAt) {
+		return false
+	}
+	if hasBoundPipelineWork(p) {
+		created := p.CreatedAt.Truncate(time.Microsecond)
+		for _, a := range st.Agents {
+			if a.Dismissed || a.StartError || a.SessionID == "" || OwnsAgent(p, a) {
+				continue
+			}
+			if !a.LinkedAt.IsZero() && a.LinkedAt.Truncate(time.Microsecond).After(created) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// CurrentFinalPassed reports whether p's final-stage pass belongs strictly to the current round and has not been
+// invalidated by reopening, resuming, follow-up sends, or a later agent link.
+func CurrentFinalPassed(p *assistantwire.RolePipeline, st RoundState) bool {
+	if p == nil || p.State == assistantwire.RolePipelineCancelled {
+		return false
+	}
+	if !st.Done && p.State == assistantwire.RolePipelineCompleted {
+		return false
+	}
+	finalAt, ok := FinalPassedAt(p)
+	if !ok {
+		return false
+	}
+	if !afterMicros(finalAt, st.ReopenedAt) || !afterMicros(finalAt, st.ResumedAt) || !afterMicros(finalAt, st.SentAfterReviewAt) {
+		return false
+	}
+	finalTrunc := finalAt.Truncate(time.Microsecond)
+	for _, a := range st.Agents {
+		if a.Dismissed || a.StartError || a.SessionID == "" {
+			continue
+		}
+		if !a.LinkedAt.IsZero() && a.LinkedAt.Truncate(time.Microsecond).After(finalTrunc) {
+			return false
+		}
+	}
+	return true
 }
 
 // HasVerdictStage reports a pipeline whose own review/verify stage owns acceptance.

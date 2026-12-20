@@ -199,6 +199,9 @@ func Decide(p *assistantwire.RolePipeline, in assistantwire.RolePipelineReceipt,
 	if p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework {
 		return decision, fmt.Errorf("%w: the pipeline is %s", ErrInvalid, p.State)
 	}
+	if now.Before(p.CreatedAt) {
+		now = p.CreatedAt
+	}
 	if in.StageIndex != p.Current {
 		return decision, fmt.Errorf("%w: stage_index must be the current stage %d", ErrInvalid, p.Current)
 	}

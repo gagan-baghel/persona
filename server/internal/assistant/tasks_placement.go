@@ -711,7 +711,8 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	needsFindings := t.MultiIssueReport || dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability) || resolved.Capability == "readonly"
 	if !t.MultiIssueReport && !t.ownerHandoff {
 		var err error
-		if needsFindings, err = s.readonlyNeedsFindings(ctx, t.TodoID, needsFindings, false); err != nil {
+		cur, _ := s.todoNow(t.TodoID)
+		if needsFindings, err = s.readonlyNeedsFindings(ctx, cur, needsFindings, false); err != nil {
 			return "", "", err
 		}
 	}

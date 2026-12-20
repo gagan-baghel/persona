@@ -299,10 +299,6 @@ func (s *Service) launchOwnerContinuation(ctx context.Context, task *PlanTask, t
 			return result
 		}
 	}
-	if err := s.cancelRolePipeline(link, todo.ID); err != nil {
-		result.code, result.err = "pipeline_cancel_failed", fmt.Errorf("replacement started but cancelling the prior pipeline failed: %w", err)
-		return result
-	}
 	s.startSupervisionRound(link, todo.ID)
 	readonly := task.Readonly || task.Resolved != nil && task.Resolved.Capability == "readonly"
 	s.restage(link, todo.ID, func(st *todoStage) {
@@ -311,16 +307,16 @@ func (s *Service) launchOwnerContinuation(ctx context.Context, task *PlanTask, t
 			st.ReadonlyOrigin, st.ReadonlyAt = true, time.Now().UTC()
 		}
 	})
-	if task.needsFindings {
-		if err := s.ensureInvestigationRequired(link, todo.ID); err != nil {
-			result.code, result.err = "supervision_failed", fmt.Errorf("replacement started but recording investigation requirement failed: %w", err)
-			return result
-		}
-	}
 	if err := s.linkPlanAgent(link, *task, mid, sid, false); err != nil {
 		// Retain the same confirmed session if the first link write failed.
 		if err := s.linkPlanAgent(link, *task, mid, sid, false); err != nil {
 			result.code, result.err = "link_failed", fmt.Errorf("replacement started but linking it to the to-do failed: %w", err)
+			return result
+		}
+	}
+	if task.needsFindings {
+		if err := s.ensureInvestigationRequired(link, todo.ID); err != nil {
+			result.code, result.err = "supervision_failed", fmt.Errorf("replacement started but recording investigation requirement failed: %w", err)
 			return result
 		}
 	}

@@ -138,7 +138,7 @@ func (s *Service) recordInvestigationFindings(ctx context.Context, t Todo, worke
 		}
 		return true
 	}, func(v *Supervision) bool {
-		if v.Investigation == nil && readonly {
+		if readonly && (v.Investigation == nil || !v.Investigation.Required || v.Investigation.Items == nil) {
 			v.requireInvestigation()
 		}
 		if v.Investigation == nil {
@@ -532,8 +532,18 @@ func (s *Service) investigationErr(ctx context.Context, v *Supervision, key, fin
 	return i18n.ErrEnglish(key, args)
 }
 func (s *Service) investigationTransitionErrorWithProbe(ctx context.Context, t Todo, v *Supervision, park *ParkEvidence, checked []TodoAgent, workersGone bool) error {
-	if v == nil || v.Investigation.unreportedEmpty() {
+	if v == nil {
 		return nil
+	}
+	if v.Investigation.unreportedEmpty() {
+		blocked, err := s.readonlyPipelineCloseBlocked(ctx, t, park != nil)
+		if err != nil {
+			return err
+		}
+		if !blocked {
+			return nil
+		}
+		return s.investigationErr(ctx, v, "assistant-tasks.investigation_review_required", "")
 	}
 	r := v.Investigation
 	if (!r.current(t, v) || r.Confirmed != r.Version) && !(r.Version > 0 && park != nil && closeoutgate.SupervisorParkBypassesReviewGate(park.SupervisorInitiated)) { // explicit supervisor park may leave an unconfirmed report open (#33522)

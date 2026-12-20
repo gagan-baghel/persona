@@ -80,7 +80,7 @@ func (s *Service) rolePipelineOn(ctx context.Context) bool {
 func (s *Service) dispatchRolePipelineForTodo(ctx context.Context, todoID string) {
 	if s.rolePipelineOn(ctx) {
 		if p, err := s.loadRolePipeline(ctx, todoID); err == nil && p != nil {
-			if t, ok := s.todoNow(todoID); ok {
+			if t, ok := s.todoNow(todoID); ok && rolepipeline.CurrentActive(p, s.rolePipelineRoundState(t)) {
 				s.dispatchRoleStage(ctx, t, p)
 			}
 		}
@@ -137,11 +137,8 @@ func (s *Service) hydrateTodoRolePipelines(ctx context.Context, list []listedTod
 // loadMissingRolePipelines reads and caches the persisted rows for ids, at most one batch query.
 func (s *Service) loadMissingRolePipelines(ctx context.Context, ids []string) map[string]*assistantwire.RolePipeline {
 	loaded := map[string]*assistantwire.RolePipeline{}
-	if !s.rolePipelineOn(ctx) || len(ids) == 0 {
-		return loaded
-	}
 	st := s.rolePipelineStore()
-	if st == nil {
+	if !s.rolePipelineOn(ctx) || len(ids) == 0 || st == nil {
 		return loaded
 	}
 	var rows []*db.TodoRolePipelineRow
@@ -162,25 +159,13 @@ func (s *Service) loadMissingRolePipelines(ctx context.Context, ids []string) ma
 		if row == nil || row.TodoID == "" {
 			continue
 		}
-		var p assistantwire.RolePipeline
-		if json.Unmarshal(row.Pipeline, &p) != nil {
-			continue
+		if p, err := rolepipeline.DecodeRow(row.Pipeline, row.Revision); err == nil {
+			loaded[row.TodoID] = p
 		}
-		p.Revision = row.Revision
-		loaded[row.TodoID] = rolepipeline.Clone(&p)
 	}
-	if len(loaded) > 0 {
-		s.rolePipelines.mu.Lock()
-		if s.rolePipelines.byTodo == nil {
-			s.rolePipelines.byTodo = map[string]*assistantwire.RolePipeline{}
-		}
-		for id, p := range loaded {
-			if s.rolePipelines.byTodo[id] == nil {
-				s.rolePipelines.byTodo[id] = rolepipeline.Clone(p)
-			}
-		}
-		s.rolePipelines.mu.Unlock()
-	}
+	s.rolePipelines.mu.Lock()
+	s.rolePipelines.byTodo = rolepipeline.FillMissing(s.rolePipelines.byTodo, loaded)
+	s.rolePipelines.mu.Unlock()
 	return loaded
 }
 
@@ -207,19 +192,18 @@ func (s *Service) loadStoredRolePipeline(ctx context.Context, todoID string, arm
 	if err != nil {
 		return nil, err
 	}
-	var p assistantwire.RolePipeline
-	if err := json.Unmarshal(row.Pipeline, &p); err != nil {
+	p, err := rolepipeline.DecodeRow(row.Pipeline, row.Revision)
+	if err != nil {
 		return nil, err
 	}
-	p.Revision = row.Revision
-	s.rolePipelines.set(todoID, &p)
+	s.rolePipelines.set(todoID, p)
 	if armTimeouts {
-		s.scheduleSeatTimeoutFor(ctx, todoID, p.Current, &p)
+		s.scheduleSeatTimeoutFor(ctx, todoID, p.Current, p)
 		if fresh := s.rolePipelines.get(todoID); fresh != nil {
 			return fresh, nil
 		}
 	}
-	return rolepipeline.Clone(&p), nil
+	return rolepipeline.Clone(p), nil
 }
 
 // rearmRolePipelineTimeouts restores persisted pending/running seat timers after a manager restart.
@@ -243,17 +227,12 @@ func (s *Service) saveRolePipeline(ctx context.Context, p *assistantwire.RolePip
 	p.UpdatedAt = now
 	if st := s.rolePipelineStore(); st == nil {
 		s.rolePipelines.mu.Lock()
-		if s.rolePipelines.byTodo == nil {
-			s.rolePipelines.byTodo = map[string]*assistantwire.RolePipeline{}
-		}
-		cur := s.rolePipelines.byTodo[string(p.TodoID)]
-		if expected == 0 && cur != nil || expected != 0 && (cur == nil || cur.Revision != expected) {
-			s.rolePipelines.mu.Unlock()
-			return nil, errRolePipelineConflict
-		}
-		p.Revision = expected + 1
-		s.rolePipelines.byTodo[string(p.TodoID)] = rolepipeline.Clone(p)
+		next, err := rolepipeline.ApplyMemoryCAS(s.rolePipelines.byTodo, p, expected)
+		s.rolePipelines.byTodo = next
 		s.rolePipelines.mu.Unlock()
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		data, err := json.Marshal(p)
 		if err != nil {
@@ -283,14 +262,20 @@ func (s *Service) deleteRolePipeline(ctx context.Context, todoID string) {
 	s.rolePipelines.drop(todoID)
 }
 
-func (s *Service) cancelRolePipeline(ctx context.Context, todoID string) error {
-	seats, err := rolepipeline.Cancel(func() (*assistantwire.RolePipeline, error) { return s.loadStoredRolePipeline(ctx, todoID, false) }, func(p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error) {
-		return s.saveRolePipeline(ctx, p, expected, now)
-	}, time.Now())
-	if err == nil && len(seats) > 0 {
-		s.releaseSeats(ctx, todoID, seats)
+func (s *Service) rolePipelineRoundState(t Todo) rolepipeline.RoundState {
+	agents := make([]rolepipeline.RoundAgent, len(t.Agents))
+	for i, a := range t.Agents {
+		agents[i] = rolepipeline.RoundAgent{MachineID: a.MachineID, SessionID: a.SessionID, Source: a.Source, LinkedAt: a.LinkedAt, Dismissed: a.DismissedAt != nil, StartError: a.StartError != ""}
 	}
-	return err
+	var resumed, followed *time.Time
+	var reviews []rolepipeline.RoundReview
+	if v := t.Supervision; v != nil {
+		resumed, followed, reviews = v.ResumedAt, v.FollowedUpAt, make([]rolepipeline.RoundReview, len(v.Reviews))
+		for i, r := range v.Reviews {
+			reviews[i] = rolepipeline.RoundReview{At: r.At, Invalidates: r.Verdict == reviewRework || r.Verdict == reviewCancelled}
+		}
+	}
+	return rolepipeline.BuildRoundState(t.DoneAt != nil, t.ReopenedAt, resumed, followed, reviews, agents)
 }
 
 // createRolePipeline validates, stores and dispatches the first stage to the to-do's working agent.
@@ -304,13 +289,14 @@ func (s *Service) createRolePipeline(ctx context.Context, todo Todo, in assistan
 
 // createRolePipelineDocument writes the durable pipeline without sending its first prompt.
 func (s *Service) createRolePipelineDocument(ctx context.Context, todo Todo, in assistantwire.RolePipelineStartRequest, now time.Time) (*assistantwire.RolePipeline, error) {
-	prev, err := s.loadRolePipeline(ctx, todo.ID)
+	prev, err := s.loadStoredRolePipeline(ctx, todo.ID, false)
 	if err != nil {
 		return nil, err
 	}
-	if prev != nil && prev.State != assistantwire.RolePipelineCancelled && (prev.Delivery != nil || len(prev.Attempts) > 0 || prev.PersonalTurn != nil) {
-		return nil, fmt.Errorf("%w: it already has receipts; cancel it first", errRolePipelineConflict)
+	if err := rolepipeline.CheckReplace(prev, s.rolePipelineRoundState(todo)); err != nil {
+		return nil, err
 	}
+	now = rolepipeline.ClampAfter(now, todo.ReopenedAt)
 	p, err := rolepipeline.Normalize(todo.ID, cmpOr(in.Title, todo.Title), in, maxReworkRoundsOf(s.settings(ctx)), now, s.collaborationRoles(ctx))
 	if err != nil {
 		return nil, err
@@ -324,14 +310,13 @@ func (s *Service) createRolePipelineDocument(ctx context.Context, todo Todo, in 
 			p.Stages[i].PersonalAgent = target
 		}
 	}
-	expected := int64(0)
-	if prev != nil {
-		expected = prev.Revision
-	}
-	p.Revision = expected
-	saved, err := s.saveRolePipeline(ctx, p, expected, now)
+	p.Revision = rolepipeline.RevisionOf(prev)
+	saved, err := s.saveRolePipeline(ctx, p, p.Revision, now)
 	if err != nil {
 		return nil, err
+	}
+	if seats := rolepipeline.SeatsToRelease(prev); len(seats) > 0 {
+		s.releaseSeats(ctx, todo.ID, seats)
 	}
 	return saved, nil
 }
@@ -357,20 +342,32 @@ func (s *Service) applyRolePipelineReceipt(ctx context.Context, todoID string, i
 // rolePipelineBlocksReview is true while a running pipeline has not passed its final contract.
 func (s *Service) rolePipelineBlocksReview(ctx context.Context, t Todo) (bool, string) {
 	if s.rolePipelineOn(ctx) {
-		if p, err := s.loadRolePipeline(ctx, t.ID); err == nil {
+		if p, err := s.loadRolePipeline(ctx, t.ID); err == nil && rolepipeline.CurrentActive(p, s.rolePipelineRoundState(t)) {
 			return rolepipeline.BlocksReview(p)
 		}
 	}
 	return false, ""
 }
 
-// readonlyNeedsFindings returns false when an active (or final-passed) persisted role pipeline governs a readonly task.
-func (s *Service) readonlyNeedsFindings(ctx context.Context, todoID string, readonly, finalOnly bool) (bool, error) {
-	if !readonly || todoID == "" || !s.rolePipelineOn(ctx) {
+// readonlyNeedsFindings returns false when a current-round persisted role pipeline governs a readonly task.
+func (s *Service) readonlyNeedsFindings(ctx context.Context, t Todo, readonly, finalOnly bool) (bool, error) {
+	if !readonly || t.ID == "" || !s.rolePipelineOn(ctx) {
 		return readonly, nil
 	}
-	p, err := s.loadRolePipeline(ctx, todoID)
-	return err != nil || !(finalOnly && rolepipeline.FinalPassed(p) || !finalOnly && rolepipeline.Active(p)), err
+	p, err := s.loadRolePipeline(ctx, t.ID)
+	round := s.rolePipelineRoundState(t)
+	return err != nil || !(finalOnly && rolepipeline.CurrentFinalPassed(p, round) || !finalOnly && rolepipeline.CurrentActive(p, round)), err
+}
+
+func (s *Service) readonlyPipelineCloseBlocked(ctx context.Context, t Todo, forPark bool) (bool, error) {
+	if readonly, err := s.readonlyStage(ctx, t.ID); err != nil || !readonly {
+		return err != nil, err
+	}
+	p, err := s.loadStoredRolePipeline(ctx, t.ID, false)
+	if err != nil {
+		return true, err
+	}
+	return rolepipeline.ReadonlyCloseBlocked(p, s.rolePipelineRoundState(t), s.rolePipelineOn(ctx), forPark), nil
 }
 
 type rolePipelineReportOutcome = rolepipeline.ReportOutcome
@@ -378,7 +375,7 @@ type rolePipelineReportOutcome = rolepipeline.ReportOutcome
 // syncRolePipelineTaskReview makes task_review authoritative over a pipeline that reached pending_review.
 func (s *Service) syncRolePipelineTaskReview(ctx context.Context, t Todo, verdict, note string, now time.Time) {
 	p, err := s.loadRolePipeline(ctx, t.ID)
-	if err != nil || p == nil || p.State == assistantwire.RolePipelineCancelled {
+	if err != nil || p == nil || p.State == assistantwire.RolePipelineCancelled || !rolepipeline.IsCurrent(p, s.rolePipelineRoundState(t)) {
 		return
 	}
 	changed, dispatch := rolepipeline.SyncTaskReview(p, verdict, oneLine(note), now)
@@ -400,14 +397,7 @@ func (s *Service) markRolePipelineReview(ctx context.Context, t Todo, p *assista
 		return
 	}
 	_, changed, err := s.updateSupervision(ctx, t.ID, func(v *Supervision) bool {
-		if v == nil {
-			return false
-		}
-		switch v.State {
-		case reviewAccepted, reviewCancelled, reviewUserCheck:
-			return false
-		}
-		if v.State == reviewPending && v.Waits == nil {
+		if v == nil || v.State == reviewAccepted || v.State == reviewCancelled || v.State == reviewUserCheck || (v.State == reviewPending && v.Waits == nil) {
 			return false
 		}
 		v.State, v.Waits = reviewPending, nil
@@ -944,7 +934,7 @@ func (s *Service) rolePipelineReport(ctx context.Context, t Todo, machine, sessi
 	if err != nil {
 		return rolePipelineReportOutcome{Note: "Collaboration pipeline: could not read its state: " + err.Error(), Handled: true, Refused: true}
 	}
-	if p == nil || (p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework) {
+	if p == nil || !rolepipeline.CurrentActive(p, s.rolePipelineRoundState(t)) || p.State == assistantwire.RolePipelineReady {
 		return rolePipelineReportOutcome{}
 	}
 	if rolepipeline.PersonalStage(p) {
@@ -1091,16 +1081,12 @@ func (s *Service) rolePipelineRoutes() {
 			apierr.WriteCode(w, http.StatusNotFound, "pipeline_not_found", errRolePipelineNotFound)
 			return
 		}
-		if p.State == assistantwire.RolePipelinePendingReview || p.State == assistantwire.RolePipelineCompleted || p.State == assistantwire.RolePipelineCancelled {
+		if !rolepipeline.CancelManual(p) {
 			apierr.WriteCode(w, http.StatusConflict, "pipeline_not_running", errors.New("the pipeline is not running"))
 			return
 		}
-		p.State = assistantwire.RolePipelineCancelled
-		p.PersonalTurn = nil
 		if saved, err := s.saveRolePipeline(ctx, p, p.Revision, time.Now()); err == nil {
-			if p.Current >= 0 && p.Current < len(saved.Stages) {
-				s.releaseSeats(ctx, string(saved.TodoID), saved.Stages[p.Current].VerifySeats)
-			}
+			s.releaseSeats(ctx, string(saved.TodoID), rolepipeline.SeatsToRelease(saved))
 			apierr.WriteJSON(w, assistantwire.RolePipelineResponse{Pipeline: saved})
 		} else {
 			rolePipelineWriteError(w, err)
@@ -1166,12 +1152,7 @@ func (s *Service) hotSwapRole(ctx context.Context, todoID string, in assistantwi
 		}
 	}
 	role, _ := rolepipeline.Find(s.collaborationRoles(ctx), string(in.Role))
-	stage.Launcher, stage.Runtime, stage.Model = cmp.Or(in.Launcher, role.Launcher), cmp.Or(in.Runtime, role.Runtime), cmp.Or(in.Model, role.Model)
-	swap := assistantwire.RolePipelineHotSwap{StageIndex: idx, FromRole: from, ToRole: in.Role, Runtime: in.Runtime, Launcher: in.Launcher, Model: in.Model, Reason: clip(strings.TrimSpace(in.Reason), 300), At: now}
-	p.HotSwaps = append(p.HotSwaps, swap)
-	if len(p.HotSwaps) > 20 {
-		p.HotSwaps = p.HotSwaps[len(p.HotSwaps)-20:]
-	}
+	rolepipeline.ApplyHotSwap(p, idx, from, in, role, clip(strings.TrimSpace(in.Reason), 300), now)
 	saved, err := s.saveRolePipeline(ctx, p, p.Revision, now)
 	if err == nil && idx == p.Current && machine != "" {
 		if t, ok := s.todoNow(todoID); ok {

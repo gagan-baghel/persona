@@ -546,7 +546,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	var readonly, reportReadonly bool
 	if verdict == reviewAccepted {
 		if readonly, err = s.readonlyStage(ctx, t.ID); err == nil {
-			reportReadonly, err = s.readonlyNeedsFindings(ctx, t.ID, readonly, true)
+			reportReadonly, err = s.readonlyNeedsFindings(ctx, t, readonly, true)
 		}
 		if err != nil {
 			return "", err
@@ -1662,10 +1662,16 @@ func (s *Service) commitReviewedTodo(ctx context.Context, id string, close *task
 }
 
 func (s *Service) reviewInvestigationCloseErrorLocked(ctx context.Context, t Todo, allowStaleCancellation bool, cancelChecked []TodoAgent, cancelGone bool, staleChecked []TodoAgent, staleGone bool) error {
-	if allowStaleCancellation {
-		if t.Supervision == nil || t.Supervision.Investigation.unreportedEmpty() || currentInvestigationCancelAllowed(t) || staleInvestigationCancelAllowed(t, cancelChecked, cancelGone) {
+	if allowStaleCancellation && (t.Supervision == nil || currentInvestigationCancelAllowed(t) || staleInvestigationCancelAllowed(t, cancelChecked, cancelGone)) {
+		return s.receivedFindingsCancelError(ctx, t)
+	}
+	if allowStaleCancellation && t.Supervision != nil && t.Supervision.Investigation.unreportedEmpty() {
+		if blocked, err := s.readonlyPipelineCloseBlocked(ctx, t, false); err != nil {
+			return err
+		} else if !blocked {
 			return s.receivedFindingsCancelError(ctx, t)
 		}
+		return s.investigationErr(ctx, t.Supervision, "assistant-tasks.investigation_review_required", "")
 	}
 	return s.investigationCloseErrorWithProbe(ctx, t, staleChecked, staleGone)
 }
