@@ -419,3 +419,83 @@ func TestProjectSessionsCompletenessCrossMachineAndAlias(t *testing.T) {
 		t.Fatalf("all complete machines: known=%v complete=%v, want true, true", known, complete)
 	}
 }
+
+type manifestCapableFakeDevices struct {
+	fakeSnapshotDevices
+	manifests   map[string]*proto.MachineCapabilityManifest
+	online      map[string]string
+	supported   map[string]bool
+	invalidated []string
+	refreshed   []string
+	refreshArgs []bool
+}
+
+func (f *manifestCapableFakeDevices) CapabilityManifest(id string) (*proto.MachineCapabilityManifest, bool) {
+	m, ok := f.manifests[id]
+	return m, ok && m != nil
+}
+
+func (f *manifestCapableFakeDevices) CapabilityManifestSnapshot() (map[string]string, map[string]proto.MachineCapabilityManifest, map[string]bool) {
+	out := make(map[string]proto.MachineCapabilityManifest, len(f.manifests))
+	for id, m := range f.manifests {
+		if m != nil {
+			out[id] = *m
+		}
+	}
+	return f.online, out, f.supported
+}
+
+func (f *manifestCapableFakeDevices) InvalidateCapabilityManifest(id string) {
+	f.invalidated = append(f.invalidated, id)
+}
+
+func (f *manifestCapableFakeDevices) RefreshCapabilityManifest(_ context.Context, id string, force bool) (*proto.MachineCapabilityManifest, error) {
+	f.refreshed = append(f.refreshed, id)
+	f.refreshArgs = append(f.refreshArgs, force)
+	return f.manifests[id], nil
+}
+
+func TestLogicalDevicesForwardsCapabilityManifestMethods(t *testing.T) {
+	c := New(fakeHost{platformtest.NewBase(t)}, fakeProjectWritePort{})
+	want := &proto.MachineCapabilityManifest{
+		SchemaVersion: proto.CapabilityManifestSchemaV1,
+		OS:            "darwin",
+		Arch:          "arm64",
+		CLIs:          []proto.CapabilityCLI{{Name: "swift", Found: true, Version: "6.1.0", State: proto.CapabilityCLIReady}},
+	}
+	phys := &manifestCapableFakeDevices{
+		manifests: map[string]*proto.MachineCapabilityManifest{"mac-1": want},
+		online:    map[string]string{"mac-1": "Mac 1"},
+		supported: map[string]bool{"mac-1": true},
+	}
+	ld := NewLogicalDevices(phys, c)
+
+	got, ok := ld.CapabilityManifest("mac-1")
+	if !ok || got == nil || got.OS != "darwin" || len(got.CLIs) != 1 || got.CLIs[0].Name != "swift" {
+		t.Fatalf("logicalDevices.CapabilityManifest = (%+v, %v), want swift manifest", got, ok)
+	}
+	online, manifests, supported := ld.CapabilityManifestSnapshot()
+	if online["mac-1"] != "Mac 1" || !supported["mac-1"] || manifests["mac-1"].OS != "darwin" {
+		t.Fatalf("logicalDevices.CapabilityManifestSnapshot = (%v, %v, %v)", online, manifests, supported)
+	}
+	ld.InvalidateCapabilityManifest("mac-1")
+	if len(phys.invalidated) != 1 || phys.invalidated[0] != "mac-1" {
+		t.Fatalf("InvalidateCapabilityManifest did not forward: %v", phys.invalidated)
+	}
+	refreshed, err := ld.RefreshCapabilityManifest(t.Context(), "mac-1", true)
+	if err != nil || refreshed == nil || refreshed.OS != "darwin" || len(phys.refreshed) != 1 || phys.refreshed[0] != "mac-1" || !phys.refreshArgs[0] {
+		t.Fatalf("RefreshCapabilityManifest did not forward cleanly: got=(%+v, %v) calls=(%v, %v)", refreshed, err, phys.refreshed, phys.refreshArgs)
+	}
+
+	// Non-manifest underlying devices degrade cleanly without fabricating a snapshot.
+	plain := NewLogicalDevices(fakeSnapshotDevices{}, c)
+	if m, ok := plain.CapabilityManifest("mac-1"); ok || m != nil {
+		t.Fatalf("plain logicalDevices.CapabilityManifest = (%+v, %v), want nil, false", m, ok)
+	}
+	if o, ms, sup := plain.CapabilityManifestSnapshot(); o != nil || ms != nil || sup != nil {
+		t.Fatalf("plain logicalDevices.CapabilityManifestSnapshot = (%v, %v, %v), want nil, nil, nil", o, ms, sup)
+	}
+	if m, err := plain.RefreshCapabilityManifest(t.Context(), "mac-1", true); err != nil || m != nil {
+		t.Fatalf("plain logicalDevices.RefreshCapabilityManifest = (%+v, %v), want nil, nil", m, err)
+	}
+}

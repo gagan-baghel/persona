@@ -119,21 +119,45 @@ func ComputeFleetDrift(nodes []ManifestNodeObservation, mode assistantwire.Manif
 	}
 
 	// 2. Shared skill fingerprint drift.
+	// Truncated skill trees only hash the prefix scanned before hitting file/byte limits, so they
+	// must never collapse into a complete group or match another truncated node.
 	skillGroups := map[string][]wireids.MachineID{}
+	var truncatedSkillVariants []assistantwire.CapabilityDriftVariant
 	for _, n := range reported {
 		fp := strings.TrimSpace(n.manifest.Skills.Fingerprint)
+		if n.manifest.Skills.Truncated {
+			val := "truncated"
+			if fp != "" {
+				val = "truncated(" + fp + ")"
+			}
+			truncatedSkillVariants = append(truncatedSkillVariants, assistantwire.CapabilityDriftVariant{
+				Value:      val,
+				MachineIDs: []wireids.MachineID{wireids.MachineID(n.machineID)},
+			})
+			continue
+		}
 		if fp == "" {
 			fp = "none"
 		}
 		skillGroups[fp] = append(skillGroups[fp], wireids.MachineID(n.machineID))
 	}
-	if len(skillGroups) > 1 {
-		variants := buildDriftVariants(skillGroups)
+	skillVariants := append(buildDriftVariants(skillGroups), truncatedSkillVariants...)
+	if len(skillVariants) > 1 {
+		slices.SortFunc(skillVariants, func(a, b assistantwire.CapabilityDriftVariant) int {
+			var aID, bID wireids.MachineID
+			if len(a.MachineIDs) > 0 {
+				aID = a.MachineIDs[0]
+			}
+			if len(b.MachineIDs) > 0 {
+				bID = b.MachineIDs[0]
+			}
+			return cmp.Or(cmp.Compare(a.Value, b.Value), cmp.Compare(aID, bID))
+		})
 		items = append(items, assistantwire.CapabilityDriftItem{
 			Kind:     assistantwire.CapabilityDriftSkills,
 			Subject:  "shared_skills",
-			Variants: variants,
-			Summary:  formatDriftVariantsSummary(variants),
+			Variants: skillVariants,
+			Summary:  formatDriftVariantsSummary(skillVariants),
 		})
 	}
 
@@ -369,12 +393,18 @@ func EvaluateManifestConstraints(manifest *proto.MachineCapabilityManifest, c *a
 			}
 		}
 		if reqSkill := strings.ToLower(strings.TrimSpace(c.RequiredSkillFingerprint)); reqSkill != "" {
-			actual := strings.ToLower(strings.TrimSpace(manifest.Skills.Fingerprint))
-			if actual != reqSkill {
-				hits = append(hits, NewHit("skill_fingerprint_mismatch", i18n.Args{
+			if manifest.Skills.Truncated {
+				hits = append(hits, NewHit("skill_manifest_truncated", i18n.Args{
 					"required": reqSkill,
-					"actual":   cmp.Or(actual, "none"),
 				}))
+			} else {
+				actual := strings.ToLower(strings.TrimSpace(manifest.Skills.Fingerprint))
+				if actual != reqSkill {
+					hits = append(hits, NewHit("skill_fingerprint_mismatch", i18n.Args{
+						"required": reqSkill,
+						"actual":   cmp.Or(actual, "none"),
+					}))
+				}
 			}
 		}
 	}
@@ -508,6 +538,9 @@ func FleetDriftFromDevices(devs any, now time.Time) *assistantwire.FleetCapabili
 		return nil
 	}
 	online, manifests, supported := snapper.CapabilityManifestSnapshot()
+	if online == nil && manifests == nil && supported == nil {
+		return nil
+	}
 	obs := make([]ManifestNodeObservation, 0, len(online))
 	for id, name := range online {
 		var m *proto.MachineCapabilityManifest

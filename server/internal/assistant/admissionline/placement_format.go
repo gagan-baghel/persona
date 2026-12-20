@@ -127,6 +127,10 @@ func PlacementHitText(lang i18n.Lang, h PlacementHitView) string {
 			"required": PlacementArg(h.args, "required", "unknown"),
 			"actual":   PlacementArg(h.args, "actual", "none"),
 		})
+	case "skill_manifest_truncated":
+		return i18n.T(lang, "assistant-tasks.placement_hit_skill_manifest_truncated", i18n.Args{
+			"required": PlacementArg(h.args, "required", "unknown"),
+		})
 	default:
 		return h.key
 	}

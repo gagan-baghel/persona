@@ -375,6 +375,120 @@ func TestManifestPlacementEdgeCasesAndObserveDedup(t *testing.T) {
 	})
 }
 
+func TestTruncatedSkillTreesNeverMatchInPlacementOrDrift(t *testing.T) {
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	complete := &proto.MachineCapabilityManifest{
+		SchemaVersion: 1,
+		CLIs:          []proto.CapabilityCLI{{Name: "go", Found: true, Version: "1.27.1", State: proto.CapabilityCLIReady}},
+		Egress:        proto.CapabilityEgress{Class: "us-direct"},
+		Skills:        proto.CapabilitySkills{Fingerprint: "s1-sharedprefix", FileCount: 512, Truncated: false},
+	}
+	truncatedA := &proto.MachineCapabilityManifest{
+		SchemaVersion: 1,
+		CLIs:          []proto.CapabilityCLI{{Name: "go", Found: true, Version: "1.27.1", State: proto.CapabilityCLIReady}},
+		Egress:        proto.CapabilityEgress{Class: "us-direct"},
+		Skills:        proto.CapabilitySkills{Fingerprint: "s1-sharedprefix", FileCount: 512, Truncated: true},
+	}
+	truncatedB := &proto.MachineCapabilityManifest{
+		SchemaVersion: 1,
+		CLIs:          []proto.CapabilityCLI{{Name: "go", Found: true, Version: "1.27.1", State: proto.CapabilityCLIReady}},
+		Egress:        proto.CapabilityEgress{Class: "us-direct"},
+		Skills:        proto.CapabilitySkills{Fingerprint: "s1-sharedprefix", FileCount: 512, Truncated: true},
+	}
+	truncatedEmpty := &proto.MachineCapabilityManifest{
+		SchemaVersion: 1,
+		Skills:        proto.CapabilitySkills{Fingerprint: "", Truncated: true},
+	}
+	completeEmpty := &proto.MachineCapabilityManifest{
+		SchemaVersion: 1,
+		Skills:        proto.CapabilitySkills{Fingerprint: "", Truncated: false},
+	}
+
+	t.Run("EvaluateManifestConstraints rejects truncated skill tree in observe and enforce", func(t *testing.T) {
+		c := &assistantwire.PlacementConstraints{RequiredSkillFingerprint: "s1-sharedprefix"}
+
+		okRes := EvaluateManifestConstraints(complete, c, assistantwire.ManifestPlacementEnforce)
+		if !okRes.Matched() || okRes.Exclude() || okRes.WouldExclude() {
+			t.Fatalf("complete skill tree should match: %+v", okRes)
+		}
+
+		obsRes := EvaluateManifestConstraints(truncatedA, c, assistantwire.ManifestPlacementObserve)
+		if obsRes.Matched() || obsRes.Exclude() || !obsRes.WouldExclude() {
+			t.Fatalf("observe mode should mark truncated skill tree would-exclude without excluding: %+v", obsRes)
+		}
+		if len(obsRes.Hits()) != 1 || obsRes.Hits()[0].key != "skill_manifest_truncated" {
+			t.Fatalf("observe hits = %+v, want skill_manifest_truncated", obsRes.Hits())
+		}
+		for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+			text := HitText(lang, obsRes.Hits()[0].key, obsRes.Hits()[0].args)
+			if text == "skill_manifest_truncated" || !strings.Contains(text, "s1-sharedprefix") {
+				t.Fatalf("HitText(%q) = %q, want localized explanation naming s1-sharedprefix", lang, text)
+			}
+		}
+
+		enfRes := EvaluateManifestConstraints(truncatedA, c, assistantwire.ManifestPlacementEnforce)
+		if enfRes.Matched() || !enfRes.Exclude() || !enfRes.WouldExclude() {
+			t.Fatalf("enforce mode must exclude truncated skill tree: %+v", enfRes)
+		}
+		if len(enfRes.Hits()) != 1 || enfRes.Hits()[0].key != "skill_manifest_truncated" {
+			t.Fatalf("enforce hits = %+v, want skill_manifest_truncated", enfRes.Hits())
+		}
+
+		// Other manifest constraints set without RequiredSkillFingerprint: truncated skill tree
+		// must still satisfy unrelated constraints after passing HasManifestConstraints.
+		other := EvaluateManifestConstraints(truncatedA, &assistantwire.PlacementConstraints{
+			RequiredCLIs:        []string{"go>=1.24"},
+			RequiredEgressClass: "us-direct",
+		}, assistantwire.ManifestPlacementEnforce)
+		if !other.HasConstraints() || !other.Matched() || other.Exclude() {
+			t.Fatalf("unrelated manifest constraints should ignore truncated skills: %+v", other)
+		}
+	})
+
+	t.Run("ComputeFleetDrift flags complete vs truncated with identical prefix", func(t *testing.T) {
+		drift := ComputeFleetDrift([]ManifestNodeObservation{
+			NewManifestNodeObservation("m1", "Node 1", true, true, complete),
+			NewManifestNodeObservation("m2", "Node 2", true, true, truncatedA),
+		}, assistantwire.ManifestPlacementObserve, now)
+		if !drift.Drifted || len(drift.Items) != 1 || drift.Items[0].Kind != assistantwire.CapabilityDriftSkills {
+			t.Fatalf("complete vs truncated should report skills drift: %+v", drift)
+		}
+		if len(drift.Items[0].Variants) != 2 {
+			t.Fatalf("expected 2 distinct skill variants, got %+v", drift.Items[0].Variants)
+		}
+	})
+
+	t.Run("ComputeFleetDrift flags two truncated nodes even with identical prefix", func(t *testing.T) {
+		drift1 := ComputeFleetDrift([]ManifestNodeObservation{
+			NewManifestNodeObservation("m2", "Node 2", true, true, truncatedB),
+			NewManifestNodeObservation("m1", "Node 1", true, true, truncatedA),
+		}, assistantwire.ManifestPlacementObserve, now)
+		drift2 := ComputeFleetDrift([]ManifestNodeObservation{
+			NewManifestNodeObservation("m1", "Node 1", true, true, truncatedA),
+			NewManifestNodeObservation("m2", "Node 2", true, true, truncatedB),
+		}, assistantwire.ManifestPlacementObserve, now)
+		if !drift1.Drifted || len(drift1.Items) != 1 || drift1.Items[0].Kind != assistantwire.CapabilityDriftSkills {
+			t.Fatalf("two truncated nodes must not falsely match: %+v", drift1)
+		}
+		if len(drift1.Items[0].Variants) != 2 {
+			t.Fatalf("expected 2 per-node truncated variants, got %+v", drift1.Items[0].Variants)
+		}
+		if drift1.Items[0].Summary != drift2.Items[0].Summary {
+			t.Fatalf("truncated drift summary not deterministic: %q vs %q", drift1.Items[0].Summary, drift2.Items[0].Summary)
+		}
+	})
+
+	t.Run("ComputeFleetDrift distinguishes truncated empty fingerprint from complete none", func(t *testing.T) {
+		drift := ComputeFleetDrift([]ManifestNodeObservation{
+			NewManifestNodeObservation("m1", "Node 1", true, true, completeEmpty),
+			NewManifestNodeObservation("m2", "Node 2", true, true, truncatedEmpty),
+		}, assistantwire.ManifestPlacementObserve, now)
+		if !drift.Drifted || len(drift.Items) != 1 || drift.Items[0].Kind != assistantwire.CapabilityDriftSkills {
+			t.Fatalf("complete none vs truncated empty must report skills drift: %+v", drift)
+		}
+	})
+}
+
 type fakeManifestGetter struct {
 	manifests map[string]*proto.MachineCapabilityManifest
 }

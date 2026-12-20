@@ -37,6 +37,10 @@ describe("placement-recommend pure helpers", () => {
       capabilities: [" gpu ", "gpu", "", ...Array.from({ length: 20 }, (_, i) => `cap-${i}`)],
       require_hub: true,
       candidate_machines: [" m1 ", "m1", ...Array.from({ length: 40 }, (_, i) => `c-${i}`)],
+      required_clis: [" go>=1.24 ", "go>=1.24", "", ...Array.from({ length: 20 }, (_, i) => `cli-${i}`)],
+      required_repo_origin: " github.com/nwverse/persona ",
+      required_egress_class: " us-direct ",
+      required_skill_fingerprint: " s1-abc123 ",
       launcher: " claude ",
       tier: " fast ",
       host: " computer-a ",
@@ -56,6 +60,11 @@ describe("placement-recommend pure helpers", () => {
     expect(built.capabilities?.[0]).toBe("gpu");
     expect(built.require_hub).toBe(true);
     expect(built.candidate_machines).toHaveLength(32);
+    expect(built.required_clis).toHaveLength(16);
+    expect(built.required_clis?.[0]).toBe("go>=1.24");
+    expect(built.required_repo_origin).toBe("github.com/nwverse/persona");
+    expect(built.required_egress_class).toBe("us-direct");
+    expect(built.required_skill_fingerprint).toBe("s1-abc123");
     expect(built.launcher).toBe("claude");
     expect(built.tier).toBe("fast");
     expect(built.host).toBe("computer-a");
@@ -70,6 +79,10 @@ describe("placement-recommend pure helpers", () => {
       cwd: "   ",
       check_cwd: true,
       require_hub: false,
+      required_clis: ["", "   "],
+      required_repo_origin: "   ",
+      required_egress_class: "",
+      required_skill_fingerprint: "  ",
     });
     expect(stripped).toEqual({});
   });
@@ -109,6 +122,10 @@ describe("placement-recommend pure helpers", () => {
         capabilities: ["docker"],
         require_hub: true,
         candidate_machines: ["m1", "m2"],
+        required_clis: [" go>=1.24 ", "swift>=6.0", "go>=1.24"],
+        required_repo_origin: " github.com/nwverse/persona ",
+        required_egress_class: " us-direct ",
+        required_skill_fingerprint: " s1-deadbeef ",
       },
     });
     expect(req).toEqual({
@@ -118,6 +135,10 @@ describe("placement-recommend pure helpers", () => {
       capabilities: ["docker"],
       require_hub: true,
       candidate_machines: ["m1", "m2"],
+      required_clis: ["go>=1.24", "swift>=6.0"],
+      required_repo_origin: "github.com/nwverse/persona",
+      required_egress_class: "us-direct",
+      required_skill_fingerprint: "s1-deadbeef",
       launcher: "codex",
       tier: "pro",
       host: "computer-b",
@@ -126,6 +147,19 @@ describe("placement-recommend pure helpers", () => {
       workspace_mode: "existing",
       check_cwd: true,
     });
+
+    const withoutManifest = buildTaskRecommendRequest("p-2", 1, {
+      cwd: "/repo/app",
+      placement_constraints: {
+        os: "linux",
+        required_clis: [" "],
+        required_repo_origin: "",
+      },
+    });
+    expect(withoutManifest).not.toHaveProperty("required_clis");
+    expect(withoutManifest).not.toHaveProperty("required_repo_origin");
+    expect(withoutManifest).not.toHaveProperty("required_egress_class");
+    expect(withoutManifest).not.toHaveProperty("required_skill_fingerprint");
   });
 
   it("validates recommendation and dispatch payloads and rejects unsupported older shapes", () => {
@@ -340,5 +374,85 @@ describe("usePlacementRecommend and usePlanPlacementRecommendations hooks", () =
     await act(async () => root.unmount());
     await act(async () => { vi.advanceTimersByTime(500); });
     expect(calls).toHaveLength(1);
+  });
+
+  it("forwards manifest placement constraints in plan-editor POST /placement/recommend requests and invalidates cache when they change", async () => {
+    const pending: { body: PlacementRecommendRequest; resolve: (r: Response) => void }[] = [];
+    vi.stubGlobal("fetch", vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}")) as PlacementRecommendRequest;
+      return new Promise<Response>((resolve) => pending.push({ body, resolve }));
+    }));
+    const mkResp = (id: string) => json({
+      auto_machine_id: id,
+      auto_machine_name: id,
+      auto_reason: "",
+      hub_fallback: false,
+      pinned_local: false,
+      pinned_reason: "",
+      recommendations: [],
+    });
+    const edits: PlanTaskEdit[] = [{ title: "Build", prompt: "Build iOS", machine: "", cwd: "/work/app", model: "", permission: "default", ultracode: false }];
+    let latest!: Record<number, PlacementLoadState<PlacementRecommendResponse>>;
+    function Harness({ constraints }: { constraints: PlanTask["placement_constraints"] }) {
+      const original: PlanTask[] = [{
+        title: "Build",
+        prompt: "Build iOS",
+        machine: "",
+        cwd: "/work/app",
+        placement_constraints: constraints,
+      }];
+      latest = usePlanPlacementRecommendations("p-manifest", edits, original, { debounceMs: 0 });
+      return null;
+    }
+
+    await act(async () => root.render(<Harness constraints={{
+      required_clis: ["swift>=6.0"],
+      required_repo_origin: "github.com/nwverse/persona",
+      required_egress_class: "us-direct",
+      required_skill_fingerprint: "s1-abc123",
+    }} />));
+    await flush();
+    expect(pending).toHaveLength(1);
+    expect(pending[0].body).toMatchObject({
+      plan_id: "p-manifest",
+      task_index: 0,
+      cwd: "/work/app",
+      required_clis: ["swift>=6.0"],
+      required_repo_origin: "github.com/nwverse/persona",
+      required_egress_class: "us-direct",
+      required_skill_fingerprint: "s1-abc123",
+    });
+
+    await act(async () => pending[0].resolve(mkResp("mac-1")));
+    await flush();
+    expect(latest[0].status).toBe("ready");
+    expect(latest[0].data?.auto_machine_id).toBe("mac-1");
+
+    // Updating manifest constraints must invalidate cached recommendation, issue a 2nd POST,
+    // and never display stale data while loading.
+    await act(async () => root.render(<Harness constraints={{
+      required_clis: ["go>=1.27"],
+      required_repo_origin: "github.com/nwverse/persona-core",
+      required_egress_class: "cn-office",
+      required_skill_fingerprint: "s1-def456",
+    }} />));
+    expect(latest[0].status).toBe("loading");
+    expect(latest[0].data).toBeNull();
+    await flush();
+    expect(pending).toHaveLength(2);
+    expect(pending[1].body).toMatchObject({
+      plan_id: "p-manifest",
+      task_index: 0,
+      cwd: "/work/app",
+      required_clis: ["go>=1.27"],
+      required_repo_origin: "github.com/nwverse/persona-core",
+      required_egress_class: "cn-office",
+      required_skill_fingerprint: "s1-def456",
+    });
+
+    await act(async () => pending[1].resolve(mkResp("linux-2")));
+    await flush();
+    expect(latest[0].status).toBe("ready");
+    expect(latest[0].data?.auto_machine_id).toBe("linux-2");
   });
 });

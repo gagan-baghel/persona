@@ -241,5 +241,6 @@
   "placement_hit_cli_version_mismatch": "CLI version {actual} does not satisfy {required}",
   "placement_hit_repo_missing": "missing required repository {required}",
   "placement_hit_egress_mismatch": "egress {actual} does not match required {required}",
-  "placement_hit_skill_fingerprint_mismatch": "skills fingerprint {actual} does not match required {required}"
+  "placement_hit_skill_fingerprint_mismatch": "skills fingerprint {actual} does not match required {required}",
+  "placement_hit_skill_manifest_truncated": "skills manifest is truncated and cannot verify required {required}"
 }

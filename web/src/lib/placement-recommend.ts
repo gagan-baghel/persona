@@ -15,6 +15,7 @@ import type { Machine } from "./types";
 
 const MAX_CAPABILITIES = 16;
 const MAX_CANDIDATES = 32;
+const MAX_REQUIRED_CLIS = 16;
 const VALID_WORKSPACE_MODES = new Set([
   "backend",
   "container",
@@ -97,6 +98,14 @@ export function buildPlacementRecommendRequest(input: PlacementRecommendRequest)
   if (input.require_hub) out.require_hub = true;
   const candidates = dedupeTrimmed(input.candidate_machines, MAX_CANDIDATES);
   if (candidates) out.candidate_machines = candidates;
+  const requiredClis = dedupeTrimmed(input.required_clis, MAX_REQUIRED_CLIS);
+  if (requiredClis) out.required_clis = requiredClis;
+  const requiredRepoOrigin = input.required_repo_origin?.trim();
+  if (requiredRepoOrigin) out.required_repo_origin = requiredRepoOrigin;
+  const requiredEgressClass = input.required_egress_class?.trim();
+  if (requiredEgressClass) out.required_egress_class = requiredEgressClass;
+  const requiredSkillFingerprint = input.required_skill_fingerprint?.trim();
+  if (requiredSkillFingerprint) out.required_skill_fingerprint = requiredSkillFingerprint;
   const launcher = input.launcher?.trim();
   if (launcher) out.launcher = launcher;
   const tier = input.tier?.trim();
@@ -128,6 +137,10 @@ export function buildTaskRecommendRequest(
     capabilities: constraints?.capabilities,
     require_hub: constraints?.require_hub,
     candidate_machines: constraints?.candidate_machines,
+    required_clis: constraints?.required_clis,
+    required_repo_origin: constraints?.required_repo_origin,
+    required_egress_class: constraints?.required_egress_class,
+    required_skill_fingerprint: constraints?.required_skill_fingerprint,
     launcher: task.launcher,
     tier: task.tier,
     host: task.host,

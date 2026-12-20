@@ -300,6 +300,64 @@ func (d *logicalDevices) ConnectedAt(machine string) time.Time {
 	return time.Time{}
 }
 
+// CapabilityManifest forwards physical node capability manifest reads through the logical wrapper.
+// Like MachineResources, a capability manifest describes a physical computer and is never redirected
+// across migrated conversation segments.
+func (d *logicalDevices) CapabilityManifest(machine string) (*proto.MachineCapabilityManifest, bool) {
+	if d == nil || d.Devices == nil {
+		return nil, false
+	}
+	reader, ok := d.Devices.(interface {
+		CapabilityManifest(string) (*proto.MachineCapabilityManifest, bool)
+	})
+	if !ok {
+		return nil, false
+	}
+	return reader.CapabilityManifest(machine)
+}
+
+// CapabilityManifestSnapshot forwards fleet capability manifest snapshots through the logical wrapper.
+func (d *logicalDevices) CapabilityManifestSnapshot() (map[string]string, map[string]proto.MachineCapabilityManifest, map[string]bool) {
+	if d == nil || d.Devices == nil {
+		return nil, nil, nil
+	}
+	snapper, ok := d.Devices.(interface {
+		CapabilityManifestSnapshot() (map[string]string, map[string]proto.MachineCapabilityManifest, map[string]bool)
+	})
+	if !ok {
+		return nil, nil, nil
+	}
+	return snapper.CapabilityManifestSnapshot()
+}
+
+// InvalidateCapabilityManifest forwards cache invalidation through the logical wrapper.
+func (d *logicalDevices) InvalidateCapabilityManifest(machine string) {
+	if d == nil || d.Devices == nil {
+		return
+	}
+	inv, ok := d.Devices.(interface {
+		InvalidateCapabilityManifest(string)
+	})
+	if !ok {
+		return
+	}
+	inv.InvalidateCapabilityManifest(machine)
+}
+
+// RefreshCapabilityManifest forwards on-demand manifest refreshes through the logical wrapper.
+func (d *logicalDevices) RefreshCapabilityManifest(ctx context.Context, machine string, force bool) (*proto.MachineCapabilityManifest, error) {
+	if d == nil || d.Devices == nil {
+		return nil, nil
+	}
+	ref, ok := d.Devices.(interface {
+		RefreshCapabilityManifest(context.Context, string, bool) (*proto.MachineCapabilityManifest, error)
+	})
+	if !ok {
+		return nil, nil
+	}
+	return ref.RefreshCapabilityManifest(ctx, machine, force)
+}
+
 // LogicalConversationSpace recovers the authoritative space of logical conversation c from the
 // conversation-space registry across its logical root and segments. Returns known=false when no space
 // has been recorded or the store cannot be read so callers fail closed instead of treating an unknown

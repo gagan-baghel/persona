@@ -125,6 +125,61 @@ describe("PlanCard auto-placement recommendation display", () => {
     expect(note?.dataset.placementTone).toBe("muted");
   });
 
+  it("forwards manifest-only placement constraints from PlanCard to POST /placement/recommend", async () => {
+    const requests: { url: string; body: Record<string, unknown> }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/assistant/placement/recommend")) {
+        requests.push({ url, body: JSON.parse(String(init?.body ?? "{}")) });
+        return json({
+          auto_machine_id: "computer-c",
+          auto_machine_name: "Computer C",
+          auto_reason: "auto-selected: swift 6.1 ready",
+          hub_fallback: false,
+          pinned_local: false,
+          pinned_reason: "",
+          recommendations: [
+            { machine_id: "computer-c", name: "Computer C", eligible: true, rank: 1, summary: "swift 6.1 ready" },
+          ],
+        });
+      }
+      return json({});
+    }));
+
+    const plan: TaskPlan = {
+      id: "plan-manifest-only",
+      conversation: "conv-1",
+      state: "open",
+      tasks: [{
+        title: "Build iOS",
+        prompt: "Build and test Swift package",
+        machine: "",
+        cwd: "/work/repo",
+        placement_constraints: {
+          required_clis: ["swift>=6.0"],
+          required_repo_origin: "github.com/nwverse/persona",
+          required_egress_class: "us-direct",
+          required_skill_fingerprint: "s1-abc123",
+        },
+      }],
+    };
+    await act(async () => root.render(<PlanCard plan={plan} />));
+    await flush();
+
+    expect(requests).toHaveLength(1);
+    expect(requests[0].body).toEqual({
+      plan_id: "plan-manifest-only",
+      task_index: 0,
+      required_clis: ["swift>=6.0"],
+      required_repo_origin: "github.com/nwverse/persona",
+      required_egress_class: "us-direct",
+      required_skill_fingerprint: "s1-abc123",
+      cwd: "/work/repo",
+      check_cwd: true,
+    });
+    expect(host.textContent).toContain(t("assistant-tasks.plan_machine_auto_recommended", { name: "Computer C" }));
+  });
+
   it("shows honest hub_fallback and pinned_local explanations and degrades gracefully on 403/503", async () => {
     vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? "{}"));

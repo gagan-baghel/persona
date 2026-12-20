@@ -239,5 +239,6 @@
   "placement_hit_cli_version_mismatch": "CLI 版本 {actual} 不满足 {required}",
   "placement_hit_repo_missing": "缺少所需代码仓库 {required}",
   "placement_hit_egress_mismatch": "网络出口 {actual} 不匹配要求的 {required}",
-  "placement_hit_skill_fingerprint_mismatch": "共享技能指纹 {actual} 不匹配要求的 {required}"
+  "placement_hit_skill_fingerprint_mismatch": "共享技能指纹 {actual} 不匹配要求的 {required}",
+  "placement_hit_skill_manifest_truncated": "共享技能清单已截断，无法校验要求的 {required}"
 }

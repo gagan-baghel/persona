@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -169,8 +170,11 @@ func TestMachineCapabilityManifestIsBoundAndNegotiated(t *testing.T) {
 	if !slices.Contains(nodeproto.Announced, nodeproto.MachineCapabilityManifest) {
 		t.Fatal("nodeproto.Announced lacks machine.capability_manifest")
 	}
-	if !slices.Contains(proto.Features, proto.FeatureMachineCapabilityManifest) {
-		t.Fatal("proto.Features lacks machine.capability_manifest")
+	if slices.Contains(proto.Features, proto.FeatureMachineCapabilityManifest) {
+		t.Fatal("proto.Features must not unconditionally advertise manager-gated machine.capability_manifest")
+	}
+	if assistantwire.CapabilityMachineCapabilityManifest != proto.FeatureMachineCapabilityManifest {
+		t.Fatalf("manager capability %q != feature %q", assistantwire.CapabilityMachineCapabilityManifest, proto.FeatureMachineCapabilityManifest)
 	}
 	if !devicewire.IsReadCallMethod(proto.MethodMachineCapabilityManifest) {
 		t.Fatal("devicewire.ReadCallMethods lacks machine.capability_manifest")

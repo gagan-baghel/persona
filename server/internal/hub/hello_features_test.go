@@ -51,32 +51,30 @@ func TestHelloAndHealthCarryTheHubsFeatures(t *testing.T) {
 }
 
 func TestSidebarVisibilityFollowsDefaultManagerCapability(t *testing.T) {
-	const feature = "navigation_sidebar_visibility_v1"
-	hub := newTestHub(t)
-	hub.keepExtReport("extension", &extwire.Report{Features: []string{feature}})
-	primary := &busConn{presence: busPresence{ID: assistantwire.AssistantID, Features: []string{feature}}}
-	hub.bus.current = map[string]*busConn{
-		assistantwire.AssistantID: primary,
-		"other":                   {presence: busPresence{ID: "other", Capabilities: []string{feature}}},
-	}
-	if slices.Contains(hub.hello().Features, feature) {
-		t.Fatal("a report, unnegotiated feature or non-default Manager enabled sidebar edits")
-	}
-	primary.presence.Capabilities = []string{feature}
-	if !slices.Contains(hub.hello().Features, feature) {
-		t.Fatal("the default Manager's sidebar capability is missing from hello")
-	}
-	primary.presence.Capabilities = nil
-	if slices.Contains(hub.hello().Features, feature) {
-		t.Fatal("a Manager downgrade retained sidebar edits")
+	for _, feature := range []string{assistantwire.CapabilityNavigationSidebarVisibilityV1, assistantwire.CapabilityMachineCapabilityManifest} {
+		t.Run(feature, func(t *testing.T) {
+			hub := newTestHub(t)
+			if slices.Contains(proto.Features, feature) || slices.Contains(hub.hello().Features, feature) {
+				t.Fatalf("%q advertised without a capable default Manager", feature)
+			}
+			hub.keepExtReport("extension", &extwire.Report{Features: []string{feature}})
+			primary := &busConn{presence: busPresence{ID: assistantwire.AssistantID, Features: []string{feature}}}
+			hub.bus.current = map[string]*busConn{assistantwire.AssistantID: primary, "other": {presence: busPresence{ID: "other", Capabilities: []string{feature}}}}
+			for _, caps := range [][]string{nil, {feature}, nil} {
+				primary.presence.Capabilities = caps
+				if got := slices.Contains(hub.hello().Features, feature); got != (len(caps) > 0) {
+					t.Fatalf("default Manager capabilities %v: hello listed %q = %v", caps, feature, got)
+				}
+			}
+		})
 	}
 }
 
 func TestSidebarVisibilityManagerRelay(t *testing.T) {
 	hub := newTestHub(t)
 	connectAssistant(t, hub, &platformtest.MemStore{})
-	if !slices.Contains(hub.hello().Features, "navigation_sidebar_visibility_v1") {
-		t.Fatal("the connected Manager did not offer sidebar edits")
+	if !slices.Contains(hub.hello().Features, "navigation_sidebar_visibility_v1") || !slices.Contains(hub.hello().Features, assistantwire.CapabilityMachineCapabilityManifest) {
+		t.Fatal("the connected Manager did not offer sidebar edits or machine capability manifest")
 	}
 	mux := hub.routes()
 	const path = "/api/v1/navigation"

@@ -7,6 +7,10 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
+// CapabilityMachineCapabilityManifest is declared in manager.hello capabilities once the manager
+// serves GET /api/v1/assistant/machine-capabilities and fleet capability drift reporting.
+const CapabilityMachineCapabilityManifest = "machine.capability_manifest"
+
 // RouteMachineCapabilities serves the read-only fleet capability manifest and drift view.
 const RouteMachineCapabilities = "GET /api/v1/assistant/machine-capabilities"
 

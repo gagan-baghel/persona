@@ -4,12 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/dbpools"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/placement"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -172,4 +180,148 @@ func TestSchedulerManifestObserveSoftBonusAndFallback(t *testing.T) {
 			t.Fatalf("dispatch_start enforce should refuse mismatching candidate, got %+v", res)
 		}
 	})
+}
+
+// logicalIntMemStore implements logicalhistory.LogicalConversationStore so assistant.New wraps
+// s.devs in *logicalhistory.LogicalDevices, matching production startup.
+type logicalIntMemStore struct {
+	*intMemStore
+	logicalhistory.LogicalConversationStore
+}
+
+func (*logicalIntMemStore) LogicalConversation(context.Context, string, string) (*db.LogicalConversation, error) {
+	return nil, nil
+}
+func (*logicalIntMemStore) LogicalConversations(context.Context) ([]db.LogicalConversation, error) {
+	return nil, nil
+}
+
+func newLogicalManifestPlacementFixture(t *testing.T) (*assistant.Service, *intTestHub, *intTestDevices) {
+	t.Helper()
+	ctx := context.Background()
+	base := &intMemStore{
+		MemStore:       &platformtest.MemStore{},
+		planUpdated:    make(chan db.TaskPlanRow, 16),
+		placementAdded: make(chan struct{}, 1),
+	}
+	if err := base.PutSetting(ctx, "assistant", map[string]any{
+		"machine_id":           hubExecutionMachine,
+		"main":                 "main-sess",
+		"orchestration_policy": "autonomous",
+		"prompt_direct":        false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.PutSetting(ctx, "assistant.admission", map[string]any{"enabled": true}); err != nil {
+		t.Fatal(err)
+	}
+	st := &logicalIntMemStore{intMemStore: base}
+	hub := newIntTestHub()
+	hub.dispatchOn = true
+	hub.launchers[preferredExecutionMachine] = []proto.Launcher{{Name: "claude", Agent: "claude", Source: "path"}}
+	hub.launchers[codexExecutionMachine] = []proto.Launcher{{Name: "claude", Agent: "claude", Source: "path"}}
+	hub.launchers[hubExecutionMachine] = []proto.Launcher{{Name: "claude", Agent: "claude", Source: "path"}}
+	devs := newIntTestDevices(hub)
+	devs.samples[preferredExecutionMachine] = makeSample(0.2, 64, 16, 0, proto.DiskSpace{Mount: "/", Free: 500 * testGiB, Total: 1000 * testGiB})
+	devs.samples[codexExecutionMachine] = makeSample(1.2, 32, 12, 1, proto.DiskSpace{Mount: "/", Free: 240 * testGiB, Total: 500 * testGiB})
+	devs.manifests = map[string]*proto.MachineCapabilityManifest{
+		preferredExecutionMachine: {
+			SchemaVersion: 1,
+			OS:            "linux",
+			Arch:          "amd64",
+			CLIs: []proto.CapabilityCLI{
+				{Name: "go", Found: true, Version: "1.24.0", State: proto.CapabilityCLIReady},
+				{Name: "swift", Found: false, State: proto.CapabilityCLIMissing},
+			},
+			Egress: proto.CapabilityEgress{Class: "cn-office"},
+		},
+		codexExecutionMachine: {
+			SchemaVersion: 1,
+			OS:            "darwin",
+			Arch:          "arm64",
+			CLIs: []proto.CapabilityCLI{
+				{Name: "go", Found: true, Version: "1.27.1", State: proto.CapabilityCLIReady},
+				{Name: "swift", Found: true, Version: "6.1.0", State: proto.CapabilityCLIReady},
+			},
+			Egress: proto.CapabilityEgress{Class: "us-direct"},
+			Repos:  []proto.CapabilityRepo{{Origin: "github.com/nwverse/persona"}},
+		},
+	}
+	svc := assistant.New(assistant.Options{
+		ID:      "assistant",
+		Hub:     hub,
+		Devices: devs,
+		Store:   func() assistant.Store { return st },
+		Modules: []modapi.Module{},
+		Logf:    func(string, ...any) {},
+	})
+	return svc, hub, devs
+}
+
+// Regression test for P1: when assistant.New wraps s.devs in *logicalhistory.LogicalDevices
+// (production default), GET /api/v1/assistant/machine-capabilities, FleetDriftFromDevices,
+// POST /api/v1/assistant/placement/recommend, and enforce-mode dispatch must still read
+// manifests rather than failing with manifest_unavailable.
+func TestCapabilityManifestThroughLogicalDevicesWrapper(t *testing.T) {
+	t.Setenv(placement.EnvManifestPlacementMode, "enforce")
+	svc, hub, devs := newLogicalManifestPlacementFixture(t)
+
+	// 1. GET /api/v1/assistant/machine-capabilities sees manifests and drift through logicalDevices.
+	rec := httptest.NewRecorder()
+	svc.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/assistant/machine-capabilities", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("machine-capabilities status=%d body=%s", rec.Code, rec.Body)
+	}
+	var caps assistantwire.MachineCapabilitiesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &caps); err != nil {
+		t.Fatal(err)
+	}
+	if !caps.Drift.Drifted || caps.Drift.NodesReported != 2 {
+		t.Fatalf("expected drifted=true nodes_reported=2 through logicalDevices, got %+v", caps.Drift)
+	}
+	foundSwift := false
+	for _, entry := range caps.Machines {
+		if string(entry.MachineID) == codexExecutionMachine && entry.Supported && entry.Manifest != nil {
+			foundSwift = true
+		}
+	}
+	if !foundSwift {
+		t.Fatalf("codexExecutionMachine manifest missing through logicalDevices: %+v", caps.Machines)
+	}
+
+	// 2. POST /api/v1/assistant/placement/recommend in enforce mode selects matching node (not manifest_unavailable).
+	postRec := httptest.NewRecorder()
+	postReq := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/placement/recommend",
+		strings.NewReader(`{"required_clis":["swift>=6.0"],"required_repo_origin":"github.com/nwverse/persona"}`))
+	svc.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusOK {
+		t.Fatalf("placement/recommend status=%d body=%s", postRec.Code, postRec.Body)
+	}
+	var recommend assistantwire.PlacementRecommendResponse
+	if err := json.Unmarshal(postRec.Body.Bytes(), &recommend); err != nil {
+		t.Fatal(err)
+	}
+	if recommend.AutoMachineID != codexExecutionMachine {
+		t.Fatalf("enforce placement/recommend through logicalDevices picked %q, want %q (recs=%+v)",
+			recommend.AutoMachineID, codexExecutionMachine, recommend.Recommendations)
+	}
+
+	// 3. Real enforce-mode dispatch_start picks matching node through logicalDevices.
+	res := dispatchNodeResult(t, svc, hubExecutionMachine, "caller-1",
+		fmt.Sprintf(`{"machine":"auto","cwd":"/home/dev/repo","prompt":"build","placement_constraints":{"candidate_machines":[%q,%q],"required_clis":["swift>=6.0"]}}`,
+			preferredExecutionMachine, codexExecutionMachine))
+	if res.IsError {
+		t.Fatalf("enforce dispatch_start through logicalDevices failed: %+v", res)
+	}
+	picked, _ := readDispatchStart(t, hub)
+	if picked != codexExecutionMachine {
+		t.Fatalf("enforce dispatch_start through logicalDevices picked %q, want %q", picked, codexExecutionMachine)
+	}
+
+	// 4. HealthDeepWithDevices / FleetDriftFromDevices on a real *logicalhistory.LogicalDevices sees drift.
+	ld := logicalhistory.NewLogicalDevices(devs, nil)
+	deep := dbpools.HealthDeepWithDevices(context.Background(), nil, nil, ld)
+	if deep.CapabilityDrift == nil || !deep.CapabilityDrift.Drifted || deep.CapabilityDrift.NodesReported != 2 {
+		t.Fatalf("HealthDeepWithDevices through logicalDevices = %+v, want drifted=true nodes_reported=2", deep.CapabilityDrift)
+	}
 }

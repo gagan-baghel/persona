@@ -71,6 +71,10 @@ export interface PlacementRecommendRequest {
   capabilities?: string[];
   require_hub?: boolean;
   candidate_machines?: string[];
+  required_clis?: string[];
+  required_repo_origin?: string;
+  required_egress_class?: string;
+  required_skill_fingerprint?: string;
   launcher?: string;
   tier?: string;
   host?: string;

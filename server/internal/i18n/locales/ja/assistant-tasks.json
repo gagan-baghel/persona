@@ -239,5 +239,6 @@
   "placement_hit_cli_version_mismatch": "CLI バージョン {actual} は {required} を満たしません",
   "placement_hit_repo_missing": "必要なリポジトリ {required} が見つかりません",
   "placement_hit_egress_mismatch": "出口クラス {actual} が要求された {required} と一致しません",
-  "placement_hit_skill_fingerprint_mismatch": "共有スキル指紋 {actual} が要求された {required} と一致しません"
+  "placement_hit_skill_fingerprint_mismatch": "共有スキル指紋 {actual} が要求された {required} と一致しません",
+  "placement_hit_skill_manifest_truncated": "共有スキル一覧が切り詰められており、要求された {required} を検証できません"
 }

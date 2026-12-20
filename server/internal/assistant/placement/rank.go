@@ -440,6 +440,10 @@ func HitText(lang i18n.Lang, key string, args i18n.Args) string {
 			"required": argString(args, "required", "unknown"),
 			"actual":   argString(args, "actual", "none"),
 		})
+	case "skill_manifest_truncated":
+		return i18n.T(lang, "assistant-tasks.placement_hit_skill_manifest_truncated", i18n.Args{
+			"required": argString(args, "required", "unknown"),
+		})
 	default:
 		return key
 	}
