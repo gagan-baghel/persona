@@ -67,9 +67,11 @@ func TestRuntimeDrivenToldWhenTheRunningRuntimeListsItLater(t *testing.T) {
 }
 
 // A runtime's send that only queued behind the running turn, and an interrupt it saw through to the end, say so
-// through the node: the manager tells "queued" and "stopped" apart from plain success (#8097).
+// through the node: the manager tells "queued" and "stopped" apart from plain success (#8097), and hears which message
+// was queued (autonomy/taint).
 func TestRuntimeSendQueuedAndInterruptSettledPassThrough(t *testing.T) {
 	n, _ := runtimeNode(t)
+	hub := withFakeHub(t, n)
 	const id = "01a1b2c3-0000-7000-8000-000000000003"
 	web := dialRuntime(t, n, map[string]any{"runtime": "pi-web", "agent": "pi", "caps": map[string]any{"send": true, "interrupt": true}})
 	queued, settled := false, false
@@ -101,6 +103,11 @@ func TestRuntimeSendQueuedAndInterruptSettledPassThrough(t *testing.T) {
 	if m := result("session.send", map[string]any{"session_id": id, "text": "b", "client_msg_id": "q-2"}); m["queued"] != true || m["ok"] != true {
 		t.Fatalf("queued send: %v", m)
 	}
+	cliWait(t, "the queued send's report", func() bool {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		return slices.Equal(hub.byEvent["session.turn"], []string{`{"session_id":"` + id + `","client_msg_id":"q-2","queued":true}`})
+	})
 	if m := result("session.interrupt", map[string]any{"session_id": id}); m["settled"] != nil || m["ok"] != true {
 		t.Fatalf("unconfirmed stop: %v", m)
 	}

@@ -3248,6 +3248,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		if *queued {
 			res["queued"] = true
+			runtimeextras.QueuedInput(p.SessionID, runtimeextras.InputNamed(opts.ClientMsgID, opts.OnceID)).Send(n.peer) // autonomy/taint
 		}
 		if compacted.held {
 			res["compact_after_turn"] = true

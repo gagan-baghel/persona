@@ -78,13 +78,13 @@ func (t *TurnState) Ended(session string) TurnReport {
 
 // TurnReport is a session.turn event (nodeproto.EventSessionTurn): the numbered turn of a conversation's process
 // runs a message, one it opens or (joined) the one running, or (ended) the turn ended; or (held) a message the node
-// held behind a turn goes in now.
+// held behind a turn goes in now; or (queued) a message sent waits behind the running turn.
 type TurnReport struct {
-	session             string
-	in                  TurnInput
-	process             string
-	turn                uint64
-	joined, ended, held bool
+	session                     string
+	in                          TurnInput
+	process                     string
+	turn                        uint64
+	joined, ended, held, queued bool
 }
 
 // HeldInput reports that the node writes in into session now, after holding it behind a turn (and a compaction): the
@@ -93,8 +93,21 @@ func HeldInput(session string, in TurnInput) TurnReport {
 	return TurnReport{session: session, in: in, held: true}
 }
 
+// QueuedInput reports that the runtime of session took in as queued behind its running turn (session.send answered
+// queued): a message sent after it runs after it.
+func QueuedInput(session string, in TurnInput) TurnReport {
+	return TurnReport{session: session, in: in, queued: true}
+}
+
+// QueuedAnswer tells the manager on peer of QueuedInput when a runtime answered the send of in into session queued.
+func QueuedAnswer(peer *rpc.Peer, session string, in TurnInput, answer json.RawMessage, err error) {
+	if err == nil && RuntimeAnswerFlag(answer, "queued") {
+		QueuedInput(session, in).Send(peer)
+	}
+}
+
 // MarshalJSON writes r as the event's params: {session_id, client_msg_id?, once_id?, process?, turn?, joined?,
-// ended?, held?}.
+// ended?, held?, queued?}.
 func (r TurnReport) MarshalJSON() ([]byte, error) {
 	return json.Marshal(struct {
 		SessionID   string `json:"session_id"`
@@ -105,7 +118,8 @@ func (r TurnReport) MarshalJSON() ([]byte, error) {
 		Joined      bool   `json:"joined,omitempty"`
 		Ended       bool   `json:"ended,omitempty"`
 		Held        bool   `json:"held,omitempty"`
-	}{r.session, r.in.clientMsgID, string(r.in.onceID), r.process, r.turn, r.joined, r.ended, r.held})
+		Queued      bool   `json:"queued,omitempty"`
+	}{r.session, r.in.clientMsgID, string(r.in.onceID), r.process, r.turn, r.joined, r.ended, r.held, r.queued})
 }
 
 // Send tells the manager on peer of r (nil: the node has no manager to tell).

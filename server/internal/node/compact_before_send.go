@@ -180,6 +180,7 @@ func (n *Node) compactThenSendLockedOnce(ctx context.Context, id, text string, i
 }
 
 func (n *Node) compactThenSend(ctx context.Context, id, text string, images []proto.Image, opts sendOpts, allowHold bool) error {
+	held := !allowHold // held behind a turn (sendAfterTurn), or behind the compaction's own turn: the next turn is its own
 	if tokens, window := n.contextUse(id); proto.ContextNearlyFull(tokens, window) {
 		if ok, _ := n.compactableRuntime(id); ok {
 			began := time.Now()
@@ -211,9 +212,10 @@ func (n *Node) compactThenSend(ctx context.Context, id, text string, images []pr
 			}
 			n.logf("session %s: compacted in %s; the message goes in now", short(id), time.Since(began).Round(time.Second))
 			noteCompact(ctx, false, true)
+			held = true
 		}
 	}
-	if !allowHold { // a message held behind a turn (sendAfterTurn): the next turn is its own, whatever ran meanwhile
+	if held { // whatever ran meanwhile, the manager gives the message's mark to the next turn
 		runtimeextras.HeldInput(id, runtimeextras.InputNamed(opts.ClientMsgID, opts.OnceID)).Send(n.peer)
 	}
 	return n.sendLocked(ctx, id, text, images, opts)
