@@ -591,8 +591,11 @@ func briefFromView(v TaskBrief) *taskBrief {
 // recordBriefCompletion keeps the first active completion of the current task_plan round. report_to_supervisor is
 // normally earliest; recordBriefResult covers supervisor acceptance and judgeClose when no such report arrived.
 func (s *Service) recordBriefCompletion(ctx context.Context, t Todo, source string, now time.Time) {
+	if t.Supervision == nil || t.StartError != "" {
+		return
+	}
 	brief, ok := s.briefOfTodo(t.ID)
-	if !ok || t.Supervision == nil || t.StartError != "" {
+	if !ok {
 		return
 	}
 	tb := briefFromView(brief)

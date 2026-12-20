@@ -63,6 +63,20 @@ func TestIsStandaloneCompactionRowAndHasActiveWorkingRow(t *testing.T) {
 	}) {
 		t.Fatal("non-compaction working row must report active working")
 	}
+	for _, tc := range []struct {
+		name string
+		row  proto.Session
+	}{
+		{name: "blocked", row: proto.Session{SessionID: "s1", Status: proto.StatusBlocked, UpdatedAt: now}},
+		{name: "needs_you", row: proto.Session{SessionID: "s1", Status: proto.StatusIdle, State: proto.StateNeedsYou, UpdatedAt: now}},
+		{name: "pending_interactions", row: proto.Session{SessionID: "s1", Status: proto.StatusIdle, PendingInteractions: 1, UpdatedAt: now}},
+		{name: "starting", row: proto.Session{SessionID: "s1", Status: proto.StatusIdle, Starting: true, UpdatedAt: now}},
+		{name: "work_blocked_interaction", row: proto.Session{SessionID: "s1", Status: proto.StatusIdle, Work: &proto.WorkState{Phase: proto.WorkBlocked, InteractionID: "ix-1"}, UpdatedAt: now}},
+	} {
+		if !HasActiveWorkingRow([]proto.Session{tc.row}) {
+			t.Fatalf("%s row must report active running", tc.name)
+		}
+	}
 }
 
 func TestIsIdleCompactionListEdge(t *testing.T) {
@@ -75,27 +89,65 @@ func TestIsIdleCompactionListEdge(t *testing.T) {
 		{ID: "cs1", Role: "system", Kind: proto.KindNotice, Text: transcript.CompactSummaryNotice, TS: cAt.Add(100 * time.Millisecond)},
 	}
 
-	if !IsIdleCompactionListEdge(closedAndCompacted, cAt.Add(500*time.Millisecond), true, "d1") {
-		t.Fatal("recent compaction tail matching ledger turn key must match")
+	if key, ok := IsIdleCompactionListEdge(closedAndCompacted, cAt.Add(500*time.Millisecond), true, "d1"); !ok || key != "d1" {
+		t.Fatalf("recent compaction tail matching ledger turn key = (%q, %v), want (d1, true)", key, ok)
 	}
 	// Hours-old compaction must NOT match a later real prompt even when turnKey matches.
-	if IsIdleCompactionListEdge(closedAndCompacted, cAt.Add(2*time.Hour), true, "d1") {
+	if _, ok := IsIdleCompactionListEdge(closedAndCompacted, cAt.Add(2*time.Hour), true, "d1"); ok {
 		t.Fatal("hours-old compaction must not suppress a later working list edge")
 	}
 	// Zero row timestamp must not match.
-	if IsIdleCompactionListEdge(closedAndCompacted, time.Time{}, true, "d1") {
+	if _, ok := IsIdleCompactionListEdge(closedAndCompacted, time.Time{}, true, "d1"); ok {
 		t.Fatal("zero row timestamp must not match")
 	}
 	// Mismatched ledger turn key must not match.
-	if IsIdleCompactionListEdge(closedAndCompacted, cAt.Add(500*time.Millisecond), true, "d2") {
+	if _, ok := IsIdleCompactionListEdge(closedAndCompacted, cAt.Add(500*time.Millisecond), true, "d2"); ok {
 		t.Fatal("mismatched turn key must not match")
 	}
 	// Real prompt appended after compaction must not match.
 	withPrompt := append(append([]proto.Item(nil), closedAndCompacted...),
 		proto.Item{ID: "u2", Role: "user", Kind: proto.KindText, Text: "real work", TS: cAt.Add(time.Second)},
 	)
-	if IsIdleCompactionListEdge(withPrompt, cAt.Add(time.Second), true, "d1") {
+	if _, ok := IsIdleCompactionListEdge(withPrompt, cAt.Add(time.Second), true, "d1"); ok {
 		t.Fatal("open user prompt after compaction must not match")
+	}
+}
+
+func TestClassifyAndConfirmUnconfirmedIdle(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	openItems := []proto.Item{{ID: "u3", Role: "user", Kind: proto.KindText, Text: "new prompt", TS: now}}
+	if got := ClassifyUnconfirmedEnd("turn-2", "turn-2", false, false, true, openItems); got != UnconfirmedStillOpen {
+		t.Fatalf("open turn = %d, want UnconfirmedStillOpen", got)
+	}
+	if got := ClassifyUnconfirmedEnd("turn-2", "turn-3", true, false, false, nil); got != UnconfirmedRealTurn {
+		t.Fatalf("new closed turn = %d, want UnconfirmedRealTurn", got)
+	}
+	if got := ClassifyUnconfirmedEnd("turn-2", "turn-2", true, false, true, nil); got != UnconfirmedIdleCompaction {
+		t.Fatalf("same closed turn = %d, want UnconfirmedIdleCompaction", got)
+	}
+
+	idleRow := proto.Session{SessionID: "s1", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now}
+	// Unreachable agent fails closed.
+	cleared := false
+	if ConfirmUnconfirmedIdle("turn-2", false, true, []proto.Session{idleRow}, nil, nil, nil, func() { cleared = true }) || cleared {
+		t.Fatal("unreachable agent must fail closed")
+	}
+	// New closed turn invokes onNewTurn and fails closed.
+	settledNew := false
+	if ConfirmUnconfirmedIdle("turn-2", true, true, []proto.Session{idleRow}, nil,
+		func(proto.Session) (string, bool, bool, bool, bool, []proto.Item) {
+			return "turn-3", true, false, false, true, nil
+		},
+		func(proto.Session) { settledNew = true }, func() { cleared = true }) || !settledNew || cleared {
+		t.Fatalf("new closed turn: settledNew=%v cleared=%v", settledNew, cleared)
+	}
+	// Same closed turn with no open items confirms idle and clears mark.
+	if !ConfirmUnconfirmedIdle("turn-2", true, true, []proto.Session{idleRow}, nil,
+		func(proto.Session) (string, bool, bool, bool, bool, []proto.Item) {
+			return "turn-2", true, false, true, true, nil
+		},
+		nil, func() { cleared = true }) || !cleared {
+		t.Fatalf("genuine idle compaction: cleared=%v", cleared)
 	}
 }
 
@@ -285,30 +337,40 @@ func TestCheckStaleAccept(t *testing.T) {
 
 	// Neither resumed nor suppressed compaction work: skips activeWorking probe entirely.
 	probed := false
-	if err := CheckStaleAccept(false, false, func() bool { probed = true; return true }, nil, func() error { return errWork }, nil, nil); err != nil || probed {
+	if err := CheckStaleAccept(false, false, true, func() bool { probed = true; return true }, nil, func() error { return errWork }, nil, nil); err != nil || probed {
 		t.Fatalf("ordinary task: err=%v probed=%v", err, probed)
 	}
 
 	// Suppressed compaction list edge with active working row: refuses accept (M1a).
-	cleared := false
-	if err := CheckStaleAccept(false, true, func() bool { return true }, func() { cleared = true }, func() error { return errWork }, nil, nil); err != errWork || cleared {
-		t.Fatalf("suppressed while working: err=%v cleared=%v", err, cleared)
+	confirmed := false
+	if err := CheckStaleAccept(false, true, true, func() bool { return true }, func() bool { confirmed = true; return true }, func() error { return errWork }, nil, nil); err != errWork || confirmed {
+		t.Fatalf("suppressed while working: err=%v confirmed=%v", err, confirmed)
 	}
 
-	// Suppressed compaction list edge once row is idle: clears mark and allows accept.
-	if err := CheckStaleAccept(false, true, func() bool { return false }, func() { cleared = true }, func() error { return errWork }, nil, nil); err != nil || !cleared {
-		t.Fatalf("suppressed after idle: err=%v cleared=%v", err, cleared)
+	// Suppressed compaction list edge when transcript verification fails closed: stays refused.
+	if err := CheckStaleAccept(false, true, true, func() bool { return false }, func() bool { return false }, func() error { return errWork }, nil, nil); err != errWork {
+		t.Fatalf("suppressed unconfirmed idle: err=%v, want errWork", err)
+	}
+
+	// Suppressed compaction list edge once confirmed idle: allows accept.
+	if err := CheckStaleAccept(false, true, true, func() bool { return false }, func() bool { confirmed = true; return true }, func() error { return errWork }, nil, nil); err != nil || !confirmed {
+		t.Fatalf("suppressed after confirmed idle: err=%v confirmed=%v", err, confirmed)
 	}
 
 	// Resumed round with active working row: refuses without reconciling.
 	reconciled := false
-	if err := CheckStaleAccept(true, false, func() bool { return true }, nil, func() error { return errWork }, func() error { return errRef }, func() { reconciled = true }); err != errWork || reconciled {
+	if err := CheckStaleAccept(true, false, true, func() bool { return true }, nil, func() error { return errWork }, func() error { return errRef }, func() { reconciled = true }); err != errWork || reconciled {
 		t.Fatalf("resumed while working: err=%v reconciled=%v", err, reconciled)
+	}
+
+	// Resumed round with allowReconcile=false (in-lock check): refuses without calling reconcile.
+	if err := CheckStaleAccept(true, false, false, func() bool { return false }, nil, func() error { return errWork }, func() error { return errRef }, func() { reconciled = true }); err != errRef || reconciled {
+		t.Fatalf("in-lock resumed check: err=%v reconciled=%v, want errRef/false", err, reconciled)
 	}
 
 	// Resumed round with stopped row: reconciles and re-evaluates refusal.
 	calls := 0
-	if err := CheckStaleAccept(true, false, func() bool { return false }, nil, func() error { return errWork }, func() error {
+	if err := CheckStaleAccept(true, false, true, func() bool { return false }, nil, func() error { return errWork }, func() error {
 		calls++
 		if calls == 1 {
 			return errRef

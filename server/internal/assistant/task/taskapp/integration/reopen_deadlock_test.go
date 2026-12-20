@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -798,5 +801,196 @@ func TestEndToEndAcceptedReopenIdleCompactionDoneReportAccept(t *testing.T) {
 	closed := readReopenTodo(t, s, todoID)
 	if closed.DoneAt == nil || closed.Supervision.State != "accepted" {
 		t.Fatalf("step 5 final state = done_at=%v sup=%+v", closed.DoneAt, closed.Supervision)
+	}
+}
+
+// A FromList working edge that matches an idle-compaction transcript tail is persisted as an
+// unconfirmed start: if a real prompt raced with the compaction notice, accept stays refused when
+// the agent blocks on a permission prompt or across a hub restart before the first list, and the
+// real round is still judged when it finishes.
+func TestSuppressedCompactionRealPromptStaysRefusedAndJudged(t *testing.T) {
+	setupSuppressed := func(t *testing.T) (*assistant.Service, *reopenDeadlockHub, *db.DB, *fleetDrainCanary, string, string, time.Time, []proto.Item) {
+		t.Helper()
+		s, hub, database, todoID, sid := setupReopenDeadlockEnv(t, `{"verdict":"done","reason":"round 1 done"}`)
+		canary := newFleetDrainCanary(t, s, hub, todoID)
+		ctx := t.Context()
+		ref := assistant.SessionRef{MachineID: "box", SessionID: sid}
+		t1 := time.Now().UTC()
+		hub.setItems(sid, closedClaudeItems(t1, "turn-1", "Round 1 done.")...)
+		setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 10, t1, nil)
+		s.TurnStarted(ctx, ref)
+		if _, err := runAgentToolOn(t, s, "box", sid, "report_to_supervisor", map[string]any{
+			"kind": "done", "text": "Done", "phase": "done",
+		}); err != nil {
+			t.Fatalf("report done: %v", err)
+		}
+		setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 12, t1.Add(time.Second), nil)
+		s.TurnEnded(ctx, ref)
+		waitUntil(t, "round 1 pending_review", func() bool {
+			cur := readReopenTodo(t, s, todoID)
+			return cur.Supervision != nil && cur.Supervision.State == "pending_review" && cur.Supervision.ResumedAt == nil
+		})
+		cAt := time.Now().UTC().Add(2 * time.Second)
+		base := append(closedClaudeItems(t1, "turn-1", "Round 1 done."),
+			proto.Item{ID: "cb-1", Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice, Compact: &proto.Compact{Trigger: "auto"}, TS: cAt},
+			proto.Item{ID: "cs-1", Role: "system", Kind: proto.KindNotice, Text: transcript.CompactSummaryNotice, TS: cAt.Add(100 * time.Millisecond)},
+		)
+		hub.setItems(sid, base...)
+		workingRow := setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 18, cAt.Add(200*time.Millisecond), nil)
+		canary.drain(t, s, hub, workingRow)
+		later := append(append([]proto.Item(nil), base...),
+			proto.Item{ID: "u-turn-2", Role: "user", Kind: proto.KindText, Text: "Redo iPad layout", TS: cAt.Add(time.Second)},
+			proto.Item{ID: "tu-turn-2", Role: "assistant", Kind: proto.KindToolUse, ToolName: "Bash", ToolUseID: "toolu_f1", Text: "make ipad", TS: cAt.Add(2 * time.Second)},
+		)
+		return s, hub, database, canary, todoID, sid, cAt, later
+	}
+
+	t.Run("permission_prompt_refuses_accept", func(t *testing.T) {
+		s, hub, _, canary, todoID, sid, cAt, later := setupSuppressed(t)
+		hub.setItems(sid, later...)
+		blocked := boxSession(sid, proto.StatusBlocked, proto.StateNeedsYou, 19, cAt.Add(3*time.Second), nil)
+		blocked.PendingInteractions = 1
+		setBoxSessions(s, hub, blocked)
+		canary.drain(t, s, hub, blocked)
+		if res, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+			"todo_id": todoID, "verdict": "accepted", "note": "Over permission prompt", "checks": acceptChecks(),
+		}); err == nil {
+			t.Fatalf("accepted while agent waited on permission prompt: %s", res)
+		}
+	})
+
+	t.Run("survives_hub_restart_before_first_list", func(t *testing.T) {
+		s, _, database, _, todoID, sid, cAt, later := setupSuppressed(t)
+		s.Close()
+
+		hub2 := &reopenDeadlockHub{settleIntegrationHub: newSettleIntegrationHub(t, `{"verdict":"done","reason":"restarted"}`)}
+		hub2.setSessions("server", proto.Session{
+			SessionID: "main0001", MachineID: "server", Assistant: true,
+			Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/home/u/.persona/assistant",
+		})
+		hub2.setItems(sid, later...)
+		hub2.setSessions("box", boxSession(sid, proto.StatusWorking, proto.StateWorking, 20, cAt.Add(4*time.Second), nil))
+		devs2 := &settleIntegrationDevices{Devices: devices.New(devices.Options{}), hub: hub2.settleIntegrationHub}
+		restarted := assistant.New(assistant.Options{
+			Hub: hub2, Devices: devs2, Store: func() assistant.Store { return database }, Logf: safeTestLogf(t),
+		})
+		t.Cleanup(restarted.Close)
+		if res, err := runToolOn(t, restarted, "server", "main0001", "task_review", map[string]any{
+			"todo_id": todoID, "verdict": "accepted", "note": "Before first list", "checks": acceptChecks(),
+		}); err == nil {
+			t.Fatalf("accepted after hub restart before first list while real prompt ran: %s", res)
+		}
+	})
+
+	t.Run("real_round_judged_after_end", func(t *testing.T) {
+		s, hub, _, canary, todoID, sid, cAt, later := setupSuppressed(t)
+		beforeCalls := hub.judgeCalls.Load()
+		e2 := cAt.Add(5 * time.Second)
+		hub.setItems(sid, append(later,
+			proto.Item{ID: "tr-turn-2", Role: "user", Kind: proto.KindToolResult, ToolUseID: "toolu_f1", Text: "ok", TS: e2.Add(-2 * time.Second)},
+			proto.Item{ID: "a-turn-2", Role: "assistant", Kind: proto.KindText, Text: "iPad layout done", TS: e2.Add(-time.Second)},
+			proto.Item{ID: "turn-2", Role: "system", Kind: "turn_duration", TS: e2, TurnDuration: &proto.TurnDuration{DurationMS: 4000, Source: "claude_turn_duration", TurnID: "turn-2"}},
+		)...)
+		idle := boxSession(sid, proto.StatusIdle, proto.StateIdle, 22, e2, nil)
+		idle.LastText = "iPad layout done"
+		setBoxSessions(s, hub, idle)
+		canary.drain(t, s, hub, idle)
+		waitUntil(t, "real round turn-2 judged and pending_review", func() bool {
+			cur := readReopenTodo(t, s, todoID)
+			return hub.judgeCalls.Load() > beforeCalls && cur.Supervision != nil && cur.Supervision.State == "pending_review" && cur.Supervision.ResumedAt == nil
+		})
+	})
+}
+
+// Reconciling a stopped resumed round during task_review(accepted) runs before acquiring the
+// per-todo review and dismissal locks, so a concurrent review (or owner route) is never blocked
+// waiting on the completion-judgment model call, and the round is judged at most once.
+func TestStoppedResumedAcceptDoesNotHoldReviewLocksDuringJudgment(t *testing.T) {
+	s, hub, _, todoID, sid := setupReopenDeadlockEnv(t, `{"verdict":"done","reason":"round 1 done"}`)
+	ctx := t.Context()
+	ref := assistant.SessionRef{MachineID: "box", SessionID: sid}
+
+	s.TurnStarted(ctx, ref)
+	runDoneCheck(t, s, todoID)
+
+	// Start a resumed round, report done, and stop the agent without TurnEnded judging it.
+	t2 := time.Now().UTC().Add(2 * time.Second)
+	s.TurnStarted(ctx, ref)
+	if _, err := runAgentToolOn(t, s, "box", sid, "report_to_supervisor", map[string]any{
+		"kind": "done", "text": "Resumed round finished",
+	}); err != nil {
+		t.Fatalf("resumed report: %v", err)
+	}
+	hub.setItems(sid, closedClaudeItems(t2, "turn-2", "Resumed round finished.")...)
+	setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 30, t2, nil)
+
+	// Hold the judge response open until we verify a second concurrent accept returns unblocked.
+	var judgeCalls atomic.Int32
+	entered, release := make(chan struct{}), make(chan struct{})
+	var enterOnce, relOnce sync.Once
+	free := func() { relOnce.Do(func() { close(release) }) }
+	t.Cleanup(free)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "verdict") && judgeCalls.Add(1) == 1 {
+			enterOnce.Do(func() { close(entered) })
+			<-release
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"content":     []any{map[string]any{"type": "text", "text": `{"verdict":"done","reason":"resumed round done"}`}},
+			"stop_reason": "end_turn",
+		})
+	}))
+	t.Cleanup(srv.Close)
+	hub.resumeFakeHub.mu.Lock()
+	hub.hello.Models.AI.BaseURL = srv.URL
+	hub.resumeFakeHub.mu.Unlock()
+
+	var aDone atomic.Bool
+	var aErr error
+	go func() {
+		defer aDone.Store(true)
+		_, aErr = runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+			"todo_id": todoID, "verdict": "accepted", "note": "First accept", "checks": acceptChecks(),
+		})
+	}()
+	waitUntil(t, "first accept enters judge", func() bool {
+		select {
+		case <-entered:
+			return true
+		default:
+			return aDone.Load()
+		}
+	})
+	if aDone.Load() {
+		t.Fatalf("first accept returned before judge ran: err=%v", aErr)
+	}
+
+	// Second concurrent accept must NOT block on reviews / reviewDismissals locks while judge is held.
+	var bDone atomic.Bool
+	var bErr error
+	go func() {
+		defer bDone.Store(true)
+		_, bErr = runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+			"todo_id": todoID, "verdict": "accepted", "note": "Concurrent accept", "checks": acceptChecks(),
+		})
+	}()
+	waitUntil(t, "second accept returns while first judgment is still held", func() bool {
+		return bDone.Load()
+	})
+	if bErr == nil || !strings.Contains(bErr.Error(), "new round of work") {
+		t.Fatalf("expected concurrent accept refusal while judgment running, got err=%v", bErr)
+	}
+
+	free()
+	waitUntil(t, "first accept finishes after judgment released", func() bool { return aDone.Load() })
+	if aErr != nil {
+		t.Fatalf("first accept failed after judgment released: %v", aErr)
+	}
+	if n := judgeCalls.Load(); n != 1 {
+		t.Fatalf("judge calls = %d, want 1", n)
+	}
+	if cur := readReopenTodo(t, s, todoID); cur.DoneAt == nil || cur.Supervision.State != "accepted" {
+		t.Fatalf("expected closed accepted todo, got done_at=%v sup=%+v", cur.DoneAt, cur.Supervision)
 	}
 }

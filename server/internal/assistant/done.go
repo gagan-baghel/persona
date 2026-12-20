@@ -105,12 +105,11 @@ type taskDoneCheck struct {
 }
 
 func progressKindAt(v *Supervision) (string, time.Time) {
-	if v == nil || v.Progress == nil {
-		return "", time.Time{}
+	if v != nil && v.Progress != nil {
+		return v.Progress.Kind, v.Progress.At
 	}
-	return v.Progress.Kind, v.Progress.At
+	return "", time.Time{}
 }
-
 func effectiveWorkFor(t Todo, work time.Time, worked bool) (time.Time, bool) {
 	if t.Supervision == nil {
 		return work, worked

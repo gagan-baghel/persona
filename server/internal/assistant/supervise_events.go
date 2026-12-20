@@ -426,36 +426,28 @@ func (s *Service) resumeRoundView(id string) (work time.Time, closed, judged boo
 	return e.Work, e.State == turnDone || e.State == turnInterrupted, e.Judged != nil
 }
 
-func (s *Service) setIdleCompactWorking(id string, on bool) {
-	s.tasks.mu.Lock()
-	roundbind.SetBoolFlag(&s.tasks.idleCompactWorking, id, on)
-	s.tasks.mu.Unlock()
-}
-
-// checkStaleAccept is the lock-free pre-check for task_review(accepted). The authoritative
+// checkStaleAccept is the stale-accept guard for task_review(accepted). The authoritative
 // revalidation inside the serialized write boundary is staleAcceptRefusalAtWork.
-func (s *Service) checkStaleAccept(ctx context.Context, tp *Todo, verdict string) error {
+func checkStaleAccept(ctx context.Context, s *Service, tp *Todo, verdict string, allowReconcile bool) error {
 	if verdict != reviewAccepted || tp.Supervision == nil || tp.DoneAt != nil {
 		return nil
 	}
-	s.tasks.mu.Lock()
-	suppressed := s.tasks.idleCompactWorking[tp.ID]
-	s.tasks.mu.Unlock()
+	uKey, suppressed := unconfirmedStart(ctx, s, tp.ID, "", false, false)
 	detailErr := func() error { return taskapp.ResumedWorkErrorWithDetail(tp.ID, s.resumedAcceptWaitDetail(ctx, *tp)) }
-	return roundbind.CheckStaleAccept(tp.Supervision.ResumedAt != nil, suppressed, func() bool {
+	return roundbind.CheckStaleAccept(tp.Supervision.ResumedAt != nil, suppressed, allowReconcile, func() bool {
 		if !slices.ContainsFunc(tp.Agents, func(a TodoAgent) bool { return a.active() }) {
 			return false
 		}
 		raw := s.withPersonWait(s.taskAgents(ctx, *tp))
 		return roundbind.HasActiveWorkingRow(s.proveStoppedAgents(ctx, *tp, currentTaskAgents(raw, supersededAgents(*tp, raw))))
-	}, func() { s.setIdleCompactWorking(tp.ID, false) }, detailErr, func() error {
+	}, func() bool { return confirmUnconfirmedIdle(ctx, s, *tp, uKey) }, detailErr, func() error {
 		if cur := *tp; cur.Supervision != nil && cur.DoneAt == nil && cur.Supervision.ResumedAt != nil {
 			if work, closed, judged := s.resumeRoundView(cur.ID); !taskapp.ResumeMarkerSuperseded(cur.Supervision.ResumedAt, work, closed, judged, s.taskWorkCurrent(cur.ID, work)) {
 				return detailErr()
 			}
 		}
 		return nil
-	}, func() { *tp = s.reconcileStoppedResumedForAccept(ctx, *tp) })
+	}, func() { *tp = reconcileStoppedResumedForAccept(ctx, s, *tp) })
 }
 
 // staleAcceptRefusalAtWork revalidates the round ledger and work edge while the

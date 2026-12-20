@@ -1141,8 +1141,7 @@ func (d *DB) RetryTodo(ctx context.Context, id string, at time.Time, failureAt .
 		done := false
 		TodoEdit{Done: &done}.Apply(cur, at)
 		change.ExecutionState = "queued"
-		resetRetry := edit.row.SupervisionState == "user_check" || edit.row.SupervisionState == "accepted" || edit.row.SupervisionState == "cancelled"
-		if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur), resetRetrySupervision: resetRetry}); err != nil {
+		if err := edit.write(ctx, tx, change, "", TodoStateProjection{Todo: legacyTodo(cur), resetUserCheck: edit.row.SupervisionState == "user_check"}); err != nil {
 			return err
 		}
 		queued := edit.run()

@@ -243,15 +243,12 @@ func (s *Service) taskWorking(ctx context.Context, mid, sid string, row startRow
 		s.logf("task %s: its agent %s/%s's start came after the turn it began was taken up: no new stretch", t.ID, mid, short(sid))
 		return
 	}
-	if ok && row.FromList && t.Supervision != nil {
-		if heard, _ := s.turnStartHeard(t.ID); !heard {
-			if e, known := s.turnOf(ctx, t.ID); roundbind.ShouldCheckIdleCompactionListEdge(known, e.Key != "", e.State != turnBefore, taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil), t.Phase == assistantwire.TaskPhaseDone) {
-				if items, read := s.lastTurnItems(ctx, mid, sid); read && roundbind.IsIdleCompactionListEdge(items, row.At, known && e.Machine == mid && e.Session == sid, e.Key) {
-					s.setIdleCompactWorking(t.ID, true)
-					return
-				}
-			}
-		}
+	if ok && roundbind.MaybeDeferIdleCompaction(row.FromList, t.Supervision != nil, func() bool { h, _ := s.turnStartHeard(t.ID); return h }, func() (bool, bool, bool, bool, string) {
+		e, known := s.turnOf(ctx, t.ID)
+		return known, e.Key != "", e.State != turnBefore, e.Machine == mid && e.Session == sid, e.Key
+	}, t.Supervision != nil && (taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil) || t.Phase == assistantwire.TaskPhaseDone),
+		func() ([]proto.Item, bool) { return s.lastTurnItems(ctx, mid, sid) }, row.At, func(k string) { unconfirmedStart(ctx, s, t.ID, k, true, true) }) {
+		return
 	}
 	if !ok {
 		closed, found := s.closedTaskOf(ctx, mid, sid)
@@ -282,7 +279,6 @@ func (s *Service) taskWorking(ctx context.Context, mid, sid string, row startRow
 		}
 		s.logf("task %s: reopened: its agent works again", t.ID)
 	}
-	s.setIdleCompactWorking(t.ID, false)
 	s.cancelTaskSettleTimer(mid, sid)
 	s.clearDoneProgress(ctx, t.ID)
 	s.taskWorks(ctx, t, row.NativeLoop || row.GoalTurn, false)
@@ -313,6 +309,7 @@ func (s *Service) taskWorks(ctx context.Context, t Todo, nativeLoop, keepReporte
 		s.tasks.receipted[t.ID] = now
 	}
 	s.tasks.mu.Unlock()
+	unconfirmedStart(ctx, s, t.ID, "", true, false)
 	s.discardTurnJudgment(ctx, t.ID, time.Time{}, true)
 	if err := s.recordTodoCloseDecline(ctx, t.ID, time.Time{}); err != nil {
 		s.logf("task %s: clearing close decline: %v", t.ID, err)
@@ -999,6 +996,16 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 			s.logf("task %s: its agent %s/%s ended a turn with no start heard: taken up", t.ID, last.MachineID, short(last.SessionID))
 			missedStart = true
 		}
+	} else if uKey, hasUnconf := unconfirmedStart(ctx, s, t.ID, "", false, false); hasUnconf {
+		_, settling := s.turnStartHeard(t.ID)
+		if res := roundbind.SettleUnconfirmedEnd(uKey, settling, func() (string, bool, bool, bool, bool, bool, []proto.Item) {
+			endKey, closed, await, match, ok, got := readUnconfirmedTurn(ctx, s, t.ID, last)
+			items, read = got, ok
+			return endKey, closed, await, match, ok && taskapp.TurnEndInterrupted(got) && taskapp.IsLateNativeAbortAfterTurnEnd(got), ok, got
+		}, func() { unconfirmedStart(ctx, s, t.ID, "", true, false) }); res != roundbind.UnconfirmedMissedStart {
+			return turnSettle(res)
+		}
+		missedStart = true
 	}
 	s.tasks.mu.Lock()
 	since, worked := s.tasks.working[t.ID]
@@ -1025,6 +1032,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 			s.releaseReceipt(ctx, t.ID, machine, sid, reserved)
 			return settleRefused
 		}
+		t, _ = s.todoNow(t.ID)
 		s.tasks.mu.Lock()
 		if since, worked = s.tasks.working[t.ID]; reserved.Before(started) && s.tasks.receipted[t.ID].Equal(started) {
 			reserved = started
@@ -1048,11 +1056,9 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		return settleLater
 	}
 	if unheard == "" {
-		// The turn as its transcript has it: read before any receipt, since its end names the turn (task_turns.go).
-		items, read = s.lastTurnItems(cctx, last.MachineID, last.SessionID)
 		if !read {
-			// A failed read cannot identify this turn's prompt or end. A later row or sweep may name it.
-			items = nil
+			// The turn as its transcript has it: read before any receipt, since its end names the turn (task_turns.go).
+			items, read = s.lastTurnItems(cctx, last.MachineID, last.SessionID)
 		}
 		if !s.taskWorkCurrent(t.ID, since) || !s.taskRuntimeSettled(cctx, t) {
 			s.releaseReceipt(ctx, t.ID, machine, sid, reserved)

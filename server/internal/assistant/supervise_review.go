@@ -306,6 +306,9 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	a.TodoID = strings.TrimSpace(a.TodoID)
 	parkRequested := a.Verdict == reviewParked
+	if pre, ok := s.todoNow(a.TodoID); a.Verdict == reviewAccepted && ok && s.canReviewLedger(ctx, self, pre, pre.Supervision) {
+		_ = checkStaleAccept(ctx, s, &pre, a.Verdict, true)
+	}
 	if a.Verdict == reviewAccepted || a.Verdict == reviewCancelled {
 		s.tasks.reviews.acquire(a.TodoID)
 		defer s.tasks.reviews.release(a.TodoID)
@@ -564,7 +567,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	}
 	if verdict == reviewAccepted { // delivery_gate: owner wait & criteria first, then PR/issue/deploy gate (supervise_review_delivery.go)
 		ctx = withFollowupWatchHints(ctx)
-		if err := s.checkStaleAccept(ctx, &t, verdict); err != nil {
+		if err := checkStaleAccept(ctx, s, &t, verdict, false); err != nil {
 			return "", err
 		}
 		if t.DoneAt == nil && t.Supervision != nil && t.Supervision.Waits != nil && !withdraw {

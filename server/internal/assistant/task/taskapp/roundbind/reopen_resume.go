@@ -1,6 +1,7 @@
 package roundbind
 
 import (
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -24,6 +25,17 @@ const (
 	StoppedResumedRejudge
 	// StoppedResumedAutoFinish records durable dedup and judges a post-turn done report.
 	StoppedResumedAutoFinish
+)
+
+// Outcomes returned by ClassifyUnconfirmedEnd when a task with an unconfirmed idle-compaction
+// list edge is re-checked against its session transcript.
+const (
+	// UnconfirmedIdleCompaction means the agent is idle with no open turn and no new closed turn.
+	UnconfirmedIdleCompaction = iota
+	// UnconfirmedStillOpen means the transcript shows an open turn or is awaiting an answer.
+	UnconfirmedStillOpen
+	// UnconfirmedRealTurn means a new closed turn finished after the compaction tail and must be judged.
+	UnconfirmedRealTurn
 )
 
 // idleCompactionMaxSkew bounds the transcript-tail fallback for older nodes that do not emit an
@@ -60,11 +72,16 @@ func IsStandaloneCompactionRow(c *proto.Compaction, status string, updatedAt tim
 		status == proto.StatusWorking && !updatedAt.After(*c.FinishedAt)
 }
 
-// HasActiveWorkingRow reports whether any active task session row is currently working (excluding
-// explicit standalone compaction maintenance rows). Used to refuse task_review(accepted) while an
-// agent is actively working even if resumed_at has not been set yet.
+// HasActiveWorkingRow reports whether any active task session row is currently running or blocked
+// on a pending interaction (excluding explicit standalone compaction maintenance rows). Used to
+// refuse task_review(accepted) while an agent is actively working or waiting on a permission
+// prompt even if resumed_at has not been set yet.
 func HasActiveWorkingRow(sessions []proto.Session) bool {
 	for _, c := range sessions {
+		if c.Status == proto.StatusBlocked || c.State == proto.StateNeedsYou || c.PendingInteractions > 0 || c.Starting ||
+			c.Work != nil && c.Work.Phase == proto.WorkBlocked && c.Work.InteractionID != "" {
+			return true
+		}
 		if (c.Status == proto.StatusWorking || c.State == proto.StateWorking) &&
 			!IsStandaloneCompactionRow(c.Compaction, c.Status, c.UpdatedAt) {
 			return true
@@ -74,18 +91,87 @@ func HasActiveWorkingRow(sessions []proto.Session) bool {
 }
 
 // IsIdleCompactionListEdge reports whether a session-list working edge on an idle supervised task
-// corresponds solely to a recent trailing compaction notice after an already-closed turn.
-// Both the compaction notice timestamp and the session row timestamp must be non-zero and within
-// the bounded skew window so an older compaction never suppresses a later real prompt.
-func IsIdleCompactionListEdge(items []proto.Item, at time.Time, hasTurn bool, turnKey string) bool {
+// corresponds solely to a recent trailing compaction notice after an already-closed turn, returning
+// that closed turn key when matched. Both the compaction notice timestamp and the session row
+// timestamp must be non-zero and within the bounded skew window so an older compaction never
+// suppresses a later real prompt.
+func IsIdleCompactionListEdge(items []proto.Item, at time.Time, hasTurn bool, turnKey string) (string, bool) {
 	key, noticeAt, ok := transcript.CompactionTailNoticeAt(items)
 	if !ok || noticeAt.IsZero() || at.IsZero() {
-		return false
+		return "", false
 	}
 	if hasTurn && turnKey != "" && turnKey != key {
+		return "", false
+	}
+	if noticeAt.Before(at.Add(-idleCompactionBackWindow)) || noticeAt.After(at.Add(idleCompactionForwardWindow)) {
+		return "", false
+	}
+	return key, true
+}
+
+// ClassifyUnconfirmedEnd determines whether a transcript read after an unconfirmed idle-compaction
+// list edge proves an in-flight turn (UnconfirmedStillOpen), a newly completed real turn
+// (UnconfirmedRealTurn), or genuine idle compaction with no new work (UnconfirmedIdleCompaction).
+func ClassifyUnconfirmedEnd(suppressedKey, endKey string, closed, awaitingAnswer, matchesLedger bool, items []proto.Item) int {
+	if awaitingAnswer || transcript.HasOpenTurn(items) {
+		return UnconfirmedStillOpen
+	}
+	if closed {
+		isNew := !matchesLedger
+		if suppressedKey != "" && endKey != "" {
+			isNew = endKey != suppressedKey
+		}
+		if isNew {
+			return UnconfirmedRealTurn
+		}
+	}
+	return UnconfirmedIdleCompaction
+}
+
+// ConfirmUnconfirmedIdle verifies whether every active agent of a task with a persisted
+// unconfirmed compaction edge is now genuinely idle with no open turn or new closed turn.
+// Unreachable, active, blocked, unreadable, open, or newly-finished agents fail closed (returning
+// false and invoking onNewTurn for newly closed turns); only confirmed idle compaction calls
+// clearUnconfirmed and returns true.
+func ConfirmUnconfirmedIdle(
+	suppressedKey string,
+	reached, hasActive bool,
+	sessions []proto.Session,
+	sessionBlocked func(proto.Session) bool,
+	readTurn func(proto.Session) (endKey string, closed, awaitingAnswer, matchesLedger, read bool, items []proto.Item),
+	onNewTurn func(proto.Session),
+	clearUnconfirmed func(),
+) bool {
+	if !reached {
 		return false
 	}
-	return !noticeAt.Before(at.Add(-idleCompactionBackWindow)) && !noticeAt.After(at.Add(idleCompactionForwardWindow))
+	if !hasActive {
+		clearUnconfirmed()
+		return true
+	}
+	if HasActiveWorkingRow(sessions) {
+		return false
+	}
+	for _, c := range sessions {
+		if sessionBlocked != nil && sessionBlocked(c) {
+			return false
+		}
+		endKey, closed, awaitingAnswer, matchesLedger, read, items := readTurn(c)
+		if !read {
+			return false
+		}
+		switch ClassifyUnconfirmedEnd(suppressedKey, endKey, closed, awaitingAnswer, matchesLedger, items) {
+		case UnconfirmedStillOpen:
+			return false
+		case UnconfirmedRealTurn:
+			if onNewTurn != nil {
+				onNewTurn(c)
+			}
+			return false
+		}
+	}
+	clearUnconfirmed()
+	return true
 }
 
 // LastSendAfterReview returns the latest delivered-send timestamp from a supervision FollowedUpAt
@@ -177,22 +263,98 @@ func BriefCompletionRound(baseRound string, baseStart time.Time, prevCompletionA
 	return "", time.Time{}, true
 }
 
+// MaybeDeferIdleCompaction checks whether a FromList working edge on an idle supervised task is
+// an unconfirmed idle-compaction tail and records its closed turn key via markUnconfirmed when so.
+func MaybeDeferIdleCompaction(fromList, hasSup bool, heard func() bool, turnInfo func() (known, hasKey, notBefore, sameSession bool, key string), shouldCheck bool, readItems func() ([]proto.Item, bool), at time.Time, markUnconfirmed func(string)) bool {
+	if !fromList || !hasSup || heard() {
+		return false
+	}
+	known, hasKey, notBefore, sameSession, key := turnInfo()
+	if !ShouldCheckIdleCompactionListEdge(known, hasKey, notBefore, shouldCheck, false) {
+		return false
+	}
+	items, read := readItems()
+	if !read {
+		return false
+	}
+	tailKey, match := IsIdleCompactionListEdge(items, at, known && sameSession, key)
+	if !match {
+		return false
+	}
+	markUnconfirmed(tailKey)
+	return true
+}
+
 // ShouldCheckIdleCompactionListEdge reports whether a FromList working edge for a task without a
 // heard turn start should inspect the transcript tail for an idle compaction notice.
 func ShouldCheckIdleCompactionListEdge(known, hasKey, notBefore, shouldMarkResumed, isDonePhase bool) bool {
 	return (known && hasKey && notBefore) || shouldMarkResumed || isDonePhase
 }
 
-// SetBoolFlag sets or removes key in *m, initializing the map lazily when setting.
-func SetBoolFlag(m *map[string]bool, key string, on bool) {
+// SetStringFlag sets or removes key in *m, lazily initializing the map when setting, and reports
+// whether *m changed.
+func SetStringFlag(m *map[string]string, key, val string, on bool) bool {
 	if !on {
+		if _, ok := (*m)[key]; !ok {
+			return false
+		}
 		delete(*m, key)
-		return
+		return true
+	}
+	if *m == nil {
+		*m = map[string]string{}
+	}
+	if prev, ok := (*m)[key]; ok && prev == val {
+		return false
+	}
+	(*m)[key] = val
+	return true
+}
+
+// TryEnterRecovering claims per-todo single-flight recovery ownership in *m when not busy and
+// enter() succeeds.
+func TryEnterRecovering(m *map[string]bool, id string, busy bool, enter func() bool) bool {
+	if (*m)[id] || busy || !enter() {
+		return false
 	}
 	if *m == nil {
 		*m = map[string]bool{}
 	}
-	(*m)[key] = true
+	(*m)[id] = true
+	return true
+}
+
+// Outcomes returned by SettleUnconfirmedEnd when settleTurnReporting resolves an unconfirmed
+// compaction start edge. Refused and Later match assistant.turnSettle order (refused=0, later=1).
+const (
+	UnconfirmedSettleRefused = iota
+	UnconfirmedSettleLater
+	UnconfirmedMissedStart
+)
+
+// SettleUnconfirmedEnd decides how settleTurnReporting handles a Working->Idle edge for a task
+// with an unconfirmed compaction start mark.
+func SettleUnconfirmedEnd(uKey string, settling bool, readTurn func() (endKey string, closed, awaitingAnswer, matchesLedger, lateAbort, read bool, items []proto.Item), clearUnconfirmed func()) int {
+	if settling {
+		return UnconfirmedSettleLater
+	}
+	endKey, closed, awaitingAnswer, matchesLedger, lateAbort, read, items := readTurn()
+	if !read {
+		return UnconfirmedSettleLater
+	}
+	switch ClassifyUnconfirmedEnd(uKey, endKey, closed, awaitingAnswer, matchesLedger, items) {
+	case UnconfirmedStillOpen:
+		return UnconfirmedSettleLater
+	case UnconfirmedIdleCompaction:
+		clearUnconfirmed()
+		return UnconfirmedSettleLater
+	default:
+		if lateAbort {
+			clearUnconfirmed()
+			return UnconfirmedSettleRefused
+		}
+		return UnconfirmedMissedStart
+	}
 }
 
 // HandleRecoveredSettleTaken decides the follow-up action after settleTurn returned
@@ -208,19 +370,92 @@ func HandleRecoveredSettleTaken(sameResumed, matchesDoneUnjudged, forAccept bool
 	}
 }
 
-// CheckStaleAccept runs the lock-free stale-accept check for task_review(accepted): when a task
-// has a resumed round or a suppressed compaction list edge, it refuses while an active
-// non-compaction agent row is working, clears the suppressed-edge mark once idle, reconciles
-// stopped unjudged resumed rounds when needed, and re-evaluates refusal afterward.
-func CheckStaleAccept(hasResumed, suppressedWork bool, activeWorking func() bool, clearSuppressed func(), workingErr func() error, refusal func() error, reconcile func()) error {
+// RunLocked runs fn while holding mu.
+func RunLocked(mu sync.Locker, fn func()) {
+	mu.Lock()
+	defer mu.Unlock()
+	fn()
+}
+
+// GoUnderGate runs fn in a goroutine guarded by enter/done when not busy and enter succeeds.
+func GoUnderGate(busy bool, enter func() bool, done, fn func()) {
+	if busy || !enter() {
+		return
+	}
+	go func() {
+		defer done()
+		fn()
+	}()
+}
+
+// RunRecovering runs fn under per-todo single-flight recovery ownership when not already
+// recovering or busy and enter() succeeds.
+func RunRecovering(mu sync.Locker, m *map[string]bool, id string, busy func() bool, enter func() bool, done func(), fn func()) {
+	entered := false
+	RunLocked(mu, func() { entered = TryEnterRecovering(m, id, busy(), enter) })
+	if !entered {
+		return
+	}
+	defer func() { RunLocked(mu, func() { delete(*m, id) }); done() }()
+	fn()
+}
+
+// SetMapEntry inserts k -> v into *m, initializing *m lazily when nil.
+func SetMapEntry[K comparable, V any](m *map[K]V, k K, v V) {
+	if *m == nil {
+		*m = map[K]V{}
+	}
+	(*m)[k] = v
+}
+
+// WatchNeedsResumedOrUnconfirmed reports whether watchTurn should schedule a recovery pass for a
+// task that either has a persisted unconfirmed compaction start or an unrecovered resumed_at round.
+func WatchNeedsResumedOrUnconfirmed(allFresh, hasLast, settling, hasUnconf, hasResumed, recovered, retryHold, lookedSame, hasFailures, hasDeferred bool) bool {
+	if !allFresh || !hasLast || settling {
+		return false
+	}
+	if hasUnconf {
+		return true
+	}
+	return hasResumed && !recovered && !retryHold && !lookedSame && !hasFailures && !hasDeferred
+}
+
+// SaveTimeFlag locks mu, checks loaded, sets key to at when changed, and invokes save.
+func SaveTimeFlag(mu sync.Locker, m *map[string]time.Time, key string, at time.Time, loaded func() bool, save func()) {
+	RunLocked(mu, func() {
+		if loaded() && SetTimeFlag(m, key, at) {
+			save()
+		}
+	})
+}
+
+// SetTimeFlag sets key in *m to at if not already equal, lazily initializing the map, and reports
+// whether *m changed.
+func SetTimeFlag(m *map[string]time.Time, key string, at time.Time) bool {
+	if (*m)[key].Equal(at) {
+		return false
+	}
+	if *m == nil {
+		*m = map[string]time.Time{}
+	}
+	(*m)[key] = at
+	return true
+}
+
+// CheckStaleAccept runs the stale-accept guard for task_review(accepted): when a task has a
+// resumed round or a persisted unconfirmed compaction list edge, it refuses while any active
+// non-compaction agent row is working or blocked, verifies an unconfirmed edge against its
+// transcript before clearing it (failing closed if unreachable, open, or newly finished), and
+// optionally reconciles stopped unjudged resumed rounds when allowReconcile is true.
+func CheckStaleAccept(hasResumed, suppressedWork, allowReconcile bool, activeWorking, confirmIdle func() bool, workingErr, refusal func() error, reconcile func()) error {
 	if !hasResumed && !suppressedWork {
 		return nil
 	}
 	if activeWorking() {
 		return workingErr()
 	}
-	if suppressedWork {
-		clearSuppressed()
+	if suppressedWork && !confirmIdle() {
+		return workingErr()
 	}
 	if !hasResumed {
 		return nil
@@ -228,7 +463,9 @@ func CheckStaleAccept(hasResumed, suppressedWork bool, activeWorking func() bool
 	if err := refusal(); err == nil {
 		return nil
 	}
-	reconcile()
+	if allowReconcile && reconcile != nil {
+		reconcile()
+	}
 	return refusal()
 }
 
@@ -268,6 +505,13 @@ func ApplyRecoveredTurnAction(action int, markLooked, markRecovered, clearResume
 		markRecovered()
 		resume()
 	}
+}
+
+// HandleMatchedRecoveredTurn combines DecideRecoveredTurn and ApplyRecoveredTurnAction for a
+// ledger-matched closed turn during resumed-round recovery.
+func HandleMatchedRecoveredTurn(turnDone, turnInterrupted, deferred, hasJudgeFailures, hasJudged bool, judgedAt time.Time, judgedSkip string, runCurrent bool, turnAt time.Time, progKind string, progAt time.Time, skipEmpty bool, markLooked, markRecovered, clearResumed, autoFinish, discardJudgment, resume func()) {
+	act := DecideRecoveredTurn(turnDone, turnInterrupted, deferred, hasJudgeFailures, hasJudged, judgedAt, judgedSkip, runCurrent, turnAt, progKind, progAt, skipEmpty)
+	ApplyRecoveredTurnAction(act, markLooked, markRecovered, clearResumed, autoFinish, discardJudgment, resume)
 }
 
 // RecoveredSettleOutcome describes the result of settleTurn during resumed-round recovery, matching
@@ -333,14 +577,6 @@ func DispatchRecoveredTurn(
 		markRecovered()
 		afterSettleTaken()
 	}
-}
-
-// ProgressSnapshot returns the supervision progress kind and timestamp, or zero values when absent.
-func ProgressSnapshot(has bool, kind string, at time.Time) (string, time.Time) {
-	if !has {
-		return "", time.Time{}
-	}
-	return kind, at
 }
 
 // InterruptedSinceResumed reports whether a turnInterrupted ledger entry blocks accept reconciliation

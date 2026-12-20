@@ -265,10 +265,17 @@ func (h *Turns) IdleCompaction(id string, transcriptTurnOpen bool, alive func(in
 }
 
 // ApplyIdleCompaction attaches standalone idle compaction state to a worker Claude session row when it is not already
-// carrying managed compaction state and has no open turn.
-func (h *Turns) ApplyIdleCompaction(s *proto.Session, pluginStarted time.Time, turnOpen func() bool, alive func(int, string) bool, now time.Time) {
+// carrying managed compaction state and has no open turn. Stale or dead plugin compaction records are cleared via
+// clearPlugin instead of attaching CompactionRunning.
+func (h *Turns) ApplyIdleCompaction(s *proto.Session, pluginStarted time.Time, pluginPid int, pluginProcStart string, pluginTTL time.Duration, clearPlugin func(), turnOpen func() bool, alive func(int, string) bool, now time.Time) {
 	if s == nil || s.Compaction != nil || (s.Agent != "" && s.Agent != "claude") {
 		return
+	}
+	if !pluginStarted.IsZero() && (pluginTTL > 0 && now.Sub(pluginStarted) >= pluginTTL || alive != nil && !alive(pluginPid, pluginProcStart)) {
+		if clearPlugin != nil {
+			clearPlugin()
+		}
+		pluginStarted = time.Time{}
 	}
 	hasHook := h.HasIdleCompact(s.SessionID)
 	if !hasHook && pluginStarted.IsZero() {

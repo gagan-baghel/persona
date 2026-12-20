@@ -510,22 +510,21 @@ func TestRetryTodoClearsStaleSupervisionWhileReopenPreservesAccepted(t *testing.
 		})
 	}
 
-	// RetryTodo on a start_failed todo clears stale accepted/cancelled supervision while preserving review history.
+	// RetryTodo on a start_failed todo matches plain reopen and in-memory setTodoRow:
+	// standing accepted/cancelled stays intact, matching EditTodo(Done:false).
 	for _, state := range []string{"accepted", "cancelled"} {
-		t.Run("retry_start_failed_"+state, func(t *testing.T) {
-			id := "retry-sup-" + state
+		t.Run("retry_start_failed_preserves_"+state, func(t *testing.T) {
+			id := "retry-keep-" + state
 			createTodoState(t, d, id, now)
-			resumed := now.Add(5 * time.Second)
 			reviews := json.RawMessage(`[{"at":"2026-12-19T12:07:03Z","verdict":"` + state + `","note":"prior"}]`)
 			ledger := TodoSupervisionRow{
 				TodoID: id, Supervisor: "main", DoneWhen: []string{"verified"},
-				State: state, Round: 2, Reviews: reviews, ResumedAt: &resumed, UpdatedAt: now.Add(time.Minute),
+				State: state, Round: 2, Reviews: reviews, UpdatedAt: now.Add(time.Minute),
 			}
 			if err := d.PutTodoSupervision(ctx, ledger); err != nil {
 				t.Fatalf("PutTodoSupervision: %v", err)
 			}
-			failAt := now.Add(90 * time.Second)
-			if _, err := d.FailTodo(ctx, id, "Launch failed", failAt); err != nil {
+			if _, err := d.FailTodo(ctx, id, "Launch failed", now.Add(90*time.Second)); err != nil {
 				t.Fatalf("FailTodo: %v", err)
 			}
 			retried, run, err := d.RetryTodo(ctx, id, now.Add(2*time.Minute))
@@ -543,14 +542,8 @@ func TestRetryTodoClearsStaleSupervisionWhileReopenPreservesAccepted(t *testing.
 					break
 				}
 			}
-			if got == nil {
-				t.Fatalf("supervision row for %s missing", id)
-			}
-			if got.State != "" || got.Round != 0 || got.ResumedAt != nil || got.PendingSince != nil || len(got.Waits) != 0 {
-				t.Fatalf("RetryTodo(%s) left stale supervision state: %+v", state, got)
-			}
-			if string(got.Reviews) == "" || string(got.Reviews) == "[]" {
-				t.Fatalf("RetryTodo(%s) dropped review history: %s", state, string(got.Reviews))
+			if got == nil || got.State != state || got.Round != 2 {
+				t.Fatalf("RetryTodo(%s) dropped standing supervision state: %+v", state, got)
 			}
 		})
 	}

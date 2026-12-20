@@ -843,7 +843,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 			return "", err
 		}
 	}
-	if err := s.checkStaleAccept(ctx, &t, a.Verdict); err != nil {
+	if err := checkStaleAccept(ctx, s, &t, a.Verdict, true); err != nil {
 		return "", err
 	}
 	if a.Verdict == reviewAccepted {
