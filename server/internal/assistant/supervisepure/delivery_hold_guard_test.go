@@ -72,4 +72,25 @@ func TestDeliveryHoldAcceptError(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("leader_guidance_omits_unsupported_actions", func(t *testing.T) {
+		err := LeaderDeliveryHoldAcceptError("todo_w", true, "supervisor", "Approve docs/worker.md", true, "done", "")
+		if err == nil {
+			t.Fatal("expected leader refusal error, got nil")
+		}
+		msg := err.Error()
+		for _, want := range []string{"todo_w", "Approve docs/worker.md", "needs_user", "rework", "stale marker:"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("leader error %q missing %q", msg, want)
+			}
+		}
+		for _, bad := range []string{"parked", "user_check"} {
+			if strings.Contains(msg, bad) {
+				t.Errorf("leader error %q should not mention %q", msg, bad)
+			}
+		}
+		if err := LeaderDeliveryHoldAcceptError("todo_w", true, "supervisor", "Approve docs/worker.md", true, "stale marker: resolved", ""); err != nil {
+			t.Errorf("leader stale-marker escape should pass, got %v", err)
+		}
+	})
 }

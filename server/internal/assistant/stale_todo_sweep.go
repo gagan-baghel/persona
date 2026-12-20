@@ -62,7 +62,7 @@ func (s *Service) sweepStaleTodos(ctx context.Context, now time.Time) {
 		if _, waitingOwner := ownerAsks[t.ID]; waitingOwner {
 			continue
 		}
-		if minutes >= int(thresholds.Owner/time.Minute) {
+		if minutes >= int(thresholds.Owner/time.Minute) && !strings.HasPrefix(key, radar.OpenWaitKeyPrefix) {
 			s.escalateStaleTodoOwner(ctx, t, key)
 			continue
 		}

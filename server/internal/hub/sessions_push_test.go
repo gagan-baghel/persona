@@ -236,6 +236,7 @@ func TestSessionsDeltaOverTheSocket(t *testing.T) {
 	h.machines, h.byID["box"] = append(h.machines, m), m
 	m.sessions = []proto.Session{{SessionID: "s1", Status: proto.StatusWorking, LastText: "a"},
 		{SessionID: "h1", Agent: "codex", SourceKind: "codex_history", Status: proto.StatusOffline}}
+	m.sessions[0].SetBackgroundEnded([]proto.BackgroundTask{{ID: "t1", Kind: "shell", Status: proto.BackgroundTaskStatusCompleted}})
 	srv := httptest.NewServer(h.routes())
 	defer srv.Close()
 	dial := func(query string) *websocket.Conn {
@@ -254,12 +255,11 @@ func TestSessionsDeltaOverTheSocket(t *testing.T) {
 		defer cancel()
 		for {
 			_, b, err := c.Read(ctx)
-			if err != nil {
-				t.Fatalf("waiting for %s: %v", typ, err)
-			}
+			requireThat(t, err == nil, "waiting for %s: %v", typ, err)
 			var p pushed
-			_ = json.Unmarshal(b, &p)
+			requireNoError(t, json.Unmarshal(b, &p))
 			if p.Type == typ {
+				requireThat(t, !strings.Contains(string(b), `"background_ended"`), "unexpected outcome in %s", b)
 				return p
 			}
 		}
@@ -270,12 +270,12 @@ func TestSessionsDeltaOverTheSocket(t *testing.T) {
 	if p := next(newer, "sessions"); len(p.Sessions) != 1 || p.Sessions[0].SessionID != "s1" {
 		t.Fatalf("delta snapshot %+v", p)
 	}
-	if p := next(older, "sessions"); len(p.Sessions) != 2 {
-		t.Fatalf("whole snapshot %+v", p)
-	}
-	time.Sleep(50 * time.Millisecond) // both registered
-	m.sessions = []proto.Session{{SessionID: "s1", Status: proto.StatusWorking, LastText: "b"}, m.sessions[1]}
-	h.broadcastSessions(m, h.decorated(m))
+	p := next(older, "sessions")
+	requireThat(t, p.Machine == "box" && len(p.Sessions) == 2 && p.Sessions[0].SessionID == "s1" && p.Sessions[1].SessionID == "h1", "whole snapshot %+v", p)
+	changed := h.decorated(m)
+	requireThat(t, p.Sessions[0].Manager == changed[0].Manager && len(changed[0].BackgroundEnded()) == 1, "bad manager or lost outcome")
+	changed[0].LastText = "b"
+	h.broadcastSessions(m, changed)
 	if p := next(newer, "sessions_delta"); len(p.Upsert) != 1 || p.Upsert[0].LastText != "b" {
 		t.Fatalf("delta %+v", p)
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
+	"github.com/nwverse/persona/server/internal/assistant/managerhost"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/navprefs/navprefshttp"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
@@ -60,6 +61,7 @@ type BusOptions struct {
 	Hub        string // the hub's base URL (http(s)://host:port)
 	Token      string // the assistant's bus token (jb_…)
 	HTTPClient *http.Client
+	OnHubPins  func(fp, fpNext string)
 	Version    string // this build's, for the hub's roster
 	Deploy     string // how it was started: "child" (the hub's), DeployService, "external", "docker"
 	// MachineUID is the host's local machine UID (~/.persona/machine-uid) for manager.hello; when empty and
@@ -94,6 +96,7 @@ type BusHub struct {
 	hello          Hello
 	own            ownConfig  // startup-only settings
 	deviceConfigMu sync.Mutex // serialize devices.config with retiring its transport
+	devicePinConn  uint64     // conn that already applied devices.config hub pins; guarded by deviceConfigMu
 	sourceMu       sync.Mutex // orders connection changes, file merges and delivery to consumers
 	files          settings.SourceFiles
 	inputs         settings.DomainInputs
@@ -232,6 +235,9 @@ func NewBusHub(o BusOptions) *BusHub {
 					defer b.deviceConfigMu.Unlock()
 					if conn != b.conns.Load() {
 						return
+					}
+					if b.applyHubPins(params, false) {
+						b.devicePinConn = conn
 					}
 				}
 				if o.Devices != nil && o.Devices.Event(event, params) {
@@ -391,6 +397,18 @@ func (b *BusHub) IssueSharePlanGrants(ctx context.Context, p assistantwire.Share
 	return buswire.Call(ctx, b.client, assistantwire.ShareIssuePlanGrantsMethod, p)
 }
 
+func (b *BusHub) applyHubPins(raw json.RawMessage, fromHello bool) bool {
+	if b.opts.OnHubPins == nil {
+		return false
+	}
+	fp, fpNext, ok := managerhost.DecodeDevicesPins(raw, fromHello)
+	if !ok {
+		return false
+	}
+	b.opts.OnHubPins(fp, fpNext)
+	return true
+}
+
 // onHello keeps the hub's answer to manager.hello and restores the full snapshot on each connection.
 func (b *BusHub) onHello(conn uint64, res json.RawMessage) error {
 	b.sourceMu.Lock()
@@ -405,6 +423,11 @@ func (b *BusHub) onHello(conn uint64, res json.RawMessage) error {
 	if err := json.Unmarshal(res, &reply); err != nil {
 		return err
 	}
+	b.deviceConfigMu.Lock()
+	if conn == b.conns.Load() && b.devicePinConn != conn {
+		b.applyHubPins(res, true)
+	}
+	b.deviceConfigMu.Unlock()
 	h := reply.Hello
 	b.mu.Lock()
 	svc, ctx := b.svc, b.ctx
@@ -1028,7 +1051,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 	case assistantwire.MethodHealthDeep:
 		return handleBusRequest(ctx, assistantwire.HealthDeepMethod, decode,
 			func(ctx context.Context, _ buswire.None) (assistantwire.HealthDeepReport, error) {
-				return dbpools.HealthDeepWithDevices(ctx, s.store(), b.opts.Extensions, s.devs, dbpools.ManagerBreakerProbe(ctx, s.modelsComponent.Load(), s.cardBurstTracker(), b.opts.Extensions, s.background.rounds.breakerSnapshots, s.softFailTracker().BreakerSnapshots)), nil
+				return dbpools.HealthDeepWithDevices(ctx, s.store(), b.opts.Extensions, s.devs, dbpools.ManagerBreakerProbe(ctx, s.modelsComponent.Load(), s.cardBurstTracker(), b.opts.Extensions, s.background.rounds.breakerSnapshots, s.softFailTracker().BreakerSnapshots, s.autonomyEngine().TaintExecPolicyBreakerSnapshots)), nil
 			})
 	}
 	if out, ok, err := s.conversationsRequest(ctx, method, params); ok { // extensions' assistant.read (conversations_rpc.go)
@@ -1097,8 +1120,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 				}
 				return s.conversationParamsAvailable(pre, machine, p.Params)
 			}
-			// A write is checked and counted under conversationWrites, which is never held across a node call
-			// (conversation_inflight.go).
+			// A write is checked/counted under the guard's read side, never held across the node call (#18578).
 			if conversationWrite(p.Method) {
 				leave, err := s.admitConversationWrite(pre, p.Params, check)
 				if err != nil {

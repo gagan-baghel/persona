@@ -3,7 +3,7 @@
 // 4 non-protected blocks. `core/message.answer-body` is HOST-PROTECTED / NON-HIDEABLE (reorderable only).
 import type { ShellContribution } from "../../core/ui-contracts";
 import type { PublicPlacements } from "../../lib/ui-placements-client";
-import { orderPlacementGroup } from "../../lib/ui-placements-effective";
+import { effectiveUIPlacements, orderPlacementGroup } from "../../lib/ui-placements-effective";
 import { projectUIPlacements, webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
 import type { UIPlacementVisibility } from "../../lib/ui-placements-wire";
 
@@ -104,4 +104,26 @@ export function projectMessageProcessBlocks(
 
   return DEFAULT_PROCESS_BLOCK_ORDER.every((id, index) => id === order[index])
     ? DEFAULT_MESSAGE_PROCESS_BLOCKS : describeBlocks(order);
+}
+
+/**
+ * Projects the governed `core/message.background-activity` fold switch (#36137):
+ * - `"hidden"` → `true` (default folded)
+ * - `"pinned"` → `false` (expanded in full)
+ * - absent / unsupported / older Hub → `undefined` (callers fall back to `assistant.main_background_folded`).
+ */
+export function projectBackgroundActivityFolded(
+  placements: PublicPlacements | undefined,
+  formFactor: UIPlacementFormFactor = "regular",
+): boolean | undefined {
+  if (!placements) return undefined;
+  const bucket = effectiveUIPlacements(placements, webUIPlacementScope(formFactor)).find(
+    (item) => item.region_id === MESSAGE_PROCESS_BLOCKS_REGION,
+  );
+  const entry = bucket?.entries?.find(
+    (item) => item.id === MESSAGE_BACKGROUND_ACTIVITY && item.binding?.hosts.includes("web"),
+  );
+  if (entry?.visibility === "hidden") return true;
+  if (entry?.visibility === "pinned") return false;
+  return undefined;
 }

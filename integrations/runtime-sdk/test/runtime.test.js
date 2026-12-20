@@ -1818,9 +1818,10 @@ test('supervision_policy and assistant_environment are explicit assistant-only c
   assert.equal(noSend.hello.caps.assistant_environment, undefined)
 })
 
-test('session.send passes on context_reset and queued, and nothing else the driver returns', async (t) => {
+test('session.send passes on context_reset, queued and the timing marks, and nothing else the driver returns', async (t) => {
   const node = await startFakeNode(t)
-  const answers = [{ context_reset: true, queued_durable: true }, { queued: true, context_reset: true, queued_durable: 'yes' }, { context_reset: 'yes', secret: 1 }, undefined]
+  const answers = [{ context_reset: true, queued_durable: true }, { queued: true, context_reset: true, queued_durable: 'yes' }, { context_reset: 'yes', secret: 1 }, undefined,
+    { timing: { turn: 1, worker: 5.5, ready: 9, label: 'x', lost: Infinity } }, { timing: 'soon' }]
   const rt = createRuntime(minimal({ start: async () => ({ session: { session_id: 's1', status: 'idle' } }), send: async () => answers.shift() }),
     { runtime: 'reset-like', socketPath: node.path, retryMs: 20, assistant: true })
   t.after(() => rt.stop())
@@ -1830,6 +1831,8 @@ test('session.send passes on context_reset and queued, and nothing else the driv
   assert.deepEqual(await send(), { ok: true, context_reset: true })
   assert.deepEqual(await send(), { ok: true, queued: true, context_reset: true })
   assert.deepEqual(await send(), { ok: true })
+  assert.deepEqual(await send(), { ok: true })
+  assert.deepEqual(await send(), { ok: true, timing: { turn: 1, worker: 5.5, ready: 9 } }, 'numbers only (#36136)')
   assert.deepEqual(await send(), { ok: true })
 })
 

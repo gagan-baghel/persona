@@ -1138,6 +1138,19 @@ func (p *Peer) Pending() int {
 	return len(p.pending)
 }
 
+// PendingMethods returns the sorted methods of this peer's calls still waiting for their reply.
+// It is a diagnostic snapshot: a drain barrier that cannot finish can name what is holding it.
+func (p *Peer) PendingMethods() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	methods := make([]string, 0, len(p.pending))
+	for _, call := range p.pending {
+		methods = append(methods, call.method)
+	}
+	sort.Strings(methods)
+	return methods
+}
+
 // WaitPending drains registered calls, including physical writes their callers left. The read loop must continue.
 func (p *Peer) WaitPending(ctx context.Context) error {
 	for {

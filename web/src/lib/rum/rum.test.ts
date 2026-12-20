@@ -5,11 +5,11 @@ import { parse, type Route } from "../router";
 import type { LongFrameEntry } from "./frames";
 import { FLUSH_MS } from "./sender";
 import type { SendReply, WebSpan } from "./sender";
-import { NAME_WINDOW_MS, startRum, SWITCH_MAX_MS, TYPING_PAUSE_MS } from "./rum";
+import { NAME_WINDOW_MS, startRum, SWITCH_MAX_MS, TYPING_PAUSE_MS, type RumDeps } from "./rum";
 
 type HubMsg = Record<string, unknown>;
 
-function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?: boolean } = {}) {
+function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?: boolean; link?: RumDeps["link"]; status?: (url: string) => number } = {}) {
   let t = 1_000;
   let ids = 0;
   const timers: { at: number; id: number; fn: () => void }[] = [];
@@ -61,7 +61,7 @@ function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?
   const requests: { url: string; headers: Headers }[] = [];
   const original = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     requests.push({ url: String(input), headers: new Headers(init?.headers) });
-    return new Response("{}", { status: init?.method === "POST" ? 202 : 200 });
+    return new Response("{}", { status: opts.status?.(String(input)) ?? (init?.method === "POST" ? 202 : 200) });
   });
   const scope = { fetch: original as unknown as typeof fetch };
 
@@ -86,6 +86,7 @@ function harness(opts: { ratio?: number; reply?: SendReply; build?: string; sdk?
     pathPattern,
     build: opts.build,
     sdk: () => opts.sdk ?? false,
+    link: opts.link,
     crumb: (op, status) => crumbs.push(`${op} ${status}`),
     errorContext: (fn) => (context = fn),
     doc: document,
@@ -339,6 +340,30 @@ describe("the page's operations", () => {
     expect(second!.attrs).toMatchObject({ keys: 1 });
     expect(h.crumbs).toEqual(["composer.input ok", "composer.input ok"]);
     expect(JSON.stringify(ops)).not.toMatch(/"(?:h|i|x|y|q|Shift| )"/);
+  });
+
+  it("put the connection on operations and page views, and count an operation's requests that were sent again", async () => {
+    const el = page(`<main><button id="b">Open</button></main>`);
+    let failures = 1;
+    const h = harness({
+      link: { nav: { onLine: true, connection: { effectiveType: "3g", rtt: 350, downlink: 0.7 } }, win: new EventTarget() },
+      status: (url) => (url.includes("/todos") && failures-- > 0 ? 503 : 200),
+    });
+    await h.advance(0);
+    await h.press(el("b"));
+    await h.fetch("/api/v1/todos");
+    await h.advance(300);
+    await h.fetch("/api/v1/todos");
+    await h.advance(FLUSH_MS);
+    h.go("/inbox");
+    await h.advance(FLUSH_MS);
+    const op = h.spans().find((s) => s.kind === "op")!;
+    expect(op.attrs).toMatchObject({ "net.state": "online", "net.effective_type": "3g", "net.rtt": 350, "net.downlink_kbps": 700, requests: 2, retries: 1 });
+    const view = h.spans().find((s) => s.kind === "page")!;
+    expect(view.attrs).toMatchObject({ "net.effective_type": "3g" });
+    const retry = h.spans().find((s) => s.kind === "net")!;
+    expect(retry).toMatchObject({ name: "http.retry", status: "ok" });
+    expect(retry.attrs).toMatchObject({ route: "/todos", method: "GET", attempts: 2, status_code: 200 });
   });
 
   it("put the page's own build on every span", async () => {

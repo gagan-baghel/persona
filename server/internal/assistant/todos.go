@@ -1161,7 +1161,7 @@ func (s *Service) todosWhere(ctx context.Context, conversation string, keep func
 		return nil
 	}
 	list, _ := s.todos.read(ctx, nil, func(t *Todo) bool {
-		return !isAskTodo(t.ID) && (conversation == "*" && t.Origin != "" || conversation != "*" && t.Origin == conversation) && (keep == nil || keep(t))
+		return !isAskTodo(t.ID) && (conversation == "*" && taskapp.WildcardTracked(t.Origin, t.Supervision != nil) || conversation != "*" && t.Origin == conversation) && (keep == nil || keep(t))
 	})
 	return list
 }

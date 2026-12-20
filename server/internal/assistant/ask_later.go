@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/decisionbrief"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -71,6 +72,7 @@ func (s *Service) loadAskLater(ctx context.Context) {
 			s.questions.m = map[string]*question{}
 		}
 		if s.questions.m[a.Interaction.ID] == nil {
+			s.questions.cards.Restore(a.Interaction.ID, decisionbrief.AskIntent(a.Interaction))
 			s.questions.m[a.Interaction.ID] = &question{ix: a.Interaction, later: true}
 		}
 	}

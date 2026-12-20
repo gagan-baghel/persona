@@ -163,6 +163,8 @@ final class DevMode {
         Task.detached(priority: .utility) { DevMetrics.shared.start() }
         // The main thread's hangs, sampled while they last (#28858); nothing runs for it while the switch is off.
         DevHangRecorder.shared.start { kind, fields in recorder.hang(kind, fields) }
+        // A text-selection handle's drag, sampled while it lasts; off, no recognizer is on any window.
+        DevSelectionProbe.shared.start { fields in recorder.selectionDrag(fields) }
         observe()
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { @Sendable p in
@@ -186,6 +188,7 @@ final class DevMode {
         DevProbe.install(nil)
         DevMetrics.shared.stop()
         DevHangRecorder.shared.stop()
+        DevSelectionProbe.shared.stop()
         recorder.stop()
         #if os(iOS)
         UIDevice.current.isBatteryMonitoringEnabled = false

@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy/quota"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -260,7 +261,7 @@ func TestAgyUsageProbeACPAndNativeHTTP(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
-				case agyNativeService + "RetrieveUserQuotaSummary":
+				case quota.NativeService + "RetrieveUserQuotaSummary":
 					if string(body) != `{"request":{"forceRefresh":false}}` {
 						t.Errorf("quota request body = %s", body)
 					}
@@ -270,7 +271,7 @@ func TestAgyUsageProbeACPAndNativeHTTP(t *testing.T) {
 						return
 					}
 					_, _ = io.WriteString(w, `{"response":{"groups":[{"displayName":"Example Models","buckets":[{"window":"5h","remainingFraction":0.75},{"window":"weekly","remainingFraction":0.5}]}]}}`)
-				case agyNativeService + "GetUserStatus":
+				case quota.NativeService + "GetUserStatus":
 					if string(body) != `{"metadata":{}}` || len(quotaRequested) != 1 {
 						t.Errorf("unexpected status request body or order: %s", body)
 					}

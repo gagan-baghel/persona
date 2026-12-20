@@ -597,6 +597,9 @@ func (s *Service) withOwnerRelayLater(ctx context.Context, machine, sid, clientM
 	} else {
 		p["text"] = later
 	}
+	for _, it := range carry.Items {
+		s.autonomyEngine().AttachRelayCarryTaint(s.canonical(machine), sid, p, it.ContentTaint, time.Now())
+	}
 	s.humanSent.markReplyOnly(sid, clientMsgID)
 	return done, nil
 }
@@ -663,6 +666,9 @@ func (s *Service) withRelayLater(ctx context.Context, machine string, p map[stri
 		return done, err
 	}
 	p["text"] = later + "\n" + text
+	for _, it := range carry.Items {
+		s.autonomyEngine().AttachRelayCarryTaint(s.canonical(machine), id, p, it.ContentTaint, time.Now())
+	}
 	return done, nil
 }
 

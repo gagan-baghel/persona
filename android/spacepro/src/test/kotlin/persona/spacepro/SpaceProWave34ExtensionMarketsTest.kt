@@ -486,9 +486,11 @@ class SpaceProWave34ExtensionMarketsTest {
             assertEquals(listOf("feishu-connector"), uninstalledIds)
 
             uninstallMode = "partial"
+            val catalogBeforePartial = synchronized(catalogCalls) { catalogCalls.size }
             coordinator.openUninstallPrompt("pack-x", "Pack X", isPack = true, expectedHubGen = 1L)
             coordinator.confirmUninstall(cascade = false, expectedHubGen = 1L)
             awaitCondition { !state.value.extensionMarkets.uninstalling && state.value.extensionMarkets.partialUninstall != null }
+            awaitCondition { synchronized(catalogCalls) { catalogCalls.size } > catalogBeforePartial }
             val partial = state.value.extensionMarkets.partialUninstall!!
             assertEquals(listOf("member-a"), partial.removed)
             assertEquals("member-b", partial.failed.single().id)

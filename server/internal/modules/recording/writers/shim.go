@@ -376,14 +376,6 @@ func addUnique(list []string, v ...string) []string {
 	return list
 }
 
-// minutesSpanOf gives minutes written before they had a span the one of their recording (the knowledge base's,
-// minutes_read.go).
-func minutesSpanOf(m *Minutes, r *Recording, zone *time.Location) {
-	if m.Start.IsZero() && r != nil && !r.StartedAt.IsZero() {
-		m.Start, m.End = minutesSpan(r, zone)
-	}
-}
-
 // readJSON reads the JSON file p into out; false when there is no such file.
 func readJSON(p string, out any) (bool, error) {
 	raw, err := os.ReadFile(p)

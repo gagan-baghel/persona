@@ -29,15 +29,15 @@ internal/ai app-exported-record 6
 internal/ai app-named-primitive 1
 internal/apns app-exported-record 4
 internal/approval app-exported-record 2
-internal/assistant app-exported-record 83
+internal/assistant app-exported-record 77
 internal/assistant app-exported-record ConcernDirection #15068
 internal/assistant app-exported-record ConcernView #15068
 internal/assistant app-exported-record ConcernWord #15068
 internal/assistant app-exported-record InboxFeedback #4512
 internal/assistant app-exported-record InboxProgress #4512
 internal/assistant app-exported-record TaskFollow #15068
-internal/assistant app-lifecycle-write 29
-internal/assistant app-named-primitive 20
+internal/assistant app-lifecycle-write 28
+internal/assistant app-named-primitive 18
 internal/assistant/agentnaming app-exported-record 1
 internal/assistant/agentwait app-exported-record 1
 internal/assistant/archiverecovery app-exported-record 3
@@ -164,7 +164,7 @@ internal/linktray app-exported-record 14
 internal/linktray app-named-primitive 2
 internal/manager app-exported-record 2
 internal/manager app-named-primitive 1
-internal/managerconf app-exported-record 6
+internal/managerconf app-exported-record 7
 internal/managerupdate app-exported-record 7
 internal/mdns app-exported-record 3
 internal/modelhttp app-exported-record 1

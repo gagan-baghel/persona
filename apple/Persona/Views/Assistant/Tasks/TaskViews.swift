@@ -156,6 +156,42 @@ enum TaskPlace {
     var previewError = false
     var permissionChanged = false
     var previewAttempt = 0
+    /// Rows the owner confirmed on their own (owner_confirmable): index → the preview revision confirmed; a new preview
+    /// of the row asks again.
+    var ownerConfirmed: [Int: String] = [:]
+
+    /// The rows of `preview` the owner confirmed, still on the revision they saw.
+    func confirmedRows(_ preview: PlanPermissionReview?) -> [Int] {
+        guard let preview else { return [] }
+        return ownerConfirmed.keys.sorted().filter { i in
+            preview.permissions.indices.contains(i) && preview.permissions[i].ownerConfirmable == true
+                && preview.permissions[i].revision == ownerConfirmed[i]
+        }
+    }
+
+    /// Starts `plan` with its checked permissions, with the rows the owner confirmed and `also` (one confirmed just now).
+    func startChecked(_ plan: TaskPlan, also: [Int] = [], store: TasksStore = .shared) {
+        guard let preview else { return }
+        let confirm = Array(Set(confirmedRows(preview) + also)).sorted()
+        guard preview.readyCount + confirm.count > 0 else { return }
+        let blocked = preview.blockedCount - confirm.count
+        let displayed = edits ?? plan.tasks
+        let startEdits = effectiveEdits(for: plan, blocked: Ultracode.blockedMachines(displayed))
+        Task {
+            let result = await store.start(plan, edits: startEdits, remember: plan.rememberStart(remember),
+                                           scheduleGrant: grantsSchedule(plan), permissions: preview.permissions,
+                                           startReadyOnly: blocked > 0, confirmUnverified: confirm)
+            if result == .permissionChanged {
+                previewFailedChanged()
+            } else if result == .started {
+                edits = nil
+                permissionChanged = false
+                remember = false
+                scheduleGrant = false
+                ownerConfirmed = [:]
+            }
+        }
+    }
 
     func effectiveEdits(for plan: TaskPlan, blocked: Set<String>) -> [PlanTask]? {
         let choices = Ultracode.choices(plan, card: ultra)
@@ -401,7 +437,15 @@ struct PlanCard: View {
                                 permission: preview,
                                 ultra: offered ? .init(on: ultracode.indices.contains(n) ? ultracode[n] : (task.ultracode == true),
                                                        blocked: Ultracode.blocked(machine: task.machine)) : nil,
-                                onUltra: { picked.ultra[n] = $0 })
+                                onUltra: { picked.ultra[n] = $0 },
+                                ownerConfirm: preview?.reason == "unverified" && preview?.ownerConfirmable == true ? .init(
+                                    confirmed: picked.confirmedRows(activePreview).contains(n),
+                                    // the plan's only task: the owner's confirmation starts it at once
+                                    confirm: {
+                                        if displayedTasks.count == 1 { picked.startChecked(plan, also: [n]) }
+                                        else if let revision = preview?.revision { picked.ownerConfirmed[n] = revision }
+                                    },
+                                    cancel: { picked.ownerConfirmed[n] = nil }) : nil)
                 }
             }
             .disabled(store.busyPlans.contains(plan.id))
@@ -635,8 +679,9 @@ struct PlanActions: View {
     private var start: some View {
         let preview = verifyPermissions ? choices.preview : nil
         let loading = verifyPermissions && choices.previewLoading
-        let ready = preview?.readyCount ?? 0
-        let blocked = preview?.blockedCount ?? 0
+        let confirmed = choices.confirmedRows(preview).count // rows the owner confirmed count as ready
+        let ready = (preview?.readyCount ?? 0) + confirmed
+        let blocked = (preview?.blockedCount ?? 0) - confirmed
         let label: String = {
             if loading { return String(localized: "Checking permissions… [Agent Permissions]") }
             if verifyPermissions, blocked > 0, ready > 0 {
@@ -657,22 +702,7 @@ struct PlanActions: View {
             let blockedMachines = Ultracode.blockedMachines(displayed)
             let edits = choices.effectiveEdits(for: plan, blocked: blockedMachines)
             if verifyPermissions {
-                guard let preview, preview.readyCount > 0 else { return }
-                Task {
-                    let result = await store.start(plan, edits: edits,
-                                                   remember: plan.rememberStart(choices.remember),
-                                                   scheduleGrant: choices.grantsSchedule(plan),
-                                                   permissions: preview.permissions,
-                                                   startReadyOnly: preview.blockedCount > 0)
-                    if result == .permissionChanged {
-                        choices.previewFailedChanged()
-                    } else if result == .started {
-                        choices.edits = nil
-                        choices.permissionChanged = false
-                        choices.remember = false
-                        choices.scheduleGrant = false
-                    }
-                }
+                choices.startChecked(plan)
             } else {
                 Task { await store.start(plan, edits: edits, remember: plan.rememberStart(choices.remember), scheduleGrant: choices.grantsSchedule(plan)) }
             }
@@ -711,6 +741,10 @@ struct PlanTaskRow: View {
     /// The task's ultracode on the card (#12): nil where the hub has none, and the row is drawn as before.
     var ultra: Ultra? = nil
     var onUltra: (Bool) -> Void = { _ in }
+    /// The owner's own confirmation of this row when its permission is unverified (owner_confirmable): confirm starts it,
+    /// or in a plan of several marks it for Start; cancel takes a mark back. nil: the row is drawn as before.
+    struct OwnerConfirm { var confirmed: Bool; var confirm: () -> Void; var cancel: () -> Void }
+    var ownerConfirm: OwnerConfirm? = nil
 
     private var machineDisplay: String {
         TaskPlace.machineName(permission?.machine.isEmpty == false ? (permission?.machine ?? task.machine) : task.machine)
@@ -732,7 +766,7 @@ struct PlanTaskRow: View {
             FlowLayoutRow(spacing: Theme.Space.xs) {
                 Chip(text: machineName, symbol: Theme.Icon.laptop)
                 Chip(text: task.project, symbol: Theme.Icon.folder)
-                if let role = permission?.roleLabel, !role.isEmpty {
+                if let role = permission?.role, !role.isEmpty {
                     Chip(text: role, symbol: Theme.Icon.agents, look: .outline)
                 }
                 Chip(text: modelLabel, symbol: Theme.Icon.cpu)
@@ -760,7 +794,9 @@ struct PlanTaskRow: View {
                     .accessibilityIdentifier("plan.task.pipeline.summary")
             }
             if let preview = permission {
-                if let reason = preview.reason, !reason.isEmpty {
+                if let ownerConfirm, preview.reason == "unverified", preview.ownerConfirmable == true, !preview.requested.isEmpty {
+                    ownerConfirmView(ownerConfirm, mode: AgentPermissionCopy.modeTitle(preview.requested), machine: machineName)
+                } else if let reason = preview.reason, !reason.isEmpty {
                     let message = Self.blockedReasonText(reason: reason, requested: preview.requested, machine: machineName)
                     Label(message, systemImage: Theme.Icon.info)
                         .font(Theme.Font.caption)
@@ -787,6 +823,38 @@ struct PlanTaskRow: View {
             }
             // what the task will be held to, shown before Start confirms it
             if let brief = task.brief { PlanBriefView(brief: brief, title: task.title) }
+        }
+    }
+
+    @ViewBuilder
+    private func ownerConfirmView(_ owner: OwnerConfirm, mode: String, machine: String) -> some View {
+        if owner.confirmed {
+            HStack(spacing: Theme.Space.s) {
+                Label(String(localized: "Confirmed: starts with \(mode) [Agent Permissions]"), systemImage: Theme.Icon.success)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(String(localized: "Undo"), action: owner.cancel)
+                    .font(Theme.Font.caption)
+                    .accessibilityIdentifier("plan.task.permission.confirm.undo")
+            }
+        } else {
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                Label(String(localized: "Couldn’t verify the requested permissions on \(machine). [Agent Permissions]"), systemImage: Theme.Icon.info)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(Theme.cautionText)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("plan.task.permission.blocked")
+                Text("Persona can’t confirm which Agent will run on this computer. If you confirm, it starts with the selected permission. [Agent Permissions]")
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(action: owner.confirm) {
+                    Text(String(localized: "I confirm — start with \(mode) [Agent Permissions]")).lineLimit(1)
+                }
+                .themedButton()
+                .accessibilityIdentifier("plan.task.permission.confirm")
+            }
         }
     }
 

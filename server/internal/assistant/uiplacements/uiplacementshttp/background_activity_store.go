@@ -60,6 +60,11 @@ func mergeBackgroundActivityFold(current json.RawMessage, folded bool) (json.Raw
 			return nil, err
 		}
 	}
+	// A literal JSON null unmarshals into a nil map even though it was allocated above; writing a key to it panics.
+	// Treat null exactly like a missing row and start from an empty object.
+	if members == nil {
+		members = map[string]json.RawMessage{}
+	}
 	value, err := json.Marshal(folded)
 	if err != nil {
 		return nil, err

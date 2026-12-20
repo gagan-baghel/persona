@@ -36,11 +36,11 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import persona.core.contracts.FeedItem
 import persona.core.contracts.FeedResponse
-import persona.core.contracts.PlanPermissionReview
+import persona.core.contracts.generated.PlanPermissionReview
 import persona.core.contracts.PlanTask
 import persona.core.contracts.ServerEvent
 import persona.core.contracts.TASK_PLAN_PERMISSION_PREVIEW_FEATURE
-import persona.core.contracts.TaskPermissionPreview
+import persona.core.contracts.generated.TaskPermissionPreview
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAsk
@@ -189,7 +189,7 @@ class ExecutionPermissionUiTest {
                             revision = "rev-1",
                             allowedModes = listOf("default", "auto"),
                             machine = "mac-studio",
-                            roleLabel = "Builder",
+                            role = "Builder",
                             workspace = "/Users/me/server",
                             host = "herdr",
                             agent = "Claude Code",
@@ -201,7 +201,7 @@ class ExecutionPermissionUiTest {
                             revision = "",
                             allowedModes = listOf("plan"),
                             machine = "mac-studio",
-                            roleLabel = "Reviewer",
+                            role = "Reviewer",
                             workspace = "/Users/me/billing",
                             host = "herdr",
                             agent = "Claude Code",
@@ -285,7 +285,7 @@ class ExecutionPermissionUiTest {
                             revision = if (requested == "default") "rev-fresh-2" else "rev-initial-1",
                             allowedModes = listOf("default", "auto"),
                             machine = "mac-studio",
-                            roleLabel = "Builder",
+                            role = "Builder",
                             workspace = "/Users/me/server",
                             host = "herdr",
                             agent = "Claude Code",

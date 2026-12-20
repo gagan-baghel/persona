@@ -21,11 +21,8 @@ def _budget_governed(table, key):
     return table is not None and table.budget_for(key.region, _scope(key)) is not None
 
 
-def failures(before, after, approved=None, gated=None, budget_table=None):
-    """``approved`` ({Key: approvals.Approval}, read from the trusted base) lets a newly supported entry start at the
-    exact default the owner approved for that scope; it changes nothing else.
-
-    ``gated`` is a ``gates.Evaluation`` (or any object with ``regions`` and ``entries`` sets) describing region/entry
+def failures(before, after, gated=None, budget_table=None):
+    """``gated`` is a ``gates.Evaluation`` (or any object with ``regions`` and ``entries`` sets) describing region/entry
     bindings whose parent gate is objectively off by default in the trusted base. A newly supported entry under such a
     gate may start at any non-hidden value the catalog declares; the graduation transition is checked separately.
 
@@ -35,7 +32,6 @@ def failures(before, after, approved=None, gated=None, budget_table=None):
     :func:`budgets.excess_problems`; the per-key generic message is suppressed there so the capacity line is the
     authoritative finding. ``protected`` rules are never relaxed by any of these channels.
     """
-    approved = approved or {}
     gated_regions = getattr(gated, "regions", frozenset()) or frozenset()
     gated_entries = getattr(gated, "entries", frozenset()) or frozenset()
     totals = budgets.pinned_totals(after) if budget_table is not None else {}
@@ -52,15 +48,12 @@ def failures(before, after, approved=None, gated=None, budget_table=None):
         elif not new.supported or new.default_visibility is None:
             continue
         elif not old.supported:
-            approval = approved.get(key)
             gate_ok = key.region in gated_regions or (key.region, key.entry_id) in gated_entries
             budget_ok = _budget_allows(budget_table, totals, key, new)
-            if new.default_visibility != "hidden" and not (
-                    (approval is not None and approval.default == new.default_visibility) or gate_ok or budget_ok):
+            if new.default_visibility != "hidden" and not (gate_ok or budget_ok):
                 # A budget-declared pinned scope over capacity is explained by the precise excess line below.
                 if not (new.default_visibility == "pinned" and _budget_governed(budget_table, key)):
-                    problems.append(f"{key} is newly supported: default must be hidden, not {new.default_visibility}"
-                                    + (f" (approved: {approval.default}, {approval.source})" if approval else ""))
+                    problems.append(f"{key} is newly supported: default must be hidden, not {new.default_visibility}")
         elif VISIBILITIES.index(new.default_visibility) > VISIBILITIES.index(old.default_visibility):
             if new.default_visibility == "pinned" and _budget_governed(budget_table, key):
                 # Within budget the promotion is objectively admitted; over budget the excess line reports it.

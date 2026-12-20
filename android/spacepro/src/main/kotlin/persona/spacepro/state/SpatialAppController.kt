@@ -27,6 +27,7 @@ import persona.core.contracts.Machine
 import persona.core.contracts.Resolution
 import persona.core.contracts.ServerEvent
 import persona.core.contracts.Session
+import persona.core.domain.sort.canSend
 import persona.core.contracts.SessionKey
 import persona.core.contracts.SessionReviewRequest
 import persona.core.contracts.TerminalControlEvent
@@ -280,6 +281,38 @@ class SpatialAppController(
             if (runtime.isCurrentHubGen(hubGen) && _state.value.extensions.selectedExtensionId == extId) {
                 extensionsCoordinator.closeExtension(expectedHubGen = hubGen)
             }
+        },
+    )
+
+    private val todosCoordinator: SpatialTodosCoordinator = SpatialTodosCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        activeTasksApiLocked = { runtime.activeTasksApi },
+        onTodosChanged = { hubGen ->
+            if (runtime.isCurrentHubGen(hubGen)) refreshHubParity()
+        },
+    )
+
+    private val inboxCoordinator: SpatialInboxCoordinator = SpatialInboxCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        activeInboxTransportLocked = { runtime.activeInboxTransport },
+        activeInboxActionsLocked = { runtime.activeInboxActionsTransport },
+        onInboxChanged = { hubGen ->
+            if (runtime.isCurrentHubGen(hubGen)) refreshHubParity()
+        },
+        onInboxAndTodosChanged = { hubGen ->
+            if (runtime.isCurrentHubGen(hubGen)) refreshHubParity()
         },
     )
 
@@ -756,6 +789,8 @@ class SpatialAppController(
         knowledgeCoordinator = knowledgeCoordinator,
         extensionsCoordinator = extensionsCoordinator,
         extensionMarketsCoordinator = extensionMarketsCoordinator,
+        todosCoordinator = todosCoordinator,
+        inboxCoordinator = inboxCoordinator,
         sessionGitWriteCoordinator = sessionGitWriteCoordinator,
         savedPromptsCoordinator = savedPromptsCoordinator,
         starredMessagesCoordinator = starredMessagesCoordinator,
@@ -1056,6 +1091,104 @@ class SpatialAppController(
         extensionMarketsCoordinator.dismissUninstallPrompt(expectedHubGen)
     fun confirmExtensionUninstall(cascade: Boolean = false, expectedHubGen: Long? = null) =
         extensionMarketsCoordinator.confirmUninstall(cascade, expectedHubGen)
+
+    // ---- Native Deep Todos Workbench (Wave 35) ----
+
+    fun dismissTodosFeedback(expectedHubGen: Long? = null) =
+        todosCoordinator.dismissFeedback(expectedHubGen)
+    fun updateTodoDetails(todoId: String, title: String, notes: String, expectedHubGen: Long? = null) =
+        todosCoordinator.updateTodoDetails(todoId, title, notes, expectedHubGen)
+    fun setTodoPriority(todoId: String, priority: String, expectedHubGen: Long? = null) =
+        todosCoordinator.setTodoPriority(todoId, priority, expectedHubGen)
+    fun setTodoDueDay(todoId: String, day: java.time.LocalDate, expectedHubGen: Long? = null) =
+        todosCoordinator.setTodoDueDay(todoId, day, expectedHubGen)
+    fun clearTodoDue(todoId: String, expectedHubGen: Long? = null) =
+        todosCoordinator.clearTodoDue(todoId, expectedHubGen)
+    fun setTodoSeen(todoId: String, seen: Boolean, expectedHubGen: Long? = null) =
+        todosCoordinator.setTodoSeen(todoId, seen, expectedHubGen)
+    fun deleteTodo(todoId: String, expectedHubGen: Long? = null) =
+        todosCoordinator.deleteTodo(todoId, expectedHubGen)
+    fun loadMoreDoneTodoHistory(expectedHubGen: Long? = null) =
+        todosCoordinator.loadMoreDoneHistory(expectedHubGen)
+    fun loadTodoDecisions(todoId: String, force: Boolean = false, expectedHubGen: Long? = null) =
+        todosCoordinator.loadTodoDecisions(todoId, force, expectedHubGen)
+    fun addTodoDecision(
+        todoId: String,
+        question: String,
+        choice: String,
+        reason: String = "",
+        supersedesId: String = "",
+        expectedHubGen: Long? = null,
+    ) = todosCoordinator.addTodoDecision(todoId, question, choice, reason, supersedesId, expectedHubGen)
+    fun setTodoBatchQueueOpen(open: Boolean, expectedHubGen: Long? = null) =
+        todosCoordinator.setBatchQueueOpen(open, expectedHubGen)
+    fun stageTodoBatchDecisionOption(roundKey: String, option: String?, expectedHubGen: Long? = null) =
+        todosCoordinator.stageBatchDecisionOption(roundKey, option, expectedHubGen)
+    fun stageTodoBatchDecisionReply(roundKey: String, reply: String, expectedHubGen: Long? = null) =
+        todosCoordinator.stageBatchDecisionReply(roundKey, reply, expectedHubGen)
+    fun submitStagedTodoBatchDecisions(expectedHubGen: Long? = null) =
+        todosCoordinator.submitStagedBatchDecisions(expectedHubGen)
+    fun checkTaskWatch(todoId: String, parkAt: String, expectedHubGen: Long? = null) =
+        todosCoordinator.checkTaskWatch(todoId, parkAt, expectedHubGen)
+    fun stopTaskWatch(todoId: String, parkAt: String, expectedHubGen: Long? = null) =
+        todosCoordinator.stopTaskWatch(todoId, parkAt, expectedHubGen)
+
+    // ---- Native Deep Inbox Workbench (Wave 36) ----
+
+    fun dismissInboxFeedback(expectedHubGen: Long? = null) =
+        inboxCoordinator.dismissFeedback(expectedHubGen)
+    fun collectInboxNow(expectedHubGen: Long? = null) =
+        inboxCoordinator.collectNow(expectedHubGen)
+    fun loadInboxFolders(force: Boolean = false, expectedHubGen: Long? = null) =
+        inboxCoordinator.loadFolders(force, expectedHubGen)
+    fun setInboxFolderFilter(filter: String, expectedHubGen: Long? = null) =
+        inboxCoordinator.setFolderFilter(filter, expectedHubGen)
+    fun moveInboxItemFolder(itemId: String, move: persona.core.contracts.InboxFolderMove, expectedHubGen: Long? = null) =
+        inboxCoordinator.moveItemFolder(itemId, move, expectedHubGen)
+    fun draftInboxReply(itemId: String, instruction: String = "", expectedHubGen: Long? = null) =
+        inboxCoordinator.draftReply(itemId, instruction, expectedHubGen)
+    fun clearInboxGeneratedDraft(itemId: String, expectedHubGen: Long? = null) =
+        inboxCoordinator.clearGeneratedDraft(itemId, expectedHubGen)
+    fun actOnInboxSuggestion(
+        itemId: String,
+        version: Long,
+        action: String,
+        text: String? = null,
+        expectedHubGen: Long? = null,
+    ) = inboxCoordinator.actOnSuggestion(itemId, version, action, text, expectedHubGen)
+    fun bulkActOnInboxItems(
+        itemIds: List<String>,
+        action: persona.core.contracts.api.InboxBulkAction,
+        expectedHubGen: Long? = null,
+    ) = inboxCoordinator.bulkActOnItems(itemIds, action, expectedHubGen)
+    fun undoLastInboxBulk(expectedHubGen: Long? = null) =
+        inboxCoordinator.undoLastBulk(expectedHubGen)
+    fun setInboxMutesPanelOpen(open: Boolean, expectedHubGen: Long? = null) =
+        inboxCoordinator.setMutesPanelOpen(open, expectedHubGen)
+    fun loadInboxMutes(force: Boolean = false, expectedHubGen: Long? = null) =
+        inboxCoordinator.loadMutes(force, expectedHubGen)
+    fun muteInboxItem(itemId: String, tag: String, expectedHubGen: Long? = null) =
+        inboxCoordinator.muteItem(itemId, tag, expectedHubGen)
+    fun unmuteInboxSource(muteId: String, manager: String? = null, expectedHubGen: Long? = null) =
+        inboxCoordinator.unmute(muteId, manager, expectedHubGen)
+    fun createTaskFromInboxItem(
+        itemId: String,
+        title: String,
+        notes: String = "",
+        markDone: Boolean = false,
+        expectedHubGen: Long? = null,
+    ) = inboxCoordinator.createTaskFromItem(itemId, title, notes, markDone, expectedHubGen)
+    fun loadPersonalTodoSections(manager: String? = null, force: Boolean = false, expectedHubGen: Long? = null) =
+        inboxCoordinator.loadPersonalTodoSections(manager = manager, force = force, expectedHubGen = expectedHubGen)
+    fun createPersonalTodoFromInboxItem(
+        itemId: String,
+        title: String,
+        dueDate: String? = null,
+        section: String? = null,
+        expectedHubGen: Long? = null,
+    ) = inboxCoordinator.createPersonalTodoFromItem(itemId, title, dueDate, section, expectedHubGen)
+    fun handOffInboxItem(itemId: String, text: String, expectedHubGen: Long? = null) =
+        inboxCoordinator.handOffItem(itemId, text, expectedHubGen)
     fun refreshSessionFiles(sessionKey: SessionKey, expectedHubGen: Long? = null) =
         knowledgeAndFilesCoordinator.refreshSessionFiles(sessionKey, expectedHubGen)
     fun toggleSessionFileDiff(sessionKey: SessionKey, path: String, staged: Boolean, expectedHubGen: Long? = null) =
@@ -1751,6 +1884,36 @@ class SpatialAppController(
             if (draft.isBlank()) {
                 messageSendCoordinator.flushDeferredRestoresLocked(sessionKey)
             }
+        }
+    }
+
+    /**
+     * Prepends a redacted Markdown blockquote for [quote] into [sessionKey]'s composer draft (Wave 38).
+     * Returns `true` when the quote is staged in the draft, and `false` when fenced by a stale hub
+     * generation, active inline dictation, read-only session, or blank quote.
+     */
+    fun insertQuoteIntoDraft(
+        sessionKey: SessionKey,
+        quote: SpatialQuotedReply,
+        expectedHubGen: Long? = null,
+    ): Boolean {
+        if (quote.excerpt.isBlank()) return false
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return false
+            if (_state.value.activeDictationSessionKey == sessionKey) return false
+            val session = _state.value.sessions.firstOrNull { it.key == sessionKey }
+            if (session != null && !session.canSend) return false
+            val existing = _state.value.drafts[sessionKey].orEmpty()
+            val composed = SpatialTranscriptActionsModel.composeQuotedDraftText(quote, existing)
+            if (composed == existing) return composed.isNotBlank()
+            messageSendCoordinator.onComposerEditedLocked(sessionKey, composed, bumpComposerGen = false)
+            _state.update { current ->
+                current.copy(
+                    drafts = current.drafts + (sessionKey to composed),
+                    composerGenerations = current.composerGenerations + (sessionKey to ((current.composerGenerations[sessionKey] ?: 0L) + 1L)),
+                )
+            }
+            return true
         }
     }
 
@@ -2468,6 +2631,10 @@ class SpatialAppController(
     fun loadSessionItems(sessionKey: SessionKey) = sessionStreamCoordinator.loadSessionItems(sessionKey)
     fun retrySessionItems(sessionKey: SessionKey, expectedHubGen: Long? = null) =
         sessionStreamCoordinator.retrySessionItems(sessionKey, expectedHubGen)
+    fun loadOlderSessionItems(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        sessionStreamCoordinator.loadOlderSessionItems(sessionKey, expectedHubGen)
+    fun expandFullItem(sessionKey: SessionKey, itemId: String, expectedHubGen: Long? = null) =
+        sessionStreamCoordinator.expandFullItem(sessionKey, itemId, expectedHubGen)
     internal fun buildSessionSubscribePayload(sessionKey: SessionKey): JsonObject =
         sessionStreamCoordinator.buildSessionSubscribePayload(sessionKey)
 

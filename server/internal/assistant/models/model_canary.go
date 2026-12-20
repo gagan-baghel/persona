@@ -297,14 +297,11 @@ func canaryTargetModel(l StoredLauncher) string {
 	if raw == "" {
 		return ""
 	}
-	if l.API == "chat" {
-		resolved, err := resolveAPITierAlias(l, raw)
-		if err != nil {
-			return ""
-		}
-		return resolved
+	resolved, err := resolveAPITierAlias(l, raw)
+	if err != nil {
+		return ""
 	}
-	return raw
+	return resolved
 }
 
 func (c *Component) canaryLastProbe(key canaryKey) time.Time {
@@ -369,13 +366,15 @@ func (c *Component) probeCanaryTarget(ctx context.Context, l StoredLauncher, mod
 		return canaryProbeOutcome{errText: err.Error()}
 	}
 	t.Api = cmp.Or(t.Api, "messages")
-	if t.chatAlias != nil && t.Api == "chat" {
-		resolved, aliasErr := resolveAPITierAlias(*t.chatAlias, t.model)
-		if aliasErr != nil {
-			return canaryProbeOutcome{skipped: true}
-		}
-		t.model = resolved
+	aliasSrc := l
+	if t.chatAlias != nil {
+		aliasSrc = *t.chatAlias
 	}
+	resolved, aliasErr := resolveAPITierAlias(aliasSrc, t.model)
+	if aliasErr != nil {
+		return canaryProbeOutcome{skipped: true}
+	}
+	t.model = resolved
 	if t.Via != "" && c.viaMachineUnavailable(ctx, t.Via) {
 		return canaryProbeOutcome{skipped: true}
 	}

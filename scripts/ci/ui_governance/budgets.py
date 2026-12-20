@@ -11,9 +11,9 @@ that occupies a visible slot: ``pinned``. Each managed region declares a tier an
   tier can never be downgraded in a change.
 * ``standalone-low-density`` is a newer, standalone surface (for example ``core/shell.side-workspace``). It may
   declare a small bounded budget, at most :data:`LOW_DENSITY_MAX` pinned entries per scope, so a graduated
-  standalone region can admit its pinned entry without a frozen approved-defaults row.
+  standalone region can admit its pinned entry without another exception channel.
 
-Like ``approved-defaults.json`` and ``parent-gates.json``, the budget table used by the allow rules is read
+Like ``parent-gates.json``, the budget table used by the allow rules is read
 **only from the trusted Git base**: a change cannot raise its own region's budget and pin a new control in the
 same PR. The diff rules in :func:`change_problems` validate the table the change itself proposes, and
 :func:`coverage_problems` proves the merged tree's pinned counts are declared and within the proposed table.
@@ -223,7 +223,7 @@ def excess_problems(table, before, after):
     return problems
 
 
-def change_problems(before, after):
+def change_problems(before, after, merged_defaults=None):
     """Validate a base->head diff of the budget manifest.
 
     The trusted-base table is ``before`` and the proposed table is ``after`` (both :class:`BudgetTable`). The
@@ -235,15 +235,37 @@ def change_problems(before, after):
       promoted to high only without raising any existing scope budget;
     * a brand-new region is validated structurally by :func:`parse` and truthfully by
       :func:`coverage_problems`.
+
+    When ``merged_defaults`` is the merged snapshot's ``{Key: parity.Default}`` map, the zero-free-slot rule
+    is also enforced for newly declared high-density capacity: a brand-new high-density row, or a scope added
+    to an existing high-density row, may declare only the pinned count the merged tree already carries. A larger
+    positive budget would reserve unearned headroom for a later PR; together with :func:`coverage_problems`
+    (which forbids ``count > limit``) this forces the declared limit to equal the merged count.
     """
     before_regions = before.regions if before is not None else {}
     after_regions = after.regions if after is not None else {}
+    totals = pinned_totals(merged_defaults) if merged_defaults is not None else {}
     problems = []
+
+    def headroom_problem(region, scope, limit, count):
+        return (
+            f"{PATH}: {region} {scope}: newly declared {TIER_HIGH} capacity sets pinned_budget {limit} but the "
+            f"merged tree has {count} pinned default(s); a new high-density row or scope has zero free slots and "
+            "must declare exactly the current pinned count, so no headroom can be reserved for a later change "
+            "(#36134)")
+
     for region in sorted(set(before_regions) | set(after_regions)):
         old = before_regions.get(region)
         new = after_regions.get(region)
         if old is None:
-            continue  # new region: parse + coverage own its legality
+            # A brand-new high-density row cannot pre-declare free slots; parse + coverage own its legality, and
+            # the optional merged counts close the reserved-headroom gap.
+            if merged_defaults is not None and new is not None and new.tier == TIER_HIGH:
+                for scope, limit in sorted(new.scopes.items()):
+                    count = totals.get((region, scope), 0)
+                    if limit > count:
+                        problems.append(headroom_problem(region, scope, limit, count))
+            continue
         if new is None:
             if old.tier == TIER_HIGH:
                 problems.append(
@@ -264,6 +286,14 @@ def change_problems(before, after):
                         f"{PATH}: {region} {scope}: a {TIER_HIGH} scope budget cannot be removed (#36134)")
                 continue
             if old_limit is None or new_limit is None:
+                # A scope newly added to a row that is high-density in the proposed tier has the same
+                # zero-free-slot rule as a new row. Keying off the target tier also covers a
+                # low->high promotion that adds a previously missing scope in the same change (#36134 P2).
+                if (old_limit is None and new_limit is not None and new.tier == TIER_HIGH
+                        and merged_defaults is not None):
+                    count = totals.get((region, scope), 0)
+                    if new_limit > count:
+                        problems.append(headroom_problem(region, scope, new_limit, count))
                 continue
             if old.tier == TIER_HIGH and new_limit > old_limit:
                 problems.append(

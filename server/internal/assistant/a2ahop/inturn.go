@@ -46,7 +46,7 @@ func (s *Engine) A2AHoldInTurn(ctx context.Context, t *a2aTask, i int, to, from 
 // Ordinary messages stay in the durable queue. Verified quotes also
 // need a book entry to suppress their separate owner notice.
 func (s *Engine) HoldConversationInTurn(ctx context.Context, machine, to string, msg relayMsg) {
-	if msg.Tool != "conversation_send" || to == "" {
+	if msg.Tool != "conversation_send" || to == "" || msg.ContentTaint.Active() {
 		return
 	}
 	if msg.Quote != nil {
@@ -57,7 +57,7 @@ func (s *Engine) HoldConversationInTurn(ctx context.Context, machine, to string,
 }
 
 func (m relayMsg) readyInTurn(now time.Time) bool {
-	return m.Tool == "conversation_send" && m.Quote == nil && !m.Due.After(now) && m.TriedAt.IsZero() &&
+	return m.Tool == "conversation_send" && m.Quote == nil && !m.ContentTaint.Active() && !m.Due.After(now) && m.TriedAt.IsZero() &&
 		!m.DeliveryQueued && !m.NoWake && !m.DeferredWake && !m.Withdrawn && m.DoubtedAt.IsZero()
 }
 
@@ -172,7 +172,12 @@ func (s *Engine) ClaimInTurn(ctx context.Context, st a2aStore, session string, i
 	now := time.Now()
 	var texts []string
 	var notes []inTurnNote
-	accept := func(n inTurnNote) bool { return includeConv || n.Conv == nil }
+	accept := func(n inTurnNote) bool {
+		if n.Conv != nil && n.Conv.ContentTaint.Active() {
+			return false
+		}
+		return includeConv || n.Conv == nil
+	}
 	if deferCommit && !includeConv {
 		notes = s.a2aInTurn.TakeMatching(session, now, accept)
 	} else {

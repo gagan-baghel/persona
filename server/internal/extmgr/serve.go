@@ -81,6 +81,7 @@ func (h *Manager) Run(ctx context.Context) error {
 	go h.runLoop(ctx, h.noLockLoop)
 	go h.runLoop(ctx, h.extensionLeaseLoop)
 	h.extensions = newExtensionsWith(h.cfg.dir, h.cfg.extensionConfigs(h.logf), h.logf, h)
+	h.extensions.processCtx, h.extensions.stopProcesses = context.WithCancel(context.WithoutCancel(ctx))
 	h.extensions.stats.redact = h.redactOwnSecrets
 	h.startTokenRecord(ctx) // before any extension starts with a token (extension_scopes.go)
 	h.startConnectors(ctx)  // the extensions' connectors join here (attachExtensions)
@@ -147,6 +148,12 @@ func (h *Manager) shutdown() {
 	h.pageDropExtension("")
 	h.extTerminalDropExtension("")
 	h.webBundleUses.cancel("")
+	if h.extensions != nil {
+		if h.extensions.stopProcesses != nil {
+			defer h.extensions.stopProcesses()
+		}
+		h.DrainExtensions(context.Background(), ExtensionDrainRequest{Reason: "manager_shutdown", TimeoutMS: int(shutdownDrainGrace.Milliseconds())})
+	}
 	h.stopExtensions()
 	h.stopCollab() // the group turns in flight (collab_host.go)
 	if h.schedules != nil {

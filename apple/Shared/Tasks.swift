@@ -30,95 +30,6 @@ nonisolated struct TodoPrerequisite: Codable, Hashable, Sendable {
     }
 }
 
-/// The server's proposed start permissions for one task in a plan, before any task, worktree, or session is created.
-nonisolated struct TaskPermissionPreview: Codable, Hashable, Sendable {
-    var requested: String = ""
-    var effective: String = ""
-    var source: String = ""
-    var reason: String? = nil
-    var revision: String = ""
-    var allowedModes: [String] = []
-    var machine: String = ""
-    var roleHandle: String? = nil
-    var roleLabel: String? = nil
-    var workspace: String = ""
-    var launcher: String = ""
-    var host: String? = nil
-    var agent: String = ""
-    var model: String? = nil
-
-    enum CodingKeys: String, CodingKey {
-        case requested, effective, source, reason, revision, machine, workspace, launcher, host, agent, model
-        case allowedModes = "allowed_modes"
-        case roleHandle = "role_id"
-        case roleLabel = "role"
-    }
-
-    init(requested: String = "", effective: String = "", source: String = "", reason: String? = nil,
-         revision: String = "", allowedModes: [String] = [], machine: String = "", roleHandle: String? = nil,
-         roleLabel: String? = nil, workspace: String = "", launcher: String = "", host: String? = nil,
-         agent: String = "", model: String? = nil) {
-        self.requested = requested
-        self.effective = effective
-        self.source = source
-        self.reason = reason
-        self.revision = revision
-        self.allowedModes = allowedModes
-        self.machine = machine
-        self.roleHandle = roleHandle
-        self.roleLabel = roleLabel
-        self.workspace = workspace
-        self.launcher = launcher
-        self.host = host
-        self.agent = agent
-        self.model = model
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        requested = (try? c.decodeIfPresent(String.self, forKey: .requested)) ?? ""
-        effective = (try? c.decodeIfPresent(String.self, forKey: .effective)) ?? ""
-        source = (try? c.decodeIfPresent(String.self, forKey: .source)) ?? ""
-        reason = try? c.decodeIfPresent(String.self, forKey: .reason)
-        revision = (try? c.decodeIfPresent(String.self, forKey: .revision)) ?? ""
-        allowedModes = (try? c.decodeIfPresent([String].self, forKey: .allowedModes)) ?? []
-        machine = (try? c.decodeIfPresent(String.self, forKey: .machine)) ?? ""
-        roleHandle = try? c.decodeIfPresent(String.self, forKey: .roleHandle)
-        roleLabel = try? c.decodeIfPresent(String.self, forKey: .roleLabel)
-        workspace = (try? c.decodeIfPresent(String.self, forKey: .workspace)) ?? ""
-        launcher = (try? c.decodeIfPresent(String.self, forKey: .launcher)) ?? ""
-        host = try? c.decodeIfPresent(String.self, forKey: .host)
-        agent = (try? c.decodeIfPresent(String.self, forKey: .agent)) ?? ""
-        model = try? c.decodeIfPresent(String.self, forKey: .model)
-    }
-}
-
-/// Per-task permission previews returned by `POST /api/v1/task-plans/{id}/permission-preview`.
-nonisolated struct PlanPermissionReview: Codable, Hashable, Sendable {
-    var permissions: [TaskPermissionPreview]
-    var readyCount: Int
-    var blockedCount: Int
-
-    enum CodingKeys: String, CodingKey {
-        case permissions
-        case readyCount = "ready_count"
-        case blockedCount = "blocked_count"
-    }
-
-    init(permissions: [TaskPermissionPreview] = [], readyCount: Int = 0, blockedCount: Int = 0) {
-        self.permissions = permissions
-        self.readyCount = readyCount
-        self.blockedCount = blockedCount
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        permissions = (try? c.decodeIfPresent([TaskPermissionPreview].self, forKey: .permissions)) ?? []
-        readyCount = (try? c.decodeIfPresent(Int.self, forKey: .readyCount)) ?? 0
-        blockedCount = (try? c.decodeIfPresent(Int.self, forKey: .blockedCount)) ?? 0
-    }
-}
-
 /// One task of a plan, as the assistant proposed it (and the user may have edited it).
 nonisolated struct PlanTask: Codable, Hashable, Sendable {
     var title: String
@@ -1945,21 +1856,26 @@ nonisolated extension APIClient {
     /// run planned it start this kind by itself from now on: sent only when set, so a hub before it never sees the key.
     /// When `permissions` is provided, posts to `/permission-start` with the reviewed snapshot.
     func startPlan(_ id: String, edits: [PlanTask]? = nil, remember: Bool = false, scheduleGrant: Bool = false,
-                   permissions: [TaskPermissionPreview]? = nil, startReadyOnly: Bool = false) async throws -> TaskPlan {
+                   permissions: [TaskPermissionPreview]? = nil, startReadyOnly: Bool = false,
+                   confirmUnverified: [Int] = []) async throws -> TaskPlan {
         struct Body: Encodable {
             var tasks: [PlanTask]?
             var remember: Bool
             var scheduleGrant: Bool?
             var permissions: [TaskPermissionPreview]?
             var startReadyOnly: Bool?
+            /// Rows the owner starts on their own confirmation although their permission is unverified (owner_confirmable).
+            var confirmUnverified: [Int]?
             enum CodingKeys: String, CodingKey {
                 case tasks, remember, permissions
                 case scheduleGrant = "schedule_grant"
                 case startReadyOnly = "start_ready_only"
+                case confirmUnverified = "confirm_unverified"
             }
         }
         let body = Body(tasks: edits, remember: remember, scheduleGrant: scheduleGrant ? true : nil,
-                        permissions: permissions, startReadyOnly: startReadyOnly ? true : nil)
+                        permissions: permissions, startReadyOnly: startReadyOnly ? true : nil,
+                        confirmUnverified: confirmUnverified.isEmpty ? nil : confirmUnverified)
         let operation = permissions != nil ? "permission-start" : "start"
         return try await post("/api/v1/task-plans/\(id)/\(operation)", body: body, as: PlanResponse.self).plan
     }

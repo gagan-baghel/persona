@@ -55,12 +55,55 @@ func (f *backgroundRouteFixture) patch(t *testing.T, path string, revision assis
 	response[assistantwire.UIPlacementReceipt](t, w, status)
 }
 
+// patchReceipt performs a successful PATCH and returns the receipt so grouped-adoption/undo flows can chain revisions.
+func (f *backgroundRouteFixture) patchReceipt(t *testing.T, path string, revision assistantwire.UIPlacementRevision, ops ...assistantwire.UIPlacementOp) assistantwire.UIPlacementReceipt {
+	t.Helper()
+	body := encode(t, assistantwire.UIPlacementPatch{Owner: f.owner, Revision: revision, Operations: ops})
+	w := uiPlacementRequest(f.mux, http.MethodPatch, path, f.owner.HubScope, "full", body)
+	return response[assistantwire.UIPlacementReceipt](t, w, http.StatusOK)
+}
+
+func backgroundTarget() *assistantwire.UIPlacementTarget {
+	return &assistantwire.UIPlacementTarget{Scope: "global", RegionID: messageProcessBlocks, ID: messageBackgroundActivity}
+}
+
 func backgroundOp(vis assistantwire.UIPlacementVisibility) assistantwire.UIPlacementOp {
 	return assistantwire.UIPlacementOp{
 		Op:         assistantwire.UIPlacementOpSetVisibility,
-		Target:     &assistantwire.UIPlacementTarget{Scope: "global", RegionID: messageProcessBlocks, ID: messageBackgroundActivity},
+		Target:     backgroundTarget(),
 		Visibility: vis,
 	}
+}
+
+func backgroundClearOp() assistantwire.UIPlacementOp {
+	return assistantwire.UIPlacementOp{
+		Op:     assistantwire.UIPlacementOpClearOverride,
+		Target: backgroundTarget(),
+		Leaf:   assistantwire.UIPlacementLeafVisibility,
+	}
+}
+
+func backgroundAdoptOp(state assistantwire.UIPlacementState) assistantwire.UIPlacementOp {
+	return assistantwire.UIPlacementOp{
+		Op:                   assistantwire.UIPlacementOpAdoptRecommendation,
+		Revision:             state.Layout.Revision,
+		RecommendationDigest: state.Recommendation.Digest,
+		Confirmed: []assistantwire.UIPlacementConfirmation{{
+			Target: *backgroundTarget(), Leaf: assistantwire.UIPlacementLeafVisibility,
+		}},
+	}
+}
+
+// backgroundPinnedThenExpanded drives the canonical bool to expanded through a direct leaf write and returns the fresh
+// read state carrying the current revision.
+func (f *backgroundRouteFixture) backgroundExpanded(t *testing.T) assistantwire.UIPlacementState {
+	t.Helper()
+	state := f.get(t, legacyPath)
+	f.patch(t, legacyPath, state.Layout.Revision, http.StatusOK, backgroundOp(pinned))
+	if f.folded != false {
+		t.Fatalf("setup pinned did not expand canonical: folded=%v", f.folded)
+	}
+	return f.get(t, legacyPath)
 }
 
 func TestBackgroundActivityBridgeRoutesConverge(t *testing.T) {
@@ -140,5 +183,144 @@ func TestBackgroundActivityRouteWriteFailureReturnsUnavailable(t *testing.T) {
 	w := uiPlacementRequest(mux, http.MethodPatch, legacyPath, owner.HubScope, "full", body)
 	if w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("bridge write failure status = %d, want 503: %s", w.Code, w.Body.String())
+	}
+}
+
+// clear_override must converge the canonical fold bool from the committed result, not only direct set_visibility.
+func TestBackgroundActivityClearOverrideSyncsCanonical(t *testing.T) {
+	f := newBackgroundRouteFixture(t)
+	state := f.backgroundExpanded(t)
+	writes := f.writes
+
+	f.patch(t, legacyPath, state.Layout.Revision, http.StatusOK, backgroundClearOp())
+	if f.writes != writes+1 || f.folded != true {
+		t.Fatalf("clear sync writes=%d (base %d) folded=%v, want +1/true", f.writes, writes, f.folded)
+	}
+	// The next read must stay folded rather than being overwritten by the stale canonical value.
+	after := f.get(t, legacyPath)
+	if got := composerEntry(composerBucket(after.Effective, "global", messageProcessBlocks), messageBackgroundActivity).Visibility; got != hidden {
+		t.Fatalf("post-clear effective = %q, want hidden", got)
+	}
+}
+
+// adopt_recommendation must sync the canonical bool to the adopted committed visibility.
+func TestBackgroundActivityAdoptRecommendationSyncsCanonical(t *testing.T) {
+	f := newBackgroundRouteFixture(t)
+	state := f.backgroundExpanded(t)
+	writes := f.writes
+
+	f.patch(t, legacyPath, state.Layout.Revision, http.StatusOK, backgroundAdoptOp(state))
+	if f.writes != writes+1 || f.folded != true {
+		t.Fatalf("adopt sync writes=%d (base %d) folded=%v, want +1/true", f.writes, writes, f.folded)
+	}
+	after := f.get(t, legacyPath)
+	if got := composerEntry(composerBucket(after.Effective, "global", messageProcessBlocks), messageBackgroundActivity).Visibility; got != hidden {
+		t.Fatalf("post-adopt effective = %q, want hidden", got)
+	}
+}
+
+// undo_grouped_adoption restores the pre-adoption (expanded) row and must sync canonical back to expanded.
+func TestBackgroundActivityUndoGroupedAdoptionSyncsCanonical(t *testing.T) {
+	f := newBackgroundRouteFixture(t)
+	state := f.backgroundExpanded(t)
+
+	adopted := f.patchReceipt(t, legacyPath, state.Layout.Revision, backgroundAdoptOp(state))
+	if f.folded != true {
+		t.Fatalf("adopt should fold to hidden: folded=%v", f.folded)
+	}
+	if adopted.ProtectedUndo == nil || adopted.ProtectedUndo.Revision != adopted.Layout.Revision {
+		t.Fatalf("adoption receipt must carry a protected undo: %+v", adopted.ProtectedUndo)
+	}
+
+	writes := f.writes
+	undo := assistantwire.UIPlacementOp{
+		Op:       assistantwire.UIPlacementOpUndoGroupedAdoption,
+		Revision: adopted.Layout.Revision,
+	}
+	f.patch(t, legacyPath, adopted.Layout.Revision, http.StatusOK, undo)
+	if f.writes != writes+1 || f.folded != false {
+		t.Fatalf("undo sync writes=%d (base %d) folded=%v, want +1/false", f.writes, writes, f.folded)
+	}
+	after := f.get(t, legacyPath)
+	if got := composerEntry(composerBucket(after.Effective, "global", messageProcessBlocks), messageBackgroundActivity).Visibility; got != pinned {
+		t.Fatalf("post-undo effective = %q, want pinned", got)
+	}
+}
+
+// A reorder (move_before) that merely targets the background leaf must not sync the canonical fold bool. When the
+// canonical value was changed out of band after the stored visibility override went stale, a predicate that matched
+// any op carrying the leaf target would write the stale stored visibility back and clobber the out-of-band choice.
+func TestBackgroundActivityReorderDoesNotClobberOutOfBandCanonical(t *testing.T) {
+	f := newBackgroundRouteFixture(t)
+	state := f.backgroundExpanded(t) // stored leaf + canonical both pinned/expanded (folded=false)
+
+	// Another surface folds canonical to hidden without updating the stored pinned override.
+	f.folded = true
+	writes := f.writes
+
+	reorder := assistantwire.UIPlacementOp{
+		Op:       assistantwire.UIPlacementOpMoveBefore,
+		Target:   backgroundTarget(),
+		BeforeID: "core/message.thinking-block",
+	}
+	f.patch(t, legacyPath, state.Layout.Revision, http.StatusOK, reorder)
+
+	if f.writes != writes {
+		t.Fatalf("reorder triggered %d bridge writes, want 0", f.writes-writes)
+	}
+	if f.folded != true {
+		t.Fatalf("reorder clobbered out-of-band canonical fold to %v, want true", f.folded)
+	}
+}
+
+// The intent predicate must distinguish explicit visibility choices from merely targeting the managed leaf.
+func TestBackgroundActivityVisibilityTouchedClassification(t *testing.T) {
+	bg := backgroundTarget()
+	other := &assistantwire.UIPlacementTarget{Scope: "global", RegionID: messageProcessBlocks, ID: "core/message.thinking-block"}
+	cases := []struct {
+		name string
+		op   assistantwire.UIPlacementOp
+		want bool
+	}{
+		{"set visibility on leaf", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpSetVisibility, Target: bg, Visibility: hidden}, true},
+		{"set visibility on other leaf", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpSetVisibility, Target: other, Visibility: hidden}, false},
+		{"clear visibility leaf", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpClearOverride, Target: bg, Leaf: assistantwire.UIPlacementLeafVisibility}, true},
+		{"clear whole override", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpClearOverride, Target: bg}, true},
+		{"clear order leaf", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpClearOverride, Target: bg, Leaf: assistantwire.UIPlacementLeafOrder}, false},
+		{"clear slot leaf", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpClearOverride, Target: bg, Leaf: assistantwire.UIPlacementLeafSlot}, false},
+		{"move before leaf", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpMoveBefore, Target: bg, BeforeID: "core/message.thinking-block"}, false},
+		{"adopt visibility confirmation", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpAdoptRecommendation, Confirmed: []assistantwire.UIPlacementConfirmation{{Target: *bg, Leaf: assistantwire.UIPlacementLeafVisibility}}}, true},
+		{"adopt order confirmation", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpAdoptRecommendation, Confirmed: []assistantwire.UIPlacementConfirmation{{Target: *bg, Leaf: assistantwire.UIPlacementLeafOrder}}}, false},
+		{"adopt other target visibility", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpAdoptRecommendation, Confirmed: []assistantwire.UIPlacementConfirmation{{Target: *other, Leaf: assistantwire.UIPlacementLeafVisibility}}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := backgroundActivityVisibilityTouched([]assistantwire.UIPlacementOp{tc.op}); got != tc.want {
+				t.Fatalf("backgroundActivityVisibilityTouched = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// An unrelated layout edit must not write the canonical fold bool, even when canonical was changed out of band and
+// the stored placement leaf still shows the default.
+func TestBackgroundActivityUnrelatedOpDoesNotSyncCanonical(t *testing.T) {
+	f := newBackgroundRouteFixture(t)
+	state := f.get(t, legacyPath)
+	// Another surface expanded the canonical bool without a stored leaf override.
+	f.folded = false
+	writes := f.writes
+
+	thinking := assistantwire.UIPlacementOp{
+		Op:         assistantwire.UIPlacementOpSetVisibility,
+		Target:     &assistantwire.UIPlacementTarget{Scope: "global", RegionID: messageProcessBlocks, ID: "core/message.thinking-block"},
+		Visibility: hidden,
+	}
+	f.patch(t, legacyPath, state.Layout.Revision, http.StatusOK, thinking)
+	if f.writes != writes {
+		t.Fatalf("unrelated op triggered %d bridge writes, want 0", f.writes-writes)
+	}
+	if f.folded != false {
+		t.Fatalf("unrelated op clobbered canonical fold to %v, want false", f.folded)
 	}
 }

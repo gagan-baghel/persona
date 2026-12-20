@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
@@ -59,6 +60,16 @@ func (m *Machine) residentRestartBarrier(ctx context.Context, peer *rpc.Peer, pr
 			peer.ResumeCalls()
 		}
 		m.mu.Unlock()
+		// Name what kept the barrier from draining: the calls whose replies never arrived before
+		// the announcement gave up and closed the connection.
+		if m.d != nil && m.d.logf != nil {
+			if methods := peer.PendingMethods(); len(methods) > 0 {
+				m.d.logf("[%s] resident restart barrier ended with %d call(s) still out: %s (reason: %v)",
+					m.cfg.ID, len(methods), strings.Join(methods, ", "), err)
+			} else {
+				m.d.logf("[%s] resident restart barrier ended before its pending calls drained (reason: %v)", m.cfg.ID, err)
+			}
+		}
 		return nil, err
 	}
 	return map[string]bool{"restart_ready": true}, nil

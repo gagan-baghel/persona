@@ -729,11 +729,7 @@ internal fun SpatialExtensionMarketPane(
                 )
             }
 
-            if (marketsState.catalogLoading && catalog == null) {
-                item(key = "catalog_loading") {
-                    WorkbenchEmptyCard(message = stringResource(R.string.spacepro_mkt_catalog_loading))
-                }
-            } else if (!marketsState.catalogError.isNullOrBlank() && catalog == null) {
+            if (!marketsState.catalogError.isNullOrBlank()) {
                 item(key = "catalog_error") {
                     Column(
                         modifier = Modifier
@@ -754,6 +750,14 @@ internal fun SpatialExtensionMarketPane(
                         )
                     }
                 }
+            }
+
+            if (marketsState.catalogLoading && catalog == null) {
+                item(key = "catalog_loading") {
+                    WorkbenchEmptyCard(message = stringResource(R.string.spacepro_mkt_catalog_loading))
+                }
+            } else if (!marketsState.catalogError.isNullOrBlank() && catalog == null) {
+                // Error card already rendered above.
             } else if (items.isEmpty()) {
                 item(key = "catalog_empty") {
                     WorkbenchEmptyCard(

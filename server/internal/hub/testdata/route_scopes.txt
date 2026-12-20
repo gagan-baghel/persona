@@ -207,6 +207,7 @@ todos.write          DELETE /api/v1/todos/{id}/spaces/{mid}/{space...}
 -                    GET /api/v1/admin/routes
 -                    GET /api/v1/admin/sessions
 -                    GET /api/v1/admin/state
+-                    GET /api/v1/admin/tls/status
 -                    GET /api/v1/admin/usage-sources
 -                    GET /api/v1/agent-shares
 -                    GET /api/v1/agent-shares/{share_id}
@@ -831,6 +832,7 @@ todos.write          PATCH /api/v1/todos/{id}
 -                    POST /api/v1/admin/restart
 -                    POST /api/v1/admin/setup
 -                    POST /api/v1/admin/setup-code
+-                    POST /api/v1/admin/tls/rotate
 -                    POST /api/v1/admin/usage-sources
 -                    POST /api/v1/admin/usage-sources/test
 -                    POST /api/v1/agent-shares

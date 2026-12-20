@@ -110,6 +110,7 @@ func ReadonlyStopUnsupported(kind string, err error) bool {
 		return false
 	}
 	return reply.Code == "method_not_found" ||
+		reply.Code == "unknown_method" ||
 		reply.Code == "" && (reply.Message == "unknown method agent.readonly_stop" ||
 			reply.Message == "no handler for agent.readonly_stop")
 }
@@ -311,7 +312,7 @@ func ReplayReports(ctx context.Context, send Dialer) error {
 			return err
 		}
 		var req Request
-		if json.Unmarshal(raw, &req) != nil || req.Name != "report_to_supervisor" || req.Assistant || req.Guest || (req.Kind != "cli.call" && req.Kind != BoundReport) {
+		if json.Unmarshal(raw, &req) != nil || req.Name != "report_to_supervisor" || req.Assistant || req.Guest || (req.Kind != "cli.call" && req.Kind != BoundReport && req.Kind != ReadonlyStopReport) {
 			continue
 		}
 		var args struct {

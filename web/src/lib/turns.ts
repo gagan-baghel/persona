@@ -19,6 +19,8 @@ import {
   foldHasUnrecoveredError,
   foldsMainChatBackground,
   isActiveAskUserCall,
+  isClippedObj,
+  isIncompleteTool,
   isOwnerInjected,
   legacyFoldMayHideOwnerAlert,
   ownerVisibleBackgroundRound,
@@ -1205,6 +1207,11 @@ function supervisionDisposition(
     const { bareName: name, input } = readPersonaToolCall(use);
     if (!name) continue;
     const result = results?.get(use.id) ?? (use.tool_use_id ? results?.get(use.tool_use_id) : undefined);
+    // An unpaired or truncated task_review is a hard boundary in every projection, including the legacy triage
+    // activity path: returning "user" keeps the round on the main timeline instead of tagging it activity:true and
+    // letting splitBackgroundActivity hide it. Must precede the error skip so a truncated error receipt stays visible
+    // too; mirrors roundSignal (#36137).
+    if (name === "task_review" && (!result || isIncompleteTool(result) || isIncompleteTool(use))) return "user";
     if (result?.is_error) continue;
     // A waiting question is user-facing before its receipt arrives. Under full folding, once ask_user has settled
     // (not in active pending sets) it auto-collapses into the unified background summary instead of staying open forever.
@@ -1222,9 +1229,14 @@ function supervisionDisposition(
     let receipt: { background?: boolean; visibility?: string } | undefined;
     try { receipt = JSON.parse(stripToolResultTimestampHeaders(result.text ?? "")); } catch { /* Legacy receipts carry no flags. */ }
     if (name === "task_review") {
-      if (strictDetach && taskReviewEscalatedToOwner(result)) return "user";
-      const verdict = input?.verdict;
-      if (verdict === "needs_user" || verdict === "accepted" && (input?.user_check === true || (strictDetach ? !strictInternalReview(result) : receipt?.background !== true))) return "user";
+      // A server clip marks large arguments with zz_persona_clipped while leaving stored.complete/full_size empty
+      // (clip_bound.go), so the incomplete-tool guard above cannot see it. Align with roundSignal: a clipped input
+      // is not trustworthy enough to accept as a foldable review and stays user-visible (#36137).
+      if (!input || isClippedObj(input)) return "user";
+      const verdict = input.verdict;
+      if (verdict === "needs_user") return "user";
+      if (verdict === "accepted" && (input.user_check === true || (strictDetach && !strictInternalReview(result)))) return "user";
+      if ((verdict === "parked" || verdict === "rework" || strictDetach) && taskReviewEscalatedToOwner(result)) return "user";
     } else {
       if (receipt?.visibility === "user") return "user";
       silent ||= receipt?.visibility === "silent";

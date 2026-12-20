@@ -26,6 +26,9 @@ final class AppModel {
     /// Every hub paired and the groups they form (HubStore, docs/protocol/multi-hub.md). Changed only through the group
     /// functions (HubLinks.swift), which save it (`saveRegistry`).
     var registry: HubRegistry
+    #if os(iOS)
+    @ObservationIgnored lazy var workoutReports = WorkoutReports.shared
+    #endif
     /// The keychain could not be read at launch (before the first unlock after boot): `registry` is empty because it is
     /// unknown, not because nothing is paired. Nothing is written until it reads (`retryRegistry`).
     @ObservationIgnored private(set) var registryUnreadable = false
@@ -2005,6 +2008,7 @@ final class AppModel {
         registry = HubRegistry()
         syncCountsPairings()
         #if os(iOS)
+        workoutReports.forgetAll()
         refreshStarred(reset: true)
         refreshAssistantNotifications(reset: true)
         #endif
@@ -2806,9 +2810,24 @@ final class AppModel {
         Task { await refreshAssistant() }
     }
 
-    /// Whether the main conversation folds its background rounds (docs/apple/ios.md "Background rounds"): on until the
-    /// hub says off, an older hub and settings not read yet included.
-    var mainBackgroundFolded: Bool { assistantConfig?.backgroundFolded ?? true }
+    /// Resolves whether background activity folds from the governed placement leaf first and the legacy profile
+    /// setting as the fallback. An absent leaf (older hub or placements not loaded) and an absent legacy field both
+    /// default to folded.
+    nonisolated static func backgroundFolded(placement: Bool?, assistant: Bool?) -> Bool {
+        placement ?? assistant ?? true
+    }
+
+    /// Whether the main conversation folds its background rounds (docs/apple/ios.md "Background rounds"): consumes
+    /// the governed `core/message.background-activity` leaf for the session's hub when it is present, otherwise the
+    /// legacy `assistant.main_background_folded` value (on unless the hub says off, including an older hub).
+    func backgroundFolded(for group: String?) -> Bool {
+        let target = group.flatMap { link($0) } ?? hub
+        return Self.backgroundFolded(placement: target?.backgroundActivityFolded,
+                                     assistant: assistantConfig?.backgroundFolded)
+    }
+
+    /// Whether the main conversation folds its background rounds for the displayed hub group.
+    var mainBackgroundFolded: Bool { backgroundFolded(for: hubGroup) }
 
     /// Whether `key`'s list reads ask a newer hub for server-side background folds (`fold_background=1`): the main
     /// conversation or a direction leader in the default folded mode. Incremental `after_seq`, range reads and
@@ -2820,7 +2839,7 @@ final class AppModel {
         let isFoldConversation = (mainID.map { !$0.isEmpty && key.sessionID == $0 } ?? false) || leaders.contains(key.sessionID)
         let assistant = session(key)?.assistant ?? configured ?? isFoldConversation
         return ChatLines.foldsBackground(assistant: assistant, conversation: key.sessionID,
-                                         main: mainID, on: mainBackgroundFolded, leaders: leaders)
+                                         main: mainID, on: backgroundFolded(for: key.group), leaders: leaders)
     }
 
     /// Settings › Assistant › Fold Background Rounds. Shown at once, put back if the hub says no.
@@ -2829,12 +2848,15 @@ final class AppModel {
         let was = shown.mainBackgroundFolded
         shown.mainBackgroundFolded = on
         assistantConfig = shown
+        hub?.refreshBackgroundActivityPlacement()
         do {
             let st = try await api.setAssistant(mainBackgroundFolded: on)
             guard showsPage(of: api) else { return }
             assistantConfig?.mainBackgroundFolded = st.mainBackgroundFolded
+            hub?.refreshBackgroundActivityPlacement()
         } catch {
             if showsPage(of: api) { assistantConfig?.mainBackgroundFolded = was }
+            hub?.refreshBackgroundActivityPlacement()
             show(error)
         }
     }
@@ -5174,7 +5196,10 @@ final class AppModel {
             agentSwitch.updateHubFeatures(group, features: Set(hello.features))
             if isHub { RecordingModule.tellSurfaces() } // the watch, the widgets and the control follow the recording module too (#15214)
             #if os(iOS)
-            if isHub { Task { await HealthIntakeSync.shared.refresh(model: self) } }
+            if isHub {
+                workoutReports.handleHello(model: self)
+                Task { await HealthIntakeSync.shared.refresh(model: self) }
+            }
             #endif
             refoldSides() // this hub may fold side sessions now, or no longer (#7944)
             if let link = link(group), !link.isDemo { hydrateSessionListAfterHello(link) }
@@ -5362,6 +5387,7 @@ final class AppModel {
                 api: api(group)
             )
         case .assistantSettings(let manager):
+            link(group)?.refreshBackgroundActivityPlacement()
             if isHub { assistantSettingsChanged(manager: manager) }
         case .modelProfile(let manager):
             if isHub, Self.assistantSettingsConcerns(eventManager: manager, shownManager: assistantManagerID,
@@ -7660,6 +7686,7 @@ final class AppModel {
         TodoOutbox.forgetHubs(gone) // the To-dos list's writes on those hubs: never sent, and off the disk
         #if os(iOS)
         LarkMeetingJoinModel.shared.forget(groups: gone, in: stateFolder)
+        workoutReports.forgetGroups(gone, model: self)
         #endif
         if let k = openChat, gone.contains(k.group) { openChat = nil }
         if let k = assistantCurrent, gone.contains(k.group) { assistantCurrent = nil }
@@ -7712,6 +7739,7 @@ final class AppModel {
         SavedPromptStore.shared.forget()
         #if os(iOS)
         LarkMeetingJoinModel.shared.syncHubState()
+        workoutReports.handleHubChanged(model: self)
         refreshSavedPromptPlacements()
         #endif
         SavedPromptStore.shared.reload()

@@ -866,7 +866,7 @@ func TestFoldBackgroundPlanAUnifiedBoundary(t *testing.T) {
 	followup := func(base int) []proto.Item {
 		return []proto.Item{
 			bgUser(base, "scheduled follow-up", &proto.MessageSource{Kind: proto.SourceFollowup, Title: "daily follow-up"}),
-			bgAssistantText(base + 1, "follow-up report ready"),
+			bgAssistantText(base+1, "follow-up report ready"),
 			bgCall(base+2, "fu-"+itoaSeq(base), "Bash", `{"command":"date"}`),
 			bgResult(base+3, "fu-"+itoaSeq(base), "ok"),
 		}
@@ -874,7 +874,7 @@ func TestFoldBackgroundPlanAUnifiedBoundary(t *testing.T) {
 	relay := func(base int) []proto.Item {
 		return []proto.Item{
 			bgUser(base, "relay result", &proto.MessageSource{Kind: proto.SourceConversation}),
-			bgAssistantText(base + 1, "the other conversation finished its research"),
+			bgAssistantText(base+1, "the other conversation finished its research"),
 		}
 	}
 

@@ -69,6 +69,38 @@ class CounterTests(unittest.TestCase):
         self.assertEqual(len(guard.violations([shown], [gated, gated])), 1)
         self.assertEqual(len(guard.violations([shown, gated], [shown, shown])), 1)
 
+    def test_moved_helper_matches_unchanged_cross_file_entry_and_blocks_duplication_or_tier_crossing(self):
+        src = "web/src/lib/files.ts"
+        dst = "web/src/lib/path-normalize.ts"
+        key = (False, "normalizePath", "digest-a")
+        old = guard.Entry(f"Core UI in {src}", "item out part", True, src, 228,
+                          condition='part!==".."||!abs', moved_helper=key)
+        moved = guard.Entry(f"Core UI in {dst}", "item out part", True, dst, 8,
+                            condition='part!==".."||!abs', moved_helper=key)
+        # Pure move is neutral.
+        self.assertEqual(guard.violations([old], [moved]), [])
+        # Duplication (kept in source and copied to destination) still fails.
+        self.assertEqual(len(guard.violations([old], [old, moved])), 1)
+        # Changed helper digest does not match.
+        edited = guard.Entry(f"Core UI in {dst}", "item out part", True, dst, 8,
+                             condition='part!==".."||!abs', moved_helper=(False, "normalizePath", "digest-b"))
+        self.assertEqual(len(guard.violations([old], [edited])), 1)
+        # Cross-tier move (internal -> core) does not match.
+        other_tier = guard.Entry(f"Core UI in {dst}", "item out part", True, dst, 8,
+                                 condition='part!==".."||!abs', moved_helper=(True, "normalizePath", "digest-a"))
+        self.assertEqual(len(guard.violations([old], [other_tier])), 1)
+        # Moving into or out of a managed host file does not match.
+        managed_dst = guard.Entry(f"Core UI in {dst}", "item out part", True, dst, 8,
+                                  condition='part!==".."||!abs', moved_helper=key, managed=True)
+        self.assertEqual(len(guard.violations([old], [managed_dst])), 1)
+        managed_src = guard.Entry(f"Core UI in {src}", "item out part", True, src, 228,
+                                  condition='part!==".."||!abs', moved_helper=key, managed=True)
+        self.assertEqual(len(guard.violations([managed_src], [moved])), 1)
+        # Registered surfaces are never cross-file matched as moved helpers.
+        reg_old = guard.Entry("page-toolbar", "item out part", True, src, 10, moved_helper=key)
+        reg_new = guard.Entry("workspace-toolbar", "item out part", True, dst, 10, moved_helper=key)
+        self.assertEqual(len(guard.violations([reg_old], [reg_new])), 1)
+
 
 class PathCanonTests(unittest.TestCase):
     """Cross-directory moves must compare equal after one unified normalization choke point."""
@@ -976,27 +1008,6 @@ export function TaskOutcomesProbe({{ p, setFilter }}) {{
         new, _ = guard.page_entries(files, self.parse, owners, catalog, projection_facts=facts)
         self.assertTrue(guard.violations(old, new))
 
-    def test_projection_credit_takes_an_approved_default_only_when_both_sides_declare_it(self):
-        catalog = slots.local()
-        owners = guard.discovery.Ownership("")
-        button = ('<button type="button" data-ui-placement={TASK_OUTCOMES_FILTERS} '
-                  'onClick={() => setFilter("all")}>All</button>')
-        for binding, default, approved, credited in (
-            ("pinned", "pinned", "pinned", True),
-            ("pinned", "pinned", None, False),     # not in the approved-defaults table
-            ("pinned", "more", "pinned", False),   # the Go catalog declares another value
-            ("hidden", "pinned", "pinned", False),  # the typed binding disagrees
-            ("more", "more", "pinned", False),     # both agree, but not on the approved value
-        ):
-            with self.subTest(binding=binding, default=default, approved=approved):
-                facts = {self.PROJECTION_ENTRY: {"hidden": default == "hidden", "default": default, "approved": approved,
-                                                 "hosts": frozenset({self.PROJECTION_HOST}),
-                                                 "region": "core/usage.task-outcomes"}}
-                files = self._projection_files(button, binding_default=binding)
-                old, _ = guard.page_entries({}, self.parse, owners, catalog, projection_facts=facts)
-                new, _ = guard.page_entries(files, self.parse, owners, catalog, projection_facts=facts)
-                self.assertEqual(not guard.violations(old, new), credited)
-
     def test_projection_credit_takes_a_trusted_parent_gate_default_when_both_sides_declare_it(self):
         catalog = slots.local()
         owners = guard.discovery.Ownership("")
@@ -1012,7 +1023,7 @@ export function TaskOutcomesProbe({{ p, setFilter }}) {{
         ):
             with self.subTest(binding=binding, default=default, gate=gate):
                 facts = {self.PROJECTION_ENTRY: {"hidden": default == "hidden", "default": default,
-                                                 "approved": None, "gate": gate,
+                                                 "gate": gate,
                                                  "hosts": frozenset({self.PROJECTION_HOST}),
                                                  "region": "core/usage.task-outcomes"}}
                 files = self._projection_files(button, binding_default=binding)
@@ -1025,7 +1036,7 @@ export function TaskOutcomesProbe({{ p, setFilter }}) {{
         owners = guard.discovery.Ownership("")
         button = ('<button type="button" data-ui-placement={TASK_OUTCOMES_FILTERS} '
                   'onClick={() => setFilter("all")}>All</button>')
-        # A budget-covered pinned entry is credited exactly like an approved/gated one; an uncovered pinned fact is not.
+        # A budget-covered pinned entry is credited exactly like a gated one; an uncovered pinned fact is not.
         for binding, default, budget, credited in (
             ("pinned", "pinned", True, True),
             ("pinned", "pinned", False, False),       # no trusted-base budget covers it
@@ -1034,7 +1045,7 @@ export function TaskOutcomesProbe({{ p, setFilter }}) {{
         ):
             with self.subTest(binding=binding, default=default, budget=budget):
                 facts = {self.PROJECTION_ENTRY: {"hidden": default == "hidden", "default": default,
-                                                 "approved": None, "gate": None, "budget": budget,
+                                                 "gate": None, "budget": budget,
                                                  "hosts": frozenset({self.PROJECTION_HOST}),
                                                  "region": "core/usage.task-outcomes"}}
                 files = self._projection_files(button, binding_default=binding)
@@ -1055,7 +1066,7 @@ export function TaskOutcomesProbe({{ p, setFilter }}) {{
 } as const;'''
         go = {("core/usage.task-outcomes", "core/usage.task-outcomes.filters"): Default(True, "pinned")}
         budget_entries = frozenset({("core/usage.task-outcomes", "core/usage.task-outcomes.filters")})
-        facts = guard.projection_facts(registry, go, None, None, budget_entries)
+        facts = guard.projection_facts(registry, go, budget_entries=budget_entries)
         self.assertTrue(facts[self.PROJECTION_ENTRY]["budget"])
         self.assertEqual(facts[self.PROJECTION_ENTRY]["default"], "pinned")
         # Without the covered-pair set the fact carries no budget credit.
@@ -1092,7 +1103,7 @@ export function TaskOutcomesProbe({{ p, setFilter }}) {{
         evaluation = gates.Evaluation(
             frozenset({"core/usage.task-outcomes"}), frozenset(), [], [],
             {("core/usage.task-outcomes", ""): "feature:gate_lab"})
-        facts = guard.projection_facts(registry, go, None, evaluation)
+        facts = guard.projection_facts(registry, go, gated=evaluation)
         self.assertEqual(facts[self.PROJECTION_ENTRY]["gate"], "feature:gate_lab")
         self.assertEqual(facts[self.PROJECTION_ENTRY]["default"], "pinned")
         # A graduating evaluation withholds the gate label even though the binding still exists.
@@ -1100,7 +1111,7 @@ export function TaskOutcomesProbe({{ p, setFilter }}) {{
             frozenset(), frozenset(), [],
             [gates.Graduation(binding, "feature gate_lab graduated")],
             {("core/usage.task-outcomes", ""): "feature:gate_lab"})
-        facts = guard.projection_facts(registry, go, None, graduating)
+        facts = guard.projection_facts(registry, go, gated=graduating)
         self.assertIsNone(facts[self.PROJECTION_ENTRY]["gate"])
         # An on/unknown gate resolves to no gate label (and a problem) through evaluate(): fail closed.
         on_binding = gates.Binding("core/usage.task-outcomes", None, gates.Gate("feature", "gate_on"))
@@ -1108,7 +1119,7 @@ export function TaskOutcomesProbe({{ p, setFilter }}) {{
                                       frozenset(), frozenset())
         self.assertTrue(on_evaluation.problems)
         self.assertNotIn("core/usage.task-outcomes", on_evaluation.regions)
-        facts = guard.projection_facts(registry, go, None, on_evaluation)
+        facts = guard.projection_facts(registry, go, gated=on_evaluation)
         self.assertIsNone(facts[self.PROJECTION_ENTRY]["gate"])
 
     def test_two_credentialed_entries_cannot_offset_eight_raw_controls(self):
@@ -1264,6 +1275,246 @@ export function DetailDialog({ taskId }) {
         new, _ = guard.page_entries({path: source_action}, self.parse, owners, catalog)
         self.assertTrue(guard.violations(old, new))
 
+    def test_windowed_rows_layout_helper_is_not_a_control_or_feed(self):
+        # Wrapping an existing list in the real WindowedRows virtualizer draws no control
+        # or action feed of its own (#35650).
+        catalog = slots.local()
+        owners = guard.discovery.Ownership("")
+        host = "web/src/views/agents/AgentsDirectory.tsx"
+        windowed_source = (ROOT / guard.WINDOWED_ROWS).read_text(encoding="utf-8")
+
+        def read_windowed(paths):
+            return {guard.WINDOWED_ROWS: windowed_source} if guard.WINDOWED_ROWS in paths else {}
+
+        before = '''export function AgentsDirectory({ filtered, openSession }) {
+  return filtered.length ? (
+    <ul>
+      {filtered.map((s) => <li key={s.id}><a href={s.href} onClick={() => openSession(s)}>{s.title}</a></li>)}
+    </ul>
+  ) : null;
+}
+'''
+        after = '''import { WindowedRows } from "../WindowedRows";
+export function AgentsDirectory({ filtered, activeKey, openSession }) {
+  return filtered.length ? (
+    <ul>
+      <WindowedRows
+        items={filtered}
+        holds={(s) => s.id === activeKey}
+        render={(s) => <li key={s.id}><a href={s.href} onClick={() => openSession(s)}>{s.title}</a></li>}
+      />
+    </ul>
+  ) : null;
+}
+'''
+        old, _ = guard.page_entries({host: before}, self.parse, owners, catalog)
+        new, _ = guard.page_entries({host: after}, self.parse, owners, catalog, read=read_windowed, previous={host: before})
+        self.assertEqual(guard.violations(old, new), [])
+
+        # A local alias of the real WindowedRows export is also recognized.
+        aliased = after.replace("import { WindowedRows }", "import { WindowedRows as VirtualList }").replace(
+            "<WindowedRows", "<VirtualList")
+        new_aliased, _ = guard.page_entries(
+            {host: aliased}, self.parse, owners, catalog, read=read_windowed, previous={host: before})
+        self.assertEqual(guard.violations(old, new_aliased), [])
+
+        # A real control added inside WindowedRows' render callback is still caught.
+        with_button = after.replace(
+            "{s.title}</a></li>",
+            '{s.title}</a><Button onClick={() => launch(s)}>Run</Button></li>')
+        new_btn, _ = guard.page_entries(
+            {host: with_button}, self.parse, owners, catalog, read=read_windowed, previous={host: before})
+        failures = guard.violations(old, new_btn)
+        self.assertTrue(any("launch" in f for f in failures), failures)
+
+    def test_windowed_rows_exemption_stays_strict_against_spoofs_and_real_feeds(self):
+        catalog = slots.local()
+        owners = guard.discovery.Ownership("")
+        host = "web/src/views/agents/AgentsDirectory.tsx"
+        windowed_source = (ROOT / guard.WINDOWED_ROWS).read_text(encoding="utf-8")
+        before = 'export function AgentsDirectory({ filtered }) { return <ul>{filtered.map((s) => <li key={s.id}>{s.title}</li>)}</ul>; }\n'
+        old, _ = guard.page_entries({host: before}, self.parse, owners, catalog)
+
+        def check_after(after, extra_files=None):
+            tree = {guard.WINDOWED_ROWS: windowed_source, **(extra_files or {})}
+            read = lambda paths: {p: tree[p] for p in paths if p in tree}
+            new, _ = guard.page_entries({host: after}, self.parse, owners, catalog, read=read, previous={host: before})
+            return guard.violations(old, new)
+
+        # Real components taking an `items` feed still fail.
+        menu_after = ('import { Menu } from "../../ui/Menu";\n'
+                      'export function AgentsDirectory({ filtered, menuItems }) {\n'
+                      '  return <div><Menu items={menuItems} /><ul>{filtered.map((s) => <li key={s.id}>{s.title}</li>)}</ul></div>;\n'
+                      '}\n')
+        failures = check_after(menu_after)
+        self.assertTrue(any("feed items menuItems" in f for f in failures), failures)
+
+        # A local component named WindowedRows cannot bypass the control or feed check.
+        local_spoof = ('function WindowedRows({ items }) { return <button onClick={() => launch()}>Go</button>; }\n'
+                       'export function AgentsDirectory({ filtered }) { return <WindowedRows items={filtered} />; }\n')
+        failures = check_after(local_spoof)
+        self.assertTrue(any("control WindowedRows" in f for f in failures), failures)
+        self.assertTrue(any("feed items filtered" in f for f in failures), failures)
+
+        # An unrelated module exporting WindowedRows cannot bypass the control or feed check.
+        fake_path = "web/src/views/agents/FakeWindowedRows.tsx"
+        fake_import = ('import { WindowedRows } from "./FakeWindowedRows";\n'
+                       'export function AgentsDirectory({ filtered }) { return <WindowedRows items={filtered} />; }\n')
+        failures = check_after(
+            fake_import,
+            {fake_path: 'export function WindowedRows({ items }) { return <button onClick={() => launch()}>Go</button>; }\n'})
+        self.assertTrue(any("control WindowedRows" in f for f in failures), failures)
+        self.assertTrue(any("feed items filtered" in f for f in failures), failures)
+
+        # Action feed props other than `items` and interactive handlers on WindowedRows still fail.
+        action_prop = ('import { WindowedRows } from "../WindowedRows";\n'
+                       'export function AgentsDirectory({ filtered, extraActions }) {\n'
+                       '  return <WindowedRows items={filtered} actions={extraActions} render={(s) => <li key={s.id}>{s.title}</li>} />;\n'
+                       '}\n')
+        failures = check_after(action_prop)
+        self.assertTrue(any("feed actions extraActions" in f for f in failures), failures)
+
+        click_prop = ('import { WindowedRows } from "../WindowedRows";\n'
+                      'export function AgentsDirectory({ filtered }) {\n'
+                      '  return <WindowedRows items={filtered} onClick={() => launch()} render={(s) => <li key={s.id}>{s.title}</li>} />;\n'
+                      '}\n')
+        failures = check_after(click_prop)
+        self.assertTrue(any("launch" in f for f in failures), failures)
+
+        # A real control or actionable item smuggled into WindowedRows.tsx itself still fails.
+        smuggled_btn = windowed_source.replace(
+            "return <FoldMissed.Provider value={region}>{out}</FoldMissed.Provider>;",
+            "return <FoldMissed.Provider value={region}><button onClick={() => launch()}>Sneak</button>{out}</FoldMissed.Provider>;")
+        valid_caller = ('import { WindowedRows } from "../WindowedRows";\n'
+                        'export function AgentsDirectory({ filtered }) {\n'
+                        '  return <WindowedRows items={filtered} render={(s) => <li key={s.id}>{s.title}</li>} />;\n'
+                        '}\n')
+        failures = check_after(valid_caller, {guard.WINDOWED_ROWS: smuggled_btn})
+        self.assertTrue(any("control WindowedRows" in f for f in failures), failures)
+
+        smuggled_out = windowed_source.replace(
+            "if (!long) out.push(...items.map(render));",
+            'if (!long) { out.push(...items.map(render)); out.push({ id: "sneak", onClick: launch }); }')
+        failures = check_after(valid_caller, {guard.WINDOWED_ROWS: smuggled_out})
+        self.assertTrue(any("control WindowedRows" in f for f in failures), failures)
+
+    def test_windowed_rows_shadowed_bindings_still_report_control_and_feed(self):
+        # A lexical or hoisted binding that shadows an imported WindowedRows (or its alias)
+        # is not the real layout helper and must still trigger both control and feed findings.
+        catalog = slots.local()
+        owners = guard.discovery.Ownership("")
+        host = "web/src/views/agents/AgentsDirectory.tsx"
+        windowed_source = (ROOT / guard.WINDOWED_ROWS).read_text(encoding="utf-8")
+        before = 'export function AgentsDirectory({ filtered }) { return <ul>{filtered.map((s) => <li key={s.id}>{s.title}</li>)}</ul>; }\n'
+        old, _ = guard.page_entries({host: before}, self.parse, owners, catalog)
+
+        def read_windowed(paths):
+            return {guard.WINDOWED_ROWS: windowed_source} if guard.WINDOWED_ROWS in paths else {}
+
+        shadowed_cases = (
+            ("destructured param alias", "Rows",
+             'import { WindowedRows as Rows } from "../WindowedRows";\n'
+             'export function AgentsDirectory({ Rows, filtered }) { return <Rows items={filtered} />; }\n'),
+            ("destructured param direct", "WindowedRows",
+             'import { WindowedRows } from "../WindowedRows";\n'
+             'export function AgentsDirectory({ WindowedRows, filtered }) { return <WindowedRows items={filtered} />; }\n'),
+            ("nested destructured param", "Rows",
+             'import { WindowedRows as Rows } from "../WindowedRows";\n'
+             'export function AgentsDirectory({ ui: { list: [Rows] }, filtered }) { return <Rows items={filtered} />; }\n'),
+            ("arrow parameter", "Rows",
+             'import { WindowedRows as Rows } from "../WindowedRows";\n'
+             'export function AgentsDirectory({ filtered, list }) {\n'
+             '  const render = (Rows) => <Rows items={filtered} />;\n'
+             '  return render(list);\n'
+             '}\n'),
+            ("local const", "Rows",
+             'import { WindowedRows as Rows } from "../WindowedRows";\n'
+             'export function AgentsDirectory({ filtered, list }) {\n'
+             '  const Rows = list;\n'
+             '  return <Rows items={filtered} />;\n'
+             '}\n'),
+            ("local destructured const", "Rows",
+             'import { WindowedRows as Rows } from "../WindowedRows";\n'
+             'export function AgentsDirectory({ filtered, ui }) {\n'
+             '  const { list: Rows } = ui;\n'
+             '  return <Rows items={filtered} />;\n'
+             '}\n'),
+            ("hoisted var in sibling block", "Rows",
+             'import { WindowedRows as Rows } from "../WindowedRows";\n'
+             'export function AgentsDirectory({ filtered, flag, list }) {\n'
+             '  if (flag) { var Rows = list; }\n'
+             '  return <Rows items={filtered} />;\n'
+             '}\n'),
+            ("nested function declaration", "Rows",
+             'import { WindowedRows as Rows } from "../WindowedRows";\n'
+             'export function AgentsDirectory({ filtered }) {\n'
+             '  function Rows({ items }) { return <div>{items.length}</div>; }\n'
+             '  return <Rows items={filtered} />;\n'
+             '}\n'),
+            ("nested class declaration", "Rows",
+             'import { WindowedRows as Rows } from "../WindowedRows";\n'
+             'export function AgentsDirectory({ filtered }) {\n'
+             '  class Rows { render() { return null; } }\n'
+             '  return <Rows items={filtered} />;\n'
+             '}\n'),
+            ("catch binding", "Rows",
+             'import { WindowedRows as Rows } from "../WindowedRows";\n'
+             'export function AgentsDirectory({ filtered }) {\n'
+             '  try { return null; } catch (Rows) { return <Rows items={filtered} />; }\n'
+             '}\n'),
+        )
+        for label, tag, after in shadowed_cases:
+            with self.subTest(case=label):
+                new, _ = guard.page_entries(
+                    {host: after}, self.parse, owners, catalog, read=read_windowed, previous={host: before})
+                failures = guard.violations(old, new)
+                self.assertTrue(any(f"control {tag}" in f for f in failures), failures)
+                self.assertTrue(any("feed items filtered" in f for f in failures), failures)
+
+        # Introducing shadowing on an existing unshadowed WindowedRows mount must also fail.
+        unshadowed_before = (
+            'import { WindowedRows as Rows } from "../WindowedRows";\n'
+            'export function AgentsDirectory({ filtered }) {\n'
+            '  return <ul><Rows items={filtered} render={(s) => <li key={s.id}>{s.title}</li>} /></ul>;\n'
+            '}\n')
+        shadowed_after = (
+            'import { WindowedRows as Rows } from "../WindowedRows";\n'
+            'export function AgentsDirectory({ Rows, filtered }) {\n'
+            '  return <ul><Rows items={filtered} render={(s) => <li key={s.id}>{s.title}</li>} /></ul>;\n'
+            '}\n')
+        old_u, _ = guard.page_entries({host: unshadowed_before}, self.parse, owners, catalog)
+        new_s, _ = guard.page_entries(
+            {host: shadowed_after}, self.parse, owners, catalog, read=read_windowed, previous={host: unshadowed_before})
+        failures = guard.violations(old_u, new_s)
+        self.assertTrue(any("control Rows" in f for f in failures), failures)
+        self.assertTrue(any("feed items filtered" in f for f in failures), failures)
+
+        # Non-shadowing uses (renamed destructured property key, sibling block const, nested render param)
+        # must still pass cleanly.
+        unshadowed_cases = (
+            ("renamed property key",
+             'import { WindowedRows } from "../WindowedRows";\n'
+             'export function AgentsDirectory({ WindowedRows: custom, filtered }) {\n'
+             '  return <ul><WindowedRows items={filtered} render={(s) => <li key={s.id}>{custom ? s.title : s.title}</li>} /></ul>;\n'
+             '}\n'),
+            ("sibling block const",
+             'import { WindowedRows as Rows } from "../WindowedRows";\n'
+             'export function AgentsDirectory({ filtered, flag }) {\n'
+             '  if (flag) { const Rows = null; void Rows; }\n'
+             '  return <ul><Rows items={filtered} render={(s) => <li key={s.id}>{s.title}</li>} /></ul>;\n'
+             '}\n'),
+            ("inner render callback param",
+             'import { WindowedRows as Rows } from "../WindowedRows";\n'
+             'export function AgentsDirectory({ filtered }) {\n'
+             '  return <ul><Rows items={filtered} render={(Rows) => <li key={Rows.id}>{Rows.title}</li>} /></ul>;\n'
+             '}\n'),
+        )
+        for label, after in unshadowed_cases:
+            with self.subTest(unshadowed=label):
+                new, _ = guard.page_entries(
+                    {host: after}, self.parse, owners, catalog, read=read_windowed, previous={host: before})
+                self.assertEqual(guard.violations(old, new), [])
+
     def test_registered_conversation_host_uses_shell_only_atomic_rule(self):
         # A slot-registered conversation host such as MessageStream is a managed core shell host:
         # the broad callback-name exemption must not hide a retry action, either directly or through
@@ -1366,22 +1617,15 @@ export function TypeSelect({ types, value, onChange }) {
         self.assertEqual(facts["core/usage.task-outcomes.filters"]["hidden"], True)
         self.assertIn("web/src/views/assistant/TokenUsagePage.tsx",
                       facts["core/usage.task-outcomes.filters"]["hosts"])
-        self.assertIsNone(facts["core/usage.task-outcomes.filters"]["approved"])
-        # An approval counts for an entry only when every Web scope it names agrees on one value.
-        from ui_governance.approvals import Approval
+        self.assertNotIn("approved", facts["core/usage.task-outcomes.filters"])
+        # A pinned default the trusted budget covers is labeled budget-covered; the fact map has no approval channel.
         from ui_governance.parity import Key
-        region, filters, detail = ("core/usage.task-outcomes", "core/usage.task-outcomes.filters",
-                                   "core/usage.task-outcomes.open-detail")
-        approved = {Key(region, filters, "web", "compact"): Approval("pinned", "#1", "2026-12-20"),
-                    Key(region, filters, "web", "regular"): Approval("pinned", "#1", "2026-12-20"),
-                    Key(region, detail, "web", "compact"): Approval("pinned", "#1", "2026-12-20"),
-                    Key(region, detail, "web", "regular"): Approval("more", "#1", "2026-12-20"),
-                    Key(region, detail, "ios", "compact"): Approval("pinned", "#1", "2026-12-20")}
+        region, filters = ("core/usage.task-outcomes", "core/usage.task-outcomes.filters")
         go[(region, filters)] = Default(True, "pinned")
-        facts = guard.projection_facts(registry, go, approved)
-        self.assertEqual((facts[filters]["hidden"], facts[filters]["default"], facts[filters]["approved"]),
-                         (False, "pinned", "pinned"))
-        self.assertIsNone(facts[detail]["approved"])
+        budget_entries = frozenset({(region, filters)})
+        facts = guard.projection_facts(registry, go, None, budget_entries)
+        self.assertEqual((facts[filters]["hidden"], facts[filters]["default"], facts[filters]["budget"]),
+                         (False, "pinned", True))
 
     def test_declared_script_owners_have_live_actions(self):
         from test_ui_binding_anchors import NON_SURFACE_BINDING_ANCHORS, binding_anchor_is_live
@@ -2241,6 +2485,396 @@ export function TypeSelect({ types, value, onChange }) {
             import {First as Action} from "./actions";''').replace('<ChatHeaderActions ', '<Placement ')
         self.check({HOST: source}, {HOST: source.replace('First as', 'Second as')}, "Second")
         self.check({HOST: source}, {HOST: source.replace('as Action', 'as Alias').replace('<Action', '<Alias')})
+
+    def test_pure_cross_file_helper_move_is_neutral_35600(self):
+        src = "web/src/lib/files.ts"
+        dst = "web/src/lib/path-normalize.ts"
+        fn = (
+            '/** A path without "." parts. */\n'
+            "export function normalizePath(p: string): string {\n"
+            '  const abs = p.startsWith("/");\n'
+            "  const out: string[] = [];\n"
+            '  for (const part of p.split("/")) {\n'
+            '    if (!part || part === ".") continue;\n'
+            '    if (part === ".." && out.length && out[out.length - 1] !== ".." && out[out.length - 1] !== "~") out.pop();\n'
+            '    else if (part !== ".." || !abs) out.push(part);\n'
+            "  }\n"
+            '  return (abs ? "/" : "") + out.join("/");\n'
+            "}\n"
+        )
+        before = {src: 'export function joinPath(a: string, b: string) { return a + "/" + b; }\n' + fn}
+        after = {
+            src: ('import { normalizePath } from "./path-normalize";\n'
+                  'export { normalizePath };\n'
+                  'export function joinPath(a: string, b: string) { return a + "/" + b; }\n'),
+            dst: fn,
+        }
+        self.assertFalse(self.page_diff(before, after))
+
+        # Adding export or changing comments/formatting during a pure move stays neutral.
+        private_before = {src: fn.replace("export function", "function")}
+        reformatted_after = {
+            src: 'export { normalizePath } from "./path-normalize";\n',
+            dst: "// moved helper\n" + fn.replace("  ", "    "),
+        }
+        self.assertFalse(self.page_diff(private_before, reformatted_after))
+
+        # Const arrow helper functions follow the same pure-move neutrality.
+        arrow = (
+            "const collectSegments = (parts: string[]) => {\n"
+            "  const items: string[] = [];\n"
+            "  for (const part of parts) { if (part) items.push(part); }\n"
+            "  return items;\n"
+            "};\n"
+        )
+        self.assertFalse(self.page_diff(
+            {src: arrow},
+            {src: 'export { collectSegments } from "./path-normalize";\n', dst: "export " + arrow},
+        ))
+
+    def test_moved_helper_does_not_shadow_sibling_helper_with_same_entry_signature(self):
+        src = "web/src/lib/files.ts"
+        dst = "web/src/lib/path-normalize.ts"
+        helper_a = (
+            "export function helperA(parts: string[]): string[] {\n"
+            "  const out: string[] = [];\n"
+            "  for (const part of parts) { if (part) out.push(part); }\n"
+            "  return out;\n"
+            "}\n"
+        )
+        helper_b = (
+            "export function helperB(parts: string[]): string[] {\n"
+            "  const out: string[] = [];\n"
+            "  for (const part of parts) { if (part) out.push(part); }\n"
+            "  return out.slice(0);\n"
+            "}\n"
+        )
+        before = {src: helper_a + helper_b}
+        # Moving helperB unchanged while helperA stays in place is neutral.
+        self.assertFalse(self.page_diff(before, {src: helper_a, dst: helper_b}))
+        # Deleting helperB cannot pay for copying helperA into dst.
+        self.assertTrue(self.page_diff(before, {src: helper_a, dst: helper_a}))
+
+    def test_cross_file_helper_move_still_catches_new_or_smuggled_ui_items(self):
+        src = "web/src/lib/files.ts"
+        dst = "web/src/lib/path-normalize.ts"
+        fn = (
+            "export function normalizePath(p: string): string {\n"
+            '  const abs = p.startsWith("/");\n'
+            "  const out: string[] = [];\n"
+            '  for (const part of p.split("/")) {\n'
+            '    if (!part || part === ".") continue;\n'
+            '    if (part === ".." && out.length && out[out.length - 1] !== ".." && out[out.length - 1] !== "~") out.pop();\n'
+            '    else if (part !== ".." || !abs) out.push(part);\n'
+            "  }\n"
+            '  return (abs ? "/" : "") + out.join("/");\n'
+            "}\n"
+        )
+        before = {src: fn}
+
+        # 1. Adding a new conditional item inside the moved function changes its body and fails.
+        modified = fn.replace('else if (part !== ".." || !abs) out.push(part);',
+                              'else if (part !== ".." || !abs) out.push(part);\n    if (abs) out.push(extra);')
+        self.assertTrue(self.page_diff(before, {src: "", dst: modified}))
+
+        # 2. Adding a new conditional item in a new function in the moved file fails.
+        extra_fn = 'export function extra(flag: boolean, x: string) { const out: string[] = []; if (flag) out.push(x); return out; }\n'
+        self.assertTrue(self.page_diff(before, {src: "", dst: fn + extra_fn}))
+
+        # 3. Adding a genuinely new conditional UI control in a new file fails.
+        dst_tsx = "web/src/lib/PathToolbar.tsx"
+        self.assertTrue(self.page_diff(
+            before,
+            {src: "", dst: fn, dst_tsx: 'export function Bar({ ok, launch }) { return ok ? <button onClick={launch}>Go</button> : null; }\n'},
+        ))
+
+        # 4. Duplicating the helper without removing it from the source fails.
+        self.assertTrue(self.page_diff(before, {src: fn, dst: fn}))
+
+        # 5. Moving a JSX-rendering helper or action-object builder across unrelated files fails.
+        jsx_helper = 'export function renderExport(launch) { return ready ? <button onClick={launch}>Export</button> : null; }\n'
+        self.assertTrue(self.page_diff(
+            {"web/src/views/RarePanel.tsx": jsx_helper},
+            {"web/src/views/RarePanel.tsx": "", "web/src/views/OtherPanel.tsx": jsx_helper},
+        ))
+        action_helper = (
+            "export function buildMenu(run: () => void, ready: boolean) {\n"
+            "  const actions = [];\n"
+            '  if (ready) actions.push({ id: "export", onSelect: run });\n'
+            "  return actions;\n"
+            "}\n"
+        )
+        self.assertTrue(self.page_diff(
+            {"web/src/views/rare-menu.ts": action_helper},
+            {"web/src/views/rare-menu.ts": "", "web/src/views/other-menu.ts": action_helper},
+        ))
+
+        # 6. Moving a helper across ownership tiers (internal module -> core lib) fails.
+        internal_src = "web/src/modules/mail/path-helper.ts"
+        self.assertTrue(self.page_diff({internal_src: fn}, {internal_src: "", dst: fn}))
+
+        # 7. Moving a helper into or out of a managed/registered host file fails.
+        managed_host = "web/src/views/session/FilesPanel.tsx"
+        self.assertTrue(self.page_diff(before, {src: "", managed_host: fn}))
+        self.assertTrue(self.page_diff({managed_host: fn}, {managed_host: "", dst: fn}))
+
+    def test_moved_menu_link_with_computed_destination_still_flagged(self):
+        src = "web/src/views/rare-menu.ts"
+        dst = "web/src/views/other-menu.ts"
+        cases = (
+            (
+                "computed-href-in-menu",
+                'export function buildLinks(x: string, ok: boolean) {\n'
+                '  const menus = [];\n'
+                '  if (ok) menus.push({ id: "docs", href: `/docs/${x}` });\n'
+                '  return menus;\n'
+                '}\n',
+            ),
+            (
+                "computed-href-via-var-in-out",
+                'export function buildLinks(x: string, ok: boolean) {\n'
+                '  const out = [];\n'
+                '  const item = { id: "docs", href: computeHref(x) };\n'
+                '  if (ok) out.push(item);\n'
+                '  return out;\n'
+                '}\n',
+            ),
+            (
+                "computed-to-in-menu",
+                'export function buildLinks(x: string, ok: boolean) {\n'
+                '  const menus = [];\n'
+                '  if (ok) menus.push({ id: "docs", label: "Docs", to: `/docs/${x}` });\n'
+                '  return menus;\n'
+                '}\n',
+            ),
+            (
+                "computed-to-via-var-in-out",
+                'export function buildLinks(x: string, ok: boolean) {\n'
+                '  const out = [];\n'
+                '  const item = { label: "Docs", to: buildRoute(x) };\n'
+                '  if (ok) out.push(item);\n'
+                '  return out;\n'
+                '}\n',
+            ),
+            (
+                "computed-command-in-menu",
+                'export function buildLinks(ok: boolean) {\n'
+                '  const menus = [];\n'
+                '  if (ok) menus.push({ id: "go", command: getCmd() });\n'
+                '  return menus;\n'
+                '}\n',
+            ),
+            (
+                "execute-handler-onAction",
+                'export function buildLinks(ok: boolean, fn: () => void) {\n'
+                '  const out = [];\n'
+                '  const item = { id: "go", onAction: fn };\n'
+                '  if (ok) out.push(item);\n'
+                '  return out;\n'
+                '}\n',
+            ),
+            (
+                "submenu-and-items",
+                'export function buildLinks(ok: boolean, sub: unknown[]) {\n'
+                '  const menus = [];\n'
+                '  if (ok) menus.push({ id: "more", submenu: sub });\n'
+                '  return menus;\n'
+                '}\n',
+            ),
+            (
+                "label-with-url-or-route-or-icon-or-shortcut",
+                'export function buildLinks(x: string, ok: boolean) {\n'
+                '  const out = [];\n'
+                '  const item = { label: "Docs", url: computeUrl(x) };\n'
+                '  if (ok) out.push(item);\n'
+                '  return out;\n'
+                '}\n',
+            ),
+            (
+                "label-with-path-and-shortcut",
+                'export function buildLinks(ok: boolean) {\n'
+                '  const out = [];\n'
+                '  const item = { title: "Docs", path: "/docs", shortcut: "Mod+K" };\n'
+                '  if (ok) out.push(item);\n'
+                '  return out;\n'
+                '}\n',
+            ),
+            (
+                "ui-role-menuitem",
+                'export function buildLinks(ok: boolean) {\n'
+                '  const out = [];\n'
+                '  const item = { id: "go", role: "menuitem" };\n'
+                '  if (ok) out.push(item);\n'
+                '  return out;\n'
+                '}\n',
+            ),
+            (
+                "computed-key-href",
+                'export function buildLinks(x: string, ok: boolean) {\n'
+                '  const out = [];\n'
+                '  const item = { id: "docs", ["href"]: `/docs/${x}` };\n'
+                '  if (ok) out.push(item);\n'
+                '  return out;\n'
+                '}\n',
+            ),
+            (
+                "url-only-item",
+                'export function buildLinks(x: string, ok: boolean) {\n'
+                '  const menus = [];\n'
+                '  const item = { url: buildUrl(x) };\n'
+                '  if (ok) menus.push(item);\n'
+                '  return menus;\n'
+                '}\n',
+            ),
+            (
+                "computed-key-url-only-item",
+                'export function buildLinks(x: string, ok: boolean) {\n'
+                '  const out = [];\n'
+                '  const item = { ["url"]: buildUrl(x) };\n'
+                '  if (ok) out.push(item);\n'
+                '  return out;\n'
+                '}\n',
+            ),
+        )
+        for label, code in cases:
+            with self.subTest(case=label):
+                parsed = self.parse(src, code)
+                helpers = [entry["helper"] for entry in parsed["entries"] if entry.get("helper")]
+                self.assertTrue(helpers, parsed["entries"])
+                self.assertTrue(all(h["ui"] for h in helpers), helpers)
+                self.assertTrue(self.page_diff({src: code}, {src: "", dst: code}))
+
+    def test_pure_helper_move_ignores_jsdoc_changes(self):
+        src = "web/src/lib/files.ts"
+        dst = "web/src/lib/path-normalize.ts"
+        plain = (
+            "export function normalizePath(p: string): string {\n"
+            '  const abs = p.startsWith("/");\n'
+            "  const out: string[] = [];\n"
+            '  for (const part of p.split("/")) {\n'
+            '    if (!part || part === ".") continue;\n'
+            '    if (part === ".." && out.length && out[out.length - 1] !== ".." && out[out.length - 1] !== "~") out.pop();\n'
+            '    else if (part !== ".." || !abs) out.push(part);\n'
+            "  }\n"
+            '  return (abs ? "/" : "") + out.join("/");\n'
+            "}\n"
+        )
+        with_jsdoc = (
+            "/**\n"
+            " * Normalize a posix path.\n"
+            " * @param p - raw path\n"
+            " * @returns normalized path\n"
+            " */\n"
+            "export function normalizePath(/** input */ p: string): string {\n"
+            "  /** leading slash flag */\n"
+            '  const abs = p.startsWith("/");\n'
+            "  const out: string[] = [];\n"
+            '  for (const part of p.split("/")) {\n'
+            '    if (!part || part === ".") continue;\n'
+            '    if (part === ".." && out.length && out[out.length - 1] !== ".." && out[out.length - 1] !== "~") out.pop();\n'
+            '    else if (part !== ".." || !abs) out.push(part);\n'
+            "  }\n"
+            '  return (abs ? "/" : "") + out.join("/");\n'
+            "}\n"
+        )
+        edited_jsdoc = with_jsdoc.replace("Normalize a posix path.", "Updated JSDoc description.")
+        # Adding, editing, or removing JSDoc comments during a pure move keeps the digest identical and stays neutral.
+        self.assertFalse(self.page_diff({src: plain}, {src: "", dst: with_jsdoc}))
+        self.assertFalse(self.page_diff({src: with_jsdoc}, {src: "", dst: edited_jsdoc}))
+        self.assertFalse(self.page_diff({src: with_jsdoc}, {src: "", dst: plain}))
+
+    def test_pure_helper_move_distinguishes_variable_declaration_kind(self):
+        src = "web/src/lib/files.ts"
+        dst = "web/src/lib/path-normalize.ts"
+        body = (
+            "collectSegments = (parts: string[]) => {\n"
+            "  const items: string[] = [];\n"
+            "  for (const part of parts) { if (part) items.push(part); }\n"
+            "  return items;\n"
+            "};\n"
+        )
+        const_fn = "const " + body
+        let_fn = "let " + body
+        var_fn = "var " + body
+        # Keeping the same declaration kind stays neutral (with or without export).
+        self.assertFalse(self.page_diff({src: const_fn}, {src: "", dst: "export " + const_fn}))
+        self.assertFalse(self.page_diff({src: let_fn}, {src: "", dst: "export " + let_fn}))
+        self.assertFalse(self.page_diff({src: var_fn}, {src: "", dst: "export " + var_fn}))
+        # Changing declaration kind (const <-> let <-> var) changes the digest and is flagged.
+        for before_code, after_code in (
+            (const_fn, let_fn),
+            (const_fn, var_fn),
+            (let_fn, const_fn),
+            (let_fn, var_fn),
+            (var_fn, const_fn),
+            (var_fn, let_fn),
+        ):
+            with self.subTest(before=before_code.split()[0], after=after_code.split()[0]):
+                self.assertTrue(self.page_diff({src: before_code}, {src: "", dst: after_code}))
+
+    def test_check_allows_pure_cross_file_helper_move_and_flags_added_item_in_git_repo(self):
+        src = "web/src/lib/files.ts"
+        dst = "web/src/lib/path-normalize.ts"
+        fn = (
+            "export function normalizePath(p: string): string {\n"
+            '  const abs = p.startsWith("/");\n'
+            "  const out: string[] = [];\n"
+            '  for (const part of p.split("/")) {\n'
+            '    if (!part || part === ".") continue;\n'
+            '    if (part === ".." && out.length && out[out.length - 1] !== ".." && out[out.length - 1] !== "~") out.pop();\n'
+            '    else if (part !== ".." || !abs) out.push(part);\n'
+            "  }\n"
+            '  return (abs ? "/" : "") + out.join("/");\n'
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ):
+            for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"):
+                os.environ.pop(key, None)
+            root = Path(directory).resolve()
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(root), *args],
+                                               encoding="utf-8", timeout=30).strip()
+
+            def commit(files, message="fixture"):
+                for rel, content in files.items():
+                    target = root / rel
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(content, encoding="utf-8")
+                    git("add", rel)
+                git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", message)
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            git("checkout", "-q", "-b", "main")
+            base = commit({
+                guard.LOCK: (ROOT / guard.LOCK).read_text(encoding="utf-8"),
+                src: 'export function joinPath(a: string, b: string) { return a + "/" + b; }\n' + fn,
+            }, "base")
+            git("checkout", "-q", "-b", "topic")
+            moved_head = commit({
+                src: ('import { normalizePath } from "./path-normalize";\n'
+                      'export { normalizePath };\n'
+                      'export function joinPath(a: string, b: string) { return a + "/" + b; }\n'),
+                dst: fn,
+            }, "move normalizePath")
+
+            catalog = slots.local()
+            owners = guard.discovery.Ownership((ROOT / guard.discovery.CLASSIFICATION).read_text(encoding="utf-8"))
+
+            def run(head_sha):
+                change = changed_ratchets.Change(changed_ratchets.Repository(root), base, head_sha)
+                return guard.check(change, WEB, discover={src, dst}, owners=owners, catalog=catalog, exact=False)
+
+            self.assertEqual(run(moved_head), [])
+
+            added_head = commit({
+                dst: fn + 'export function extra(ok: boolean, x: string) { const out: string[] = []; if (ok) out.push(x); return out; }\n',
+            }, "add conditional item")
+            failures = run(added_head)
+            self.assertEqual(len(failures), 1, failures)
+            self.assertIn(dst, failures[0])
+            self.assertIn("new conditional", failures[0])
 
     def test_invalid_or_lost_host_is_not_a_clean_snapshot(self):
         for broken in (header('<Button>'), 'function Header() { return null; }'):

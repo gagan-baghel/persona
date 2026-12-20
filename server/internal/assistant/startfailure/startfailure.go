@@ -15,7 +15,7 @@ import (
 
 // DirectoryMissing: the start's directory is not on that computer (node/control.go "directory %s does not exist").
 // Choosing another directory or computer helps; a plain retry starts in the same one and fails again.
-const DirectoryMissing = "directory_missing"
+const DirectoryMissing = proto.CodeDirectoryMissing
 
 // directoryMissingWords is the node's words for a missing start directory; its group is the directory.
 var directoryMissingWords = lazyre.New(`^directory (.+?) does not exist(?::|$)`)
@@ -90,7 +90,8 @@ func WordsText(l i18n.Lang, machine, launcher, text string) string {
 // hub suggests instead (retry_with) is a different start.
 func RetryCannotHelp(code string) bool {
 	switch code {
-	case DirectoryMissing, proto.CodeDirectoryUntypable, proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.CodeAgyNotLoggedIn,
+	case DirectoryMissing, proto.CodeDirectoryUnavailable, proto.CodeDirectoryUntypable,
+		proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.CodeAgyNotLoggedIn,
 		proto.CodeClaudeMissing, proto.CodeLauncherMissing, proto.CodeLauncherIncompatible:
 		return true
 	}

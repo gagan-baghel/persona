@@ -3,15 +3,12 @@ package assistant
 import (
 	"bufio"
 	"context"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -69,7 +66,7 @@ func Main(ctx context.Context, build update.Build, stdin io.Reader) error {
 // MainHooks are what a caller of MainWith / RunManagerWith gets of the running manager besides.
 type MainHooks struct {
 	// PrepareDatabase admits and provisions the standalone Manager database before configuration can move.
-	PrepareDatabase func(context.Context, string, *ManagerConfig) error
+	PrepareDatabase func(context.Context, string, *managerconf.ManagerConfig) error
 	// BeforeDatabaseClose observes the active store after shutdown writes and before the pool closes.
 	BeforeDatabaseClose func(*db.DB)
 	// Ready is given the manager's Idle once it is made (before it connects to the hub).
@@ -100,7 +97,7 @@ func MainWith(ctx context.Context, build update.Build, stdin io.Reader, h MainHo
 	if deploy == "" {
 		deploy = "external"
 	}
-	var token, hub, fingerprint string
+	var token, hub, fingerprint, fingerprintNext string
 	if deploy == DeployService {
 		// A service of its own on the hub's machine (hub.json assistant.mode service): bound once with a one-time
 		// code (`persona-manager join --builtin`), its hub, token and fingerprint in its manager.json; no stdin.
@@ -108,12 +105,12 @@ func MainWith(ctx context.Context, build update.Build, stdin io.Reader, h MainHo
 		if err != nil {
 			return err
 		}
-		token, hub, fingerprint = b.Token, b.Hub, b.Fingerprint
+		token, hub, fingerprint, fingerprintNext = b.Token, b.Hub, b.Fingerprint, b.FingerprintNext
 		// The hub takes the token before anything else of it happens (its configuration and files moved, its own
 		// database made or its data moved, its computers and extensions run): any refusal is a revoke.
 		var client *http.Client
 		if fingerprint != "" {
-			client = pinnedHTTPClient(fingerprint)
+			client = pinnedHTTPClient(fingerprint, fingerprintNext)
 		}
 		if err := tokenTaken(ctx, hub, token, client, logger.Printf); err != nil {
 			return err
@@ -137,7 +134,7 @@ func MainWith(ctx context.Context, build update.Build, stdin io.Reader, h MainHo
 		if token == "" {
 			return errors.New("no bus token: set PERSONA_ASSISTANT_TOKEN (personad hub assistant-token prints one)")
 		}
-		if hub, fingerprint, err = externalHub(deploy, cfg.Listen); err != nil {
+		if hub, fingerprint, fingerprintNext, err = managerhost.ExternalHub(deploy, cfg.Listen); err != nil {
 			return err
 		}
 	}
@@ -156,7 +153,8 @@ func MainWith(ctx context.Context, build update.Build, stdin io.Reader, h MainHo
 	o.ID, o.Hub, o.Token, o.Deploy, o.Errors = assistantwire.AssistantID, hub, token, deploy, errs
 	// Its own service stops once the hub refuses its token (bound again, or a hub that starts the built-in manager
 	// itself again): nothing of it runs next to the one that has the token (manager.RunBuiltin waits for a new one).
-	o.Fingerprint, o.StopWhenRevoked, o.TokenFirst = fingerprint, deploy == DeployService, deploy == DeployService
+	o.Fingerprint, o.FingerprintNext = fingerprint, fingerprintNext
+	o.StopWhenRevoked, o.TokenFirst = deploy == DeployService, deploy == DeployService
 	o.RotateSecretKey = true
 	o.Logf, o.ExtConfig, o.Ready, o.PendingRestart = logger.Printf, ext, h.Ready, h.PendingRestart
 	o.HubVersion = h.HubVersion
@@ -171,22 +169,8 @@ func MainWith(ctx context.Context, build update.Build, stdin io.Reader, h MainHo
 	return run(ctx, build, o)
 }
 
-// tokenTaken dials the hub's bus once with token and hangs up (no handshake: no connection of the manager's is taken
-// over): bus.ErrRevoked when the hub refuses the token in any way, nil when it took it, and nil too when it did not
-// answer (the hub away: the manager runs as usual, and its bus stops it on a refusal later).
 func tokenTaken(ctx context.Context, hub, token string, client *http.Client, logf func(string, ...any)) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	ws, err := bus.Dial(ctx, hub, token, client)
-	switch {
-	case err == nil:
-		_ = ws.Close(websocket.StatusNormalClosure, "token check")
-		return nil
-	case errors.Is(err, bus.ErrRevoked), errors.Is(err, bus.ErrRejected):
-		return fmt.Errorf("%w (%v)", bus.ErrRevoked, err)
-	}
-	logf("the hub did not answer (%v): starting; the bus connects when it can", err)
-	return nil
+	return managerhost.TokenTaken(ctx, hub, token, client, logf)
 }
 
 // DeployService is PERSONA_ASSISTANT_DEPLOY for the built-in manager as a service of its own on the hub's machine
@@ -264,7 +248,7 @@ const notStarting = "the manager does not start without its configuration: fix i
 type runOptions struct {
 	ID, Hub, Token, Deploy string
 	// Fingerprint pins the hub's TLS key (its public port's self-signed certificate); "" trusts the system's CAs.
-	Fingerprint string
+	Fingerprint, FingerprintNext string
 	// Dir is its data directory: the extensions; and, unless the fields below say otherwise, the knowledge base
 	// (data/), secret.key and handles.key.
 	Dir string
@@ -326,10 +310,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	if o.KBDir == "" {
 		o.KBDir = filepath.Join(home, "data")
 	}
-	var httpClient *http.Client
-	if o.Fingerprint != "" {
-		httpClient = pinnedHTTPClient(o.Fingerprint)
-	}
+	httpClient, onHubPins := managerhost.PinnedHubClient(hub, token, o.Fingerprint, o.FingerprintNext, o.ConfigFile, logf)
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	if o.OnHubDatabase {
@@ -373,7 +354,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	if err != nil {
 		return fmt.Errorf("writer lease: %w", err)
 	}
-	stopWriterLease := startWriterLeaseRenewal(ctx, database, writerLease, defaultWriterLeaseTTL, stop, logf)
+	stopWriterLease, leaseFence := startWriterLeaseRenewal(ctx, database, writerLease, defaultWriterLeaseTTL, stop, logf)
 	defer func() {
 		stopWriterLease()
 		releaseManagerWriterLease(database, writerLease, logf)
@@ -481,7 +462,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	if managerRestartSupervised(o.ID, deploy, os.Getpid()) {
 		stopForRestart = stop
 	}
-	bh = NewBusHub(BusOptions{ID: o.ID, Hub: hub, Token: token, HTTPClient: httpClient, Version: version, Deploy: deploy,
+	bh = NewBusHub(BusOptions{ID: o.ID, Hub: hub, Token: token, HTTPClient: httpClient, OnHubPins: onHubPins, Version: version, Deploy: deploy,
 		HostDataDir: o.HostDataDir, ConfigFile: o.ConfigFile, Outbox: database,
 		Logf: logf, Devices: devs, StopWhenRevoked: o.StopWhenRevoked, StopWhenRejected: o.TokenFirst,
 		StopForRestart: stopForRestart})
@@ -555,6 +536,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	}
 	svc.running.Store(&ctx)
 	svc.setWriterLeaseLostHandler(stop)
+	svc.writerLease.SetFence(leaseFence) // its sends stop when the lease is no longer certainly its own
 	// When the north star's recording began (northstar/north_star.go).
 	go svc.northStar().RecordingStarted(ctx)
 	if o.Ready != nil {
@@ -666,31 +648,9 @@ func readHubConfigAt(home string) (hubConfig, error) {
 	return cfg, nil
 }
 
-// externalHub is the hub an assistant the hub didn't bind connects to, and its TLS pin. PERSONA_ASSISTANT_HUB is the
-// hub (the one on this machine, from listen, without it). PERSONA_ASSISTANT_FINGERPRINT pins an https hub's public key,
-// the fp `personad hub pair` prints (docs/operations/network.md): what an assistant elsewhere (assistant.external)
-// needs to reach a hub with its own self-signed certificate, as a manager's manager.json has it (#1255). Without it
-// the system's CAs are trusted. The hub's own child dials its local address and takes no pin.
 func externalHub(deploy, listen string) (hub, fingerprint string, err error) {
-	hub = strings.TrimSpace(identity.Getenv("PERSONA_ASSISTANT_HUB"))
-	if hub == "" {
-		hub = managerconf.LocalHubURL(listen)
-	}
-	if deploy == "child" {
-		return hub, "", nil
-	}
-	fingerprint = strings.TrimSpace(identity.Getenv("PERSONA_ASSISTANT_FINGERPRINT"))
-	if fingerprint == "" {
-		return hub, "", nil
-	}
-	if sum, err := base64.RawURLEncoding.DecodeString(fingerprint); err != nil || len(sum) != sha256.Size {
-		return "", "", errors.New("PERSONA_ASSISTANT_FINGERPRINT is not a hub fingerprint: 43 characters of base64url, " +
-			"the fp personad hub pair prints")
-	}
-	if u, err := url.Parse(hub); err != nil || u.Scheme != "https" {
-		return "", "", fmt.Errorf("PERSONA_ASSISTANT_FINGERPRINT pins an https hub, and PERSONA_ASSISTANT_HUB is %q", hub)
-	}
-	return hub, fingerprint, nil
+	hub, fingerprint, _, err = managerhost.ExternalHub(deploy, listen)
+	return hub, fingerprint, err
 }
 
 // errorTee is the manager process's log writer: lines go to stderr, and its error lines become the manager's error

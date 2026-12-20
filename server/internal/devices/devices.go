@@ -439,7 +439,7 @@ func (d *Devices) Configure(cfg devicewire.Config) {
 // linkSays is what the links are told of the hub in cfg (linkEndpoints): with its heartbeat, which they follow, and
 // what it calls each computer.
 func linkSays(cfg devicewire.Config) string {
-	b, _ := json.Marshal([]any{cfg.HubName, cfg.MeshHubs, cfg.Endpoints, cfg.LinkPingMS, cfg.LinkPingTimeoutMS, cfg.Pending,
+	b, _ := json.Marshal([]any{cfg.HubName, cfg.HubFP, cfg.HubFPNext, cfg.MeshHubs, cfg.Endpoints, cfg.LinkPingMS, cfg.LinkPingTimeoutMS, cfg.Pending,
 		entryNames(cfg), cfg.LinkVia})
 	return string(b)
 }
@@ -868,6 +868,12 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 			ctx = context.WithValue(ctx, ownerControlKey{}, p.Method)
 		}
 	}
+	if carriesContentTaint(p.Method) {
+		var err error
+		if params, err = sanitizeContentTaintParams(p, params); err != nil {
+			return nil, err
+		}
+	}
 	if refusesHandoff(p.Method, params) {
 		return nil, errHandoffRefused
 	}
@@ -886,6 +892,12 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	if prepareErr != nil {
 		d.observeCreationCall(p, nil, nil, preparation, prepareErr)
 		return nil, prepareErr
+	}
+	if carriesContentTaint(p.Method) {
+		var err error
+		if params, err = sanitizeContentTaintParams(p, params); err != nil {
+			return nil, err
+		}
 	}
 	if refusesHandoff(p.Method, params) { // and on what actually goes (prepareShareCall re-marshals it)
 		return nil, errHandoffRefused
@@ -1330,6 +1342,12 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 			ctx = context.WithValue(ctx, ownerControlKey{}, method)
 		}
 	}
+	if carriesContentTaint(method) {
+		var err error
+		if params, err = sanitizeContentTaintParams(devicewire.NodeCall{Method: method, ContentTaintAttested: true}, params); err != nil {
+			return nil, err
+		}
+	}
 	var languageErr error
 	params, languageErr = d.promptLanguageParams(method, params)
 	if languageErr != nil {
@@ -1339,11 +1357,12 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	var sharePrep string
 	if devicewire.IsSessionStart(method) && d.NodeAnnounced(m.cfg.ID, nodeproto.TodoCreationID) {
 		nc := devicewire.NodeCall{
-			MachineID:           m.cfg.ID,
-			Method:              method,
-			Params:              params,
-			Caller:              &devicewire.Caller{Kind: devicewire.CallerKindSystem},
-			AllowTodoCreationID: true,
+			MachineID:            m.cfg.ID,
+			Method:               method,
+			Params:               params,
+			Caller:               &devicewire.Caller{Kind: devicewire.CallerKindSystem},
+			AllowTodoCreationID:  true,
+			ContentTaintAttested: true,
 		}
 		if del, ok := devicewire.ShareDelegationOf(ctx); ok &&
 			d.shareDB() != nil && d.opts.Hub != nil &&

@@ -132,7 +132,9 @@ func (p *peer) SavePeer(ctx context.Context, pr db.Peer, g Group) error {
 func (p *peer) PeerSaved(pr db.Peer)   { p.peerSaved(pr) }
 func (p *peer) PublishPeer(pr db.Peer) { p.publishPeer(pr) }
 
-func (p *peer) PeerClient(fp string) *http.Client { return p.peerClient(fp) }
+func (p *peer) PeerClient(fp string, fpNext ...string) *http.Client {
+	return p.peerClient(fp, fpNext...)
+}
 func (p *peer) DialPeer(ctx context.Context, fp, token string, eps []string) (*websocket.Conn, string, error) {
 	return p.dialPeer(ctx, fp, token, eps)
 }

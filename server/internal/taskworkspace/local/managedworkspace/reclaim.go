@@ -71,11 +71,12 @@ func CheckReclaim(ctx context.Context, checkout, common string) (string, string)
 	if _, err = os.Lstat(filepath.Join(common, branch+".lock")); !errors.Is(err, os.ErrNotExist) {
 		return "worktree_locked", branch + ".lock"
 	}
+	dependencies := make(dependencyRoots)
 	status := func(rec string) string {
 		if len(rec) < 4 || !strings.HasPrefix(rec, "!! ") {
 			return "worktree_dirty"
 		}
-		if !isSeededCacheIgnoredPath(checkout, rec[3:]) {
+		if !isSeededCacheIgnoredPath(checkout, rec[3:]) && !dependencies.generated(checkout, rec[3:]) {
 			return "worktree_ignored_files"
 		}
 		return ""
@@ -83,13 +84,18 @@ func CheckReclaim(ctx context.Context, checkout, common string) (string, string)
 	if code, reason := inspectRecords(ctx, checkout, status, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored", "--ignore-submodules=none"); code != "" {
 		return code, reason
 	}
-	return inspectRecords(ctx, checkout, func(line string) string {
+	code, reason := inspectRecords(ctx, checkout, func(line string) string {
 		// Skip-worktree and assume-unchanged can make status hide local edits.
 		if !strings.HasPrefix(line, "H ") || len(line) < 3 {
 			return "worktree_index_unverified"
 		}
+		dependencies.observeTracked(checkout, line[2:])
 		return ""
 	}, "ls-files", "-v", "-z")
+	if code == "" && !dependencies.reproducible() {
+		return "worktree_ignored_files", ""
+	}
+	return code, reason
 }
 
 // VerifyUpstreamHead intersects fresh remote tips with local Git ancestry.

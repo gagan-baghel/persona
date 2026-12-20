@@ -46,14 +46,23 @@ data class UIPlacementVisibilityEdit(
     val visibility: UIPlacementVisibility?,
     val adoptBinding: Boolean = false,
     val adoptVisibility: Boolean = false,
+    /**
+     * Additional visibility leaves cleared in the same atomic PATCH. Used to remove legacy narrower-scope
+     * overrides that would otherwise keep shadowing a global write; every target here is cleared with the
+     * visibility leaf alongside [target].
+     */
+    val additionalVisibilityClears: List<UIPlacementTarget> = emptyList(),
 ) : UIPlacementEdit {
     init {
         require(visibility !is UIPlacementVisibility.Unknown)
     }
 
     override fun patch(preview: UIPlacementSnapshot): UIPlacementPatch {
+        val extraClears = additionalVisibilityClears.map {
+            UIPlacementClearOverride(target = it, leaf = UIPlacementLeaf.Visibility)
+        }
         val operations: List<UIPlacementOp> = if (visibility == null) {
-            listOf(UIPlacementClearOverride(target = target, leaf = UIPlacementLeaf.Visibility))
+            listOf(UIPlacementClearOverride(target = target, leaf = UIPlacementLeaf.Visibility)) + extraClears
         } else {
             buildList {
                 if (adoptBinding) add(UIPlacementAdoptRecommendation(
@@ -65,6 +74,7 @@ data class UIPlacementVisibilityEdit(
                     },
                 ))
                 add(UIPlacementSetVisibility(target = target, visibility = visibility))
+                addAll(extraClears)
             }
         }
         return UIPlacementPatch(preview.layout.owner, preview.layout.revision, operations)

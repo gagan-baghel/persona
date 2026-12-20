@@ -43,6 +43,7 @@ GET /api/v1/admin/routes
 GET /api/v1/admin/sessions # admin per-machine session list with sharing ownership status
 GET /api/v1/admin/sessions/{mid}/{sid}/ownership-inspection
 GET /api/v1/admin/state
+GET /api/v1/admin/tls/status # loopback CLI TLS rotation status (admin.go)
 GET /api/v1/app/android/apk
 GET /api/v1/app/android/latest
 GET /api/v1/auth/readonly-sessions
@@ -171,6 +172,7 @@ POST /api/v1/admin/restart
 POST /api/v1/admin/sessions/{mid}/{sid}/owner
 POST /api/v1/admin/setup
 POST /api/v1/admin/setup-code
+POST /api/v1/admin/tls/rotate # loopback CLI dual-key TLS rotation (admin.go)
 POST /api/v1/auth/pair-codes
 POST /api/v1/auth/readonly-sessions
 POST /api/v1/auth/tokens

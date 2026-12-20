@@ -72,6 +72,11 @@ type workflowBudgetAdmitter interface {
 	AdmitA2ALaunchBudget(ctx context.Context, from Ref, taskID string) error
 }
 
+type contentTaintPropagator interface {
+	PropagateA2ATaint(ctx context.Context, from Ref, extra *proto.ContentTaint, text string, sessionScoped bool) *proto.ContentTaint
+	RecordSessionContentTaint(machine, session string, ct *proto.ContentTaint)
+}
+
 type a2aStore interface {
 	A2ACreate(context.Context, db.A2ARow) (*db.A2ARow, error)
 	A2ARequest(context.Context, string, string) (*db.A2ARow, error)
@@ -132,6 +137,8 @@ type a2aBody struct {
 	AuthInteractions []string `json:"auth_interactions,omitempty"`
 	// AuthCardsCaptured prevents later unrelated-turn cards from joining this auth episode.
 	AuthCardsCaptured bool `json:"auth_cards_captured,omitempty"`
+	// ContentTaint carries transitive external content taint provenance across A2A hops and restarts.
+	ContentTaint *proto.ContentTaint `json:"content_taint,omitzero"`
 }
 
 type a2aLaunch struct {
@@ -600,11 +607,16 @@ func (s *Engine) A2AStart(ctx context.Context, st a2aStore, cfg assistantwire.A2
 	if taskID == "" {
 		taskID = randomHex(16)
 	}
+	var ct *proto.ContentTaint
+	if tp, ok := s.d.(contentTaintPropagator); ok {
+		ct = tp.PropagateA2ATaint(ctx, c.Ref, nil, text, launch != nil)
+	}
 	t := a2aTask{A2ARow: db.A2ARow{ID: taskID, Owner: c.Owner, Request: id, Context: contextID,
 		TargetMachine: to.Machine, TargetSession: to.Session, SourceMachine: c.Ref.Machine, SourceSession: c.Ref.Session},
 		TaskBody: a2aBody{Wake: wake, Launch: launch, Disconnected: disconnected, Hop: hop, HopAnswer: hopAnswer,
 			Priority: opts.Priority, OwnerAuthorized: opts.OwnerAuthorized, Interrupt: opts.Interrupt,
-			PriorityQueue: cfg.PriorityQueueEnabled(), UrgentInterrupt: cfg.UrgentInterruptEnabled(), QueueAlertMinutes: alertMins}}
+			PriorityQueue: cfg.PriorityQueueEnabled(), UrgentInterrupt: cfg.UrgentInterruptEnabled(), QueueAlertMinutes: alertMins,
+			ContentTaint: ct}}
 	t.Append(a2aEvent{ID: id, Kind: "message", Text: text, State: a2aSubmitted, Delivery: a2aQueued, DeliveryReason: initialReason})
 	t.Body, _ = json.Marshal(t.TaskBody)
 	created, err := DecodeA2A(st.A2ACreate(ctx, t.A2ARow))
@@ -756,6 +768,11 @@ func (s *Engine) A2AContinueWithPlan(ctx context.Context, t *a2aTask, id, text s
 	changed, err := Continue(t, id, text)
 	if err != nil || !changed {
 		return changed, err
+	}
+	if tp, ok := s.d.(contentTaintPropagator); ok {
+		if ct := tp.PropagateA2ATaint(ctx, t.Source(), nil, text, t.Launch != nil); ct.Active() {
+			t.ContentTaint = proto.MergeContentTaint(t.ContentTaint, ct)
+		}
 	}
 	if reason != "" {
 		t.Events[len(t.Events)-1].DeliveryReason = reason

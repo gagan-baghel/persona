@@ -30,7 +30,7 @@ public enum MessageProcessBlock: String, CaseIterable, Sendable, Identifiable {
 
 public struct MessageProcessLayout: Equatable, Sendable {
     public let order: [MessageProcessBlock]
-    private let hidden: Set<MessageProcessBlock>
+    private let visibilities: [MessageProcessBlock: UIPlacementVisibility]
 
     public init(_ projection: UIPlacementProjection?, on scope: AppleUIPlacementScope) {
         let native = MessageProcessBlock.blocks(on: scope)
@@ -42,8 +42,33 @@ public struct MessageProcessLayout: Equatable, Sendable {
         var ranked = accepted.makeIterator()
         // Keep a native slot for anything the owner has yet to adopt.
         order = native.map { block in selected.contains(block) ? (ranked.next()?.0 ?? block) : block }
-        hidden = Set(accepted.compactMap { block, visibility in block.canHide && visibility == .hidden ? block : nil })
+        visibilities = Dictionary(accepted, uniquingKeysWith: { _, newer in newer })
     }
 
-    public func shows(_ block: MessageProcessBlock) -> Bool { !hidden.contains(block) }
+    /// The accepted placement visibility for `block`, or nil when the hub did not send the entry (an older hub or a
+    /// host that does not bind it). Unlike `shows`, this keeps every visibility value for callers with special
+    /// semantics such as the two-state background fold switch.
+    public func visibility(of block: MessageProcessBlock) -> UIPlacementVisibility? { visibilities[block] }
+
+    public func shows(_ block: MessageProcessBlock) -> Bool {
+        guard block.canHide, let visibility = visibilities[block] else { return true }
+        return visibility != .hidden
+    }
+
+    /// Whether unified background activity is folded (`core/message.background-activity`): `hidden` folds into the
+    /// compact summary row (the default), `pinned` expands every round. Nil when the hub omits the managed leaf or
+    /// sends an unsupported value, so clients fall back to the legacy `assistant.main_background_folded` setting.
+    public var foldsBackgroundActivity: Bool? {
+        switch visibilities[.backgroundActivity] {
+        case .hidden: return true
+        case .pinned: return false
+        default: return nil
+        }
+    }
+
+    /// Resolves the governed background-activity fold switch for `scope` from a placement projection; nil means the
+    /// hub does not offer the managed leaf.
+    public static func foldsBackgroundActivity(_ projection: UIPlacementProjection?, on scope: AppleUIPlacementScope) -> Bool? {
+        MessageProcessLayout(projection, on: scope).foldsBackgroundActivity
+    }
 }

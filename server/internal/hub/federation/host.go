@@ -57,6 +57,7 @@ type Host interface {
 	ContextLang(ctx context.Context) i18n.Lang
 
 	TLSPin() (port int, fp string)
+	TLSPins() (port int, fp, fpNext string)
 	SealKey(plain string) (string, error)
 	OpenKey(sealed string) (string, error)
 	PublicCertificate() *tls.Certificate

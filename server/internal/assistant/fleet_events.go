@@ -38,6 +38,13 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 		s.resumeSetupRelays(context.Background(), machine, "", false)
 		return false
 	}
+	if event == proto.EventTaintPivot {
+		var ev proto.TaintPivotEvent
+		if json.Unmarshal(params, &ev) == nil {
+			s.autonomyEngine().ObserveTaintPivot(s.canonical(machine), ev)
+		}
+		return false
+	}
 	if !assistantwire.IsListNodeEvent(event) {
 		check, cancel := context.WithTimeout(context.Background(), nodeEventCheckWait)
 		err := s.conversationParamsAvailable(check, machine, params)

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -20,61 +22,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
-
-type testAgyClock struct {
-	mu  sync.Mutex
-	now time.Time
-}
-
-func (c *testAgyClock) get() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.now
-}
-
-func (c *testAgyClock) set(at time.Time) {
-	c.mu.Lock()
-	c.now = at
-	c.mu.Unlock()
-}
-
-func setAgyIdleClock(n *Node, start time.Time) *testAgyClock {
-	c := &testAgyClock{now: start}
-	n.agyIdleMu.Lock()
-	n.agyIdleClock = c.get
-	n.agyIdleMu.Unlock()
-	return c
-}
-
-func pushAgyRow(t *testing.T, n *Node, host *fakeRuntime, rows ...proto.Session) {
-	t.Helper()
-	if err := host.peer.Notify("runtime.sessions", map[string]any{"sessions": rows}); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range rows {
-		waitFor(t, "agy row updated", func() bool {
-			got, _, ok := n.runtimes.rowOf(want.SessionID)
-			return ok && got.Status == want.Status && got.Rev == want.Rev &&
-				got.ContextTokens == want.ContextTokens && got.TurnError == want.TurnError
-		})
-	}
-}
-
-// agyIdleReadyNow is agyIdleReady with the thresholds the node holds row's session to.
-func agyIdleReadyNow(n *Node, h *runtimeConn, row proto.Session, now time.Time) (time.Duration, bool) {
-	limits := n.agyIdleLimits(n.agyIdleCompactionPolicy(), row.SessionID, false)
-	match := n.agyIdleReady(h, row, limits, now, true)
-	return match.idleFor, match.threshold != 0
-}
-
-// sameAgyIdleThresholds holds assistant conversations to the task Agents' default thresholds, so a test of the
-// compaction mechanics can run an assistant and a task session through them together. By default the assistant's are
-// looser (TestAgyIdleAutoCompactAssistantFollowsAssistantSettings).
-func sameAgyIdleThresholds(n *Node) {
-	n.setAgyIdleCompaction(assistantwire.AgyIdleCompaction{
-		Enabled: true, IdleMinutes: 10, ContextTokens: 200_000, AssistantIdleMinutes: 10, AssistantContextTokens: 200_000,
-	})
-}
 
 func TestAgyIdleAutoCompactSweepTaskAgentAndAssistant(t *testing.T) {
 	base := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)

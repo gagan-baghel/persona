@@ -40,6 +40,9 @@ const (
 
 var (
 	webMethods = []string{"DELETE", "GET", "HEAD", "PATCH", "POST", "PUT"}
+	// the page's link (kind net): the connection changed, an offline stretch, the app's socket dropped until it was
+	// back, a request sent again after it failed (docs/web/web.md "Telemetry")
+	webNetNames = []string{"http.retry", "net.change", "net.offline", "ws.drop"}
 
 	// a page's type: a route's name, then a view, a settings category or a built-in module's id
 	webPage = lazyre.New(`^[a-z][a-z0-9-]*(?:\.[a-z]+|/[a-z0-9-]+)?$`)
@@ -168,10 +171,12 @@ func (w webSpan) span(res *resource.Resource, source WebSource, now time.Time) (
 	}.Snapshot(), true
 }
 
-// named says whether w's kind is one of the four and its name is one of that kind's: a page type, an operation's name,
-// a request's method and route template ("POST /sessions/:id/:id/messages"), long_frame.
+// named says whether w's kind is one of the five and its name is one of that kind's: a page type, an operation's name,
+// a request's method and route template ("POST /sessions/:id/:id/messages"), long_frame, one of webNetNames.
 func (w webSpan) named() bool {
 	switch w.Kind {
+	case extwire.WebSpanNet:
+		return slices.Contains(webNetNames, w.Name)
 	case "page":
 		return webFits(kindPage, w.Name)
 	case "op":

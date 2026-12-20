@@ -163,6 +163,9 @@ func (s *Store) recordingName(r *Recording) string {
 			return "全天录音 " + r.Day // Engine.recordingName has it in the owner's language
 		}
 	}
+	if date := r.DateOnly(); date != "" {
+		return date
+	}
 	return "录音 " + r.StartedAt.In(s.Zone()).Format("2006-01-02 15:04")
 }
 
@@ -186,6 +189,9 @@ func nonNilSegments(s []RecordingSegment) []RecordingSegment {
 func (s *Store) renderTranscript(r *Recording, segs []RecordingSegment) string {
 	zone := s.RecordingZone(r)
 	at := func(sec float64) string {
+		if r.DateOnly() != "" {
+			return ""
+		}
 		return r.StartedAt.Add(time.Duration(sec * float64(time.Second))).In(zone).Format("15:04:05")
 	}
 	type line struct {
@@ -209,7 +215,7 @@ func (s *Store) renderTranscript(r *Recording, segs []RecordingSegment) string {
 	if t := cmp.Or(r.Title, r.AITitle); t != "" {
 		b.WriteString(t + " · ")
 	}
-	fmt.Fprintf(&b, "%s · %s\n\n", r.StartedAt.In(zone).Format("2006-01-02 15:04"), zone)
+	fmt.Fprintf(&b, "%s · %s\n\n", r.StartLabel(zone), zone)
 	for _, l := range lines {
 		b.WriteString(strings.TrimRight(l.text, " "))
 		b.WriteByte('\n')

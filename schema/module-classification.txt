@@ -439,6 +439,7 @@ go server/internal/assistant/modeleval core
 go server/internal/assistant/models core
 go server/internal/assistant/models/fallback core
 go server/internal/assistant/models/headroom core
+go server/internal/assistant/models/pace core
 go server/internal/assistant/models/probeutil core
 go server/internal/assistant/models/staleread core
 go server/internal/assistant/modruntime core
@@ -819,6 +820,8 @@ go server/internal/hub/machineremove core
 go server/internal/hub/peercount core
 go server/internal/hub/previeworigin core
 go server/internal/hub/publicshare core
+go server/internal/hub/push/app core
+go server/internal/hub/push/rules core
 go server/internal/hub/pushburst core
 go server/internal/hub/reviewshares core
 go server/internal/hub/reviewshares/reviewtest core

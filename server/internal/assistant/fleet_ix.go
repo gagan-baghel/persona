@@ -448,7 +448,7 @@ func (s *Service) nodeInteraction(ctx context.Context, ix proto.Interaction) (pr
 	}
 	outboundvoice.PrepareNodeInteraction(outboundVoiceGateMode(s, ctx), &ix, s.lang(ctx))
 	confirms := s.ixPolicy(ctx, ix).ConfirmOutbound || inboxWholeBash || ix.HasVoiceLintHardBlocks() ||
-		(strings.EqualFold(ix.ToolName, "Bash") && len(ix.AlwaysKeys) == 0 && s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false))
+		(strings.EqualFold(ix.ToolName, "Bash") && len(ix.AlwaysKeys) == 0 && ((ix.OutwardWrite && ix.WriteOperation) || s.isInboxOrigin(ctx, ix.MachineID, ix.SessionID, false) || s.autonomyEngine().ContentTaintFor(s.canonical(ix.MachineID), ix.SessionID, time.Now()).Active()))
 	ix = nodeCard(ix, s.fleetStore() != nil, confirms, inAssistant)
 	if ix.Kind == proto.IxPermission {
 		l := s.lang(ctx)
@@ -1781,20 +1781,14 @@ func (s *Service) finished(p *pending) {
 	s.taskPlanApproval()
 	s.fleet.mu.Lock()
 	ix := p.ix
-	done := assistantwire.FleetResolved{ID: assistantwire.FleetResolvedID(ix.ID), CreatedAt: ix.CreatedAt, AnsweredBy: p.answeredBy, AnswerDelivery: p.answerDelivery.Code()}
-	if done.AnswerDelivery == proto.AnswerQueued {
-		done.AnswerDelivery = proto.CodexAnswerGone
-	}
-	if done.AnsweredBy != "" {
-		done.Reason, done.Answers = p.answeredReason, p.answeredWith
-	}
-	var how *proto.Resolution
-	if p.expired && ix.ToolName == "ask_user" { // the assistant's question becomes a to-do (ask_todo.go): its card says so
-		how = &proto.Resolution{Dismiss: true, Reason: proto.DismissedExpired}
-	}
-	resyncScreen := p.expired && p.local == nil && !ix.NoHandBack &&
-		(ix.Kind == proto.IxPermission || ix.Kind == proto.IxQuestion && ix.ToolName == "AskUserQuestion")
+	// Freeze this exact occurrence under fleet.mu (answers copied); Complete is lock-free.
+	snap := fleetstate.NewInteractionSnapshot(ix, fleetstate.NewInteractionFinish(
+		p.expired, p.claimed, p.local != nil,
+		p.answeredBy, p.answeredReason, p.answeredWith, p.answerDelivery.Code(),
+	))
 	s.fleet.mu.Unlock()
+	completion := snap.Complete()
+	done, how, resyncScreen := completion.Resolved(), completion.Dismiss(), completion.ResyncScreen()
 	go s.urgentcall().CardDone(ix.ID) // a call about it stops ringing (urgentcall/urgent_call_loop.go)
 	if how != nil && s.askLaterSpokeOf(ix.ID) {
 		// Asked without waiting, and the owner wrote in the conversation meanwhile: it makes no to-do (ask_later.go).
@@ -1803,7 +1797,7 @@ func (s *Service) finished(p *pending) {
 	s.channelsEnded(ix, how)
 	// An owner answer or an expiry ends the ask. A replacement (the hook card after the terminal dialog) leaves the
 	// ring, so the successor does not ring again.
-	if p.claimed || p.expired || p.answeredBy != "" {
+	if completion.Claimed() || completion.Expired() || completion.AnsweredBy() != "" {
 		s.ownerQuestions.Clear(ix)
 	}
 	s.cardBurstTracker().OnFinished(ix.ID)

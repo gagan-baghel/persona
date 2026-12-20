@@ -1416,7 +1416,7 @@ class TasksStore(
         plan: TaskPlan,
         edits: List<PlanTask>? = null,
         manager: String? = null,
-    ): persona.core.contracts.PlanPermissionReview =
+    ): persona.core.contracts.generated.PlanPermissionReview =
         withContext(planOwner(plan, manager)) { api.previewPlanPermissions(plan.id, edits) }
 
     /** [edits] is "Edit": the plan's tasks as the user changed them, by index (null: as planned). */
@@ -1431,7 +1431,7 @@ class TasksStore(
         remember: Boolean,
         onError: (Throwable) -> Unit,
         edits: List<PlanTask>? = null,
-        permissions: List<persona.core.contracts.TaskPermissionPreview> = emptyList(),
+        permissions: List<persona.core.contracts.generated.TaskPermissionPreview> = emptyList(),
         startReadyOnly: Boolean = false,
         manager: String? = null,
     ) = act(plan.id, onError) {

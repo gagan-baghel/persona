@@ -86,6 +86,7 @@
 | [live-swarm-board](#live-swarm-board) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `gap` |
 | [long-picture-slices](#long-picture-slices) | `P2` | `feature` | `n/a` | `shipped` | `gap` | `shipped` | `gap` |
 | [main-background-to-notifications](#main-background-to-notifications) | `P1` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
+| [plan-owner-confirm-unverified](#plan-owner-confirm-unverified) | `P1` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
 
 ## Item profiles
 
@@ -1467,3 +1468,23 @@
 6. **Evidence**:
    - Issues: [#24004](https://github.com/nwverse/persona/issues/24004)
    - Paths: `spec/fixtures/main-chat-background/cases.json`, `server/internal/assistantwire/background_seen.go`, `server/internal/assistant/scheduledrun/detach_policy.go`, `server/internal/transcript/background_reply.go`, `server/internal/assistant/schedule/schedule_conclusion_relay.go`, `server/internal/assistant/notifylog/notifications_log.go`, `web/src/lib/main-chat-fold.ts`, `web/src/lib/background-seen.ts`, `web/src/views/chat/BackgroundActivity.tsx`, `web/src/views/assistant/RoutinesAttentionSection.tsx`
+
+### plan-owner-confirm-unverified
+
+**Title:** The owner's own confirmation of an unverified plan task · **Priority:** `P1` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - On a plan task previewed as `unverified` with `owner_confirmable`, offer "I confirm — start with {mode}"; a plan of one task starts at once, a plan of several marks the row for Start with Undo.
+   - Send the confirmed rows as `confirm_unverified` with the reviewed permissions to `permission-start`.
+2. **Impact**: Plan tasks on launchers whose agent the hub cannot prove (Claude Code wrappers since
+3. **Rollout**: On wherever the hub marks a row `owner_confirmable`. Without the owner's press the row stays blocked, as before.
+4. **Client status**:
+   - **Server** (`shipped`): `owner_confirmable` in the permission preview; `permission-start` accepts `confirm_unverified` on the same revision and records source `owner_confirmed` (#36342).
+   - **Web** (`shipped`): Plan card confirm button, confirmed state and Undo (#36342).
+   - **iOS** (`shipped`): Plan card confirm button, confirmed state and Undo (#36342).
+   - **Android** (`gap`): Only the generated wire type has `ownerConfirmable`; the plan card still shows the row as blocked (#36342).
+   - **Harmony** (`gap`): Only the generated wire type has `ownerConfirmable`; the plan card still shows the row as blocked (#36342).
+5. **Exit bar**: Every client that shows plan cards offers the confirmation on an `owner_confirmable` row and sends `confirm_unverified`.
+6. **Evidence**:
+   - Issues: [#36342](https://github.com/nwverse/persona/issues/36342)
+   - Paths: `server/internal/assistant/task/permconfirm/owner_confirm.go`, `schema/wire/plan-permissions.schema.json`, `web/src/views/assistant/PlanPermissionPreview.tsx`, `web/src/views/assistant/AssistantPlanCard.tsx`, `apple/Persona/Views/Assistant/Tasks/TaskViews.swift`

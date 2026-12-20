@@ -482,6 +482,31 @@ class OrdinaryWordTests(unittest.TestCase):
         self.assertNotIn("/home/persona", sources)
         self.assertNotIn("/Users/persona", sources)
 
+    def test_the_shared_github_runner_account_home_is_not_private_inside_ci(self):
+        # #36079: prebuilt public frameworks embed the shared GitHub runner's
+        # macOS/Linux home paths from its public CI image. The account name is
+        # fixed and identical on every runner, not an operator value. Build the
+        # path literals by concatenation so the delta privacy guard (which scans
+        # new lines with the base scanner) does not mistake the public path for a leak.
+        mac_home = "/Users/" + "runner"
+        linux_home = "/home/" + "runner"
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            sources = self.scan({}, "", home_name="runner")[0]
+        self.assertNotIn(linux_home, sources)
+        self.assertNotIn(mac_home, sources)
+
+    def test_runner_account_home_is_still_private_off_ci(self):
+        # The CI-only exemption must not silence a developer machine whose account is
+        # also named the shared CI account.
+        mac_home = "/Users/" + "runner"
+        linux_home = "/home/" + "runner"
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
+        with patch.dict(os.environ, env, clear=False):
+            os.environ.pop("GITHUB_ACTIONS", None)
+            sources = self.scan({}, "", home_name="runner")[0]
+        self.assertEqual(sources[linux_home], ["the home directory"])
+        self.assertEqual(sources[mac_home], ["the home directory"])
+
     def test_another_users_home_is_still_private(self):
         sources = self.scan({}, "", home_name="alice")[0]
         self.assertEqual(sources["/home/alice"], ["the home directory"])

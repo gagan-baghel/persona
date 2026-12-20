@@ -1,34 +1,14 @@
 /**
  * Shared pure-TypeScript execution permission logic for HarmonyOS.
- * Matches server/internal/assistantwire/plan_permissions.go and TodoViewWire.ets.
+ * Reuses generated wire types from models/PlanPermissionsWire.ts (schema/wire/plan-permissions.schema.json).
  */
+
+import type { PlanPermissionReview, TaskPermissionPreview } from '../models/PlanPermissionsWire';
+export type { PlanPermissionReview, TaskPermissionPreview };
 
 export const TASK_PLAN_PERMISSION_PREVIEW_FEATURE = 'permissions.task-plan-preview';
 export const STANDARD_AGENT_PERMISSION_MODES: string[] = ['default', 'auto', 'bypassPermissions'];
 export const SUPERVISION_SCOPES: string[] = ['main_only', 'supervised', 'all', 'off'];
-
-export interface TaskPermissionPreview {
-  requested: string;
-  effective: string;
-  source: string;
-  reason: string;
-  revision: string;
-  allowedModes: string[];
-  machine: string;
-  roleHandle: string;
-  roleLabel: string;
-  workspace: string;
-  launcher: string;
-  host: string;
-  agent: string;
-  model: string;
-}
-
-export interface PlanPermissionReview {
-  permissions: TaskPermissionPreview[];
-  readyCount: number;
-  blockedCount: number;
-}
 
 export interface ExecutionPermissionOffer {
   revision: string;
@@ -91,22 +71,28 @@ function num(obj: Record<string, Object> | null, key: string): number {
 
 export function parseTaskPermissionPreview(raw: Object | null | undefined): TaskPermissionPreview {
   const obj = asRecord(raw);
-  return {
+  const preview: TaskPermissionPreview = {
     requested: str(obj, 'requested'),
     effective: str(obj, 'effective'),
     source: str(obj, 'source'),
-    reason: str(obj, 'reason'),
     revision: str(obj, 'revision'),
-    allowedModes: strList(obj, 'allowed_modes'),
+    allowed_modes: strList(obj, 'allowed_modes'),
     machine: str(obj, 'machine'),
-    roleHandle: str(obj, 'role_id'),
-    roleLabel: str(obj, 'role'),
     workspace: str(obj, 'workspace'),
     launcher: str(obj, 'launcher'),
-    host: str(obj, 'host'),
-    agent: str(obj, 'agent'),
-    model: str(obj, 'model')
+    agent: str(obj, 'agent')
   };
+  const reason = str(obj, 'reason');
+  if (reason) preview.reason = reason;
+  const roleId = str(obj, 'role_id');
+  if (roleId) preview.role_id = roleId;
+  const role = str(obj, 'role');
+  if (role) preview.role = role;
+  const host = str(obj, 'host');
+  if (host) preview.host = host;
+  const model = str(obj, 'model');
+  if (model) preview.model = model;
+  return preview;
 }
 
 export function parsePlanPermissionReview(raw: Object | null | undefined): PlanPermissionReview {
@@ -120,8 +106,8 @@ export function parsePlanPermissionReview(raw: Object | null | undefined): PlanP
   }
   return {
     permissions,
-    readyCount: num(obj, 'ready_count'),
-    blockedCount: num(obj, 'blocked_count')
+    ready_count: num(obj, 'ready_count'),
+    blocked_count: num(obj, 'blocked_count')
   };
 }
 
@@ -192,16 +178,16 @@ export function resolveExecutionChoice(
 export function previewToOffer(preview: TaskPermissionPreview): ExecutionPermissionOffer {
   return {
     revision: preview.revision,
-    roleHandle: preview.roleHandle,
-    roleLabel: preview.roleLabel,
+    roleHandle: preview.role_id ?? '',
+    roleLabel: preview.role ?? '',
     machine: preview.machine,
     agent: preview.agent,
     launcher: preview.launcher,
-    host: preview.host,
+    host: preview.host ?? '',
     mode: preview.effective,
     source: preview.source,
-    allowedModes: preview.allowedModes,
-    reason: preview.reason,
+    allowedModes: preview.allowed_modes,
+    reason: preview.reason ?? '',
     workspace: preview.workspace
   };
 }
@@ -367,15 +353,15 @@ export function previewToWireObject(preview: TaskPermissionPreview): Record<stri
     'effective': preview.effective,
     'source': preview.source,
     'revision': preview.revision,
-    'allowed_modes': preview.allowedModes.slice(),
+    'allowed_modes': preview.allowed_modes.slice(),
     'machine': preview.machine,
     'workspace': preview.workspace,
     'launcher': preview.launcher,
     'agent': preview.agent
   };
   if (preview.reason) out['reason'] = preview.reason;
-  if (preview.roleHandle) out['role_id'] = preview.roleHandle;
-  if (preview.roleLabel) out['role'] = preview.roleLabel;
+  if (preview.role_id) out['role_id'] = preview.role_id;
+  if (preview.role) out['role'] = preview.role;
   if (preview.host) out['host'] = preview.host;
   if (preview.model) out['model'] = preview.model;
   return out;

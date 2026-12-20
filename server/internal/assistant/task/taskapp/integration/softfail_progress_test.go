@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/softfail"
 )
@@ -327,4 +329,96 @@ func TestSoftFailObserveVsEnforceNoticeDedupAndOwnerDecidesIntact(t *testing.T) 
 			t.Fatalf("leader session must remain exempt from SignalZeroProgress, got %+v", softFailNotices)
 		}
 	})
+
+	t.Run("closed_while_read_skips_observe_softfail_on_interrupted_turn", func(t *testing.T) {
+		t.Setenv(softfail.EnvMode, "enforce")
+		restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+		t.Cleanup(restore)
+
+		baseHub := newRRHub(t, `{"verdict":"done","reason":"verified"}`)
+		baseHub.setSessions("server", proto.Session{
+			SessionID: "main0001", MachineID: "server", Assistant: true,
+			Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/home/u/.persona/assistant",
+		})
+		workerID := "01a27900-sf-closed-read"
+		now := time.Now().UTC()
+		baseHub.setSessions("box", proto.Session{
+			SessionID: workerID, MachineID: "box", Agent: "codex", SourceKind: "codex_app_server",
+			Title: "ClosedWhileRead Worker", Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/code/app",
+			Capabilities: &proto.SessionCapabilities{Read: true, Send: true}, UpdatedAt: now, Rev: 10,
+		})
+		var closeOnce sync.Once
+		var onRead func()
+		hub := &closeOnReadHub{rrHub: baseHub, onRead: func() {
+			closeOnce.Do(func() {
+				if onRead != nil {
+					onRead()
+				}
+			})
+		}}
+		s := assistant.New(assistant.Options{Hub: hub, Logf: safeTestLogf(t)})
+		t.Cleanup(s.Close)
+		requireCleanupHTTP(t, s, http.MethodPut, "/api/v1/assistant", map[string]any{
+			"machine_id": "server", "main": "main0001", "done_delay_ms": 1,
+		})
+		if _, err := runToolOn(t, s, "server", "main0001", "agent_send", map[string]any{
+			"machine": "box", "session_id": workerID, "text": "Fix the build",
+			"task": map[string]any{"title": "Fix build", "done_when": []string{"tests pass"}},
+		}); err != nil {
+			t.Fatalf("agent_send adopt: %v", err)
+		}
+		code, body := resumeHTTPJSON(t, s, http.MethodGet, "/api/v1/todos", nil)
+		if code != http.StatusOK {
+			t.Fatalf("GET /api/v1/todos = %d: %s", code, body)
+		}
+		var list struct {
+			Todos []staleTodoDetail `json:"todos"`
+		}
+		if err := json.Unmarshal(body, &list); err != nil || len(list.Todos) != 1 {
+			t.Fatalf("expected 1 todo, got %d (%s)", len(list.Todos), body)
+		}
+		todoID := list.Todos[0].ID
+
+		// Close the todo while settle reads session.items for an interrupted protocol-error turn.
+		// Follow-up B1: closedWhileRead must guard observeTaskSoftFail so no softfail notice is emitted.
+		onRead = func() {
+			c, b := resumeHTTPJSON(t, s, http.MethodPatch, "/api/v1/todos/"+todoID, map[string]any{"done": true})
+			if c != http.StatusOK {
+				t.Errorf("PATCH todo done during read = %d: %s", c, b)
+			}
+		}
+		t1 := now.Add(2 * time.Second)
+		// Use loopingTurnItems (4 consecutive identical tool calls) which fires SignalToolLoop immediately
+		// on turn 1 in enforce mode — guaranteeing this test FAILS if observeTaskSoftFail runs before closedWhileRead.
+		baseHub.setItems(workerID, loopingTurnItems(t1, "cwr-loop")...)
+		baseHub.setSessions("box", proto.Session{
+			SessionID: workerID, MachineID: "box", Agent: "codex", SourceKind: "codex_app_server",
+			Title: "ClosedWhileRead Worker", Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/code/app",
+			Capabilities: &proto.SessionCapabilities{Read: true, Send: true},
+			TurnError:    "invalid_request_error: context_length_exceeded", TurnErrorCode: "invalid_request_error",
+			UpdatedAt: t1, Rev: 11,
+		})
+		ref := assistant.SessionRef{MachineID: "box", SessionID: workerID}
+		s.TurnStarted(t.Context(), ref)
+		s.TurnEnded(t.Context(), ref)
+		waitSettleUntil(t, "interrupted receipt written", 3*time.Second, func() bool {
+			body := requireCleanupHTTP(t, s, http.MethodGet, "/api/v1/assistant/conversations/main0001/feed", nil)
+			return strings.Contains(string(body), `"state":"interrupted"`)
+		})
+		if notices := softFailFeedNotices(t, s, "main0001"); len(notices) != 0 {
+			t.Fatalf("closedWhileRead interrupted turn must not trigger observeTaskSoftFail notices, got %+v", notices)
+		}
+	})
+}
+
+type closeOnReadHub struct {
+	*rrHub
+	onRead func()
+}
+
+func (h *closeOnReadHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
+	if p.Method == assistantwire.DeviceSessionItems && h.onRead != nil {
+		h.onRead()
+	}
+	return h.rrHub.DeviceCall(ctx, p)
 }

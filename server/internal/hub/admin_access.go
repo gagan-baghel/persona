@@ -7,9 +7,9 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 )
 
-// Access-scope rules now live in hub/httpauth/admin_access.go and admin_gateway.go. The root keeps the old unexported
-// names as aliases/wrappers so the ~30 existing call sites and white-box tests compile unchanged; the live books are
-// the h.admin.core component.
+// Access-scope rules live in hub/httpauth/admin_access.go. The root keeps the adminScope adapter, the ifacePrefix
+// white-box seam shape and the Hub methods the ~30 call sites and white-box tests use; the live books are the
+// h.admin.core component. The fixture-free pure wrappers moved with their table tests into httpauth (phase 2a, #34788).
 
 // ifacePrefix stays the root white-box seam shape with lowercase fields so existing test composites
 // ({prefix: …, vpn: …}) compile unchanged; the adapter converts to httpauth.InterfacePrefix.
@@ -18,30 +18,9 @@ type ifacePrefix struct {
 	vpn    bool
 }
 
-func localInterfacePrefixes() []ifacePrefix {
-	in := httpauth.LocalInterfacePrefixes()
-	out := make([]ifacePrefix, len(in))
-	for i, p := range in {
-		out[i] = ifacePrefix{prefix: p.Prefix, vpn: p.VPN}
-	}
-	return out
-}
-
 func inContainer() bool { return httpauth.InContainer() }
 
-func prefixesContain(list []netip.Prefix, ip netip.Addr) bool {
-	return httpauth.PrefixesContain(list, ip)
-}
-
 func forwardedIP(s string) netip.Addr { return httpauth.ForwardedIP(s) }
-
-func requestAddrs(r *http.Request) ([]netip.Addr, bool) {
-	return httpauth.RequestAddrs(r, remoteIP(r))
-}
-
-func narrowerAccess(from, to adminScope) bool {
-	return httpauth.NarrowerAccess(scopeToHTTP(from), scopeToHTTP(to))
-}
 
 func scopeToHTTP(s adminScope) httpauth.AdminScope {
 	return httpauth.AdminScope{Access: s.access, CIDRs: s.cidrs, Trusted: s.trusted, FromEnv: s.fromEnv}

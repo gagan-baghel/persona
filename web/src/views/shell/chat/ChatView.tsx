@@ -200,7 +200,7 @@ import { useEarlierStretches } from "../../chat/useEarlierStretches";
 import { dayRowKey, withDayDividers } from "../../chat/day-dividers";
 import type { AutoFreshSection } from "../../chat/AutoFreshSegmentNotice";
 import type { ChatRowWithModes, ModeChanges } from "../../chat/mode-changes";
-import { DeleteSessionDialog, preloadSessionDialogs, RenameDialog, RenameSpaceDialog, renameTitle, SessionInfoDialog, SideChatDialog } from "../../chat/SessionDialogs";
+import { DeleteSessionDialog, preloadSessionDialogs, RenameDialog, RenameSpaceDialog, SessionInfoDialog, SideChatDialog, useTitleEditor } from "../../chat/SessionDialogs";
 import { PermissionPicker, usePlanMode } from "../../chat/PermissionPicker";
 import { stoppedClaudeModes } from "../../../lib/model-switch";
 import { permissionsCommand } from "../../../lib/permissions-command";
@@ -257,7 +257,7 @@ import { FALLBACK_UNAVAILABLE, recoveryExhausted } from "../../../lib/model-fall
 import { BASE } from "../../../lib/base";
 import { usageLimitLabel } from "../../../lib/usage-limit";
 import { displayLines, feedClearFloorAt, getFeedState, loadedFrom, loadBeforeClearFeed, loadFeed, loadToday, onFeedClearFloor, preloadRoutedAnswer, retainFeedConversation, routeTodoId, sendRouted, setFeedClearFloor, setRoute, startOfDay, useEarlierFeed, useFeed, type DisplayLine, type FeedItem } from "../../../lib/feed";
-import { useMessageDisplayMode } from "./message-display-mode";
+import { useBackgroundActivityFolded, useMessageDisplayMode } from "./message-display-mode";
 import { useSessionFullLog } from "./use-session-full-log";
 import { splitBackgroundActivity } from "../../../lib/quiet-activity";
 import { CardConversation } from "../../../ui/AssistantCard";
@@ -809,7 +809,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // The #24004 opt-in detaches routine background rounds into the Background activity drawer; while detached the
   // inline fold request stays off and the drawer projects the rounds itself.
   const detachBackground = isMain && sid === assistantInfo?.main && assistantInfo.main_background_to_notifications === true;
-  const foldPolicyOn = Boolean(assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain);
+  const backgroundPlacementFolded = useBackgroundActivityFolded();
+  const foldPolicyOn = Boolean(assistantInfo ? foldsBackgroundRounds(sid, assistantInfo, backgroundPlacementFolded) : isMain && backgroundPlacementFolded !== false);
   const requestFoldBackground = Boolean(
     foldPolicyOn
       && (isMain || Boolean(assistant && assistantInfo?.leaders?.includes(sid)))
@@ -3106,6 +3107,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // The low-frequency ··· escape hatch is only meaningful where the default fold actually applies.
   const foldLogToggle = foldPolicyOn ? { fullLog, onToggle: toggleFullLog } : undefined;
   const assistantPlans = useFeed((s) => (assistant ? s.plans : undefined));
+  // Live to-do settlement status lets the background fold keep running/failed/attention dispatches visible (#36137).
+  const assistantTodos = useStore((s) => s.todos);
   const activePending = useMemo<ActivePendingSignals | undefined>(() => {
     if (!assistant) return undefined;
     let activeToolUseIds: Set<string> | undefined;
@@ -3489,11 +3492,13 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       ? groupAssistantLines(assistantLines, {
         internalReviews: inlineBackgroundFold,
         coalesceBackground: inlineBackgroundFold,
+        plans: assistantPlans,
+        todos: assistantTodos,
         failedAnchorIds,
         blockedReviewIds,
       })
       : NO_DISPLAY_LINES),
-    [assistant, assistantLines, inlineBackgroundFold, failedAnchorIds, blockedReviewIds],
+    [assistant, assistantLines, inlineBackgroundFold, assistantPlans, assistantTodos, failedAnchorIds, blockedReviewIds],
   );
   // Whether the replacement page paints any row on the main timeline. A page whose rounds are all unpromoted
   // background rounds is split into Background activity and leaves the timeline empty; the rewrite cascade guard
@@ -4411,7 +4416,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // their docks are one too: unbounded there, a plan with a question and a permission stood taller than the panel (#1282)
   const compactDock = narrow || Boolean(embedded) || inPanel;
   const short = useMedia(SHORT);
-  const [typing, setTyping] = useState(false);
+  const [typingKey, setTypingKey] = useState<string>();
+  const typing = typingKey === draftKey;
+  const setTyping = useCallback((focused: boolean) => setTypingKey(focused ? draftKey : undefined), [draftKey]);
   const keyboard = typing && !fine;
   // after a switch the keyboard goes to what is now shown (not on a touch screen: that would raise the keyboard)
   const termLayer = useRef<HTMLDivElement>(null);
@@ -5171,7 +5178,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       <div className="session-workspace flex min-h-0 min-w-0 flex-1 flex-col">
       <div data-chat-pane className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <ChatStageContext.Provider value={stageHost}>
-      <ViewLayer bare={!switchable} on={view === "chat"} from="start">
+      {/* A list update can change terminal availability mid-keystroke. Toggling the wrapper
+          with that capability would remount the entire transcript and focused composer. */}
+      <ViewLayer bare={!inPage || Boolean(assistant)} on={view === "chat"} from="start">
       {/* the conversation, and beside it the column a module's stage may take (a live call's avatar, Side by side); over
           it the stage's cover, under which only the dock stays (styles.css [data-chat-call]) */}
       <div data-chat-call className="relative flex min-h-0 min-w-0 flex-1">
@@ -5763,6 +5772,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               onSend={send}
               onSendNow={!followUpSafetyGuarded && session && (session.capabilities?.queue_send_now ?? (assistant || (((session.agent === "claude" || session.agent === "agy" || session.agent === "codex")) && session.source_kind !== "runtime"))) ? sendQueueNow : undefined}
               disabled={composerDisabled}
+              keepDraftFocus={typing && Boolean(offlineLine) && !sessionClearing && !session?.deleted && !session?.archived && !archivedHere}
               onEditLastMessage={onEditLastMessage}
               loadingDraft={editingLast}
               // Persona's conversations too, the main one included (#1467): the node stops their turn like an agent's
@@ -7049,41 +7059,20 @@ function useOverviewSlot(on: boolean, mid: string, sid: string): HTMLElement | n
 }
 
 /** The title being renamed in place (#5421, cindy's SessionRenameInput): Enter or leaving the field saves, Esc cancels
- *  (and keeps Esc from stopping the Agent). An unchanged or empty title saves nothing. */
+ *  (and keeps Esc from stopping the Agent). An unchanged or empty title saves nothing (useTitleEditor, which a sidebar
+ *  row's field shares, #36309). */
 function TitleEditor({ session, title, onDone }: { session: Session; title: string; onDone: () => void }) {
   const [value, setValue] = useState(title);
-  const done = useRef(false);
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    input.current?.focus();
-    input.current?.select();
-  }, []);
-  const commit = () => {
-    if (done.current) return;
-    done.current = true;
-    onDone();
-    if (value.trim() && value.trim() !== title) void renameTitle(session, value);
-  };
+  const field = useTitleEditor(session, title, value, onDone);
   return (
     <input
-      ref={input}
+      ref={field.input}
       value={value}
       aria-label={t("chat-chatview.rename_title")}
       data-chat-title-input
       onChange={(e) => setValue(e.target.value)}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
-        if (e.key === "Enter") {
-          e.preventDefault();
-          commit();
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          e.stopPropagation();
-          done.current = true;
-          onDone();
-        }
-      }}
+      onBlur={field.commit}
+      onKeyDown={field.keys}
       className="h-7 w-72 max-w-[40vw] min-w-0 rounded-control bg-surface px-2 text-[14px] font-medium text-ink shadow-btn outline-none focus:shadow-[inset_0_0_0_1px_var(--accent)]"
     />
   );

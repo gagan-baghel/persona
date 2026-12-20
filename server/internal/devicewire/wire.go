@@ -281,6 +281,9 @@ type Config struct {
 	HubID      string `json:"hub_id"`
 	HubName    string `json:"hub_name"`
 	HubVersion string `json:"hub_version"`
+	// HubFP and HubFPNext carry the hub's active and staged SPKI pins for Persona Link smooth TLS rotation.
+	HubFP     string `json:"hub_fp,omitempty"`
+	HubFPNext string `json:"hub_fp_next,omitempty"`
 	// Endpoints are the hub's https addresses and MeshHubs how many hubs its mesh has: what Persona Link is told.
 	Endpoints []LinkEndpoint `json:"endpoints,omitempty"`
 	MeshHubs  int            `json:"mesh_hubs,omitempty"`
@@ -443,15 +446,16 @@ type NodeEvent struct {
 
 // NodeCall is devices.call's and devices.request's params.
 type NodeCall struct {
-	Caller              *Caller           `json:"caller,omitempty"`
-	Submission          *Submission       `json:"submission,omitempty"`
-	Authority           *ShareAuthority   `json:"share_authority,omitempty"`
-	ShareMode           ShareCreationMode `json:"share_mode,omitempty"`
-	LegacyTodoStart     bool              `json:"legacy_todo_start,omitempty"`
-	AllowTodoCreationID bool              `json:"allow_todo_creation_id,omitempty"`
-	MachineID           string            `json:"machine_id"`
-	Method              string            `json:"method"`
-	Params              json.RawMessage   `json:"params,omitempty"`
+	Caller               *Caller           `json:"caller,omitempty"`
+	Submission           *Submission       `json:"submission,omitempty"`
+	Authority            *ShareAuthority   `json:"share_authority,omitempty"`
+	ShareMode            ShareCreationMode `json:"share_mode,omitempty"`
+	LegacyTodoStart      bool              `json:"legacy_todo_start,omitempty"`
+	AllowTodoCreationID  bool              `json:"allow_todo_creation_id,omitempty"`
+	ContentTaintAttested bool              `json:"content_taint_attested,omitempty"`
+	MachineID            string            `json:"machine_id"`
+	Method               string            `json:"method"`
+	Params               json.RawMessage   `json:"params,omitempty"`
 	// StreamVersion is an offer for port.dial. The manager passes it into the node's params.
 	StreamVersion int `json:"stream_version,omitempty"`
 	// TimeoutMS bounds the call on the manager's side too, a little before the caller gives up: the manager's

@@ -1,4 +1,5 @@
 import Foundation
+import PersonaModuleAPI
 import PersonaWire
 import Testing
 @testable import Persona
@@ -591,4 +592,47 @@ struct Phase4ABackgroundFoldTests {
         #expect(ChatLines.hasCallTarget("call-launch-1", in: [groupLine]))
         #expect(!ChatLines.hasCallTarget("missing-call", in: [groupLine]))
     }
+    // MARK: 5. Governed background-activity placement leaf (#36137)
+
+    @Test func placementLeafControlsBackgroundFoldWithOldHubFallback() async throws {
+        struct Snapshot: Encodable {
+            let layout: UIPlacementLayout
+            let recommendation: UIPlacementRecommendation
+        }
+        let owner = UIPlacementOwnerRef(kind: .hubPublic, hubScope: "example", managerId: .init("layout"))
+        let hello = UIPlacementHello(features: [UIPlacementHello.feature], owner: owner)
+        func data(_ visibility: UIPlacementVisibility) throws -> Data {
+            let entries = MessageProcessBlock.blocks(on: .iPhone).map { block in
+                UIPlacementEntry(id: block.id, binding: .init(hosts: ["web", "ios", "macos", "android", "harmony"]),
+                                 visibility: block == .backgroundActivity ? visibility : .pinned)
+            }
+            let bucket = UIPlacementBucket(scope: .init("global"), regionId: MessageProcessBlock.regionID, entries: entries)
+            return try JSONEncoder().encode(Snapshot(
+                layout: .init(owner: owner, revision: .init("1"), baseline: [bucket], overrides: []),
+                recommendation: .init(digest: "test", baseline: [bucket])
+            ))
+        }
+        let reader = HubLink.placementReader(for: .iPhone)
+        #expect(MessageProcessLayout.foldsBackgroundActivity(
+            reader.currentProjection(in: MessageProcessBlock.regionID), on: .iPhone) == nil)
+
+        // pinned expands every background round; hidden folds by default.
+        await reader.hello(hello) { try data(.pinned) }?.value
+        #expect(MessageProcessLayout.foldsBackgroundActivity(
+            reader.currentProjection(in: MessageProcessBlock.regionID), on: .iPhone) == false)
+        await reader.hello(hello) { try data(.hidden) }?.value
+        #expect(MessageProcessLayout.foldsBackgroundActivity(
+            reader.currentProjection(in: MessageProcessBlock.regionID), on: .iPhone) == true)
+
+        // A legacy hub never reads placements, so the client falls back to assistant.main_background_folded.
+        reader.hello(.init(features: [], owner: nil)) {
+            Issue.record("Legacy hubs do not read placements")
+            return Data()
+        }
+        #expect(MessageProcessLayout.foldsBackgroundActivity(
+            reader.currentProjection(in: MessageProcessBlock.regionID), on: .iPhone) == nil)
+        #expect(AppModel.backgroundFolded(placement: nil, assistant: false) == false)
+        #expect(AppModel.backgroundFolded(placement: nil, assistant: nil) == true)
+    }
+
 }

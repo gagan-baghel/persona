@@ -1,10 +1,13 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
 	"context"
-	"github.com/nwverse/persona/server/internal/proto"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Literal command prefixes are expanded for classification only. A prefix may contain an interpreter and its flags,

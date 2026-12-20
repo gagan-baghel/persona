@@ -35,11 +35,13 @@ type testWakeItem struct {
 	todoDeliv  string
 	hasSignals bool
 	trackedSig bool
+	ownClock   bool
 }
 
 func (w testWakeItem) meta() reconcile.WakeMeta {
 	return reconcile.NewWakeMeta(w.tool, w.from, w.outcome, w.wakeReason, w.hasSignals, w.trackedSig,
-		w.tried, w.doubted, w.queued, w.withdrawn, w.owner, w.private, w.hasQuote, false, false, w.card != "", w.cont, w.todoDeliv != "", false, false)
+		w.tried, w.doubted, w.queued, w.withdrawn, w.owner, w.private, w.hasQuote, false, false, w.card != "", w.cont, w.todoDeliv != "", false, false).
+		OnOwnClock(w.ownClock)
 }
 
 func TestWakeKeyCanonicalAndExclusions(t *testing.T) {
@@ -161,6 +163,34 @@ func TestAdmitWakeIntoQueueSkipsTriedAndAvoidsOnceIDCollision(t *testing.T) {
 		func(q []testWakeItem, add testWakeItem) testWakeItem { add.onceID = "k1"; return add })
 	if len(out) != 2 || out[0].onceID != "k0" || !out[0].tried || out[1].onceID != "k1" {
 		t.Fatalf("AdmitWakeIntoQueue = %+v", out)
+	}
+}
+
+// An entry timed from its own QueuedAt (a supervision decision) neither joins an earlier digest, whose QueuedAt the
+// merge would keep, nor takes a later one in, and it stays a pure wake the patrol may recover.
+func TestAdmitWakeIntoQueueKeepsOwnClockEntriesApart(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	digest := testWakeItem{tool: "supervise", from: "supervise", text: "digest", at: t0, queuedAt: t0, depth: 1, hasSignals: true}
+	decision := testWakeItem{tool: "supervise", from: "supervise", text: "decision", at: t0.Add(31 * time.Minute), queuedAt: t0.Add(31 * time.Minute), depth: 2, hasSignals: true, ownClock: true}
+	if key, ok := reconcile.WakeKey(decision.meta()); ok {
+		t.Fatalf("WakeKey = %q for an entry on its own clock, want none", key)
+	}
+	if !reconcile.IsSafeAutoRecoverWake(decision.meta()) {
+		t.Fatal("an entry on its own clock became unsafe to recover")
+	}
+	for _, tc := range []struct {
+		name          string
+		head, arrives testWakeItem
+	}{{"joins_no_earlier_digest", digest, decision}, {"takes_no_later_digest_in", decision, digest}} {
+		out := reconcile.AdmitWakeIntoQueue([]testWakeItem{tc.head}, tc.arrives, false, testWakeItem.meta,
+			func(cur, add testWakeItem) testWakeItem {
+				t.Fatalf("%s: coalesced %q into %q", tc.name, add.text, cur.text)
+				return cur
+			},
+			func(_ []testWakeItem, add testWakeItem) testWakeItem { return add })
+		if len(out) != 2 || out[0] != tc.head || out[1] != tc.arrives {
+			t.Fatalf("%s: AdmitWakeIntoQueue = %+v", tc.name, out)
+		}
 	}
 }
 

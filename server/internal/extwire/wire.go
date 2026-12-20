@@ -276,7 +276,7 @@ type WebTelemetry struct {
 }
 
 // WebSpan is one of the web app's spans (docs/web/web.md "Telemetry"): its W3C trace id (32 lowercase hex), span id and
-// parent's span id (16), its kind ("page", "op", "http" or "long_frame") and name, its start in Unix milliseconds and
+// parent's span id (16), its kind ("page", "op", "http", "long_frame" or "net") and name, its start in Unix milliseconds and
 // its length in milliseconds, how it ended ("ok", "failed", "timeout", "hidden" or "cancelled"), and its attributes,
 // each a string or a number.
 type WebSpan struct {
@@ -298,7 +298,8 @@ type WebMeasure struct {
 	Value int64  `json:"value"`
 }
 
-// WebSpanKind is what a web span measured: a page view, an operation, a request or a long animation frame.
+// WebSpanKind is what a web span measured: a page view, an operation, a request, a long animation frame, or the page's
+// link (net: the connection changed, an offline stretch, a dropped socket until it was back, a retried request).
 type WebSpanKind string
 
 const (
@@ -306,12 +307,13 @@ const (
 	WebSpanOp        WebSpanKind = "op"
 	WebSpanHTTP      WebSpanKind = "http"
 	WebSpanLongFrame WebSpanKind = "long_frame"
+	WebSpanNet       WebSpanKind = "net"
 )
 
-// Valid says whether k is one of the four.
+// Valid says whether k is one of the five.
 func (k WebSpanKind) Valid() bool {
 	switch k {
-	case WebSpanPage, WebSpanOp, WebSpanHTTP, WebSpanLongFrame:
+	case WebSpanPage, WebSpanOp, WebSpanHTTP, WebSpanLongFrame, WebSpanNet:
 		return true
 	}
 	return false

@@ -263,6 +263,7 @@ func (p federationPort) SecurityError(w http.ResponseWriter, r *http.Request, st
 func (p federationPort) SealKey(s string) (string, error) { return p.Hub.sealKey(s) }
 func (p federationPort) OpenKey(s string) (string, error) { return p.Hub.openKey(s) }
 func (p federationPort) TLSPin() (int, string)            { return p.Hub.tlsPin() }
+func (p federationPort) TLSPins() (int, string, string)   { return p.Hub.tlsPins() }
 func (p federationPort) UserLang() i18n.Lang              { return p.Hub.userLang() }
 func (p federationPort) Logf(format string, args ...any)  { p.Hub.logf(format, args...) }
 

@@ -13,15 +13,18 @@ import (
 	"testing"
 )
 
-// The node root package's cursoracp and t3codebridge test clusters carry opt-in shard tags while the package is being
-// split (W10-1e0, Refs #33387), mirroring the assistant shards (#22546, #22704) and docs/operations/testing.md
-// "Shard tags for the node root package's tests": a test file of one cluster starts with
+// The node root package's cursoracp, t3codebridge (W10-1e0 pilot), agy, claude, larkgate, host (W10-1e1) and
+// runtime, extgate (W10-1e2) test clusters carry opt-in shard tags while the package is being split (Refs #33387),
+// mirroring the assistant shards (#22546, #22704) and docs/operations/testing.md "Shard tags for the node root
+// package's tests": a test file of one cluster starts with
 // `//go:build !node_shard || node_<cluster>`, so a default build compiles every file and
 // `-tags node_shard,node_<cluster>` compiles the untagged files and that cluster's tests only. Helpers that tests
 // outside a cluster also use live in testkit_node_shard_test.go, which every shard compiles: it carries no shard tag
 // and holds no Test, Benchmark, Fuzz or Example function. Drop a cluster here only together with its tags.
 var nodeShardClusters = []string{
 	"cursoracp", "t3codebridge", // W10-1e0 pilot
+	"agy", "claude", "larkgate", "host", // W10-1e1 re-integrated C-class clusters
+	"runtime", "extgate", // W10-1e2 re-integrated C-class clusters
 }
 
 var (
@@ -61,6 +64,7 @@ func nodeShardProblems(files map[string]string) []string {
 	sort.Strings(names)
 	fset := token.NewFileSet()
 	clusterOf := map[string]string{}      // tagged test file -> its shard cluster
+	shardTagged := map[string]bool{}      // every file carrying a node_shard clause, even a malformed one
 	parsed := map[string]*ast.File{}      // every file that parses
 	typeClusters := map[string][]string{} // type name -> cluster of each file declaring it ("" untagged or source)
 	for _, name := range names {
@@ -76,6 +80,7 @@ func nodeShardProblems(files map[string]string) []string {
 			}
 		}
 		if tags := nodeShardTagRE.FindAllString(build, -1); len(tags) > 0 {
+			shardTagged[name] = true
 			cluster := ""
 			if m := nodeShardClauseRE.FindStringSubmatch(build); m != nil {
 				cluster = m[1]
@@ -111,6 +116,28 @@ func nodeShardProblems(files map[string]string) []string {
 				for _, sp := range g.Specs {
 					tn := sp.(*ast.TypeSpec).Name.Name
 					typeClusters[tn] = append(typeClusters[tn], clusterOf[name])
+				}
+			}
+		}
+		// Process-wide entrypoints and global defaults must be linked into every shard binary. A TestMain or init in a
+		// cluster-tagged file is absent from every other shard, so those shards skip HOME isolation, child-mode
+		// dispatch and the safe default hooks (the W10-1e1 process-hook P1). TestMain belongs in a shard-untagged
+		// harness file (it cannot move to testkit: TestMain matches the test-function rule and would end the testkit
+		// size exemption); small init stubs move into testkit_node_shard_test.go, which every shard compiles.
+		if shardTagged[name] {
+			for _, d := range f.Decls {
+				fd, ok := d.(*ast.FuncDecl)
+				if !ok || fd.Recv != nil {
+					continue
+				}
+				switch fd.Name.Name {
+				case "TestMain":
+					out = append(out, "internal/node/"+name+": func TestMain is process-wide and must live in a shard-untagged file; "+
+						"its node_<cluster> clause omits it from every other shard binary, so those shards skip HOME isolation and child-mode dispatch. "+
+						"Remove the shard clause to make the harness file universal (do not move TestMain into testkit, which must stay helper-only)")
+				case "init":
+					out = append(out, "internal/node/"+name+": func init is process-wide; move the hook into untagged testkit_node_shard_test.go "+
+						"or make this file universal. A cluster-tagged init is absent from every other shard, so its global default is missing there")
 				}
 			}
 		}
@@ -169,12 +196,19 @@ func TestNodeShardTagsPlanted(t *testing.T) {
 			"func (m *memStore) helper() {}\n\nfunc (m *memStore) PlacementAudit() {}\n",
 		"cursor_routes_test.go": "//go:build unix && (!node_shard || node_cursoracp)\n\npackage node\n\n" +
 			"func (e *crossEnv[T]) Ring() {}\n\nfunc (s *Service) Answer() {}\n",
+		// Process-wide hooks in a tagged file are the W10-1e1 P1: both must be reported.
+		"hook_main_test.go": cursor + "\nfunc TestMain(m *testing.M) {}\n",
+		"hook_init_test.go": t3 + "\nfunc init() {}\n",
+		// The same hooks in an untagged universal file are correct and must not be reported.
+		"universal_hooks_test.go": "package node\n\nfunc TestMain(m *testing.M) {}\n\nfunc init() {}\n",
 	}
 	got := nodeShardProblems(files)
 	want := []string{
 		"backwards_test.go: the shard constraint must be",
 		"cursor_routes_test.go: exported method Service.Answer on a type no cursoracp test file declares",
 		"cursor_routes_test.go: exported method crossEnv.Ring on a type no cursoracp test file declares",
+		"hook_init_test.go: func init is process-wide",
+		"hook_main_test.go: func TestMain is process-wide",
 		"service.go: shard tags are for test files only",
 		"testkit_node_shard_test.go: a node testkit file carries no shard tag",
 		"testkit_withtest_test.go: TestHidden in a testkit file",

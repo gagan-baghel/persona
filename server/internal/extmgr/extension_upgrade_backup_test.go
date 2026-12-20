@@ -205,7 +205,8 @@ func TestExtensionAutoUpgradeRequiredBackupFails(t *testing.T) {
 func TestWatchUpgradeNonOnCallHealthCheckWaitsForRunning(t *testing.T) {
 	watch := func(ctx context.Context, h *Manager) (bool, string) {
 		ps := h.extensions
-		return ps.watchUpgrade(ctx, ps.reg.SnapshotExact("example-ui"), ps.runtimeAt("example-ui"), nil)
+		verdict, why := ps.watchUpgrade(ctx, ps.reg.SnapshotExact("example-ui"), ps.runtimeAt("example-ui"), nil, true)
+		return verdict == watchRolledBack || verdict == watchRestoreFailed, why
 	}
 	setupStoppedHealthCheckProc := func(t *testing.T, onCall bool, unhealthy string) (*Manager, *host.Proc) {
 		t.Helper()
@@ -394,7 +395,7 @@ func TestWatchUpgradeNonOnCallHealthCheckWaitsForRunning(t *testing.T) {
 		if got, ok := h.extensions.upgradeBackups.take(key, "1.2.0", false); !ok || got.backup != "backup-1.1.0.tar.gz" {
 			t.Fatalf("superseded watchUpgrade dropped newer version's pending backup: %+v, ok=%v", got, ok)
 		}
-		u.watched(t.Context(), "example-ui", "1.0.0", "1.1.0", false, "")
+		u.watched(t.Context(), "example-ui", "1.0.0", "1.1.0", watchConfirmed, "")
 		u.mu.Lock()
 		inflight := u.inflight[key]
 		u.mu.Unlock()

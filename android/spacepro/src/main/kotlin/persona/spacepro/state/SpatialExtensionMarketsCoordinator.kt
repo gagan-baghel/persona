@@ -1672,6 +1672,9 @@ internal class SpatialExtensionMarketsCoordinator(
                     }
                 } else if (partialRemoved) {
                     onExtensionsChanged(hubGen)
+                    if (state.value.extensionMarkets.catalog != null) {
+                        refreshCatalog(forceRefresh = false, debounce = false, expectedHubGen = hubGen)
+                    }
                 }
             } finally {
                 synchronized(hubStorageLock) {

@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { t } from "../../../i18n";
 import { Icon } from "../../../ui/icons";
+import { MESSAGE_BACKGROUND_ACTIVITY } from "../../chat/message-process-blocks-placements";
 import { supportsWorkbenchReorder, type ResolvedWorkbenchItem, type ResolvedWorkbenchRegion } from "../interface-layout-model";
 import {
   EntryDestinationPicker,
@@ -141,7 +142,7 @@ export function RegionEditorBody({
     const isAdoptable = source === "adoptable";
     const isDraggable = isOverviewCards
       ? items.length > 1
-      : supportsReorder && (isLive || isAdoptable) && canWritePlacements && reorderableCount > 1;
+      : supportsReorder && item.id !== MESSAGE_BACKGROUND_ACTIVITY && (isLive || isAdoptable) && canWritePlacements && reorderableCount > 1;
     const isDragging = dragId === item.id;
     const dropPos = dropTarget?.id === item.id ? dropTarget.pos : undefined;
     const canEditRow = isOverviewCards ? true : canWritePlacements && (isLive || isAdoptable);
@@ -433,7 +434,7 @@ export function RegionEditorBody({
                     else handleVisibilityChange(region, entry, mode);
                   }}
                 >
-                  {visibilityLabelFor(region, mode)}
+                  {visibilityLabelFor(region, mode, item.id)}
                 </button>
               ))}
             </div>

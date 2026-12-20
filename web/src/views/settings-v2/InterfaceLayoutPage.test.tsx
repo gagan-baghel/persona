@@ -2341,9 +2341,8 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     await flush();
 
     const hiddenToggle = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
-    // The retired core/conversation.leader-timeline region left the catalog in Phase 3B (#35466), so the default-hidden
-    // total drops from 14 to 13.
-    expect(hiddenToggle.textContent).toContain("(13)");
+    // Adding core/message.background-activity (default hidden = folded, #36137) brings the default-hidden total from 13 to 14.
+    expect(hiddenToggle.textContent).toContain("(14)");
     expect(host.querySelector('[data-vis-btn="core/conversation.new-segment:more"]')?.getAttribute("aria-pressed")).toBe("true");
     // Auto Rename, the row direction badge, the direction view switcher, inbox hand-off images, and Keep in Unread are all opt-in.
     expect(host.querySelector('[data-vis-btn="core/agents.row-promote-unread:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
@@ -3758,6 +3757,100 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     const conflictBanner = host.querySelector<HTMLElement>('[data-testid="uil-conflict-banner"]');
     expect(conflictBanner).not.toBeNull();
     expect(conflictBanner?.textContent).toContain("Newer changes were made elsewhere");
+  });
+
+  it("renders core/message.background-activity 1:1 preview in ChatScene and commits global hidden/pinned PATCH on direct click (#36137)", async () => {
+    const processRegion = uIPlacementRegionID("core/message.process-blocks");
+    const bgId = uIPlacementID("core/message.background-activity");
+    const globalScope = uIPlacementScope("global");
+    const webRegular = uIPlacementScope("web:regular");
+    const webEntry = (id: string, visibility: "pinned" | "more" | "hidden") => ({
+      id: uIPlacementID(id),
+      visibility,
+      binding: { hosts: ["web"] },
+    });
+    const baseEntries = (bgVis: "hidden" | "pinned") => [
+      webEntry(bgId, bgVis),
+      webEntry("core/message.thinking-block", "pinned"),
+      webEntry("core/message.work-steps", "pinned"),
+      webEntry("core/message.answer-body", "pinned"),
+      webEntry("core/message.turn-sources", "pinned"),
+      webEntry("core/message.turn-changes", "pinned"),
+    ];
+    const makeBgSnapshot = (rev: string, bgVis: "hidden" | "pinned"): PublicPlacements => ({
+      layout: {
+        owner: OWNER,
+        revision: uIPlacementRevision(rev),
+        baseline: [{ region_id: processRegion, scope: globalScope, entries: baseEntries("hidden") }],
+        overrides: bgVis === "pinned"
+          ? [{ region_id: processRegion, scope: globalScope, entries: [{ id: bgId, visibility: "pinned" }] }]
+          : [],
+      },
+      recommendation: {
+        digest: "digest-bg-phase2",
+        baseline: [{ region_id: processRegion, scope: globalScope, entries: baseEntries("hidden") }],
+        entry_choices: [{ scope: globalScope, region_id: processRegion, id: bgId, visibilities: ["hidden", "pinned"] }],
+      },
+      effective: [
+        { region_id: processRegion, scope: globalScope, entries: baseEntries(bgVis) },
+        { region_id: processRegion, scope: webRegular, entries: baseEntries(bgVis) },
+      ],
+    });
+
+    const patches: UIPlacementPatch[] = [];
+    const { setCurrent } = await seedLivePlacements(makeBgSnapshot("rev-bg-1", "hidden"), (patch) => {
+      patches.push(patch);
+      const setVisOp = patch.operations.find(
+        (op): op is Extract<UIPlacementOp, { op: "set_visibility" }> => op.op === "set_visibility" && op.target.id === bgId,
+      );
+      const nextVis = setVisOp?.visibility === "pinned" ? "pinned" : "hidden";
+      const nextSnap = makeBgSnapshot(`rev-bg-${patches.length + 1}`, nextVis);
+      setCurrent(nextSnap);
+      return Response.json({ layout: nextSnap.layout, recommendation: nextSnap.recommendation });
+    });
+
+    await act(async () => {
+      root.render(<InterfaceLayoutPage />);
+    });
+    await flush(12);
+
+    // 1. Default hidden renders folded 1:1 background activity preview even with showHidden=false.
+    const bgBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="uil-preview-background-activity"]')!;
+    expect(bgBtn()).not.toBeNull();
+    expect(bgBtn().dataset.bgActivityState).toBe("folded");
+    expect(host.querySelector('[data-testid="uil-preview-background-activity-expanded"]')).toBeNull();
+
+    // 2. Direct click expands to pinned and dispatches a single global set_visibility PATCH.
+    await act(async () => bgBtn().click());
+    await flush(14);
+    expect(patches).toHaveLength(1);
+    expect(patches[0].operations).toEqual([
+      { op: "set_visibility", target: { scope: "global", region_id: processRegion, id: bgId }, visibility: "pinned" },
+    ]);
+    assertValidWireOp(patches[0].operations[0]!);
+    expect(bgBtn().dataset.bgActivityState).toBe("expanded");
+    expect(host.querySelector('[data-testid="uil-preview-background-activity-expanded"]')).not.toBeNull();
+
+    // 3. Second direct click folds back to hidden via global set_visibility PATCH.
+    await act(async () => bgBtn().click());
+    await flush(14);
+    expect(patches).toHaveLength(2);
+    expect(patches[1].operations).toEqual([
+      { op: "set_visibility", target: { scope: "global", region_id: processRegion, id: bgId }, visibility: "hidden" },
+    ]);
+    expect(bgBtn().dataset.bgActivityState).toBe("folded");
+
+    // 4. RegionQuickPopover shows semantic folded/expanded toggle labels and disables reorder arrows on background-activity.
+    const processZone = host.querySelector<HTMLElement>('[data-uil-slot="core/message.process-blocks"]')!;
+    await act(async () => processZone.click());
+    await flush();
+    const pop = document.body.querySelector<HTMLElement>('[data-testid="uil-region-popover"]')!;
+    const bgRow = pop.querySelector<HTMLElement>(`[data-rpop-row="${bgId}"]`)!;
+    expect(bgRow).not.toBeNull();
+    expect(bgRow.querySelector(`[data-rpop-vis="${bgId}:hidden"]`)?.textContent).toBe("Folded");
+    expect(bgRow.querySelector(`[data-rpop-vis="${bgId}:pinned"]`)?.textContent).toBe("Expanded");
+    expect(bgRow.querySelector<HTMLButtonElement>(`[data-rpop-move="${bgId}:up"]`)?.disabled).toBe(true);
+    expect(bgRow.querySelector<HTMLButtonElement>(`[data-rpop-move="${bgId}:down"]`)?.disabled).toBe(true);
   });
 
 });

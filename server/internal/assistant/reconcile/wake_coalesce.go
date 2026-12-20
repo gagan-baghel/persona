@@ -20,6 +20,7 @@ type WakeMeta struct {
 	tried, doubted, deliveryQueued, withdrawn                  bool
 	owner, private, hasQuote, hasHandover, hasAnswers, hasCard bool
 	continuation, hasTodoDelivery, hasChat, hasDue             bool
+	ownClock                                                   bool
 }
 
 func NewWakeMeta(
@@ -36,6 +37,11 @@ func NewWakeMeta(
 		continuation: continuation, hasTodoDelivery: hasTodoDelivery, hasChat: hasChat, hasDue: hasDue,
 	}
 }
+
+// OnOwnClock with own set keeps m out of coalescing in both directions without making it unsafe to recover:
+// something times m from its own QueuedAt (a supervision decision's supervisor-unreachable escalation), and merging
+// it into an earlier entry, which keeps that entry's QueuedAt, would start its wait before it was queued.
+func (m WakeMeta) OnOwnClock(own bool) WakeMeta { m.ownClock = own; return m }
 
 func (m WakeMeta) protected() bool {
 	return m.owner || m.private || m.hasQuote || m.hasHandover || m.hasAnswers || m.hasCard ||
@@ -58,7 +64,7 @@ func isWakeNotificationTool(tool string) bool {
 // Unstructured supervise entries without Signals and without explicit WakeReason are never coalesced
 // so distinct owner-present reminders cannot overwrite each other.
 func WakeKey(m WakeMeta) (string, bool) {
-	if m.tried || m.doubted || m.deliveryQueued || m.withdrawn || m.hasDue || m.protected() {
+	if m.ownClock || m.tried || m.doubted || m.deliveryQueued || m.withdrawn || m.hasDue || m.protected() {
 		return "", false
 	}
 	if m.wakeReason != "" {

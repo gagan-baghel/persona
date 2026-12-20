@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // relayMsg is the engine's projection of the root relay message. It is an
@@ -65,6 +66,7 @@ type relayMsg struct {
 	Priority             string
 	QueueAlerted         bool
 	FoldCount            int
+	ContentTaint         *proto.ContentTaint
 }
 
 // Conv is the exported name of relayMsg for the root wiring package.

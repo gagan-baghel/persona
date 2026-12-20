@@ -365,37 +365,12 @@ dd if=/dev/zero bs=1024 count=1050 2>/dev/null | tr '\0' 'x'
 	}
 }
 
-func TestCachedAgyUserStatusRefreshesOnBackwardClockStep(t *testing.T) {
-	oldProbe := agyLocalUserStatus
-	t.Cleanup(func() {
-		agyLocalUserStatus = oldProbe
-		invalidateAgyIdentityCache()
-	})
-	invalidateAgyIdentityCache()
-
-	calls := 0
-	agyLocalUserStatus = func() (agyUserIdentity, bool) {
-		calls++
-		return agyUserIdentity{
-			name:       "owner@example.com",
-			plan:       "Pro",
-			accountKey: agyAccountKey("owner@example.com"),
-		}, true
-	}
-
-	t0 := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
-	if _, ok := cachedAgyUserStatus(t0); !ok || calls != 1 {
-		t.Fatalf("initial probe: ok=%v calls=%d", ok, calls)
-	}
-	// Normal forward read within TTL hits cache.
-	if _, ok := cachedAgyUserStatus(t0.Add(time.Minute)); !ok || calls != 1 {
-		t.Fatalf("forward within TTL: ok=%v calls=%d, want cached (1 call)", ok, calls)
-	}
-	// Backward wall-clock jump must not serve a future-stamped entry indefinitely.
-	if _, ok := cachedAgyUserStatus(t0.Add(-time.Minute)); !ok || calls != 2 {
-		t.Fatalf("backward clock jump: ok=%v calls=%d, want re-probe (2 calls)", ok, calls)
-	}
-}
+// The monotonic-clock TTL cache state machine that backs
+// TestCachedAgyUserStatusRefreshesOnBackwardClockStep moved to
+// agentexec/usagequota/orchestrator (IdentityCache) with a fake loader in
+// identity_cache_rules_test.go (W10-1b4, #33387); the root global cache stays
+// for the Node-coupled agy suites below and delegates its freshness edge to
+// usagequota.Fresh.
 
 // A usage-only read relinks the token agy replaced; an agy refusing --gemini_dir is read on its source, then only there.
 func TestProbeAgyWrapperUsageCLIReadsOnTheUsageOnlyDirectory(t *testing.T) {

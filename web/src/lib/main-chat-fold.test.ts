@@ -217,7 +217,8 @@ describe("backgroundFoldCategory", () => {
       // Historical records still use the canonical text fallback when the field is missing or false.
       expect(roundOf([relayed(1, "Check the release.", true), answer(2)], { kind: "conversation", ...flags })).toBeUndefined();
       expect(roundOf([scheduled(1, "patrol", "asked"), answer(2)], { kind: "patrol", push: "asked", ...flags })).toBe("patrol");
-      expect(roundOf([scheduled(1, "patrol"), answer(2)], { kind: "patrol", ...flags })).toBeUndefined();
+      // Plan A (#36137): routine patrols without owner_subscribed fold by default, matching server fold_background.go.
+      expect(roundOf([scheduled(1, "patrol"), answer(2)], { kind: "patrol", ...flags })).toBe("patrol");
       expect(roundOf([scheduled(1, "scheduled_task"), answer(2)], { kind: "scheduled_task", ...flags })).toBe("scheduled_task");
       const [use, receipt] = quietReceipt(2);
       expect(roundOf([scheduled(1, "patrol"), use, receipt, answer(4)], { kind: "patrol", ...flags })).toBe("patrol");
@@ -235,13 +236,14 @@ describe("backgroundFoldCategory", () => {
     expect(roundOf([relayed(1, "Check the release.", true), answer(2)], { kind: "conversation" })).toBeUndefined();
   });
 
-  it("folds an asked patrol or follow-up and any round that ended quietly, never an unmarked one", () => {
+  it("folds patrol and titled follow-up rounds by default unless owner-subscribed or untitled/continuing own work (#36137)", () => {
     expect(roundOf([scheduled(1, "patrol", "asked"), answer(2)], { kind: "patrol", title: "Morning brief", push: "asked" })).toBe("patrol");
     expect(roundOf([scheduled(1, "followup", "asked"), answer(2)], { kind: "followup", title: "Morning brief", push: "asked" })).toBe("patrol");
-    // No push marker: it may be the owner's subscription reminder or morning brief, so it stays visible.
-    expect(roundOf([scheduled(1, "patrol"), answer(2)], { kind: "patrol", title: "Morning brief" })).toBeUndefined();
-    expect(roundOf([scheduled(1, "followup"), answer(2)], { kind: "followup", title: "Morning brief" })).toBeUndefined();
-    // A quiet run's own success folds it whatever its push marker.
+    expect(roundOf([scheduled(1, "patrol"), answer(2)], { kind: "patrol", title: "Morning brief" })).toBe("patrol");
+    expect(roundOf([scheduled(1, "followup"), answer(2)], { kind: "followup", title: "Morning brief" })).toBe("patrol");
+    // An untitled follow-up without an injected marker may be the owner's own reminder: fail closed.
+    const untitled = item(1, "user", "text", { text: "Remind me", source: { kind: "followup" } });
+    expect(roundOf([untitled, answer(2)], untitled.source)).toBeUndefined();
     const [use, receipt] = quietReceipt(2);
     expect(roundOf([scheduled(1, "patrol"), use, receipt, answer(4)], { kind: "patrol", title: "Morning brief" })).toBe("patrol");
   });
@@ -250,7 +252,6 @@ describe("backgroundFoldCategory", () => {
     const patrol = scheduled(1, "patrol");
     const quiet = call(2, "persona_tool_call", { name: "schedule_run_quiet", arguments: { summary: "Nothing new." } });
     expect(category(chatLines([patrol, quiet, result(3, quiet, '{"quiet":true}'), answer(4)], on))).toBe("patrol");
-    expect(roundOf([patrol, quiet, result(3, quiet, '{"quiet":true}', true)], patrol.source)).toBeUndefined();
 
     const relay = relayed(1);
     const notify = call(2, "persona_call", { name: "notify_user", arguments: { push_level: "P1" } });
@@ -259,12 +260,125 @@ describe("backgroundFoldCategory", () => {
     expect(kinds(chatLines([relay, quoted, result(3, quoted)], on))).toEqual(["segment"]);
   });
 
+  it("aligns task_review boundaries with server Plan A (#36137): autonomous accepted folds, owner-facing & incomplete fail visible", () => {
+    // Ordinary autonomous accepted closeout (without background:true receipt) folds into background activity.
+    const accepted = call(2, "task_review", { verdict: "accepted", note: "All checks passed." });
+    expect(roundOf([relayed(1), accepted, result(3, accepted, "{}"), answer(4)], { kind: "conversation" })).toBe("conversation");
+    expect(kinds(chatLines([relayed(1), accepted, result(3, accepted, "{}"), answer(4)], on))).toEqual(["supervision"]);
+
+    // user_check:true, needs_user, escalated parked/rework, and truncated/incomplete inputs stay fail-visible.
+    const checked = call(2, "task_review", { verdict: "accepted", user_check: true });
+    expect(roundOf([relayed(1), checked, result(3, checked, "{}"), answer(4)], { kind: "conversation" })).toBeUndefined();
+    expect(kinds(chatLines([relayed(1), checked, result(3, checked, "{}"), answer(4)], on))).toEqual(["segment"]);
+
+    const needsUser = call(2, "task_review", { verdict: "needs_user" });
+    expect(roundOf([relayed(1), needsUser, result(3, needsUser, '{"background":true}'), answer(4)], { kind: "conversation" })).toBeUndefined();
+
+    const escalatedRework = call(2, "task_review", { verdict: "rework" });
+    expect(roundOf([relayed(1), escalatedRework, result(3, escalatedRework, "waits for the user"), answer(4)], { kind: "conversation" })).toBeUndefined();
+    const internalRework = call(2, "task_review", { verdict: "rework" });
+    expect(roundOf([relayed(1), internalRework, result(3, internalRework, '{"background":true}'), answer(4)], { kind: "conversation" })).toBe("conversation");
+
+    const incomplete = { ...call(2, "task_review", {}), stored: { complete: false } };
+    expect(roundOf([relayed(1), incomplete, result(3, incomplete, "{}", true), answer(4)], { kind: "conversation" })).toBeUndefined();
+  });
+
+  it("fails visible when an accepted/parked/rework task_review lacks a complete paired result (#36137)", () => {
+    const source = { kind: "conversation" as const };
+    // An accepted call with no paired tool_result (partial load window / receipt not persisted) is an unpaired call.
+    const acceptedNoResult = call(2, "task_review", { verdict: "accepted", note: "done" });
+    expect(roundOf([relayed(1), acceptedNoResult, answer(4)], source)).toBeUndefined();
+    const noResultSplit = splitBackgroundActivity(chatLines([relayed(1), acceptedNoResult, answer(4)], on), []);
+    expect(noResultSplit.activity).toHaveLength(0);
+    expect(noResultSplit.timeline.length).toBeGreaterThan(0);
+
+    // A paired but truncated receipt (stored.complete=false or full_size) is incomplete and must stay visible.
+    const acceptedCut = call(2, "task_review", { verdict: "accepted" });
+    const cutResult = { ...result(3, acceptedCut, '{"ok":true'), stored: { complete: false } };
+    expect(roundOf([relayed(1), acceptedCut, cutResult, answer(4)], source)).toBeUndefined();
+    const acceptedFull = call(2, "task_review", { verdict: "accepted" });
+    const fullResult = { ...result(3, acceptedFull, "{}"), full_size: 123456 };
+    expect(roundOf([relayed(1), acceptedFull, fullResult, answer(4)], source)).toBeUndefined();
+
+    // A truncated error receipt also fails closed (the generic error skip must not hide it).
+    const acceptedCutError = call(2, "task_review", { verdict: "accepted" });
+    const cutError = { ...result(3, acceptedCutError, "boom", true), stored: { complete: false } };
+    expect(roundOf([relayed(1), acceptedCutError, cutError, answer(4)], source)).toBeUndefined();
+
+    // Complete, non-error receipts fold under Plan A: an empty object and plain-text receipts are valid.
+    for (const receipt of ["{}", "Accepted autonomously.", '{"ok":true,"verdict":"accepted"}']) {
+      const accepted = call(2, "task_review", { verdict: "accepted", note: "All checks passed." });
+      expect(roundOf([relayed(1), accepted, result(3, accepted, receipt), answer(4)], source)).toBe("conversation");
+    }
+
+    // parked/rework without a result hit the same unpaired boundary; a complete non-escalating receipt still folds.
+    const parkedNoResult = call(2, "task_review", { verdict: "parked" });
+    expect(roundOf([relayed(1), parkedNoResult, answer(4)], source)).toBeUndefined();
+    const reworkNoResult = call(2, "task_review", { verdict: "rework" });
+    expect(roundOf([relayed(1), reworkNoResult, answer(4)], source)).toBeUndefined();
+    const parkedSettled = call(2, "task_review", { verdict: "parked" });
+    expect(roundOf([relayed(1), parkedSettled, result(3, parkedSettled, '{"background":true}'), answer(4)], source)).toBe("conversation");
+
+    // Strict detach also fails closed on a missing result for an accepted verdict.
+    const strictAccepted = call(2, "task_review", { verdict: "accepted" });
+    expect(backgroundFoldCategory({ items: [relayed(1), strictAccepted, answer(4)], source }, { strictDetach: true })).toBeUndefined();
+  });
+
+  it("keeps an unsourced main-triage task_review visible through the legacy activity path when unpaired/truncated (#36137 rework)", () => {
+    // No `source` on the supervision injection => triage=true in turns.ts. roundSignal alone removes foldCategory but
+    // the legacy else branch could still tag the round activity:true and strip it via splitBackgroundActivity.
+    const triage = item(1, "user", "text", {
+      text: "📋 督办：你派出去的任务有 1 个要你处理\n<persona-supervision level=\"triage\" />\n这是 Persona 的督办消息\nCheck the fictional task.", // i18n-ignore: fixed protocol input
+    });
+    const noResult = call(2, "task_review", { verdict: "accepted" });
+    const cutResultUse = call(2, "task_review", { verdict: "accepted" });
+    const cutResult = { ...result(3, cutResultUse, '{"ok":true'), stored: { complete: false } };
+    const fullSizeUse = call(2, "task_review", { verdict: "accepted" });
+    const fullSizeResult = { ...result(3, fullSizeUse, "{}"), full_size: 999 };
+    const cutErrorUse = call(2, "task_review", { verdict: "accepted" });
+    const cutError = { ...result(3, cutErrorUse, "boom", true), stored: { complete: false } };
+    const cutUse = { ...call(2, "task_review", { verdict: "accepted" }), stored: { complete: false } };
+
+    const cases: [string, Item[]][] = [
+      ["missing result", [triage, noResult]],
+      ["truncated result", [triage, cutResultUse, cutResult]],
+      ["full_size result", [triage, fullSizeUse, fullSizeResult]],
+      ["truncated error result", [triage, cutErrorUse, cutError]],
+      ["truncated use", [triage, cutUse, result(3, cutUse, "{}")]],
+    ];
+    for (const [name, items] of cases) {
+      const split = splitBackgroundActivity(chatLines(items, on), []);
+      expect(split.activity, name).toEqual([]);
+      expect(split.timeline.length, name).toBeGreaterThan(0);
+    }
+
+    // A complete autonomous acceptance is still folded in the same unsourced triage round.
+    const complete = call(2, "task_review", { verdict: "accepted" });
+    const folded = splitBackgroundActivity(chatLines([triage, complete, result(3, complete, "{}")], on), []);
+    expect(folded.activity).toHaveLength(1);
+  });
+
+  it("keeps a zz_persona_clipped task_review on the main triage timeline when its receipt is complete (#36137 rework)", () => {
+    // clip_bound.go keeps stored.complete/full_size empty for a clipped argument, so the incomplete guards miss it.
+    // roundSignal returns owner for the clip; supervisionDisposition must return user at its !input check too.
+    const triage = item(1, "user", "text", {
+      text: "📋 督办：你派出去的任务有 1 个要你处理\n<persona-supervision level=\"triage\" />\n这是 Persona 的督办消息\nCheck the fictional task.", // i18n-ignore: fixed protocol input
+    });
+    const clipped = call(2, "task_review", {
+      verdict: "accepted",
+      zz_persona_clipped: { note: "Omitted large review payload" },
+    });
+    const split = splitBackgroundActivity(chatLines([triage, clipped, result(3, clipped, "{}")], on), []);
+    expect(split.activity).toEqual([]);
+    expect(split.timeline.length).toBeGreaterThan(0);
+  });
+
   it.each(["notice", "conversation", "patrol", "followup", "extension"])(
     "compacts a promoted %s input unless the owner asked to see that source",
     (kind) => {
       const source = { kind, title: "Release desk" };
       const input = item(1, "user", "text", { text: "Fictional model-facing details.", source });
-      const review = call(2, "task_review", { verdict: "accepted" });
+      const review = call(2, "task_review", { verdict: "needs_user" });
       const reply = answer(4);
       const [promoted] = chatLines([input, review, result(3, review), reply], on);
       expect(promoted).toMatchObject({ kind: "segment", seg: { user: { promotedRelay: true }, answer: reply } });
@@ -419,9 +533,15 @@ describe("chatLines full-caliber folding", () => {
     expect(kinds(folded)).toEqual(["segment", "segment"]);
   });
 
-  it("keeps an unmarked legacy patrol and a notify_user round on the main screen even with pushGrading on", () => {
-    const legacy = chatLines([scheduled(1, "patrol"), answer(2), next(9)], on);
-    expect(kinds(legacy).includes("supervision")).toBe(false);
+  it("folds an unmarked patrol under Plan A while keeping owner-subscribed patrols and notify_user rounds visible", () => {
+    const routinePatrol = chatLines([scheduled(1, "patrol"), answer(2), next(9)], on);
+    expect(kinds(routinePatrol)).toEqual(["supervision", "segment"]);
+    const subscribed = chatLines([
+      { ...scheduled(1, "patrol"), source: { kind: "patrol", title: "Morning brief", owner_subscribed: true } },
+      answer(2),
+      next(9),
+    ], on);
+    expect(kinds(subscribed).includes("supervision")).toBe(false);
     const notify = call(2, "notify_user", { title: "Done", body: "The release is out" });
     const notifyLines = chatLines([relayed(1), notify, result(3, notify, "{}"), answer(4), next(9)], on);
     expect(kinds(notifyLines).includes("supervision")).toBe(false);
@@ -1224,12 +1344,12 @@ describe("shared main-chat-background fixture parity (#24004)", () => {
       expect(qSplit.activity, badReceipt).toHaveLength(0);
     }
 
-    // 32. Default-off keeps parked task_review converted to owner consent folded, while strictDetach promotes it (R18).
+    // 32. Parked task_review converted to owner consent stays fail-visible in both default Plan A fold and strictDetach (#36137).
     const parkedUse = call(2, "task_review", { verdict: "parked" });
     const parkedRes = result(3, parkedUse, "The owner was asked whether to postpone it.");
     const parkedItems = [relayed(1, "Review check"), parkedUse, parkedRes, answer(4, "Done.")];
     const parkedDefaultOff = projectChatLines(parkedItems, defaultOpts).lines;
-    expect(parkedDefaultOff.some((l) => l.kind === "supervision")).toBe(true);
+    expect(parkedDefaultOff.some((l) => l.kind === "supervision")).toBe(false);
     const parkedStrict = splitBackgroundActivity(projectChatLines(parkedItems, detachOpts).lines, []);
     expect(parkedStrict.activity).toHaveLength(0);
 

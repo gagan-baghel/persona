@@ -11633,6 +11633,14 @@
       "value": "非表示"
     },
     {
+      "name": "conversation_layout_background_fold",
+      "value": "折りたたむ"
+    },
+    {
+      "name": "conversation_layout_background_activity_hint",
+      "value": "バックグラウンドのラウンドを1行に折りたたむか、すべて展開します。"
+    },
+    {
       "name": "conversation_layout_prompt_shortcuts",
       "value": "保存済みプロンプトのショートカット"
     },
@@ -14443,6 +14451,42 @@
     {
       "name": "perm_settings_save_failed",
       "value": "権限設定を保存できませんでした。"
+    },
+    {
+      "name": "chat_long_image_note",
+      "value": "（長い画像を順番に {total} 枚に分割）"
+    },
+    {
+      "name": "chat_long_image_note_partial",
+      "value": "（長い画像を順番に {total} 枚に分割、最初の {attached} 枚のみ添付）"
+    },
+    {
+      "name": "chat_long_image_slices_badge",
+      "value": "{count} 枚"
+    },
+    {
+      "name": "main_background_to_notifications",
+      "value": "定期巡回とバックグラウンド更新を定期タスクへ分離"
+    },
+    {
+      "name": "main_background_to_notifications_hint",
+      "value": "既定ではオフ。オンにすると、確認済みの定期巡回・監督・定期タスク・通常の転送更新をメイン会話から「バックグラウンド活動」へ分離し、質問・承認・エラー・あなたの発言は残します。"
+    },
+    {
+      "name": "main_background_to_notifications_unconfirmed",
+      "value": "Persona サーバーがメイン会話の振り分け設定を確認できませんでした。再読み込みして再試行してください。"
+    },
+    {
+      "name": "background_activity_mark_seen",
+      "value": "既読にする"
+    },
+    {
+      "name": "background_activity_unseen_badge",
+      "value": "{count} 件未読"
+    },
+    {
+      "name": "background_activity_all_seen",
+      "value": "すべて確認済み"
     }
   ]
 }

@@ -1,6 +1,7 @@
 package permconfirm
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -35,4 +36,5 @@ func CheckPlanSupervisor(self, lead string, supervises bool, isMain func(string)
 	return lead, nil
 }
 
-var errSupervisorOnly = i18n.ErrEnglish("supervisor: only the main conversation or a supervisor may delegate")
+// errSupervisorOnly is a task_plan tool error for the calling model, not text the owner reads.
+var errSupervisorOnly = errors.New("supervisor: only the main conversation or a supervisor may delegate")

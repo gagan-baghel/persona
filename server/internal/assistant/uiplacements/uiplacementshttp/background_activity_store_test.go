@@ -117,8 +117,36 @@ func TestMergeBackgroundActivityFoldTable(t *testing.T) {
 	if err != nil || string(out) != `{"a":1,"main_background_folded":true}` {
 		t.Fatalf("merge = %s,%v", out, err)
 	}
+	// A literal JSON null must be treated as an empty object, not panic on a nil map write.
+	out, err = mergeBackgroundActivityFold(json.RawMessage(`null`), false)
+	if err != nil || string(out) != `{"main_background_folded":false}` {
+		t.Fatalf("null merge = %s,%v", out, err)
+	}
 	if _, err := mergeBackgroundActivityFold(json.RawMessage(`{not-json`), true); err == nil {
 		t.Fatal("malformed current row must error")
+	}
+}
+
+// A persisted literal null profile row must not panic the read-modify-write toggle path.
+func TestBackgroundActivityStoreWriteOnNullProfileDoesNotPanic(t *testing.T) {
+	ctx := context.Background()
+	st := &platformtest.MemStore{}
+	if err := st.PutSetting(ctx, backgroundActivityProfileKey, json.RawMessage(`null`)); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := storeBridge(t, st)
+	if err := b.SetVisibility(ctx, pinned); err != nil {
+		t.Fatalf("toggle on null profile: %v", err)
+	}
+	var stored json.RawMessage
+	if _, err := st.Setting(ctx, backgroundActivityProfileKey, &stored); err != nil {
+		t.Fatal(err)
+	}
+	var profile struct {
+		Folded *bool `json:"main_background_folded"`
+	}
+	if err := json.Unmarshal(stored, &profile); err != nil || profile.Folded == nil || *profile.Folded {
+		t.Fatalf("null profile after toggle = %s", stored)
 	}
 }
 

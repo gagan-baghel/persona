@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -11,26 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
 )
-
-// writeClaudeRun writes a Claude transcript in dir whose lines carry these entrypoints, one exchange each.
-func writeClaudeRun(t *testing.T, dir, id string, age time.Duration, entrypoints ...string) string {
-	t.Helper()
-	var b strings.Builder
-	for i, ep := range entrypoints {
-		fmt.Fprintf(&b, `{"type":"user","uuid":"u%d","timestamp":"2026-11-05T07:31:12Z","cwd":"/src/app","entrypoint":%q,"message":{"role":"user","content":[{"type":"text","text":"summarize the diff"}]}}`+"\n", i, ep)
-		fmt.Fprintf(&b, `{"type":"assistant","uuid":"a%d","timestamp":"2026-11-05T07:31:20Z","entrypoint":%q,"message":{"role":"assistant","content":[{"type":"text","text":"done"}]}}`+"\n", i, ep)
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	p := filepath.Join(dir, id+".jsonl")
-	if err := os.WriteFile(p, []byte(b.String()+strings.Repeat(" ", 4096)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	at := time.Now().Add(-age)
-	_ = os.Chtimes(p, at, at)
-	return p
-}
 
 // writeRecords appends at least n bytes of the lines Claude Code 2.1.32x writes after a run's last message, none of which
 // carries an entrypoint (#4551).

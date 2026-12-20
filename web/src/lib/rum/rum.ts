@@ -11,10 +11,13 @@
 // it waits for has come (a send's receipt or echo, a switched chat's items) and the page has painted after that.
 // Typing in the composer is its own operation, composer.input: one a stretch of keys, with how many and each one's time
 // to the next frame painted (keyStats), never a key or a word. Every span carries the page's own build (entryBuild).
+// Every operation and page view also carries the connection as it was when it started (lib/rum/link.ts, which sends
+// the page's link spans itself), and an operation the number of its requests that were sent again.
 
 import type { Route } from "../router";
 import { hookFetch, type RequestHook } from "./fetch-hook";
 import { frameStats, keyStats, LONG_FRAME_MS, longFrameAttrs, MAX_FRAMES, type LongFrameEntry } from "./frames";
+import { startLink, type LinkDeps } from "./link";
 import { actionOf, chatOf, controlOf, inComposer, OP_BY_REQUEST, pageType, regionOf, REQUEST_OP, testidOp, typingTarget } from "./names";
 import { SpanSender, type SendReply, type WebSpan } from "./sender";
 import { newSpanId, newTraceId, traceparent } from "./trace";
@@ -88,6 +91,10 @@ interface Op {
   limit: unknown;
   nameTimer: unknown;
   requests: number;
+  /** Its requests that were sent again after they failed. */
+  retries: number;
+  /** The connection when it started (lib/rum/link.ts). */
+  net: Record<string, string | number>;
   replied?: boolean;
   /** A stretch of typing's times from a key to the next frame painted (composer.input). */
   keys?: number[];
@@ -106,6 +113,7 @@ interface View {
   longFrames: number;
   blocking: number;
   ops: number;
+  net: Record<string, string | number>;
 }
 
 export interface RumDeps {
@@ -124,6 +132,8 @@ export interface RumDeps {
   crumb?(op: string, status: string): void;
   /** What an error report reads of the operation running (its tags); null stops it. */
   errorContext?(fn: (() => Record<string, string> | null) | null): void;
+  /** The app's socket and reconnect state, the browser's navigator and window, for lib/rum/link.ts. */
+  link?: Pick<LinkDeps, "onAppSocket" | "socketLive" | "subscribe" | "link" | "nav" | "win">;
   /** Whether the Sentry SDK runs (lib/sentry/sentry-start.ts): it then traces the page loads, navigations and requests
    *  itself, so no page view or request span is sent here and no `traceparent` added; operations and long frames are. */
   sdk?(): boolean;
@@ -194,6 +204,20 @@ export function startRum(deps: RumDeps): () => void {
     sender.push(deps.build ? { ...span, attrs: { ...span.attrs, build: deps.build } } : span);
   };
 
+  const link = startLink({
+    ...deps.link,
+    doc,
+    now,
+    epoch,
+    random,
+    ratio: () => (ratioKnown ? ratio : 0),
+    emit,
+    setTimer,
+    clearTimer,
+    crumb: deps.crumb,
+  });
+  stops.push(link.stop);
+
   function onReply(reply: SendReply) {
     if (reply.enabled === false) {
       stop();
@@ -218,7 +242,7 @@ export function startRum(deps: RumDeps): () => void {
   let view: View | null = null;
 
   function beginView(page: string) {
-    view = { trace: newTraceId(), span: newSpanId(), sampled: ratioKnown && random() < ratio, undecided: !ratioKnown, buffer: [], start: now(), page, longFrames: 0, blocking: 0, ops: 0 };
+    view = { trace: newTraceId(), span: newSpanId(), sampled: ratioKnown && random() < ratio, undecided: !ratioKnown, buffer: [], start: now(), page, longFrames: 0, blocking: 0, ops: 0, net: link.snapshot() };
   }
 
   function decideView(v: View) {
@@ -240,7 +264,7 @@ export function startRum(deps: RumDeps): () => void {
       start: epoch(v.start),
       duration: ms(now() - v.start),
       status,
-      attrs: { page: v.page, long_frames: v.longFrames, blocking: Math.round(v.blocking), ops: v.ops },
+      attrs: { page: v.page, long_frames: v.longFrames, blocking: Math.round(v.blocking), ops: v.ops, ...v.net },
     });
   }
 
@@ -272,6 +296,8 @@ export function startRum(deps: RumDeps): () => void {
       limit: null,
       nameTimer: null,
       requests: 0,
+      retries: 0,
+      net: link.snapshot(),
     };
     open.push(op);
     limit(op, opts.max ?? OP_MAX_MS);
@@ -355,8 +381,9 @@ export function startRum(deps: RumDeps): () => void {
       // a breadcrumb is never worth an error
     }
     if (!op.sampled) return;
-    const attrs: Record<string, string | number> = { page: op.page, input: op.input, requests: op.requests, ...frameStats(op.frames), ...(op.keys ? keyStats(op.keys) : {}) };
+    const attrs: Record<string, string | number> = { page: op.page, input: op.input, requests: op.requests, ...frameStats(op.frames), ...(op.keys ? keyStats(op.keys) : {}), ...op.net };
     if (op.from) attrs.from = op.from;
+    if (op.retries > 0) attrs.retries = op.retries;
     for (const [key, value] of Object.entries(op.marks)) attrs[`t.${key}`] = value;
     emit({ trace_id: op.trace, span_id: op.span, parent_id: op.parent, kind: "op", name: op.name, start: epoch(op.start), duration: ms(at - op.start), status, attrs });
   }
@@ -478,12 +505,13 @@ export function startRum(deps: RumDeps): () => void {
     return null;
   }
 
-  function onRequest(method: string, path: string, at: number): RequestHook | null {
+  function onRequest(method: string, path: string, at: number, opId: string): RequestHook | null {
     if (stopped || !deps.enabled()) return null;
     if (IGNORED.has(path)) return null;
     const pattern = deps.pathPattern(path);
+    const tried = link.request(method, path, pattern, opId, at);
     const op = attachTarget(at);
-    if (!op) return null;
+    if (!op) return { headers: {}, end: tried.end };
     const route = `${method} ${pattern}`;
     const byTable = Object.hasOwn(OP_BY_REQUEST, route) ? OP_BY_REQUEST[route]! : null;
     if (op.requests === 0 && byTable) rename(op, byTable, "table");
@@ -500,6 +528,10 @@ export function startRum(deps: RumDeps): () => void {
     }
     op.pending++;
     op.requests++;
+    if (tried.retry) {
+      op.retries++;
+      op.waits.delete(`retry ${tried.key}`);
+    }
     const span = newSpanId();
     // the SDK's own request spans and trace context while it runs
     const traced = op.sampled && !deps.sdk?.();
@@ -507,9 +539,22 @@ export function startRum(deps: RumDeps): () => void {
     return {
       headers,
       end(status, endAt) {
+        tried.end(status, endAt);
         op.pending--;
         if (!op.ended && !("response" in op.marks)) op.marks.response = ms(endAt - op.start);
-        if (status === 0 || status >= 500) op.failed = true;
+        // a request the app sends again (lib/api.ts, lib/ops.ts): the operation waits for that try, and fails only
+        // when none comes
+        const again = op.ended ? 0 : tried.retryWithin(status);
+        if (again > 0) {
+          const wait = `retry ${tried.key}`;
+          op.waits.add(wait);
+          op.attachUntil = Math.max(op.attachUntil, endAt + again);
+          setTimer(() => {
+            if (!op.waits.delete(wait)) return;
+            op.failed = true;
+            settle(op);
+          }, again);
+        } else if (status === 0 || status >= 500) op.failed = true;
         if (op.pending === 0) op.attachUntil = Math.max(op.attachUntil, endAt + CASCADE_MS);
         if (traced && !stopped) {
           emit({

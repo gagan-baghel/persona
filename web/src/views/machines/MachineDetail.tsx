@@ -500,7 +500,7 @@ export function MachineDetail({ mid, subview = "work", mode, onToggleSidebar }: 
       </>}
       {subview === "monitoring" && <>
         {/* its token usage, then how busy it is, then the engine and what it can do (#4973, as in the apps) */}
-        <UsageSection mid={mid} heading={(right) => <Heading title={t("machines-usage.title")} right={right} />} />
+        <UsageSection mid={mid} manager={m.manager} heading={(right) => <Heading title={t("machines-usage.title")} right={right} />} />
 
         {/* monitoring */}
         <section>

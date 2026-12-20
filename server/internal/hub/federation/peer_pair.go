@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -21,6 +23,8 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/link"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Pairing two hubs (docs/archive/operations/plan-hub-mesh.md 2.2, docs/server/mesh.md "Pairing"): hub B makes a one-time code good for 10 minutes
@@ -47,6 +51,7 @@ type peerInfo struct {
 	Name      string   `json:"name"`
 	Version   string   `json:"version,omitempty"`
 	FP        string   `json:"fp"`
+	FPNext    string   `json:"fp_next,omitempty"`
 	TLSPort   int      `json:"tls_port"`
 	Endpoints []string `json:"endpoints"`
 	// PlainEndpoints: http:// addresses the other hub may use without TLS (mesh.plaintext, peer_plain.go).
@@ -59,9 +64,12 @@ type peerInfo struct {
 }
 
 func (h *peer) selfPeerInfo() peerInfo {
-	port, fp := h.tlsPin()
+	port, fp, fpNext := h.tlsPins()
+	if fp == "" || fpNext == fp {
+		fpNext = ""
+	}
 	g := h.group()
-	info := peerInfo{HubID: h.hubID(), Name: h.hubName(), Version: h.version(), FP: fp, TLSPort: port, Center: g.Center, Term: g.Term,
+	info := peerInfo{HubID: h.hubID(), Name: h.hubName(), Version: h.version(), FP: fp, FPNext: fpNext, TLSPort: port, Center: g.Center, Term: g.Term,
 		Instance: h.Host.DRCenterInstance(), PlainEndpoints: h.plainEndpoints()}
 	for _, e := range h.endpointList() {
 		if e.Scheme == "https" {
@@ -96,6 +104,9 @@ func (h *peer) newPeerCode(ctx context.Context) (*peerCode, error) {
 		return nil, err
 	}
 	q := url.Values{"hub": {info.HubID}, "name": {info.Name}, "fp": {info.FP}, "tls": {strconv.Itoa(info.TLSPort)}, "code": {code}}
+	if info.FP != "" && info.FPNext != "" && info.FPNext != info.FP {
+		q.Set("fp_next", info.FPNext)
+	}
 	for i, e := range info.Endpoints {
 		if i == 6 {
 			break
@@ -112,9 +123,9 @@ func (h *peer) newPeerCode(ctx context.Context) (*peerCode, error) {
 }
 
 type parsedPeerCode struct {
-	hubID, name, fp, secret string
-	tlsPort                 int
-	endpoints               []string
+	hubID, name, fp, fpNext, secret string
+	tlsPort                         int
+	endpoints                       []string
 }
 
 func parsePeerCode(raw string) (*parsedPeerCode, error) {
@@ -123,7 +134,15 @@ func parsePeerCode(raw string) (*parsedPeerCode, error) {
 		return nil, i18n.Err("hub-peer_pair.not_a_code")
 	}
 	q := u.Query()
-	p := &parsedPeerCode{hubID: q.Get("hub"), name: q.Get("name"), fp: q.Get("fp"), secret: q.Get("code")}
+	p := &parsedPeerCode{hubID: q.Get("hub"), name: q.Get("name"), fp: strings.TrimSpace(q.Get("fp")), fpNext: strings.TrimSpace(q.Get("fp_next")), secret: q.Get("code")}
+	if p.fpNext != "" {
+		if p.fp == "" || !link.ValidPin(p.fpNext) {
+			return nil, i18n.Err("hub-peer_pair.incomplete")
+		}
+		if p.fpNext == p.fp {
+			p.fpNext = ""
+		}
+	}
 	p.tlsPort, _ = strconv.Atoi(q.Get("tls"))
 	if p.hubID == "" || !strings.HasPrefix(p.secret, "jx_") {
 		return nil, i18n.Err("hub-peer_pair.incomplete")
@@ -160,7 +179,7 @@ func (h *peer) joinPeer(ctx context.Context, raw string) (*db.Peer, error) {
 	if code.hubID == me.HubID {
 		return nil, i18n.Err("hub-peer_pair.own_code")
 	}
-	if old, had := h.pairedWith(code.hubID); had && old.FP != code.fp {
+	if old, had := h.pairedWith(code.hubID); had && !link.PinContinues(old.FP, old.FPNext, code.fp) {
 		return nil, i18n.Err("hub-peer_pair.fingerprint_changed")
 	}
 	tok := "jd_" + randomHex(24)
@@ -178,7 +197,7 @@ func (h *peer) joinPeer(ctx context.Context, raw string) (*db.Peer, error) {
 	}()
 	me.Token = tok
 	body, _ := json.Marshal(me)
-	client := h.peerClient(code.fp)
+	client := h.peerClient(code.fp, code.fpNext)
 	defer client.CloseIdleConnections()
 	got, address, err := raceEndpoints(ctx, eps, func(ctx context.Context, ep string) (peerInfo, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, ep+peerPairPath, bytes.NewReader(body))
@@ -219,7 +238,18 @@ func (h *peer) joinPeer(ctx context.Context, raw string) (*db.Peer, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := db.Peer{HubID: got.HubID, Name: got.Name, FP: code.fp, Endpoints: rankEndpoints(slices.Concat(got.Endpoints, got.PlainEndpoints, code.endpoints)),
+	peerFP, peerFPNext := code.fp, code.fpNext
+	gotFP, gotFPNext := strings.TrimSpace(got.FP), strings.TrimSpace(got.FPNext)
+	if gotFPNext != "" && (code.fp == "" || !link.ValidPin(gotFPNext)) {
+		return nil, errors.New("peer returned invalid fp_next")
+	}
+	if code.fp != "" && gotFP != "" {
+		if !link.PinContinues(code.fp, code.fpNext, gotFP) {
+			return nil, i18n.Err("hub-peer_pair.fingerprint_changed")
+		}
+		peerFP, peerFPNext, _ = link.ApplyPinAnnouncement(code.fp, code.fpNext, gotFP, gotFPNext)
+	}
+	p := db.Peer{HubID: got.HubID, Name: got.Name, FP: peerFP, FPNext: peerFPNext, Endpoints: rankEndpoints(slices.Concat(got.Endpoints, got.PlainEndpoints, code.endpoints)),
 		Token: sealed, CredentialID: cred.ID}
 	center := got.Center
 	if center == "" {
@@ -280,9 +310,9 @@ func (h *peer) persistJoinedPeer(ctx context.Context, p db.Peer, cur, group mesh
 	if pg := h.StoreDB(); pg != nil {
 		err := pg.Transaction(ctx, func(tx pgx.Tx) error {
 			endpoints, _ := json.Marshal(nonNilSlice(p.Endpoints))
-			_, err := tx.Exec(ctx, `INSERT INTO peers (hub_id, name, fp, endpoints, token, credential_id) VALUES ($1,$2,$3,$4,$5,$6)
-				ON CONFLICT (hub_id) DO UPDATE SET name=$2, fp=$3, endpoints=$4, token=$5, credential_id=$6, updated_at=now()`,
-				p.HubID, p.Name, p.FP, endpoints, p.Token, p.CredentialID)
+			_, err := tx.Exec(ctx, `INSERT INTO peers (hub_id, name, fp, fp_next, endpoints, token, credential_id) VALUES ($1,$2,$3,$4,$5,$6,$7)
+				ON CONFLICT (hub_id) DO UPDATE SET name=$2, fp=$3, fp_next=$4, endpoints=$5, token=$6, credential_id=$7, updated_at=now()`,
+				p.HubID, p.Name, p.FP, p.FPNext, endpoints, p.Token, p.CredentialID)
 			if err != nil {
 				return err
 			}
@@ -352,6 +382,8 @@ func (h *peer) servePeerPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	me := h.selfPeerInfo()
+	req.FP = strings.TrimSpace(req.FP)
+	reqFPNext := strings.TrimSpace(req.FPNext)
 	switch {
 	case !h.canPeer(me):
 		writeErr(w, http.StatusConflict, errNoTLS)
@@ -359,6 +391,15 @@ func (h *peer) servePeerPair(w http.ResponseWriter, r *http.Request) {
 	case req.HubID == "" || req.HubID == me.HubID || (req.FP == "" && !h.plainPeersOn()) || !strings.HasPrefix(req.Token, "jd_"):
 		writeErr(w, http.StatusBadRequest, errors.New("hub_id, fp and token are required, and the hub_id must be another hub's"))
 		return
+	case req.FP != "" && !link.ValidPin(req.FP):
+		writeErr(w, http.StatusBadRequest, errors.New("invalid fp"))
+		return
+	case reqFPNext != "" && (req.FP == "" || !link.ValidPin(reqFPNext)):
+		writeErr(w, http.StatusBadRequest, errors.New("invalid fp_next"))
+		return
+	}
+	if reqFPNext == req.FP {
+		reqFPNext = ""
 	}
 	sealed, err := h.sealKey(req.Token)
 	if err != nil {
@@ -367,10 +408,10 @@ func (h *peer) servePeerPair(w http.ResponseWriter, r *http.Request) {
 	}
 	tok := "jd_" + randomHex(24)
 	cred := db.DeviceToken{ID: "dev_" + randomHex(6), Name: peerCredName(req.Name, req.HubID), Kind: "peer", Role: rolePeer, MachineID: req.HubID}
-	peer := db.Peer{HubID: req.HubID, Name: clip(oneLine(req.Name), 64), FP: req.FP, Endpoints: rankEndpoints(slices.Concat(req.Endpoints, req.PlainEndpoints)),
+	peer := db.Peer{HubID: req.HubID, Name: clip(oneLine(req.Name), 64), FP: req.FP, FPNext: reqFPNext, Endpoints: rankEndpoints(slices.Concat(req.Endpoints, req.PlainEndpoints)),
 		Token: sealed, CredentialID: cred.ID}
 	old, had := h.pairedWith(req.HubID)
-	if had && old.FP != req.FP {
+	if had && !link.PinContinues(old.FP, old.FPNext, req.FP) {
 		// Whoever holds a code must not take over a paired hub's place by claiming its hub_id.
 		writeErr(w, http.StatusConflict, errors.New("already paired with that hub_id under another key: unpair it first"))
 		return
@@ -502,4 +543,80 @@ func (h *peer) pairedWith(hubID string) (db.Peer, bool) {
 	defer ms.Mu.Unlock()
 	p, ok := (*ms.Peers)[hubID]
 	return p, ok
+}
+
+// ProbeHubInfo is the public health summary returned by ProbeHub.
+type ProbeHubInfo = probeHubInfo
+
+type probeHubInfo struct {
+	HubID   wireids.HubID `json:"hub_id"`
+	Name    string        `json:"name"`
+	TLSPort int           `json:"tls_port"`
+	FP      string        `json:"fp"`
+	FPNext  string        `json:"fp_next,omitempty"`
+	Version string        `json:"version"`
+}
+
+// ProbeHub reads another hub's GET /api/v1/health for the admin page to check before pairing: that request only, no
+// redirects, a few seconds, a small body, and only these fields of what it says.
+func ProbeHub(ctx context.Context, address string) (ProbeHubInfo, error) {
+	address = strings.TrimSpace(address)
+	var bases []string
+	if strings.Contains(address, "://") {
+		u, err := url.Parse(address)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil {
+			return ProbeHubInfo{}, i18n.Err("hub-peer_admin.bad_address")
+		}
+		bases = []string{u.Scheme + "://" + u.Host}
+	} else {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return ProbeHubInfo{}, i18n.Err("hub-peer_admin.needs_port")
+		}
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			return ProbeHubInfo{}, i18n.Err("hub-peer_admin.bad_port")
+		}
+		hp := net.JoinHostPort(strings.Trim(host, "[]"), port)
+		bases = []string{"https://" + hp, "http://" + hp}
+	}
+	client := &http.Client{Timeout: 5 * time.Second,
+		Transport:     &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{InsecureSkipVerify: true}}, // fp is what is shown to check
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	defer client.CloseIdleConnections()
+	var last error
+	for _, base := range bases {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/api/v1/health", nil)
+		if err != nil {
+			return ProbeHubInfo{}, err
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			last = err
+			continue
+		}
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			last = i18n.Err("hub-peer_admin.status", i18n.Args{"status": resp.Status})
+			continue
+		}
+		var hv struct {
+			HubID   wireids.HubID `json:"hub_id"`
+			Name    string        `json:"hub_name"`
+			TLSPort int           `json:"tls_port"`
+			FP      string        `json:"fp"`
+			FPNext  string        `json:"fp_next"`
+			Version string        `json:"version"`
+		}
+		if err := json.Unmarshal(b, &hv); err != nil || hv.HubID == "" {
+			last = i18n.Err("hub-peer_admin.not_a_hub")
+			continue
+		}
+		fpNext := strings.TrimSpace(hv.FPNext)
+		if fpNext == hv.FP || !link.ValidPin(fpNext) {
+			fpNext = ""
+		}
+		return ProbeHubInfo{HubID: hv.HubID, Name: hv.Name, TLSPort: hv.TLSPort, FP: hv.FP, FPNext: fpNext, Version: hv.Version}, nil
+	}
+	return ProbeHubInfo{}, i18n.Err("hub-peer_admin.unreachable", i18n.Args{"err": i18n.Localize(last, i18n.From(ctx).Or(i18n.Default))})
 }

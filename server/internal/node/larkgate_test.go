@@ -1,3 +1,5 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
@@ -13,15 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// olGate is the example gate with its API on host.
-func olGate(host string) []proto.CommandGate {
-	return []proto.CommandGate{exampleGate("https://" + host)}
-}
-
-func olCfg(user ...proto.LarkRule) proto.AssistantLark {
-	return proto.AssistantLark{Gates: []proto.CommandGate{exampleGate("", user...)}}
-}
 
 func TestAssistantLarkAccountEnvironment(t *testing.T) {
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())

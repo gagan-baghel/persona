@@ -1400,8 +1400,8 @@ func (s *Service) confirmPlanPermissions(ctx context.Context, p *TaskPlan, edits
 			permconfirm.ApplyConfirmedTask(fresh, &t.PermissionConfirmation, &t.PermissionDeferred, &t.Permission, &t.PermissionSource, &t.Machine, &t.MachinePolicy, &t.NativePermission, &t.CallerPermission, &t.preservePermission, &t.Readonly, &t.Capability, machineFixed)
 		})
 }
-func (s *Service) saveAdmittedTasks(ctx context.Context, p *TaskPlan, opts planStartOptions) (bool, error) {
-	if len(opts.excluded) == 0 {
+func (s *Service) saveAdmittedTasks(ctx context.Context, p *TaskPlan, opts planStartOptions, reviewed *TaskPlan) (bool, error) {
+	if len(opts.excluded) == 0 && reviewed == nil { // reviewed: a permission resume claiming its deferred tasks
 		return s.movePlan(ctx, p, planStarted)
 	}
 	s.tasks.planEdits.acquire(p.ID)
@@ -1411,7 +1411,7 @@ func (s *Service) saveAdmittedTasks(ctx context.Context, p *TaskPlan, opts planS
 		if err != nil {
 			return false, err
 		}
-		if cur.State != planStarted || len(cur.Tasks) != len(p.Tasks) {
+		if cur.State != planStarted || len(cur.Tasks) != len(p.Tasks) || reviewed != nil && !permconfirm.ResumedUnchanged(cur.Tasks, reviewed.Tasks, opts.excluded, marshalPlanTasks) {
 			return false, errPlanNotOpen
 		}
 		for i := range opts.excluded {

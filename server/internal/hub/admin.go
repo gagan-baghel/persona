@@ -429,7 +429,8 @@ func (h *Hub) adminDeps() httpauth.Deps {
 				},
 			}, nil
 		},
-		TLSPin: h.tlsPin,
+		TLSPin:  h.tlsPin,
+		TLSPins: h.tlsPins,
 		Endpoints: func() []httpauth.EndpointView {
 			eps := h.endpointList()
 			out := make([]httpauth.EndpointView, len(eps))
@@ -644,6 +645,15 @@ func (h *Hub) adminDRRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("POST /api/v1/admin/dr/unquarantine", func(w http.ResponseWriter, r *http.Request) {
 		httpauth.ServeDRUnquarantine(w, r, h.drHandlerDeps())
+	})
+}
+
+func (h *Hub) adminTLSRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/admin/tls/status", func(w http.ResponseWriter, r *http.Request) {
+		httpauth.ServeTLSStatus(w, r, h.tlsHandlerDeps())
+	})
+	mux.HandleFunc("POST /api/v1/admin/tls/rotate", func(w http.ResponseWriter, r *http.Request) {
+		httpauth.ServeTLSRotate(w, r, h.tlsHandlerDeps())
 	})
 }
 

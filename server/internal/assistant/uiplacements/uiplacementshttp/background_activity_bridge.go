@@ -43,7 +43,7 @@ func BackgroundActivityFolded(visibility assistantwire.UIPlacementVisibility) (f
 }
 
 // BackgroundActivityVisibility maps the canonical fold boolean to the placement visibility. The default (folded) is
-// hidden, which also matches Core UI Governance's new-entry default and needs no approved-defaults exemption.
+// hidden, which matches Core UI Governance's default for a newly supported entry.
 func BackgroundActivityVisibility(folded bool) assistantwire.UIPlacementVisibility {
 	if folded {
 		return hidden
@@ -221,4 +221,36 @@ func backgroundActivityVisibility(ops []assistantwire.UIPlacementOp) (assistantw
 		found = true
 	}
 	return visibility, found
+}
+
+// backgroundActivityVisibilityTouched reports whether a batch expresses an explicit
+// visibility choice for the managed leaf: a set_visibility, a clear_override of the
+// visibility leaf (or of the whole override), or a visibility adoption confirmation.
+//
+// A mere target on the leaf is not enough: move_before (reorder) and clear_override of
+// order/slot/variant do not change visibility. Treating those as intent would overwrite a
+// canonical fold value changed out of band with the stale stored visibility. Target-less
+// grouped undo is not detected here; callers compare the committed before/after visibility.
+func backgroundActivityVisibilityTouched(ops []assistantwire.UIPlacementOp) bool {
+	for _, op := range ops {
+		switch op.Op {
+		case assistantwire.UIPlacementOpSetVisibility:
+			if op.Target != nil && op.Target.ID == messageBackgroundActivity {
+				return true
+			}
+		case assistantwire.UIPlacementOpClearOverride:
+			if op.Target != nil && op.Target.ID == messageBackgroundActivity &&
+				(op.Leaf == "" || op.Leaf == assistantwire.UIPlacementLeafVisibility) {
+				return true
+			}
+		case assistantwire.UIPlacementOpAdoptRecommendation:
+			for _, confirmation := range op.Confirmed {
+				if confirmation.Target.ID == messageBackgroundActivity &&
+					confirmation.Leaf == assistantwire.UIPlacementLeafVisibility {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

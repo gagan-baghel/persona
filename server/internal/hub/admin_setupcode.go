@@ -19,8 +19,6 @@ type setupCode struct {
 	expires time.Time
 }
 
-func normalizeSetupCode(s string) string { return httpauth.NormalizeSetupCode(s) }
-
 func (h *Hub) newSetupCode() (string, time.Time) {
 	return h.adminCore().NewSetupCode()
 }

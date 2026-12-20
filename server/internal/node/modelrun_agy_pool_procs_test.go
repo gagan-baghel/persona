@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -20,17 +22,6 @@ func (p *agyModelRunPool) soleWorkerLocked() *agyWarmWorker {
 	return agyWarmWorkerFromMP(p.SoleWorkerLocked())
 }
 
-// workerPIDs is the PID of each process key's worker, by launcher key.
-func (p *agyModelRunPool) workerPIDs() map[string]int {
-	out := map[string]int{}
-	for launcherKey, w := range p.WorkersByLauncher() {
-		if aw := agyWarmWorkerFromMP(w); aw != nil {
-			out[launcherKey] = aw.PID()
-		}
-	}
-	return out
-}
-
 func setAgyWarmManaged(n *Node, launchers ...proto.ManagedLauncher) {
 	n.managed.mu.Lock()
 	defer n.managed.mu.Unlock()
@@ -51,19 +42,6 @@ func countAgyStartups(t *testing.T, tracePath string) []fakeAgyTraceEvent {
 		}
 	}
 	return out
-}
-
-func mustAgyWarmRun(t *testing.T, n *Node, p proto.ModelRunParams) proto.ModelRunAnswer {
-	t.Helper()
-	got, err := runModelWithNode(t, n, p)
-	a, ok := got.(proto.ModelRunAnswer)
-	if err != nil || !ok {
-		t.Fatalf("model.run %s: %#v %v", p.Launcher, got, err)
-	}
-	if !strings.HasPrefix(a.Text, "warm(") {
-		t.Fatalf("model.run %s went cold: %q", p.Launcher, a.Text)
-	}
-	return a
 }
 
 func TestModelRunAgyWarmProcessKeysCoexist(t *testing.T) {

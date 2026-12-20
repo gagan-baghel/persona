@@ -12,6 +12,7 @@ import {
 import {
   uIPlacementID,
   uIPlacementRegionID,
+  uIPlacementScope,
   type UIPlacementIndent,
   type UIPlacementScope,
   type UIPlacementVisibility,
@@ -20,6 +21,7 @@ import { toast } from "../../../ui/atoms";
 import { DEFAULT_SIDEBAR_CONVERSATION_INDENT } from "../../sidebar-placements";
 import { COMPOSER_ACTIONS_REGION } from "../../chat/composer-actions-placements";
 import { COMPOSER_SAVED_PROMPTS_REGION } from "../../chat/composer-saved-prompt-placements";
+import { MESSAGE_BACKGROUND_ACTIVITY, MESSAGE_PROCESS_BLOCKS_REGION } from "../../chat/message-process-blocks-placements";
 import { OVERVIEW_SECTION_BY_PLACEMENT_ID, type WorkbenchRegionDef } from "../interface-layout-catalog";
 import { captureTargetBeforeCopy, layoutHistoryStore } from "../interface-layout-history";
 import {
@@ -107,13 +109,30 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       const region_id = uIPlacementRegionID(region.id);
       const id = uIPlacementID(entry.item.id);
       const undoLabel = t("settings-ui-layout.undo_saved_item", { item: t(entry.item.titleKey) });
+      // core/message.background-activity is a single global two-state toggle bridged to assistant.main_background_folded (#36137).
+      const scope = entry.item.id === MESSAGE_BACKGROUND_ACTIVITY ? ("global" as const) : undefined;
       if (entry.source === "adoptable") {
-        void runPlacementPatch(buildAdoptEntryOps(snapshot, region_id, id, visibility), { undoLabel });
+        void runPlacementPatch(buildAdoptEntryOps(snapshot, region_id, id, visibility), { scope, undoLabel });
         return;
       }
-      void runPlacementPatch([{ op: "set_visibility", target: { region_id, id }, visibility }], { undoLabel });
+      void runPlacementPatch([{ op: "set_visibility", target: { region_id, id }, visibility }], { scope, undoLabel });
     },
     [runPlacementPatch, snapshot],
+  );
+
+  const handleToggleBackgroundActivity = useCallback(
+    (anchor: HTMLElement | null) => {
+      const resolved = regionsById.get(MESSAGE_PROCESS_BLOCKS_REGION);
+      const entry = resolved?.items.find((item) => item.item.id === MESSAGE_BACKGROUND_ACTIVITY);
+      if (!resolved || !entry) return;
+      if (!canWritePlacements || (entry.source !== "live" && entry.source !== "adoptable")) {
+        navigation.handleSelectItem(MESSAGE_PROCESS_BLOCKS_REGION, MESSAGE_BACKGROUND_ACTIVITY, anchor);
+        return;
+      }
+      const nextVisibility = entry.visibility === "pinned" ? "hidden" : "pinned";
+      handleVisibilityChange(resolved.region, entry, nextVisibility);
+    },
+    [canWritePlacements, handleVisibilityChange, navigation, regionsById],
   );
 
   const handleEntryDestinationChange = useCallback(
@@ -143,10 +162,13 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
   const handleResetEntry = useCallback(
     (region: WorkbenchRegionDef, entry: ResolvedWorkbenchItem) => {
       if (!snapshot) return;
-      const ops = buildResetEntryOps(uIPlacementRegionID(region.id), uIPlacementID(entry.item.id), snapshot, effectiveScope);
+      const isGlobalBackground = entry.item.id === MESSAGE_BACKGROUND_ACTIVITY;
+      const targetScope = isGlobalBackground ? uIPlacementScope("global") : effectiveScope;
+      const ops = buildResetEntryOps(uIPlacementRegionID(region.id), uIPlacementID(entry.item.id), snapshot, targetScope);
       if (!ops.length) return;
       const label = t("settings-ui-layout.reset_entry_done", { item: t(entry.item.titleKey) });
       void runPlacementPatch(ops, {
+        ...(isGlobalBackground ? { scope: "global" as const } : {}),
         successToast: label,
         undoLabel: label,
       });
@@ -676,7 +698,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       confirmCopy: handleConfirmCopyToScope,
     },
     edits: {
-      handleVisibilityChange, handleEntryDestinationChange, handleEntryVariantChange, handleResetEntry,
+      handleVisibilityChange, handleToggleBackgroundActivity, handleEntryDestinationChange, handleEntryVariantChange, handleResetEntry,
       handleReorder, handleMoveItem, handleCanvasComposerDrop, handleComposerStepOrder, handleComposerSwitchSlot,
       handleLimitChange, handleVariantChange, handleIndentChange, handleResetIndent,
       handleOverviewVisibilityChange, handleOverviewReorder, handleOverviewMoveItem, handleResetRegion, handleCopyToScope,

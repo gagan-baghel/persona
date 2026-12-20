@@ -620,7 +620,8 @@ func (h *Hub) stopLinks() []*relayLink {
 // bar shows both, docs/operations/link.md); the manager tells Persona Link. Via always says the entry hubs to the
 // hub's tunnel address now, as a computer's pairing code names them: empty when there are none.
 func (h *Hub) linkEndpoints() link.Message {
-	msg := link.Message{Type: "endpoints", HubName: h.hubName(), MeshHubs: h.meshHubCount(), Via: new([]link.Entry{})}
+	_, fp, fpNext := h.tlsPins()
+	msg := link.Message{Type: "endpoints", HubName: h.hubName(), FP: fp, FPNext: fpNext, MeshHubs: h.meshHubCount(), Via: new([]link.Entry{})}
 	for _, e := range h.linkEndpointList() {
 		if e.Scheme == "https" {
 			msg.Endpoints = append(msg.Endpoints, link.Endpoint{URL: e.URL, Kind: e.Kind})
@@ -630,7 +631,7 @@ func (h *Hub) linkEndpoints() link.Message {
 		if !slices.ContainsFunc(msg.Endpoints, func(e link.Endpoint) bool { return e.URL == tunnelURL }) {
 			msg.Endpoints = append(msg.Endpoints, link.Endpoint{URL: tunnelURL, Kind: "name"})
 		}
-		*msg.Via = httpauth.LinkEntries(h.pairViaCandidates())
+		*msg.Via = httpauth.LinkEntriesWithNext(h.pairViaCandidates())
 	}
 	return msg
 }

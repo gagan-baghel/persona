@@ -1351,6 +1351,26 @@ test('PushKit 2.0 enforces shared query/fragment rules, oversized drop, owner-sc
     rejectADispatch(new Error('stale_cleared_dispatch'));
     await advanceBy(3_000);
     assert.equal(coord.hasPendingFor(hubA), false, 'stale rejection must not charge replacement entry after clearOwner');
+
+    // Wave 76 P3-R5-01: Same-owner foreground reset during a SUCCEEDING in-flight refresh causes 0 redundant refreshes
+    await advanceBy(3_000);
+    let resolveNoDup;
+    let noDupCount = 0;
+    host.runRefresh = async () => {
+      noDupCount++;
+      await new Promise((r) => { resolveNoDup = r; });
+      return true;
+    };
+    curOwner = hubA;
+    coord.enqueue('meetings', host, hubA);
+    await advanceBy(0);
+    assert.equal(noDupCount, 1);
+    coord.flush(host, true);
+    resolveNoDup();
+    await advanceBy(10_000);
+    assert.equal(noDupCount, 1, 'succeeding in-flight refresh must consume entry with 0 redundant refresh');
+    assert.equal(coord.hasPendingFor(hubA), false);
+    host.runRefresh = origRunRefresh;
   });
 });
 
@@ -1564,6 +1584,28 @@ test('HealthKitBridge & NativeHealthSync enforce deletion fence, cold-restart sk
   const warmSnap = await nativeHealthSync.loadSummarySnapshot(backing, 'hub-warm-race');
   assert.equal(warmSnap.asOfMs, 300_000, 'warm-cache skew repair must NOT regress newer concurrent ordinary save');
   assert.equal(warmSnap.rows['1970-01-01'].steps, 9000, 'newer concurrent ordinary metrics must survive');
+
+  // Wave 76 P3-R5-02: Same-timestamp concurrent ordinary save (asOfMs unchanged at 200_000) MUST still block skew repair via scopeWriteRev
+  w76.healthDailySamples = [{ startTime: 100_000, fields: { step: 1000 } }];
+  await nativeHealthSync.saveSummarySnapshot(backing, { asOfMs: 200_000, windowDays: 90, metrics: ['steps'], rows: { '1970-01-01': { steps: 5000 } } }, 'hub-same-ts-rev');
+  let sameTsEntered;
+  const sameTsEnteredP = new Promise((r) => { sameTsEntered = r; });
+  let releaseSameTs;
+  const releaseSameTsP = new Promise((r) => { releaseSameTs = r; });
+  w76.healthReadHook = async () => {
+    w76.healthReadHook = null;
+    sameTsEntered();
+    await releaseSameTsP;
+    return [{ startTime: 100_000, fields: { step: 1000 } }];
+  };
+  const sameTsRefreshP = nativeHealthSync.refreshLockedSnapshotIfStale({}, backing, 100_000, 'hub-same-ts-rev');
+  await sameTsEnteredP;
+  await nativeHealthSync.saveSummarySnapshot(backing, { asOfMs: 200_000, windowDays: 90, metrics: ['steps'], rows: { '1970-01-01': { steps: 9000 } } }, 'hub-same-ts-rev');
+  releaseSameTs();
+  await sameTsRefreshP;
+  const sameTsSnap = await nativeHealthSync.loadSummarySnapshot(backing, 'hub-same-ts-rev');
+  assert.equal(sameTsSnap.asOfMs, 200_000, 'same-timestamp revision mismatch must block skew repair');
+  assert.equal(sameTsSnap.rows['1970-01-01'].steps, 9000, 'same-timestamp ordinary update must survive');
 
   // Legitimate warm-cache clock-skew repair (no concurrent save) still repairs
   w76.healthDailySamples = [{ startTime: 1_790_000_000_000, fields: { step: 2222, calorie: 100_000 } }];

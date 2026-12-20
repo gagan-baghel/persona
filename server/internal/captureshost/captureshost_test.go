@@ -16,6 +16,9 @@ func TestPortUnprovidedByDefault(t *testing.T) {
 	if InBuild(moduleswitch.Off(ModuleID)) {
 		t.Fatal("port should be off when the module is switched off")
 	}
+	if l, ok := New(moduleswitch.Off(ModuleID), nil); ok || l != nil {
+		t.Fatalf("New(off) = (%v, %v), want (nil, false)", l, ok)
+	}
 }
 
 func TestModuleID(t *testing.T) {
