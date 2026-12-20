@@ -684,6 +684,9 @@ func (s *Service) removeTodoChecked(ctx context.Context, id string, check func(T
 }
 
 func (s *Service) removeTodoCheckedOpts(ctx context.Context, id string, check func(Todo) error, recordReplenishDelete bool) error {
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return err
+	}
 	var staleChecked []TodoAgent
 	var staleGone bool
 	if pre, ok := s.todoNow(id); ok {
@@ -1219,13 +1222,18 @@ func (s *Service) completedTodo(ctx context.Context, mid, sid string) (bool, err
 // to: linked, neither released nor dismissed, and working for no open todo since; the one closed last when there are
 // several (#5892). Cancelled tasks and ones the user closed stay theirs to reopen, even when an agent starts work.
 func (s *Service) closedTaskOf(ctx context.Context, mid, sid string) (Todo, bool) {
-	if s.ensureTodosLoaded(ctx) != nil {
-		return Todo{}, false
+	t, ok, _ := s.closedTaskOfChecked(ctx, mid, sid)
+	return t, ok
+}
+
+func (s *Service) closedTaskOfChecked(ctx context.Context, mid, sid string) (Todo, bool, error) {
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return Todo{}, false, err
 	}
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
 	if _, open := s.todos.activeBySession[[2]string{mid, sid}]; open {
-		return Todo{}, false
+		return Todo{}, false, nil
 	}
 	var found *Todo
 	for _, t := range s.todos.todos {
@@ -1240,9 +1248,9 @@ func (s *Service) closedTaskOf(ctx context.Context, mid, sid string) (Todo, bool
 		}
 	}
 	if found == nil {
-		return Todo{}, false
+		return Todo{}, false, nil
 	}
-	return copyTodoLocked(found), true
+	return copyTodoLocked(found), true, nil
 }
 
 // hubClosedTask: t is a task the hub closed, judged done or accepted by a review, and not cancelled: more work for it

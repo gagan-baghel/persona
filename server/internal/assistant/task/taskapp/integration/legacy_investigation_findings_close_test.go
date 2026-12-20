@@ -2505,12 +2505,14 @@ func (s *reopenRolePipelineStore) ListTodoContextHandoffs(_ context.Context, tod
 
 type reopenFailStartHub struct {
 	*readonlyFollowupHub
-	mu         sync.Mutex
-	failStart  error
-	failSend   error
-	onStart    func()
-	startCalls int
-	sendCalls  int
+	mu             sync.Mutex
+	failStart      error
+	failSend       error
+	onStart        func()
+	onSend         func()
+	startCalls     int
+	sendCalls      int
+	interruptCalls int
 }
 
 func (h *reopenFailStartHub) counts() (starts, sends int) {
@@ -2519,9 +2521,15 @@ func (h *reopenFailStartHub) counts() (starts, sends int) {
 	return h.startCalls, h.sendCalls
 }
 
+func (h *reopenFailStartHub) interruptCount() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.interruptCalls
+}
+
 func (h *reopenFailStartHub) resetCounts() {
 	h.mu.Lock()
-	h.startCalls, h.sendCalls = 0, 0
+	h.startCalls, h.sendCalls, h.interruptCalls = 0, 0, 0
 	h.mu.Unlock()
 }
 
@@ -2557,11 +2565,34 @@ func (h *reopenFailStartHub) DeviceCall(ctx context.Context, p assistant.DeviceC
 			return nil, fail
 		}
 	}
+	if p.Method == "session.interrupt" {
+		var m map[string]any
+		b, _ := json.Marshal(p.Params)
+		_ = json.Unmarshal(b, &m)
+		sid, _ := m["session_id"].(string)
+		h.mu.Lock()
+		h.interruptCalls++
+		h.mu.Unlock()
+		h.resumeFakeHub.mu.Lock()
+		for i := range h.resumeFakeHub.sessions[p.Device] {
+			if h.resumeFakeHub.sessions[p.Device][i].SessionID == sid {
+				h.resumeFakeHub.sessions[p.Device][i].Status = proto.StatusIdle
+				h.resumeFakeHub.sessions[p.Device][i].State = proto.StateIdle
+				break
+			}
+		}
+		h.resumeFakeHub.mu.Unlock()
+		return json.RawMessage(`{"settled":true}`), nil
+	}
 	if p.Method == assistantwire.DeviceSessionSend || p.Method == assistantwire.DeviceSessionSendOnce {
 		h.mu.Lock()
 		h.sendCalls++
 		fail := h.failSend
+		cb := h.onSend
 		h.mu.Unlock()
+		if cb != nil {
+			cb()
+		}
 		if fail != nil {
 			return nil, fail
 		}
@@ -3588,10 +3619,27 @@ func TestLegacyZeroInvestigationFindingsRolePipelineReopenContinuation(t *testin
 
 type durableRolePipelineStore struct {
 	*legacyFindingsStore
-	dmu       sync.Mutex
-	linkErr   error
-	linkCalls int
-	putSupErr error
+	dmu          sync.Mutex
+	linkErr      error
+	linkCalls    int
+	putSupErr    error
+	listTodosErr error
+}
+
+func (s *durableRolePipelineStore) setListTodosErr(err error) {
+	s.dmu.Lock()
+	s.listTodosErr = err
+	s.dmu.Unlock()
+}
+
+func (s *durableRolePipelineStore) ListTodos(ctx context.Context) ([]db.TodoRow, error) {
+	s.dmu.Lock()
+	err := s.listTodosErr
+	s.dmu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return s.legacyFindingsStore.ListTodos(ctx)
 }
 
 func (s *durableRolePipelineStore) setLinkErr(err error) {
@@ -4658,5 +4706,198 @@ func TestLegacyZeroInvestigationFindingsRolePipelineMonotonicAndLinkFailure(t *t
 		if p := savedRolePipeline(t, store.legacyFindingsStore, todoID); p.State != assistantwire.RolePipelineCompleted {
 			t.Fatalf("accept pipeline state=%s, want completed", p.State)
 		}
+	})
+
+	t.Run("agent_interrupt_and_shared_load_fail_closed", func(t *testing.T) {
+		markInterruptTarget := func(hub *readonlyFollowupHub, sid, status string) {
+			t.Helper()
+			hub.mu.Lock()
+			defer hub.mu.Unlock()
+			state := proto.StateIdle
+			if status == proto.StatusWorking {
+				state = proto.StateWorking
+			}
+			for i := range hub.sessions["box"] {
+				if hub.sessions["box"][i].SessionID == sid {
+					hub.sessions["box"][i].Status = status
+					hub.sessions["box"][i].State = state
+					hub.sessions["box"][i].Archived = false
+					hub.sessions["box"][i].StartedByPersona = true
+					hub.sessions["box"][i].Capabilities = &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true}
+					return
+				}
+			}
+			t.Fatalf("session %s not found on box", sid)
+		}
+
+		t.Run("load_failure_blocks_stop_and_send_without_poisoning_final_passed", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, _, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Interrupt load fail")
+			markInterruptTarget(fx.hub, s1, proto.StatusWorking)
+			restartDurableRolePipelineService(t, fx, store, hub)
+			store.setListTodosErr(errors.New("todos read failed"))
+			hub.resetCounts()
+			res := runToolAutoApprove(t, fx, "conv1", "agent_interrupt", map[string]any{
+				"machine": "box", "session_id": s1, "then": "inspect one more file",
+			})
+			if !res.IsError || !strings.Contains(res.Content[0].Text, "todos read failed") {
+				t.Fatalf("agent_interrupt during load failure = %+v, want todos read failed error", res)
+			}
+			if starts, sends := hub.counts(); hub.interruptCount() != 0 || starts != 0 || sends != 0 {
+				t.Fatalf("agent_interrupt acted despite load failure: interrupts=%d starts=%d sends=%d", hub.interruptCount(), starts, sends)
+			}
+			store.setListTodosErr(nil)
+			store.mu.Lock()
+			sup := store.sups[todoID]
+			store.mu.Unlock()
+			if sup.FollowedUpAt != nil {
+				t.Fatalf("blocked agent_interrupt falsely persisted boundary: %+v", sup.FollowedUpAt)
+			}
+			setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+			if comp := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); comp.IsError {
+				t.Fatalf("todo_complete after blocked interrupt failed: %+v", comp)
+			}
+		})
+
+		for _, accepted := range []bool{false, true} {
+			name := "load_failure_then_retry_persists_boundary_before_send_pending_review"
+			title := "Interrupt retry pending"
+			if accepted {
+				name = "load_failure_then_retry_persists_boundary_before_send_accepted_completed"
+				title = "Interrupt retry accepted"
+			}
+			t.Run(name, func(t *testing.T) {
+				fx, store, hub := newDurableRolePipelineFixture(t)
+				todoID, _, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, title)
+				if accepted {
+					if acc := fx.tool("conv1", "task_review", map[string]any{
+						"todo_id": todoID, "verdict": "accepted", "note": "Initial acceptance.",
+						"checks": []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "Stage 1 passed."}},
+					}); acc.IsError {
+						t.Fatalf("initial accept failed: %+v", acc)
+					}
+					if p := savedRolePipeline(t, store.legacyFindingsStore, todoID); p.State != assistantwire.RolePipelineCompleted {
+						t.Fatalf("pipeline state after accept=%s, want completed", p.State)
+					}
+				}
+				markInterruptTarget(fx.hub, s1, proto.StatusWorking)
+				restartDurableRolePipelineService(t, fx, store, hub)
+				store.setListTodosErr(errors.New("todos read failed"))
+				hub.resetCounts()
+				res := runToolAutoApprove(t, fx, "conv1", "agent_interrupt", map[string]any{
+					"machine": "box", "session_id": s1, "then": "inspect one more file",
+				})
+				if !res.IsError || !strings.Contains(res.Content[0].Text, "todos read failed") {
+					t.Fatalf("agent_interrupt during load failure = %+v, want todos read failed error", res)
+				}
+				if starts, sends := hub.counts(); hub.interruptCount() != 0 || starts != 0 || sends != 0 {
+					t.Fatalf("agent_interrupt acted despite load failure: interrupts=%d starts=%d sends=%d", hub.interruptCount(), starts, sends)
+				}
+				store.setListTodosErr(nil)
+				sawBoundaryBeforeSend := false
+				hub.onSend = func() {
+					store.mu.Lock()
+					sup, ok := store.sups[todoID]
+					store.mu.Unlock()
+					inv := string(sup.InvestigationFindings)
+					if ok && sup.FollowedUpAt != nil && strings.Contains(inv, `"version":0`) && strings.Contains(inv, `"required":true`) && strings.Contains(inv, `"items":[]`) {
+						sawBoundaryBeforeSend = true
+					}
+				}
+				retry := runToolAutoApprove(t, fx, "conv1", "agent_interrupt", map[string]any{
+					"machine": "box", "session_id": s1, "then": "inspect one more file",
+				})
+				hub.onSend = nil
+				if retry.IsError {
+					t.Fatalf("agent_interrupt retry failed: %+v", retry)
+				}
+				if _, sends := hub.counts(); hub.interruptCount() != 1 || sends != 1 {
+					t.Fatalf("agent_interrupt retry counts: interrupts=%d sends=%d, want 1/1", hub.interruptCount(), sends)
+				}
+				if !sawBoundaryBeforeSend {
+					t.Fatal("agent_interrupt retry did not persist new-work boundary and required zero investigation before send")
+				}
+				if accepted {
+					open := false
+					if _, err := store.EditTodo(t.Context(), todoID, db.TodoEdit{Done: &open}, time.Now().UTC()); err != nil {
+						t.Fatalf("reopen accepted todo after interrupt retry: %v", err)
+					}
+				}
+				setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+				restartDurableRolePipelineService(t, fx, store, hub)
+				assertCloseoutsRejected(t, fx, todoID, "after_interrupt_retry_restart")
+				if rep := callAgentTool(t, fx.s, "box", s1, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"Verified clean","findings":[]}`)); rep.IsError {
+					t.Fatalf("empty findings report after interrupt retry failed: %+v", rep)
+				}
+				if rev := fx.tool("conv1", "task_review", map[string]any{"todo_id": todoID, "verdict": "findings", "findings_review": map[string]any{"version": 1}}); rev.IsError {
+					t.Fatalf("confirm findings review failed: %+v", rev)
+				}
+				if comp := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); comp.IsError {
+					t.Fatalf("todo_complete after confirmed empty findings failed: %+v", comp)
+				}
+			})
+		}
+
+		t.Run("boundary_write_failure_blocks_send_without_poisoning", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, _, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Interrupt boundary write fail")
+			markInterruptTarget(fx.hub, s1, proto.StatusIdle)
+			store.setPutSupErr(errors.New("supervision write failed"))
+			hub.resetCounts()
+			res := runToolAutoApprove(t, fx, "conv1", "agent_interrupt", map[string]any{
+				"machine": "box", "session_id": s1, "then": "inspect one more file",
+			})
+			if !res.IsError || !strings.Contains(res.Content[0].Text, "supervision write failed") {
+				t.Fatalf("agent_interrupt during boundary write failure = %+v, want supervision write failed error", res)
+			}
+			if _, sends := hub.counts(); hub.interruptCount() != 0 || sends != 0 {
+				t.Fatalf("agent_interrupt called node despite boundary write failure: interrupts=%d sends=%d", hub.interruptCount(), sends)
+			}
+			store.setPutSupErr(nil)
+			store.mu.Lock()
+			sup := store.sups[todoID]
+			store.mu.Unlock()
+			if sup.FollowedUpAt != nil {
+				t.Fatalf("failed boundary write falsely persisted FollowedUpAt: %+v", sup.FollowedUpAt)
+			}
+			setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+			if comp := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); comp.IsError {
+				t.Fatalf("todo_complete after blocked send failed: %+v", comp)
+			}
+		})
+
+		t.Run("explicit_missing_task_and_delete_load_failure_fail_closed", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, _, _ := driveToPendingReview(t, fx, store.legacyFindingsStore, "Delete load fail")
+			restartDurableRolePipelineService(t, fx, store, hub)
+			store.setListTodosErr(errors.New("todos read failed"))
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/todos/"+todoID, nil)
+			req.Header.Set(assistant.RoleHeader, "full")
+			req.Header.Set(assistantwire.ManagerHeader, assistantwire.AssistantID)
+			w := httptest.NewRecorder()
+			fx.s.ServeHTTP(w, req)
+			if w.Code == http.StatusOK || w.Code == http.StatusNoContent {
+				t.Fatalf("DELETE succeeded during todos load failure: status=%d body=%s", w.Code, w.Body.String())
+			}
+			store.mu.Lock()
+			_, stillThere := store.todos[todoID]
+			store.mu.Unlock()
+			if !stillThere {
+				t.Fatalf("todo %s was deleted during todos load failure", todoID)
+			}
+			store.setListTodosErr(nil)
+			hub.resetCounts()
+			mreq := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/todos/todo_nonexistent_r10/message", strings.NewReader(`{"text":"hello"}`))
+			mreq.Header.Set(assistant.RoleHeader, "full")
+			mreq.Header.Set(assistantwire.ManagerHeader, assistantwire.AssistantID)
+			mw := httptest.NewRecorder()
+			fx.s.ServeHTTP(mw, mreq)
+			if mw.Code < 400 {
+				t.Fatalf("message to nonexistent todo succeeded: status=%d body=%s", mw.Code, mw.Body.String())
+			}
+			if starts, sends := hub.counts(); starts != 0 || sends != 0 {
+				t.Fatalf("message to nonexistent todo hit node: starts=%d sends=%d", starts, sends)
+			}
+		})
 	})
 }

@@ -146,7 +146,10 @@ func (s *Service) noteAgentSend(ctx context.Context, self, mid, sid, task, text 
 	if err := s.commitAgentSendBoundary(ctx, mid, sid, task); err != nil {
 		return nil, err
 	}
-	t, ok := s.closedTaskOf(ctx, mid, sid)
+	t, ok, err := s.closedTaskOfChecked(ctx, mid, sid)
+	if err != nil {
+		return nil, errSendNotKept{task: task, cause: err}
+	}
 	if !ok || task != "" && t.ID != task || t.DoneBy != db.DoneByReview || t.DoneAt == nil || !s.sendReopens(ctx, self, t) {
 		return n, nil
 	}
@@ -180,6 +183,9 @@ type errSendNotKept struct {
 }
 
 func (e errSendNotKept) Error() string {
+	if e.task == "" {
+		return fmt.Sprintf("nothing was sent: could not verify task ownership before sending (%v); try again", e.cause)
+	}
 	return fmt.Sprintf("nothing was sent: could not save that this send reopens accepted task %s (%v); try again", e.task, e.cause)
 }
 

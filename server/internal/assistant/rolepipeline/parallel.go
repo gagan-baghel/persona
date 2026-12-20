@@ -660,3 +660,79 @@ func ShouldReleaseSeats(p *assistantwire.RolePipeline, stageIndex int, decision 
 	}
 	return true
 }
+
+// ExpireStageSeats expires overdue verification seats when stageIndex is still active.
+func ExpireStageSeats(p *assistantwire.RolePipeline, stageIndex int, now time.Time) (assistantwire.RolePipelineDecision, bool, error) {
+	if p.Current != stageIndex || (p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework) {
+		return assistantwire.RolePipelineDecision{}, false, nil
+	}
+	dec, changed := ExpireSeats(p, now, SeatTimeout)
+	return dec, changed, nil
+}
+
+// FailAllSeats fails every outstanding seat in stageIndex and settles the parallel round when complete.
+func FailAllSeats(p *assistantwire.RolePipeline, stageIndex int, reason string, now time.Time) (assistantwire.RolePipelineDecision, bool, error) {
+	if !ParallelStageActive(p, stageIndex) {
+		return assistantwire.RolePipelineDecision{}, false, nil
+	}
+	changed := false
+	for _, seat := range append([]assistantwire.RolePipelineVerifySeat(nil), p.Stages[stageIndex].VerifySeats...) {
+		if SeatFailed(p, stageIndex, seat.Role, reason, now) {
+			changed = true
+		}
+	}
+	if !changed {
+		return assistantwire.RolePipelineDecision{}, false, nil
+	}
+	if dec, resolved := SettleSeats(p, now); resolved {
+		return dec, true, nil
+	}
+	return assistantwire.RolePipelineDecision{Accepted: true, Waiting: true, NextStage: p.Current, State: p.State}, true, nil
+}
+
+// EnsureLockedSeats locks head onto stageIndex and initializes missing VerifySeats when stageIndex is active.
+func EnsureLockedSeats(p *assistantwire.RolePipeline, stageIndex int, head string) (assistantwire.RolePipelineDecision, bool, error) {
+	if !ParallelStageActive(p, stageIndex) {
+		return assistantwire.RolePipelineDecision{}, false, nil
+	}
+	changed := LockParallelHead(p, stageIndex, head)
+	if len(p.Stages[stageIndex].VerifySeats) == 0 {
+		p.Stages[stageIndex].VerifySeats = InitialSeats(p.Stages[stageIndex].ParallelRoles)
+		changed = true
+	}
+	return assistantwire.RolePipelineDecision{}, changed, nil
+}
+
+// ResolveParallelTarget finds the machine and working directory for parallel verification seats.
+func ResolveParallelTarget(p *assistantwire.RolePipeline, stageIndex int, active bool, mid, sid, agent, cwd string) (assistantwire.RolePipelineMachineID, string, bool) {
+	ref, ok := PriorStageSession(p, stageIndex)
+	if !ok || ref.MachineID == "" || ref.Cwd == "" {
+		if active {
+			ref = LiveStageSession(p, assistantwire.RolePipelineMachineID(mid), assistantwire.RolePipelineSessionID(sid), agent, cwd)
+			ok = ref.MachineID != "" && ref.Cwd != ""
+		}
+	}
+	dir := ref.Cwd
+	if wt := ExistingPipelineWorktree(p, stageIndex); wt != "" {
+		dir = wt
+	}
+	if !ok || ref.MachineID == "" || dir == "" {
+		return "", "", false
+	}
+	return ref.MachineID, dir, true
+}
+
+// SeatResult builds a SeatStartResult from a seat start attempt.
+func SeatResult(role assistantwire.CollaborationRoleSlug, mid assistantwire.RolePipelineMachineID, sid assistantwire.RolePipelineSessionID, err error) SeatStartResult {
+	r := SeatStartResult{Role: role, MachineID: mid, SessionID: sid}
+	if err != nil {
+		r.Err = err.Error()
+	}
+	return r
+}
+
+// ApplySeatStartUpdate applies result onto p at stageIndex when active.
+func ApplySeatStartUpdate(p *assistantwire.RolePipeline, stageIndex int, result SeatStartResult, now time.Time) (assistantwire.RolePipelineDecision, bool, error) {
+	d, changed := ApplySeatStart(p, stageIndex, result, now)
+	return d, changed, nil
+}

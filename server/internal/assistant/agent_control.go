@@ -210,7 +210,7 @@ func (s *Service) toolAgentInterrupt(ctx context.Context, machine, self string, 
 	if err := s.interruptRefusal(ctx, self, am, c, then); err != nil {
 		return "", err
 	}
-	ownedFollowUp := then != "" && s.ensureTodosLoaded(ctx) == nil && s.ownedAgentFollowUp(ctx, machine, self, am, c)
+	ownedFollowUp := then != "" && s.ownedAgentFollowUp(ctx, machine, self, am, c)
 	confirmedStop := false
 	if ownedFollowUp {
 		if c, err = s.ownedInterruptTarget(ctx, machine, self, am, c); err != nil {
@@ -333,6 +333,9 @@ func (s *Service) interruptRefusal(ctx context.Context, self string, am Device, 
 	}
 	if stoppedAgent(c) { // read-only (#4754): nothing runs to stop; a resume is agent_send's (#8099)
 		return fmt.Errorf("%s has already stopped: nothing to interrupt, and nothing was sent. To go on with it and its "+"context, use agent_send with resume true and resume_why; otherwise start a replacement: for its task, task_plan "+"with continues (the task's todo id) and continues_why; for work on no task, agent_start", agentLabel(c))
+	}
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return err
 	}
 	return s.exitAllowed(ctx, self, am, c, then, 0)
 }

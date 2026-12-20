@@ -336,7 +336,10 @@ func (s *Service) editTodoChecked(ctx context.Context, id string, e db.TodoEdit,
 			return Todo{}, err
 		}
 	}
-	cur, ok := s.todoNow(id)
+	cur, ok, err := s.todo(ctx, id)
+	if err != nil {
+		return Todo{}, err
+	}
 	if !ok {
 		return Todo{}, db.ErrTodoNotFound
 	}
@@ -577,7 +580,10 @@ func (s *Service) deleteTodo(ctx context.Context, id string) error {
 }
 
 func (s *Service) deleteTodoChecked(ctx context.Context, id string, check func(Todo) error) error {
-	cur, ok := s.todoNow(id)
+	cur, ok, err := s.todo(ctx, id)
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return db.ErrTodoNotFound
 	}
