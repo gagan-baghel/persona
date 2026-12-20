@@ -147,8 +147,6 @@ func herdrProcessName(p herdr.Process) string { return classic.HerdrProcessName(
 
 func herdrPaneError(err error) error { return classic.HerdrPaneError(err) }
 
-func normalizeHerdrAgent(name string) string { return classic.NormalizeHerdrAgent(name) }
-
 func herdrUnnamedKey(k string) (string, bool) { return classic.HerdrUnnamedKey(k) }
 
 func shellPromptHelper(cmd string) bool { return classic.ShellPromptHelper(cmd) }
