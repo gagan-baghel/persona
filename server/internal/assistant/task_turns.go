@@ -986,10 +986,7 @@ func (s *Service) turnAgain(ctx context.Context, t Todo, e taskTurn, last proto.
 	if !ok {
 		return
 	}
-	progKind, progAt := "", time.Time{}
-	if current.Supervision != nil && current.Supervision.Progress != nil {
-		progKind, progAt = current.Supervision.Progress.Kind, current.Supervision.Progress.At
-	}
+	progKind, progAt := progressKindAt(current.Supervision)
 	if e.State != turnDone {
 		if progKind == upReportDone && progAt.After(e.At) && autoDoneSkip(current, since, worked) == "" {
 			s.autoFinishTask(current, since, worked)
@@ -1545,12 +1542,11 @@ func (s *Service) recoverUnjudgedResumedIn(ctx context.Context, t Todo, curRaw [
 		b.mu.Unlock()
 		return
 	}
-	if e, known := b.doc.Turns[cur.ID]; known && (e.JudgeFailures > 0 || e.deferredAction() != nil) {
+	if e, known := b.doc.Turns[cur.ID]; known && (e.JudgeFailures > 0 || e.deferredAction() != nil || e.State == turnDone && e.Judged != nil && !e.Judged.At.Before(resumedAt)) {
 		b.mu.Unlock()
-		return
-	} else if known && e.State == turnDone && e.Judged != nil && !e.Judged.At.Before(resumedAt) {
-		b.mu.Unlock()
-		clearSupervisionResumed(ctx, s, cur.ID, e.Work, nil)
+		if e.JudgeFailures == 0 && e.deferredAction() == nil {
+			clearSupervisionResumed(ctx, s, cur.ID, e.Work, nil)
+		}
 		return
 	}
 	b.mu.Unlock()
@@ -1584,10 +1580,8 @@ func (s *Service) recoverUnjudgedResumedIn(ctx context.Context, t Todo, curRaw [
 		return
 	}
 	end, closed := turnEndForSession(target, items)
-	checkWork, progKind, progAt := maxTime(taskWorkingSince(s, cur.ID), resumedAt), "", time.Time{}
-	if cur.Supervision.Progress != nil {
-		progKind, progAt = cur.Supervision.Progress.Kind, cur.Supervision.Progress.At
-	}
+	checkWork := maxTime(taskWorkingSince(s, cur.ID), resumedAt)
+	progKind, progAt := progressKindAt(cur.Supervision)
 	e, known := s.turnOf(ctx, cur.ID)
 	matches := known && e.of(target, end)
 	roundbind.DispatchRecoveredTurn(forAccept, closed, taskTurnAwaitingAnswer(items), closed && taskapp.TurnEndInterrupted(items), taskapp.ProvenStoppedRow(target),
@@ -1612,13 +1606,11 @@ func (s *Service) recoverUnjudgedResumedIn(ctx context.Context, t Todo, curRaw [
 		func() { b.mu.Lock(); s.recordTurnRetryLocked(key, look, conn); b.mu.Unlock() },
 		// settleTaken: settleTurn handled the closed turn (judged turnDone, or recorded turnInterrupted/turnPlaceholder/turnLoopNoop).
 		func() {
-			if after, ok := s.todoNow(cur.ID); ok && after.DoneAt == nil && after.Supervision != nil && after.Supervision.ResumedAt != nil && after.Supervision.ResumedAt.Equal(resumedAt) {
-				if e, known := s.turnOf(ctx, cur.ID); known && e.of(target, end) && e.State == turnDone && e.Judged == nil && e.JudgeFailures == 0 && e.deferredAction() == nil && !b.settling(cur.ID) {
-					s.resumeTurn(ctx, after, e)
-				} else if forAccept {
-					s.finishStoppedResumedAccept(ctx, after, resumedAt, checkWork, progKind, progAt)
-				}
-			}
+			after, ok := s.todoNow(cur.ID)
+			same := ok && after.DoneAt == nil && after.Supervision != nil && after.Supervision.ResumedAt != nil && after.Supervision.ResumedAt.Equal(resumedAt)
+			e, known := s.turnOf(ctx, cur.ID)
+			roundbind.HandleRecoveredSettleTaken(same, known && e.of(target, end) && e.State == turnDone && e.Judged == nil && e.JudgeFailures == 0 && e.deferredAction() == nil && !b.settling(cur.ID), forAccept,
+				func() { s.resumeTurn(ctx, after, e) }, func() { s.finishStoppedResumedAccept(ctx, after, resumedAt, checkWork, progKind, progAt) })
 		})
 }
 
@@ -1639,14 +1631,11 @@ func (s *Service) reconcileStoppedResumedForAccept(ctx context.Context, t Todo) 
 	if t.DoneAt != nil || t.Supervision == nil || t.Supervision.ResumedAt == nil {
 		return t
 	}
-	resumedAt, checkWork, progKind, progAt, lastRev := *t.Supervision.ResumedAt, maxTime(taskWorkingSince(s, t.ID), *t.Supervision.ResumedAt), "", time.Time{}, time.Time{}
-	if p := t.Supervision.Progress; p != nil {
-		progKind, progAt = p.Kind, p.At
-	}
+	resumedAt, checkWork, lastRev, extra, timer := *t.Supervision.ResumedAt, maxTime(taskWorkingSince(s, t.ID), *t.Supervision.ResumedAt), time.Time{}, []time.Time(nil), false
+	progKind, progAt := progressKindAt(t.Supervision)
 	if n := len(t.Supervision.Reviews); n > 0 {
 		lastRev = t.Supervision.Reviews[n-1].At
 	}
-	var extra []time.Time
 	s.tasks.agentSendWaits.mu.Lock()
 	for k, b := range s.tasks.agentSendWaits.batches {
 		for _, tgt := range b.targets {
@@ -1657,7 +1646,6 @@ func (s *Service) reconcileStoppedResumedForAccept(ctx context.Context, t Todo) 
 	}
 	s.tasks.agentSendWaits.mu.Unlock()
 	s.tasks.mu.Lock()
-	timer := false
 	for _, a := range t.Agents {
 		if a.active() {
 			canon := s.canonical(a.MachineID)
@@ -1672,16 +1660,15 @@ func (s *Service) reconcileStoppedResumedForAccept(ctx context.Context, t Todo) 
 	s.tasks.mu.Unlock()
 	e, known := s.turnOf(ctx, t.ID)
 	heard, settling := s.turnStartHeard(t.ID)
-	queued := slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { return a.active() && s.queuedFor(a.SessionID) > 0 })
 	raw, gone := []proto.Session(nil), map[[2]string]bool(nil)
-	reach := func() (bool, bool) {
-		if r, ok := s.taskAgentsReached(ctx, t); ok {
-			raw, gone = r, supersededAgents(t, r)
-			return len(activeUnsupersededAgents(t, gone)) > 0, true
-		}
-		return false, false
-	}
-	roundbind.ReconcileStoppedResumed(resumedAt, progKind, progAt, known, e.State == turnDone, e.State == turnInterrupted, e.At, heard, settling, timer, queued, s.taskStartOnWay(t.ID), t.Supervision.FollowedUpAt, lastRev, extra, reach,
+	roundbind.ReconcileStoppedResumed(resumedAt, progKind, progAt, known, e.State == turnDone, e.State == turnInterrupted, e.At, heard, settling, timer, slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { return a.active() && s.queuedFor(a.SessionID) > 0 }), s.taskStartOnWay(t.ID), t.Supervision.FollowedUpAt, lastRev, extra,
+		func() (bool, bool) {
+			if r, ok := s.taskAgentsReached(ctx, t); ok {
+				raw, gone = r, supersededAgents(t, r)
+				return len(activeUnsupersededAgents(t, gone)) > 0, true
+			}
+			return false, false
+		},
 		func() { s.finishStoppedResumedAccept(ctx, t, resumedAt, checkWork, progKind, progAt) },
 		func() { s.recoverUnjudgedResumedIn(ctx, t, currentTaskAgents(raw, gone), gone, true) })
 	cur, _ := s.todoNow(t.ID)

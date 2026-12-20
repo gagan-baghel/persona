@@ -395,16 +395,14 @@ func ownerWaitDetail(reason string) string {
 }
 
 func clearSupervisionResumed(ctx context.Context, s *Service, id string, work time.Time, run *db.TodoRun) {
-	if _, _, err := s.updateSupervisionGuarded(ctx, id, func(cur Todo) bool {
-		return cur.DoneAt == nil && cur.Supervision != nil && cur.Supervision.ResumedAt != nil &&
-			!reviewClosedSince(cur.Supervision, work) && s.taskWorkCurrent(id, work)
+	_, _, err := s.updateSupervisionGuarded(ctx, id, func(cur Todo) bool {
+		return cur.DoneAt == nil && cur.Supervision != nil && cur.Supervision.ResumedAt != nil && !reviewClosedSince(cur.Supervision, work) && s.taskWorkCurrent(id, work)
 	}, func(v *Supervision) bool {
-		if v.ResumedAt == nil {
-			return false
-		}
+		changed := v.ResumedAt != nil
 		v.ResumedAt = nil
-		return true
-	}, db.TodoSupervisionGuard{Run: run}); err != nil {
+		return changed
+	}, db.TodoSupervisionGuard{Run: run})
+	if err != nil {
 		s.logf("task %s: clear resumed mark: %v", id, err)
 	}
 }
@@ -428,28 +426,36 @@ func (s *Service) resumeRoundView(id string) (work time.Time, closed, judged boo
 	return e.Work, e.State == turnDone || e.State == turnInterrupted, e.Judged != nil
 }
 
+func (s *Service) setIdleCompactWorking(id string, on bool) {
+	s.tasks.mu.Lock()
+	roundbind.SetBoolFlag(&s.tasks.idleCompactWorking, id, on)
+	s.tasks.mu.Unlock()
+}
+
 // checkStaleAccept is the lock-free pre-check for task_review(accepted). The authoritative
 // revalidation inside the serialized write boundary is staleAcceptRefusalAtWork.
 func (s *Service) checkStaleAccept(ctx context.Context, tp *Todo, verdict string) error {
 	if verdict != reviewAccepted || tp.Supervision == nil || tp.DoneAt != nil {
 		return nil
 	}
-	working := slices.ContainsFunc(tp.Agents, func(a TodoAgent) bool { return a.active() }) && func() bool {
+	s.tasks.mu.Lock()
+	suppressed := s.tasks.idleCompactWorking[tp.ID]
+	s.tasks.mu.Unlock()
+	detailErr := func() error { return taskapp.ResumedWorkErrorWithDetail(tp.ID, s.resumedAcceptWaitDetail(ctx, *tp)) }
+	return roundbind.CheckStaleAccept(tp.Supervision.ResumedAt != nil, suppressed, func() bool {
+		if !slices.ContainsFunc(tp.Agents, func(a TodoAgent) bool { return a.active() }) {
+			return false
+		}
 		raw := s.withPersonWait(s.taskAgents(ctx, *tp))
 		return roundbind.HasActiveWorkingRow(s.proveStoppedAgents(ctx, *tp, currentTaskAgents(raw, supersededAgents(*tp, raw))))
-	}()
-	detailErr := func() error { return taskapp.ResumedWorkErrorWithDetail(tp.ID, s.resumedAcceptWaitDetail(ctx, *tp)) }
-	refusal := func() error {
-		cur := *tp
-		if cur.Supervision == nil || cur.DoneAt != nil || cur.Supervision.ResumedAt == nil {
-			return nil
+	}, func() { s.setIdleCompactWorking(tp.ID, false) }, detailErr, func() error {
+		if cur := *tp; cur.Supervision != nil && cur.DoneAt == nil && cur.Supervision.ResumedAt != nil {
+			if work, closed, judged := s.resumeRoundView(cur.ID); !taskapp.ResumeMarkerSuperseded(cur.Supervision.ResumedAt, work, closed, judged, s.taskWorkCurrent(cur.ID, work)) {
+				return detailErr()
+			}
 		}
-		if work, closed, judged := s.resumeRoundView(cur.ID); taskapp.ResumeMarkerSuperseded(cur.Supervision.ResumedAt, work, closed, judged, s.taskWorkCurrent(cur.ID, work)) {
-			return nil
-		}
-		return detailErr()
-	}
-	return roundbind.CheckStaleAccept(working, tp.Supervision.ResumedAt != nil, detailErr, refusal, func() { *tp = s.reconcileStoppedResumedForAccept(ctx, *tp) })
+		return nil
+	}, func() { *tp = s.reconcileStoppedResumedForAccept(ctx, *tp) })
 }
 
 // staleAcceptRefusalAtWork revalidates the round ledger and work edge while the

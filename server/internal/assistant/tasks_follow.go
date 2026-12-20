@@ -245,8 +245,9 @@ func (s *Service) taskWorking(ctx context.Context, mid, sid string, row startRow
 	}
 	if ok && row.FromList && t.Supervision != nil {
 		if heard, _ := s.turnStartHeard(t.ID); !heard {
-			if e, known := s.turnOf(ctx, t.ID); (known && e.Key != "" && e.State != turnBefore) || taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil) || t.Phase == assistantwire.TaskPhaseDone {
+			if e, known := s.turnOf(ctx, t.ID); roundbind.ShouldCheckIdleCompactionListEdge(known, e.Key != "", e.State != turnBefore, taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil), t.Phase == assistantwire.TaskPhaseDone) {
 				if items, read := s.lastTurnItems(ctx, mid, sid); read && roundbind.IsIdleCompactionListEdge(items, row.At, known && e.Machine == mid && e.Session == sid, e.Key) {
+					s.setIdleCompactWorking(t.ID, true)
 					return
 				}
 			}
@@ -281,6 +282,7 @@ func (s *Service) taskWorking(ctx context.Context, mid, sid string, row startRow
 		}
 		s.logf("task %s: reopened: its agent works again", t.ID)
 	}
+	s.setIdleCompactWorking(t.ID, false)
 	s.cancelTaskSettleTimer(mid, sid)
 	s.clearDoneProgress(ctx, t.ID)
 	s.taskWorks(ctx, t, row.NativeLoop || row.GoalTurn, false)

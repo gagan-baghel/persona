@@ -177,12 +177,50 @@ func BriefCompletionRound(baseRound string, baseStart time.Time, prevCompletionA
 	return "", time.Time{}, true
 }
 
-// CheckStaleAccept runs the lock-free stale-accept check for task_review(accepted): it always
-// refuses when an active non-compaction agent row is working, reconciles stopped unjudged resumed
-// rounds when needed, and re-evaluates refusal afterward.
-func CheckStaleAccept(working, hasResumed bool, workingErr func() error, refusal func() error, reconcile func()) error {
-	if working {
+// ShouldCheckIdleCompactionListEdge reports whether a FromList working edge for a task without a
+// heard turn start should inspect the transcript tail for an idle compaction notice.
+func ShouldCheckIdleCompactionListEdge(known, hasKey, notBefore, shouldMarkResumed, isDonePhase bool) bool {
+	return (known && hasKey && notBefore) || shouldMarkResumed || isDonePhase
+}
+
+// SetBoolFlag sets or removes key in *m, initializing the map lazily when setting.
+func SetBoolFlag(m *map[string]bool, key string, on bool) {
+	if !on {
+		delete(*m, key)
+		return
+	}
+	if *m == nil {
+		*m = map[string]bool{}
+	}
+	(*m)[key] = true
+}
+
+// HandleRecoveredSettleTaken decides the follow-up action after settleTurn returned
+// RecoveredSettleTaken during resumed-round recovery.
+func HandleRecoveredSettleTaken(sameResumed, matchesDoneUnjudged, forAccept bool, resume, finishAccept func()) {
+	if !sameResumed {
+		return
+	}
+	if matchesDoneUnjudged {
+		resume()
+	} else if forAccept {
+		finishAccept()
+	}
+}
+
+// CheckStaleAccept runs the lock-free stale-accept check for task_review(accepted): when a task
+// has a resumed round or a suppressed compaction list edge, it refuses while an active
+// non-compaction agent row is working, clears the suppressed-edge mark once idle, reconciles
+// stopped unjudged resumed rounds when needed, and re-evaluates refusal afterward.
+func CheckStaleAccept(hasResumed, suppressedWork bool, activeWorking func() bool, clearSuppressed func(), workingErr func() error, refusal func() error, reconcile func()) error {
+	if !hasResumed && !suppressedWork {
+		return nil
+	}
+	if activeWorking() {
 		return workingErr()
+	}
+	if suppressedWork {
+		clearSuppressed()
 	}
 	if !hasResumed {
 		return nil

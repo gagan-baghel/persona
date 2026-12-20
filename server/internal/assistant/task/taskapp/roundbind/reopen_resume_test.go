@@ -1,6 +1,7 @@
 package roundbind
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -275,5 +276,45 @@ func TestDispatchRecoveredTurnAndReconcileStoppedResumed(t *testing.T) {
 		func() { t.Fatal("must not recover when send after resumed_at is unresolved") })
 	if reachedCalled {
 		t.Fatal("reachAgents must not be called when guards block reconciliation")
+	}
+}
+
+func TestCheckStaleAccept(t *testing.T) {
+	errWork := errors.New("working")
+	errRef := errors.New("refused")
+
+	// Neither resumed nor suppressed compaction work: skips activeWorking probe entirely.
+	probed := false
+	if err := CheckStaleAccept(false, false, func() bool { probed = true; return true }, nil, func() error { return errWork }, nil, nil); err != nil || probed {
+		t.Fatalf("ordinary task: err=%v probed=%v", err, probed)
+	}
+
+	// Suppressed compaction list edge with active working row: refuses accept (M1a).
+	cleared := false
+	if err := CheckStaleAccept(false, true, func() bool { return true }, func() { cleared = true }, func() error { return errWork }, nil, nil); err != errWork || cleared {
+		t.Fatalf("suppressed while working: err=%v cleared=%v", err, cleared)
+	}
+
+	// Suppressed compaction list edge once row is idle: clears mark and allows accept.
+	if err := CheckStaleAccept(false, true, func() bool { return false }, func() { cleared = true }, func() error { return errWork }, nil, nil); err != nil || !cleared {
+		t.Fatalf("suppressed after idle: err=%v cleared=%v", err, cleared)
+	}
+
+	// Resumed round with active working row: refuses without reconciling.
+	reconciled := false
+	if err := CheckStaleAccept(true, false, func() bool { return true }, nil, func() error { return errWork }, func() error { return errRef }, func() { reconciled = true }); err != errWork || reconciled {
+		t.Fatalf("resumed while working: err=%v reconciled=%v", err, reconciled)
+	}
+
+	// Resumed round with stopped row: reconciles and re-evaluates refusal.
+	calls := 0
+	if err := CheckStaleAccept(true, false, func() bool { return false }, nil, func() error { return errWork }, func() error {
+		calls++
+		if calls == 1 {
+			return errRef
+		}
+		return nil
+	}, func() { reconciled = true }); err != nil || !reconciled || calls != 2 {
+		t.Fatalf("resumed reconciled: err=%v reconciled=%v calls=%d", err, reconciled, calls)
 	}
 }
