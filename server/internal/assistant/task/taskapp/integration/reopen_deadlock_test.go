@@ -79,8 +79,10 @@ type reopenTodoSnapshot struct {
 	ReopenedAt *time.Time `json:"reopened_at"`
 	Phase      string     `json:"phase"`
 	Check      *struct {
-		Verdict string `json:"verdict"`
-		Reason  string `json:"reason"`
+		Verdict   string    `json:"verdict"`
+		Reason    string    `json:"reason"`
+		At        time.Time `json:"at"`
+		WorkSince time.Time `json:"work_since"`
 	} `json:"check"`
 	Brief *struct {
 		CompletionReportedAt *time.Time `json:"completion_reported_at"`
@@ -993,4 +995,218 @@ func TestStoppedResumedAcceptDoesNotHoldReviewLocksDuringJudgment(t *testing.T) 
 	if cur := readReopenTodo(t, s, todoID); cur.DoneAt == nil || cur.Supervision.State != "accepted" {
 		t.Fatalf("expected closed accepted todo, got done_at=%v sup=%+v", cur.DoneAt, cur.Supervision)
 	}
+}
+
+// Second production pattern: dispatched -> report_to_supervisor(done) -> parked on PR ->
+// agent_send follow-up ends park and sets supervision.resumed_at -> hub check judges that round
+// (check.verdict=done, check.at & work_since cover resumed_at, completion_reported_at unchanged,
+// resumed_at retained) -> supervisor parks again on the same PR -> PR merges and park wakes to
+// pending_review with agent idle/stopped -> task_review(accepted) must succeed, while a genuinely
+// running unjudged round stays refused.
+func TestParkedPRWakeAfterCheckDoneResumedRoundAccepts(t *testing.T) {
+	const prURL = "https://github.com/o/r/pull/99"
+	parkPR := func(t *testing.T, s *assistant.Service, todoID string) {
+		t.Helper()
+		if res, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+			"todo_id":    todoID,
+			"verdict":    "parked",
+			"reason":     "Waiting for PR #99 to merge",
+			"until":      "2h",
+			"waiting_on": "external_event",
+			"evidence": map[string]any{
+				"kind":       "external_event",
+				"url":        prURL,
+				"pr_event":   "terminal",
+				"target":     "PR #99",
+				"wake":       "PR #99 merges",
+				"next_actor": "external",
+			},
+		}); err != nil {
+			t.Fatalf("task_review(parked): %v (%s)", err, res)
+		}
+	}
+
+	setupParkedPRWake := func(t *testing.T) (*assistant.Service, *reopenDeadlockHub, *db.DB, string, string, time.Time) {
+		t.Helper()
+		s, hub, database, todoID, sid := setupReopenDeadlockEnv(t, `{"verdict":"done","reason":"PR #99 ready"}`)
+		ctx := t.Context()
+		if err := database.PutSetting(ctx, "assistant", map[string]any{
+			"machine_id":    "server",
+			"main":          "main0001",
+			"done_delay_ms": 1,
+			"delivery_gate": "off",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		ref := assistant.SessionRef{MachineID: "box", SessionID: sid}
+
+		// 1. Dispatched -> report_to_supervisor(done) -> brief.log completion & completion_reported_at.
+		t1 := time.Now().UTC()
+		hub.setItems(sid, closedClaudeItems(t1, "turn-1", "PR "+prURL+" opened and ready.")...)
+		setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 10, t1, nil)
+		s.TurnStarted(ctx, ref)
+		if _, err := runAgentToolOn(t, s, "box", sid, "report_to_supervisor", map[string]any{
+			"kind": "done", "text": "PR " + prURL + " ready", "phase": "done",
+		}); err != nil {
+			t.Fatalf("step 1 report_to_supervisor: %v", err)
+		}
+		setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 12, t1.Add(time.Second), nil)
+		s.TurnEnded(ctx, ref)
+		waitUntil(t, "step 1 pending_review", func() bool {
+			cur := readReopenTodo(t, s, todoID)
+			return cur.Supervision != nil && cur.Supervision.State == "pending_review" && completionEventsCount(cur) == 1
+		})
+		step1 := readReopenTodo(t, s, todoID)
+		firstCompAt := *step1.Brief.CompletionReportedAt
+
+		// 2. Supervisor parks on the PR (external_event, pr_event=terminal).
+		parkPR(t, s, todoID)
+		if cur := readReopenTodo(t, s, todoID); cur.Supervision.State != "parked" {
+			t.Fatalf("step 2 state = %q, want parked", cur.Supervision.State)
+		}
+
+		// 3. Supervisor sends a follow-up -> park ends and supervision.resumed_at is set.
+		if _, err := runToolOn(t, s, "server", "main0001", "agent_send", map[string]any{
+			"machine": "box", "session_id": sid, "text": "Please address the nit on PR #99",
+		}); err != nil {
+			t.Fatalf("step 3 agent_send: %v", err)
+		}
+		t3 := time.Now().UTC().Add(time.Second)
+		hub.setSessions("box", boxSession(sid, proto.StatusWorking, proto.StateWorking, 20, t3, nil))
+		s.TurnStarted(ctx, ref)
+		afterStep3 := readReopenTodo(t, s, todoID)
+		if afterStep3.Supervision.State == "parked" || afterStep3.Supervision.ResumedAt == nil {
+			t.Fatalf("step 3 expected park ended and resumed_at set, got %+v", afterStep3.Supervision)
+		}
+		resumedAt := *afterStep3.Supervision.ResumedAt
+
+		// 4. Agent stops without TurnEnded advancing task_turns; the hub's own check judges the
+		// resumed round (check.verdict=done, check.at & work_since cover resumed_at;
+		// completion_reported_at stays at step 1), while resumed_at remains set on supervision.
+		hub.setItems(sid, closedClaudeItems(t3.Add(2*time.Second), "turn-2", "Addressed nit on "+prURL)...)
+		hub.setSessions("box", boxSession(sid, proto.StatusIdle, proto.StateIdle, 25, t3.Add(2*time.Second), nil))
+		hub.setJudge(`{"verdict":"done","reason":"PR #99 follow-up done"}`, false)
+		runDoneCheck(t, s, todoID)
+		afterStep4 := readReopenTodo(t, s, todoID)
+		if afterStep4.Check == nil || afterStep4.Check.Verdict != "done" ||
+			afterStep4.Check.At.Before(resumedAt) || afterStep4.Check.WorkSince.Before(resumedAt) {
+			t.Fatalf("step 4 expected check.verdict=done covering resumed_at=%v, got %+v", resumedAt, afterStep4.Check)
+		}
+		if completionEventsCount(afterStep4) != 1 || !afterStep4.Brief.CompletionReportedAt.Equal(firstCompAt) {
+			t.Fatalf("step 4 expected completion_reported_at unchanged at %v, got %+v", firstCompAt, afterStep4.Brief)
+		}
+
+		// Retain resumed_at (matching the production state where step 4 left resumed_at set and
+		// task_turns still points to step 1's earlier turn).
+		rows, err := database.ListTodoSupervision(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.TodoID == todoID {
+				r.ResumedAt = &resumedAt
+				if err := database.PutTodoSupervision(ctx, r); err != nil {
+					t.Fatalf("re-seed retained resumed_at: %v", err)
+				}
+			}
+		}
+		s.Close()
+		hub2 := &reopenDeadlockHub{settleIntegrationHub: newSettleIntegrationHub(t, `{"verdict":"done","reason":"PR #99 follow-up done"}`)}
+		hub2.setSessions("server", proto.Session{
+			SessionID: "main0001", MachineID: "server", Assistant: true,
+			Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/home/u/.persona/assistant",
+		})
+		hub2.setItems(sid, closedClaudeItems(t3.Add(2*time.Second), "turn-2", "Addressed nit on "+prURL)...)
+		hub2.setSessions("box", boxSession(sid, proto.StatusIdle, proto.StateIdle, 25, t3.Add(2*time.Second), nil))
+		devs2 := &settleIntegrationDevices{Devices: devices.New(devices.Options{}), hub: hub2.settleIntegrationHub}
+		s = assistant.New(assistant.Options{
+			Hub: hub2, Devices: devs2, Store: func() assistant.Store { return database }, Logf: safeTestLogf(t),
+		})
+		t.Cleanup(s.Close)
+
+		// 5. Supervisor parks again on the same PR; parked review leaves resumed_at set.
+		parkPR(t, s, todoID)
+		afterStep5 := readReopenTodo(t, s, todoID)
+		if afterStep5.Supervision.State != "parked" || afterStep5.Supervision.ResumedAt == nil {
+			t.Fatalf("step 5 expected parked with retained resumed_at, got %+v", afterStep5.Supervision)
+		}
+
+		// 6. PR merges -> park ends into pending_review, delivery.state=merged, agent idle/stopped.
+		mergedAt := time.Now().UTC()
+		var stages map[string]map[string]any
+		if _, err := database.Setting(ctx, db.TodoStagesKey, &stages); err != nil {
+			t.Fatal(err)
+		}
+		if stages == nil {
+			stages = map[string]map[string]any{}
+		}
+		st := stages[todoID]
+		if st == nil {
+			st = map[string]any{}
+		}
+		st["pr"] = prURL
+		st["pr_status"] = assistant.TodoPRStatus{URL: prURL, State: "merged", CheckedAt: mergedAt}
+		st["delivery"] = assistant.TodoDelivery{State: "merged", At: mergedAt}
+		stages[todoID] = st
+		if err := database.PutSetting(ctx, db.TodoStagesKey, stages); err != nil {
+			t.Fatal(err)
+		}
+		rows, err = database.ListTodoSupervision(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rows {
+			if r.TodoID == todoID {
+				r.State = "pending_review"
+				r.UpdatedAt = mergedAt
+				if err := database.PutTodoSupervision(ctx, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		s.Close()
+		s = assistant.New(assistant.Options{
+			Hub: hub2, Devices: devs2, Store: func() assistant.Store { return database }, Logf: safeTestLogf(t),
+		})
+		t.Cleanup(s.Close)
+		afterStep6 := readReopenTodo(t, s, todoID)
+		if afterStep6.Supervision.State != "pending_review" || afterStep6.Supervision.ResumedAt == nil ||
+			afterStep6.Check == nil || afterStep6.Check.Verdict != "done" {
+			t.Fatalf("step 6 expected pending_review + retained resumed_at + check.verdict=done, got sup=%+v check=%+v", afterStep6.Supervision, afterStep6.Check)
+		}
+		return s, hub2, database, todoID, sid, afterStep6.Check.At
+	}
+
+	// 7a. Agent is idle/stopped with no new turn -> task_review(accepted) must succeed (without a redundant re-judge).
+	t.Run("stopped_agent_accepts_after_pr_merge_wake", func(t *testing.T) {
+		s, hub, _, todoID, _, _ := setupParkedPRWake(t)
+		beforeJudge := hub.judgeCalls.Load()
+		if res, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+			"todo_id": todoID, "verdict": "accepted", "note": "PR #99 merged and verified", "checks": acceptChecks(),
+		}); err != nil {
+			t.Fatalf("step 7 task_review(accepted) refused after check.verdict=done + PR merge wake: %v (%s)", err, res)
+		}
+		if got := hub.judgeCalls.Load(); got != beforeJudge {
+			t.Fatalf("step 7 ran %d redundant judge call(s) even though check.verdict=done already covered resumed_at", got-beforeJudge)
+		}
+		final := readReopenTodo(t, s, todoID)
+		if final.DoneAt == nil || final.Supervision.State != "accepted" {
+			t.Fatalf("expected closed accepted todo, got done_at=%v sup=%+v", final.DoneAt, final.Supervision)
+		}
+	})
+
+	// 7b. Same setup, but a genuinely new unjudged round is running -> accept must stay refused.
+	t.Run("genuinely_running_round_still_refused", func(t *testing.T) {
+		s, hub, _, todoID, sid, checkAt := setupParkedPRWake(t)
+		openAt := checkAt.Add(2 * time.Second)
+		hub.setItems(sid, append(closedClaudeItems(checkAt.Add(-time.Second), "turn-2", "Addressed nit"),
+			proto.Item{ID: "u-turn-3", Role: "user", Kind: proto.KindText, Text: "Follow up after merge", TS: openAt},
+		)...)
+		setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 30, openAt, nil)
+		if res, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+			"todo_id": todoID, "verdict": "accepted", "note": "Premature accept", "checks": acceptChecks(),
+		}); err == nil || !strings.Contains(err.Error(), "new round of work") {
+			t.Fatalf("expected refusal while genuinely new round is running, got res=%q err=%v", res, err)
+		}
+	})
 }

@@ -1530,23 +1530,21 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo, curRaw []p
 		return
 	}
 	end, closed := turnEndForSession(target, items)
-	checkWork := maxTime(taskWorkingSince(s, cur.ID), resumedAt)
+	checkCovers, checkAt := checkCoversResumed(cur, &resumedAt)
+	checkWork, e, known := maxTime(maxTime(taskWorkingSince(s, cur.ID), resumedAt), checkAt), taskTurn{}, false
+	e, known = s.turnOf(ctx, cur.ID)
 	progKind, progAt := progressKindAt(cur.Supervision)
-	e, known := s.turnOf(ctx, cur.ID)
-	matches := known && e.of(target, end)
+	matches, checkCovered := known && e.of(target, end), checkCovers && (!closed || !end.At.After(checkAt)) && s.taskWorkCurrent(cur.ID, checkAt)
 	markLooked := func() {
-		roundbind.RunLocked(&b.mu, func() {
-			roundbind.SetMapEntry(&b.resumedLooked, cur.ID, resumedLook{resumedAt: resumedAt, target: targetProof})
-		})
+		roundbind.SaveMapEntry(&b.mu, &b.resumedLooked, cur.ID, resumedLook{resumedAt: resumedAt, target: targetProof})
 	}
 	markRec := func() {
 		roundbind.SaveTimeFlag(&b.mu, &b.doc.ResumedRecovered, cur.ID, resumedAt, func() bool { return s.turnsLocked(ctx) }, func() { s.saveTurnsLocked(ctx) })
 	}
 	roundbind.DispatchRecoveredTurn(forAccept, closed, taskTurnAwaitingAnswer(items), closed && taskapp.TurnEndInterrupted(items), taskapp.ProvenStoppedRow(target),
-		matches, matches && e.State == turnInterrupted, matches && e.Silent == "" && !e.Receipt && e.Signal == nil, items,
-		func() { finishStoppedResumedAccept(ctx, s, cur, resumedAt, checkWork, progKind, progAt) }, markLooked, markRec,
-		func() { emitNativeInterruptedForTarget(ctx, s, cur, target, items) },
-		func() { _ = s.settleTurn(ctx, target.MachineID, target.SessionID, cur.ID) },
+		matches, matches && e.State == turnInterrupted, matches && e.Silent == "" && !e.Receipt && e.Signal == nil, checkCovered, items,
+		func() { finishStoppedResumedAccept(ctx, s, cur, resumedAt, checkWork, progKind, progAt, checkCovers) }, markLooked, markRec,
+		func() { emitNativeInterruptedForTarget(ctx, s, cur, target, items) }, func() { _ = s.settleTurn(ctx, target.MachineID, target.SessionID, cur.ID) },
 		func() {
 			workAt, jAt, jSkip, runCur := maxTime(e.Work, resumedAt), time.Time{}, "", false
 			if e.Judged != nil {
@@ -1556,31 +1554,33 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo, curRaw []p
 				markLooked, markRec, func() { clearSupervisionResumed(ctx, s, cur.ID, workAt, nil) }, func() { s.autoFinishTask(cur, workAt, true) },
 				func() { s.discardTurnJudgment(ctx, cur.ID, e.Work, false); e.Judged = nil }, func() { s.resumeTurn(ctx, cur, e) })
 		},
-		func() int { return int(s.settleTurn(ctx, target.MachineID, target.SessionID, cur.ID)) },
-		func() { clearSupervisionResumed(ctx, s, cur.ID, resumedAt, nil) },
-		func() { b.mu.Lock(); recordTurnRetryLocked(s, key, look, conn); b.mu.Unlock() },
+		func() int { return int(s.settleTurn(ctx, target.MachineID, target.SessionID, cur.ID)) }, func() { clearSupervisionResumed(ctx, s, cur.ID, maxTime(resumedAt, checkAt), nil) },
+		func() { roundbind.RunLocked(&b.mu, func() { recordTurnRetryLocked(s, key, look, conn) }) },
 		// settleTaken: settleTurn handled the closed turn (judged turnDone, or recorded turnInterrupted/turnPlaceholder/turnLoopNoop).
 		func() {
-			after, ok := s.todoNow(cur.ID)
-			same := ok && after.DoneAt == nil && after.Supervision != nil && after.Supervision.ResumedAt != nil && after.Supervision.ResumedAt.Equal(resumedAt)
+			after, _ := s.todoNow(cur.ID)
 			e, known := s.turnOf(ctx, cur.ID)
-			roundbind.HandleRecoveredSettleTaken(same, known && e.of(target, end) && e.State == turnDone && e.Judged == nil && e.JudgeFailures == 0 && e.deferredAction() == nil && !b.settling(cur.ID), forAccept,
-				func() { s.resumeTurn(ctx, after, e) }, func() { finishStoppedResumedAccept(ctx, s, after, resumedAt, checkWork, progKind, progAt) })
+			roundbind.HandleRecoveredSettleTaken(sameResumedTodo(s, cur.ID, resumedAt), known && e.of(target, end) && e.State == turnDone && e.Judged == nil && e.JudgeFailures == 0 && e.deferredAction() == nil && !b.settling(cur.ID), forAccept,
+				func() { s.resumeTurn(ctx, after, e) }, func() { finishStoppedResumedAccept(ctx, s, after, resumedAt, checkWork, progKind, progAt, checkCovers) })
 		})
 }
 
-func finishStoppedResumedAccept(ctx context.Context, s *Service, cur Todo, resumedAt, checkWork time.Time, progKind string, progAt time.Time) {
-	roundbind.FinishStoppedResumed(resumedAt, progKind, progAt, autoDoneSkip(cur, checkWork, true) == "",
-		func() bool { return s.tasks.turns.settling(cur.ID) },
-		func() bool {
-			c, ok := s.todoNow(cur.ID)
-			return ok && c.DoneAt == nil && c.Supervision != nil && c.Supervision.ResumedAt != nil && c.Supervision.ResumedAt.Equal(resumedAt)
-		},
-		func() bool {
-			e, ok := s.turnOf(ctx, cur.ID)
-			return (!ok || e.JudgeFailures == 0 && e.deferredAction() == nil) && s.taskWorkCurrent(cur.ID, checkWork)
-		},
-		func() { s.autoFinishTask(cur, checkWork, true) }, func() { clearSupervisionResumed(ctx, s, cur.ID, checkWork, nil) })
+func sameResumedTodo(s *Service, id string, resumedAt time.Time) bool {
+	c, ok := s.todoNow(id)
+	return ok && c.DoneAt == nil && c.Supervision != nil && c.Supervision.ResumedAt != nil && c.Supervision.ResumedAt.Equal(resumedAt)
+}
+func checkCoversResumed(cur Todo, resumedAt *time.Time) (bool, time.Time) {
+	if cur.Check != nil && roundbind.CheckCoversResumed(resumedAt, cur.Check.Verdict, cur.Check.At, cur.Check.WorkSince) {
+		return true, cur.Check.At
+	}
+	return false, time.Time{}
+}
+func finishStoppedResumedAccept(ctx context.Context, s *Service, cur Todo, resumedAt, checkWork time.Time, progKind string, progAt time.Time, checkCovers bool) {
+	canClear := func() bool {
+		e, ok := s.turnOf(ctx, cur.ID)
+		return (!ok || e.JudgeFailures == 0 && e.deferredAction() == nil) && s.taskWorkCurrent(cur.ID, checkWork)
+	}
+	roundbind.FinishStoppedResumed(resumedAt, progKind, progAt, autoDoneSkip(cur, checkWork, true) == "", checkCovers, func() bool { return s.tasks.turns.settling(cur.ID) }, func() bool { return sameResumedTodo(s, cur.ID, resumedAt) }, canClear, func() { s.autoFinishTask(cur, checkWork, true) }, func() { clearSupervisionResumed(ctx, s, cur.ID, checkWork, nil) })
 }
 func sessionBlocksResumed(ctx context.Context, s *Service, c proto.Session, now time.Time) bool {
 	return taskapp.SessionBlocksResumedRecovery(c, logicalrow.HasPendingInput(&c) || s.queuedFor(c.SessionID) > 0, limitTakenUp(c, now), transientRateLimited(c), s.endHeld(ctx, c.MachineID, c.SessionID))
@@ -1659,15 +1659,16 @@ func reconcileStoppedResumedForAccept(ctx context.Context, s *Service, t Todo) T
 		e, known := s.turnOf(ctx, t.ID)
 		heard, settling := s.turnStartHeard(t.ID)
 		raw, gone := []proto.Session(nil), map[[2]string]bool(nil)
-		queued := slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { return a.active() && s.queuedFor(a.SessionID) > 0 })
-		roundbind.ReconcileStoppedResumed(resumedAt, progKind, progAt, known, e.State == turnDone, e.State == turnInterrupted, e.At, heard, settling, timer, queued, s.taskStartOnWay(t.ID), t.Supervision.FollowedUpAt, lastRev, extra,
+		checkCovers, checkAt := checkCoversResumed(t, &resumedAt)
+		checkWork, queued := maxTime(checkWork, checkAt), slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { return a.active() && s.queuedFor(a.SessionID) > 0 })
+		roundbind.ReconcileStoppedResumed(resumedAt, progKind, progAt, known, e.State == turnDone, e.State == turnInterrupted, e.At, heard, settling, timer, queued, s.taskStartOnWay(t.ID), checkCovers, t.Supervision.FollowedUpAt, lastRev, extra,
 			func() (bool, bool) {
 				if r, ok := s.taskAgentsReached(ctx, t); ok {
 					raw, gone = r, supersededAgents(t, r)
 					return len(activeUnsupersededAgents(t, gone)) > 0, true
 				}
 				return false, false
-			}, func() { finishStoppedResumedAccept(ctx, s, t, resumedAt, checkWork, progKind, progAt) }, func() { s.recoverUnjudgedResumed(ctx, t, currentTaskAgents(raw, gone), gone, true) })
+			}, func() { finishStoppedResumedAccept(ctx, s, t, resumedAt, checkWork, progKind, progAt, checkCovers) }, func() { s.recoverUnjudgedResumed(ctx, t, currentTaskAgents(raw, gone), gone, true) })
 	})
 	cur, _ := s.todoNow(t.ID)
 	return cur

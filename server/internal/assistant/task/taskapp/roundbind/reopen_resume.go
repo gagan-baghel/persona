@@ -190,17 +190,29 @@ func LastSendAfterReview(followedUpAt *time.Time, lastReviewAt time.Time, extra 
 	return latest
 }
 
+// CheckCoversResumed reports whether a persisted TodoCheck with verdict "done" already judged the
+// round marked by resumedAt (both check.at and check.work_since are at or after resumedAt at
+// microsecond storage precision).
+func CheckCoversResumed(resumedAt *time.Time, checkVerdict string, checkAt, checkWorkSince time.Time) bool {
+	if resumedAt == nil || checkVerdict != "done" || checkAt.IsZero() || checkWorkSince.IsZero() {
+		return false
+	}
+	mark := resumedAt.UTC().Truncate(time.Microsecond)
+	return !checkAt.UTC().Truncate(time.Microsecond).Before(mark) &&
+		!checkWorkSince.UTC().Truncate(time.Microsecond).Before(mark)
+}
+
 // CanReconcileStoppedResumed reports whether task_review(accepted) may reconcile a stopped task's
 // resumed_at marker instead of refusing immediately. A delivered send after resumedAt keeps
 // refusal active until a subsequent turn ends after that send.
-func CanReconcileStoppedResumed(resumedAt *time.Time, turnStartHeard bool, progressKind string, progressAt, lastSendAt, turnEndedAt time.Time) bool {
+func CanReconcileStoppedResumed(resumedAt *time.Time, turnStartHeard bool, progressKind string, progressAt, lastSendAt, turnEndedAt time.Time, checkCoversResumed bool) bool {
 	if resumedAt == nil {
 		return false
 	}
 	if !lastSendAt.IsZero() && lastSendAt.After(*resumedAt) && !turnEndedAt.After(lastSendAt) {
 		return false
 	}
-	if progressKind == "done" && !progressAt.Before(*resumedAt) {
+	if checkCoversResumed || progressKind == "done" && !progressAt.Before(*resumedAt) {
 		return true
 	}
 	return !turnStartHeard
@@ -400,6 +412,11 @@ func RunRecovering(mu sync.Locker, m *map[string]bool, id string, busy func() bo
 	fn()
 }
 
+// SaveMapEntry locks mu and inserts k -> v into *m, initializing *m lazily when nil.
+func SaveMapEntry[K comparable, V any](mu sync.Locker, m *map[K]V, k K, v V) {
+	RunLocked(mu, func() { SetMapEntry(m, k, v) })
+}
+
 // SetMapEntry inserts k -> v into *m, initializing *m lazily when nil.
 func SetMapEntry[K comparable, V any](m *map[K]V, k K, v V) {
 	if *m == nil {
@@ -470,10 +487,10 @@ func CheckStaleAccept(hasResumed, suppressedWork, allowReconcile bool, activeWor
 }
 
 // FinishStoppedResumed attempts one completion judgment for a post-resume done report when
-// eligible, then clears stale resumed_at if no judgment is settling, failed, or deferred and the
-// work timestamp is still current.
-func FinishStoppedResumed(resumedAt time.Time, progKind string, progAt time.Time, skipEmpty bool, settling, stillSameResumed, canClear func() bool, autoFinish, clearResumed func()) {
-	if progKind == "done" && !progAt.Before(resumedAt) && skipEmpty && !settling() {
+// eligible (unless a persisted done check already covers resumedAt), then clears stale resumed_at
+// if no judgment is settling, failed, or deferred and the work timestamp is still current.
+func FinishStoppedResumed(resumedAt time.Time, progKind string, progAt time.Time, skipEmpty, checkCoversResumed bool, settling, stillSameResumed, canClear func() bool, autoFinish, clearResumed func()) {
+	if !checkCoversResumed && progKind == "done" && !progAt.Before(resumedAt) && skipEmpty && !settling() {
 		autoFinish()
 		if !stillSameResumed() {
 			return
@@ -526,12 +543,17 @@ const (
 // DispatchRecoveredTurn orchestrates the transcript-based recovery branches for an unjudged
 // resumed round once all agents are settled and the target transcript has been read.
 func DispatchRecoveredTurn(
-	forAccept, closed, awaitingAnswer, interruptedItems, provenStopped, matchesLedger, ledgerInterrupted, needsNativeEmit bool,
+	forAccept, closed, awaitingAnswer, interruptedItems, provenStopped, matchesLedger, ledgerInterrupted, needsNativeEmit, checkCovered bool,
 	items []proto.Item,
 	finishOpenAccept, markLooked, markRecovered, emitNative, settleInterrupted, decideMatched func(),
 	settleTurn func() int,
 	clearResumed, recordRetry, afterSettleTaken func(),
 ) {
+	if forAccept && checkCovered && !awaitingAnswer && !transcript.HasOpenTurn(items) {
+		clearResumed()
+		markRecovered()
+		return
+	}
 	if !closed || awaitingAnswer {
 		if ShouldFinishOpenForAccept(forAccept, awaitingAnswer, items) {
 			finishOpenAccept()
@@ -588,7 +610,7 @@ func InterruptedSinceResumed(known, interrupted bool, turnAt, resumedAt time.Tim
 // ReconcileStoppedResumed evaluates all stop/send/interrupt guards for task_review(accepted) and
 // runs finish when no active unsuperseded agents remain or recover when stopped agents exist.
 // reachAgents is evaluated lazily only after every guard passes.
-func ReconcileStoppedResumed(resumedAt time.Time, progKind string, progAt time.Time, known, turnDone, turnInterrupted bool, turnAt time.Time, heard, settling, timer, queued, startOnWay bool, followedUpAt *time.Time, lastRev time.Time, extraSends []time.Time, reachAgents func() (hasActive, reached bool), finish, recover func()) {
+func ReconcileStoppedResumed(resumedAt time.Time, progKind string, progAt time.Time, known, turnDone, turnInterrupted bool, turnAt time.Time, heard, settling, timer, queued, startOnWay, checkCoversResumed bool, followedUpAt *time.Time, lastRev time.Time, extraSends []time.Time, reachAgents func() (hasActive, reached bool), finish, recover func()) {
 	if InterruptedSinceResumed(known, turnInterrupted, turnAt, resumedAt, progKind, progAt) || settling || timer || queued || startOnWay {
 		return
 	}
@@ -596,7 +618,7 @@ func ReconcileStoppedResumed(resumedAt time.Time, progKind string, progAt time.T
 	if known && turnDone {
 		turnEndedAt = turnAt
 	}
-	if !CanReconcileStoppedResumed(&resumedAt, heard, progKind, progAt, LastSendAfterReview(followedUpAt, lastRev, extraSends...), turnEndedAt) {
+	if !CanReconcileStoppedResumed(&resumedAt, heard, progKind, progAt, LastSendAfterReview(followedUpAt, lastRev, extraSends...), turnEndedAt, checkCoversResumed) {
 		return
 	}
 	hasActive, reached := reachAgents()

@@ -160,24 +160,35 @@ func TestCanReconcileStoppedResumedAndLastSendAfterReview(t *testing.T) {
 	turnEndedAfterSend := sendAfter.Add(10 * time.Second)
 
 	// Send before resumed_at + done report after resumed_at: allowed (production RV9 shape).
-	if !CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendBefore, t0) {
+	if !CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendBefore, t0, false) {
 		t.Fatal("send before resumed_at must not block reconciliation")
 	}
-	// Delivered send AFTER resumed_at with no subsequent turn end: refused (M1c / RV5d).
-	if CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendAfter, t0) {
+	// Delivered send AFTER resumed_at with no subsequent turn end: refused (M1c / RV5d), even if checkCoversResumed.
+	if CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendAfter, t0, true) {
 		t.Fatal("delivered send after resumed_at must keep refusal until next turn ends")
 	}
 	// Once a turn ends after that send: allowed again.
-	if !CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendAfter, turnEndedAfterSend) {
+	if !CanReconcileStoppedResumed(&resumed, true, "done", doneAt, sendAfter, turnEndedAfterSend, false) {
 		t.Fatal("turn end after delivered send must lift send hold")
 	}
-	// No done report and start was heard: refused.
-	if CanReconcileStoppedResumed(&resumed, true, "", time.Time{}, time.Time{}, t0) {
-		t.Fatal("heard start without done report must stay refused")
+	// No done report and start was heard without covering check: refused.
+	if CanReconcileStoppedResumed(&resumed, true, "", time.Time{}, time.Time{}, t0, false) {
+		t.Fatal("heard start without done report or covering check must stay refused")
+	}
+	// Heard start with persisted check.verdict=done covering resumed_at: allowed.
+	if !CanReconcileStoppedResumed(&resumed, true, "done", t0, sendBefore, t0, true) {
+		t.Fatal("covering done check must allow reconciliation even with heard start and older done report")
 	}
 	// Unheard start with no post-resumed send: allowed.
-	if !CanReconcileStoppedResumed(&resumed, false, "", time.Time{}, sendBefore, t0) {
+	if !CanReconcileStoppedResumed(&resumed, false, "", time.Time{}, sendBefore, t0, false) {
 		t.Fatal("unheard start without post-resumed send should allow reconciliation")
+	}
+	// CheckCoversResumed verifies verdict=="done" and both checkAt & workSince >= resumedAt.
+	if !CheckCoversResumed(&resumed, "done", doneAt, resumed) {
+		t.Fatal("CheckCoversResumed must accept done check covering resumed_at")
+	}
+	if CheckCoversResumed(&resumed, "done", doneAt, t0) || CheckCoversResumed(&resumed, "not_done", doneAt, resumed) {
+		t.Fatal("CheckCoversResumed must reject pre-resumed work_since or non-done verdict")
 	}
 
 	// LastSendAfterReview excludes FollowedUpAt equal to or older than the latest review.
@@ -300,18 +311,28 @@ func TestDispatchRecoveredTurnAndReconcileStoppedResumed(t *testing.T) {
 	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
 	resumed := t0.Add(time.Minute)
 
-	// Open transcript turn in forAccept mode stays refused (calls markLooked, not finishOpenAccept).
-	openCalled, lookedCalled := false, false
-	DispatchRecoveredTurn(true, false, false, false, false, false, false, false,
+	// Open transcript turn in forAccept mode stays refused (calls markLooked, not finishOpenAccept), even if checkCovered.
+	openCalled, lookedCalled, clearedCheck := false, false, false
+	DispatchRecoveredTurn(true, false, false, false, false, false, false, false, true,
 		[]proto.Item{{ID: "u1", Role: "user", Kind: proto.KindText, Text: "More work", TS: resumed}},
-		func() { openCalled = true }, func() { lookedCalled = true }, nil, nil, nil, nil, nil, nil, nil, nil)
-	if openCalled || !lookedCalled {
-		t.Fatalf("open transcript turn in forAccept: openCalled=%v lookedCalled=%v", openCalled, lookedCalled)
+		func() { openCalled = true }, func() { lookedCalled = true }, nil, nil, nil, nil, nil, func() { clearedCheck = true }, nil, nil)
+	if openCalled || !lookedCalled || clearedCheck {
+		t.Fatalf("open transcript turn in forAccept: openCalled=%v lookedCalled=%v clearedCheck=%v", openCalled, lookedCalled, clearedCheck)
+	}
+
+	// checkCovered in forAccept mode with closed/settled transcript clears resumed_at without re-running settleTurn.
+	recoveredCheck := false
+	DispatchRecoveredTurn(true, true, false, false, false, false, false, false, true, nil,
+		nil, nil, func() { recoveredCheck = true }, nil, nil, nil,
+		func() int { t.Fatal("must not re-settle when check already covers resumed_at"); return 0 },
+		func() { clearedCheck = true }, nil, nil)
+	if !clearedCheck || !recoveredCheck {
+		t.Fatalf("checkCovered clear: cleared=%v recovered=%v", clearedCheck, recoveredCheck)
 	}
 
 	// settleRefused clears resumed_at and records durable recovery.
 	cleared, recovered := false, false
-	DispatchRecoveredTurn(false, true, false, false, false, false, false, false, nil,
+	DispatchRecoveredTurn(false, true, false, false, false, false, false, false, false, nil,
 		nil, nil, func() { recovered = true }, nil, nil, nil,
 		func() int { return RecoveredSettleRefused },
 		func() { cleared = true }, nil, nil)
@@ -322,7 +343,7 @@ func TestDispatchRecoveredTurnAndReconcileStoppedResumed(t *testing.T) {
 	// ReconcileStoppedResumed evaluates reachAgents lazily only when guards pass.
 	reachedCalled := false
 	sendAfter := resumed.Add(5 * time.Second)
-	ReconcileStoppedResumed(resumed, "done", resumed.Add(2*time.Second), true, true, false, t0, true, false, false, false, false, &sendAfter, t0, nil,
+	ReconcileStoppedResumed(resumed, "done", resumed.Add(2*time.Second), true, true, false, t0, true, false, false, false, false, true, &sendAfter, t0, nil,
 		func() (bool, bool) { reachedCalled = true; return false, true },
 		func() { t.Fatal("must not finish when send after resumed_at is unresolved") },
 		func() { t.Fatal("must not recover when send after resumed_at is unresolved") })
