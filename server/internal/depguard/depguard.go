@@ -77,9 +77,11 @@ var HubOwn = []string{"cmd/persona-hub", "internal/hub", "internal/hubcli", "int
 // sessionhandoff prepares non-task handoff context shared by internal/hub and internal/assistant/startops (importing only shared wire/prompt packages).
 // browsersite and secretref are stateless leaf libraries extracted from internal/extension (#35136) for HTTPS origin canonicalization and secret-provider URI scheme parsing; the hub links them via internal/extension.
 // captureswire is the quick captures' persistence contract (#35430, importing only assistantwire): internal/db, which persona-hub links, holds its Postgres adapter.
+// causaltrace is the stdlib-only bounded causal tracing, sanitized slog adapter, and atomic bus counter leaf library shared across hub, manager, and node.
+// db/settingmap is internal/db's shared setting-map SQL helper (#35891).
 var Shared = []string{"internal/acceptloop", "internal/agentdesc", "internal/agentviewwire", "internal/aiwire", "internal/apierr", "internal/approval", "internal/assistantwire",
-	"internal/bgjobwire", "internal/breakerreg", "internal/browsersite", "internal/bus", "internal/buswire", "internal/captureswire", "internal/changelogwire", "internal/channel", "internal/clitext", "internal/compat", "internal/connectorwire", "internal/conversationlog",
-	"internal/conversationlog/logread", "internal/conversationlog/logwire", "internal/cronrule", "internal/db",
+	"internal/bgjobwire", "internal/breakerreg", "internal/browsersite", "internal/bus", "internal/buswire", "internal/captureswire", "internal/causaltrace", "internal/changelogwire", "internal/channel", "internal/clitext", "internal/compat", "internal/connectorwire", "internal/conversationlog",
+	"internal/conversationlog/logread", "internal/conversationlog/logwire", "internal/cronrule", "internal/db", "internal/db/settingmap",
 	"internal/devicewire", "internal/dialogwire", "internal/errreport", "internal/extension/negotiation", "internal/extwire", "internal/hubclient", "internal/i18n",
 	"internal/identity", "internal/kbwire", "internal/larkmeetingwire", "internal/larksyncwire", "internal/lazyre", "internal/link", "internal/linkwire", "internal/mailwire", "internal/managerconf", "internal/meetingwire", "internal/memtrim", "internal/modapi", "internal/modelretry", "internal/netaddr",
 	"internal/netproxy", "internal/nodegraphwire", "internal/nodeproto", "internal/operations/backup", "internal/osproc", "internal/pgdocker", "internal/preview", "internal/procinfo", "internal/procs", "internal/prompts",

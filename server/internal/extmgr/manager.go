@@ -635,7 +635,7 @@ func (h *Manager) waitPrepared(ctx context.Context, ix proto.Interaction, op app
 		return approval.Outcome{Text: op.Unanswered}, nil
 	}
 	switch {
-	case r.UserAllowed() || proto.AutonomousAllowed(ix, r, time.Now()):
+	case r.UserAllowed() || !op.OwnerOnly && proto.AutonomousAllowed(ix, r, time.Now()): // an OwnerOnly write takes the owner's own answer
 		text, err := op.Apply(ctx, r)
 		return approval.Outcome{Text: text}, err
 	case r.UserDenied():

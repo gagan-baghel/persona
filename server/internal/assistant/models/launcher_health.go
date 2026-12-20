@@ -139,6 +139,9 @@ type LauncherHealth struct {
 	// RouteModel: Kind is model_route and this one model could not be routed (launcher_model_route.go, #35897): a
 	// start that asks for another model still finds the launcher usable. "": the failure holds against every model.
 	RouteModel string `json:"route_model,omitempty"`
+	// RouteWide: Kind is model_route and the failures in a row no longer stand against one model (two different ones
+	// failed, or one named none): the whole launcher is blocked, and a later failure naming one model does not narrow it.
+	RouteWide bool `json:"route_wide,omitempty"`
 	// Repairs are this run of failures' repair rounds; BlockedReason says why it was given up on.
 	Repairs       int            `json:"repairs,omitempty"`
 	Repair        *launcherFixed `json:"repair,omitempty"`

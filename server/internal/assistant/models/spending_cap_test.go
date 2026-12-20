@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -169,5 +170,75 @@ func TestNotifySpendingCapTagsCardSourceContext(t *testing.T) {
 	})
 	if len(rec.sources) != 1 || rec.sources[0] != platform.CardSourceSpendingCap {
 		t.Fatalf("push card sources = %v, want [%q]", rec.sources, platform.CardSourceSpendingCap)
+	}
+}
+
+type windowStoreL3 struct {
+	*memStoreL3
+	daily   assistantwire.SpendingCapWindowUsage
+	loads   atomic.Int32
+	upserts atomic.Int32
+}
+
+func (w *windowStoreL3) LoadSpendCapWindow(_ context.Context, win string, start time.Time) (assistantwire.SpendingCapWindowUsage, time.Time, bool, error) {
+	w.loads.Add(1)
+	if win == assistantwire.SpendingCapWindowDaily && w.daily.PeriodStart.Equal(start) {
+		return w.daily, start.Add(time.Minute), true, nil
+	}
+	return assistantwire.SpendingCapWindowUsage{}, time.Time{}, false, nil
+}
+
+func (w *windowStoreL3) UpsertSpendCapWindow(_ context.Context, u assistantwire.SpendingCapWindowUsage) error {
+	w.upserts.Add(1)
+	if u.Window == assistantwire.SpendingCapWindowDaily {
+		w.daily = u
+	}
+	return nil
+}
+
+func TestModelsSpendingCapWiresWindowStoreAndHydrates(t *testing.T) {
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	dayStart := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	st := &windowStoreL3{
+		memStoreL3: newMemStoreL3(),
+		daily: assistantwire.SpendingCapWindowUsage{
+			Window: assistantwire.SpendingCapWindowDaily, PeriodStart: dayStart, ResetsAt: dayStart.AddDate(0, 0, 1),
+			Calls: 4, TotalTokens: 9000, EstimatedCostUSD: 8.5,
+		},
+	}
+	lim := spendcap.New(spendcap.WithClock(func() time.Time { return now }))
+	spendcap.SwapDefaultForTest(t, lim)
+	f := newFakeHub().withMachine()
+	f.ownModels = true
+	_ = newServiceOn(t, f, st)
+	if snap := lim.Snapshot(); snap.Daily.Calls != 4 || snap.Daily.EstimatedCostUSD != 8.5 {
+		t.Fatalf("hydrated snapshot = %+v, want calls=4 cost=8.5", snap.Daily)
+	}
+
+	// [B P0-2] Switching spendcap.Default() to a Component backed by a non-WindowStore (memStoreL3) or nil host
+	// MUST explicitly clear the previous WindowStore so the old DB receives 0 subsequent calls.
+	_ = newServiceOn(t, f, newMemStoreL3())
+	st.loads.Store(0)
+	st.upserts.Store(0)
+	lim.RecordModelCall(context.Background(), "m1", "api", aiwire.Usage{InputTokens: 1000}, false)
+	if err := lim.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush after clear: %v", err)
+	}
+	if err := lim.HydrateWindows(context.Background()); err != nil {
+		t.Fatalf("HydrateWindows after clear: %v", err)
+	}
+	lim.Reset(assistantwire.SpendingCapWindowDaily)
+	if st.loads.Load() != 0 || st.upserts.Load() != 0 {
+		t.Fatalf("old WindowStore leaked across lifecycle: loads=%d upserts=%d", st.loads.Load(), st.upserts.Load())
+	}
+
+	// Also verify nil host clears a previously attached WindowStore.
+	_ = newServiceOn(t, f, st)
+	New(nil).loadSpendingCapPolicy(context.Background(), lim)
+	st.loads.Store(0)
+	st.upserts.Store(0)
+	lim.Reset(assistantwire.SpendingCapWindowDaily)
+	if st.loads.Load() != 0 || st.upserts.Load() != 0 {
+		t.Fatalf("nil-host loadSpendingCapPolicy leaked old WindowStore: loads=%d upserts=%d", st.loads.Load(), st.upserts.Load())
 	}
 }

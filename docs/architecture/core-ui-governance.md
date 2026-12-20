@@ -232,6 +232,23 @@ extension commands use their host's existing registration and enablement mechani
 project a placement, require explicit enablement before exposing a new optional entry. Do not add a
 parallel preferences store, protocol or client state machine.
 
+### Approved defaults
+
+A newly supported entry starts hidden unless the owner approved another default for that exact entry.
+[`approved-defaults.json`](../../spec/ui-governance/approved-defaults.json) lists each approval as a row: the entry,
+its region, the scopes it covers (`web:regular`, `web:compact`, …), the default (`more` or `pinned`) and the approval
+(source `#<PR or issue>`, date and the owner's words). [`approvals.py`](../../scripts/ci/ui_governance/approvals.py)
+reads it.
+
+- The checker reads the table from the trusted Git base, like the two manifests. A row counts only for changes after
+  the one that adds it, so a change cannot approve its own default. Add the row in a change of its own; the checker
+  prints each row a change adds, changes or removes (`approved default added: …`).
+- A row lets that scope, region, entry and value pass as a newly supported default (`policy.failures()`), and lets
+  projection credit accept that value in place of `hidden` when the Go catalog and the typed binding both declare it.
+- It never allows raising an existing entry's default, changing a protected entry, or a scope or value it does not
+  name: those fail as before, and a different value names the approval it missed.
+- Deleting the table fails like deleting a manifest. With no rows, every new entry must start hidden.
+
 ### Apple system hosts
 
 People who have already chosen a watch face, widget, shortcut or notification action should be able
@@ -327,8 +344,9 @@ remains a finding. Credit never erases a duplicate mount of the same identity.
    and `defaultVisibility: hidden`; the control's positive gate reads the exact projection field the binding maps to
    that same constant (a negated gate or an unknown field fails); the project function is imported from the same
    binding and is one of its declared projection builders; and the trusted facts (the Go catalog defaults plus the Web
-   registry `migratedHosts`) confirm the entry is hidden and this file is an approved consumer host. The control is
-   then bound to the stable entry id.
+   registry `migratedHosts`) confirm the entry is hidden and this file is an approved consumer host. An entry with an
+   [approved default](#approved-defaults) may declare that value instead of `hidden` when the Go catalog and the
+   binding agree on it. The control is then bound to the stable entry id.
 2. **Stable `.map` data instances** (`dataInstance` extracted by
    [`web_ast.mjs`](../../scripts/ci/ui_governance/web_ast.mjs)). A `.map()` mount of a component whose own definition
    carries a fully credited projection control is data repetition of that one authored definition when the key is
@@ -441,7 +459,7 @@ candidate guards. A parent predating the page manifest grants zero exemptions.
 
 The [change checker](../../scripts/ci/changed_ratchets.py) protects itself, the whole
 [governance package](../../scripts/ci/ui_governance/), placement scripts and baseline, the two
-manifests, classification readers, ratchet helper, CI and merge entry points, review guidance, verifier
+manifests, the approved-defaults table, classification readers, ratchet helper, CI and merge entry points, review guidance, verifier
 and workflow. Guard edits trigger trusted placement parity. The manifests also have dedicated checks
 for slot losses, host moves and page eligibility. Deleting, blanking or redirecting a guard fails.
 The [integrity checks](../../scripts/ci/ui_governance/integrity.py) reject a smaller protection list,

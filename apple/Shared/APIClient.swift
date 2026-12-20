@@ -8,6 +8,11 @@ nonisolated struct ServerConfig: Codable, Hashable, Sendable {
     /// Cloudflare Access"); nil: none.
     var access: HubAccess?
     var spkiPin: HubTLSPin?
+    var spkiPinNext: HubTLSPin?
+
+    var spkiPinSet: SPKIPinSet? {
+        spkiPin.map { SPKIPinSet(primary: $0.spki, next: spkiPinNext?.spki) }
+    }
 
     /// Parses `persona://pair?url=…&token=…`. Not a computer's `…://link?…`
     /// (`isComputerLink`, for Persona Link on that computer): its one-time code would pair this device in its place.
@@ -15,11 +20,20 @@ nonisolated struct ServerConfig: Codable, Hashable, Sendable {
         guard let comps = URLComponents(string: pairURL.trimmingCharacters(in: .whitespacesAndNewlines)),
               HubNaming.accepts(scheme: comps.scheme),
               comps.host?.lowercased() != "link",
-              let u = comps.queryItems?.first(where: { $0.name == "url" })?.value, let url = URL(string: u),
-              let token = comps.queryItems?.first(where: { $0.name == "token" })?.value, !token.isEmpty
+              let items = comps.queryItems,
+              let u = items.first(where: { $0.name == "url" })?.value, let url = URL(string: u),
+              let token = items.first(where: { $0.name == "token" })?.value, !token.isEmpty
         else { return nil }
         self.url = url
         self.token = token
+        let tlsPort = items.first(where: { $0.name == "tls" })?.value.flatMap(Int.init).flatMap { (1...65535).contains($0) ? $0 : nil }
+        let hasAltOrVia = items.contains(where: { $0.name == "alt" || $0.name == "via" })
+        if HubTLSPin.applies(to: url, tlsPort: tlsPort, fallbackWhenNoPort: !hasAltOrVia),
+           let pin = items.first(where: { $0.name == "fp" })?.value.flatMap(HubTLSPin.init) {
+            self.spkiPin = pin
+            let next = items.first(where: { $0.name == "fp_next" })?.value.flatMap(HubTLSPin.init)
+            self.spkiPinNext = (next == pin) ? nil : next
+        }
     }
 
     /// A `persona://pair` link, whether or not `init(pairURL:)` can read it: one cut short (no `url`
@@ -35,17 +49,22 @@ nonisolated struct ServerConfig: Codable, Hashable, Sendable {
         HubNaming.accepts(scheme: url.scheme) && url.host()?.lowercased() == "link"
     }
 
-    init(url: URL, token: String, access: HubAccess? = nil, spkiPin: HubTLSPin? = nil) {
+    init(url: URL, token: String, access: HubAccess? = nil, spkiPin: HubTLSPin? = nil, spkiPinNext: HubTLSPin? = nil) {
         self.url = url
         self.token = token
         self.access = access
         self.spkiPin = spkiPin
+        self.spkiPinNext = (spkiPin != nil && spkiPinNext != spkiPin) ? spkiPinNext : nil
     }
 
     /// An explicit tunnel replaces the TLS origin with its loopback transport.
+    func session(for url: URL?, otherwise fallback: URLSession) -> URLSession {
+        guard let pinSet = spkiPinSet, CloudflareAccess.sameOrigin(url, self.url) else { return fallback }
+        return HubPinSessionPool.session(for: self.url, pinSet: pinSet)
+    }
+
     func session(for request: URLRequest, otherwise fallback: URLSession) -> URLSession {
-        guard let spkiPin, CloudflareAccess.sameOrigin(request.url, url) else { return fallback }
-        return spkiPin.session
+        session(for: request.url, otherwise: fallback)
     }
 
     /// What every request to the hub carries: this device's credential, its client compatibility metadata
@@ -234,6 +253,14 @@ nonisolated struct APIClient: Sendable {
     var pairing = false
     private var sameOriginOnly: Bool { pairing || config.spkiPin != nil }
     private var redirects: HubRedirects { sameOriginOnly ? HubOriginRedirects.strict : .shared }
+
+    /// Opens a WebSocket task on the pinned TLS session when targeting the pinned hub origin, attaching strict
+    /// same-origin redirect handling when pinned.
+    func webSocketTask(with request: URLRequest) -> URLSessionWebSocketTask {
+        let task = config.session(for: request.url, otherwise: session).webSocketTask(with: request)
+        task.delegate = redirects
+        return task
+    }
     /// Answers every request in place of the network: unit tests' `FakeHub`. The demo config uses `local`.
     var transport: Transport?
     /// A live hub link's route attempt, when one is in progress. Standalone clients and the direct health probes
@@ -1098,17 +1125,18 @@ nonisolated struct APIClient: Sendable {
         var hasMore: Bool
         var history: String?
         var toSeq: Int?
+        var committedToSeq: Int?
         var clearFloorSeq: Int?
         var fromSeq: Int?
         var tailBranches: [BranchSummary]?
         /// True when the hub served a degraded fallback snapshot rather than the authoritative transcript tail.
         var fallback: Bool?
         /// A page counted back from the end (no from: it does not continue anything).
-        var span: ItemSpan { ItemSpan(history: history, from: nil, to: toSeq, clearFloorSeq: clearFloorSeq) }
+        var span: ItemSpan { ItemSpan(history: history, from: nil, to: toSeq, committedToSeq: committedToSeq, clearFloorSeq: clearFloorSeq) }
         enum CodingKeys: String, CodingKey {
             case items, history, fallback
             case fromSeq = "from_seq", clearFloorSeq = "clear_floor_seq"
-            case hasMore = "has_more", toSeq = "to_seq", tailBranches = "tail_branches"
+            case hasMore = "has_more", toSeq = "to_seq", committedToSeq = "committed_to_seq", tailBranches = "tail_branches"
         }
     }
     struct ScreenResponse: Decodable { var text: String; var status: SessionStatus? }
@@ -1764,14 +1792,15 @@ nonisolated struct APIClient: Sendable {
         var history: String?
         var fromSeq: Int?
         var toSeq: Int?
+        var committedToSeq: Int?
         var tailBranches: [BranchSummary]?
         var clearFloorSeq: Int?
         var fallback: Bool?
-        var span: ItemSpan { ItemSpan(history: history, from: fromSeq, to: toSeq, clearFloorSeq: clearFloorSeq) }
+        var span: ItemSpan { ItemSpan(history: history, from: fromSeq, to: toSeq, committedToSeq: committedToSeq, clearFloorSeq: clearFloorSeq) }
         enum CodingKeys: String, CodingKey {
             case items, history, fallback
             case clearFloorSeq = "clear_floor_seq"
-            case moreAfter = "more_after", fromSeq = "from_seq", toSeq = "to_seq", tailBranches = "tail_branches"
+            case moreAfter = "more_after", fromSeq = "from_seq", toSeq = "to_seq", committedToSeq = "committed_to_seq", tailBranches = "tail_branches"
         }
     }
 

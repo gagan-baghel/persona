@@ -17,6 +17,7 @@ import (
 const openCodeSessionEnv = "PERSONA_OPENCODE_SESSION"
 const artifactsOff = "CLAUDE_CODE_DISABLE_ARTIFACT=1"
 const toolSearchEnv = "ENABLE_TOOL_SEARCH"
+const refusalFallbackEnv = "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"
 
 func mergeNoProxyLocal(a, b string) string {
 	var out []string
@@ -714,6 +715,8 @@ var declaredModelID = declaredModelIDLocal
 
 // lacksRefusalFallback: l declares the models its gateway serves (Models, blank IDs aside) and at least one of
 // refusalFallbackModels is not among them. A launcher that declares none is not known to lack any.
+// Note: providerEnv now disables Claude Code's built-in refusal fallback by default for every custom gateway or
+// managed relay channel regardless of whether all fallback IDs are listed.
 func lacksRefusalFallback(l proto.ManagedLauncher) bool {
 	declared := map[string]bool{}
 	for _, m := range l.Models {
@@ -755,14 +758,6 @@ func providerEnv(l proto.ManagedLauncher, model, effort string, mainConversation
 	if l.BaseURL != "" && providerShaped(l) {
 		env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
 		env["API_TIMEOUT_MS"] = strconv.Itoa(cmp.Or(l.TimeoutMS, gatewayTimeoutMS))
-		// Claude Code moves a refused reply to a fallback model of its own choosing (refusalFallbackModels), an ID no
-		// setting changes, and a gateway that does not serve it answers 404 after two requests that cannot succeed
-		// (#7319). Off when the launcher's model list shows the gateway lacks one: the turn then ends on its refusal,
-		// which the assistant's recovery reads (assistant_recovery.go). A launcher that declares no list, or one with
-		// them all, keeps Claude Code's fallback; the launcher's own environment, applied below, wins either way.
-		if gateway && lacksRefusalFallback(l) {
-			env["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] = "1"
-		}
 	} else if l.TimeoutMS > 0 {
 		env["API_TIMEOUT_MS"] = strconv.Itoa(l.TimeoutMS)
 	}
@@ -848,6 +843,11 @@ func providerEnv(l proto.ManagedLauncher, model, effort string, mainConversation
 	// up front; the provider's own environment, applied below, opts in with ENABLE_TOOL_SEARCH=true.
 	var ours map[string]string // what Persona worked out, for a tier alias in the launcher's own environment
 	if gateway {
+		// Disable Claude Code's built-in automatic refusal fallback behind any custom base URL or managed gateway:
+		// a refused turn must stop immediately instead of silently replaying the refused prompt against another model,
+		// even when the launcher's model list includes Claude Code's fallback IDs or declares no list at all.
+		// The launcher's own environment, applied below, still wins if it explicitly overrides the variable.
+		env[refusalFallbackEnv] = "1"
 		env[toolSearchEnv] = "false"
 		ours = maps.Clone(env)
 	}

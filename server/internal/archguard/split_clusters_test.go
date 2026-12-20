@@ -495,6 +495,19 @@ var movedClusters = []struct {
 		"sessionLinks", "sessionClosed", "wakePending", "autoArchivable", "autoArchiveSource",
 		"agentCloseBusy", "isUnknownNodeMethod", "retireRefusalKey", "confirmationArchiveSafe",
 	}},
+	// Channel plugin receive/generation/answer/admission orchestration converges into the existing channelpace
+	// application package (Stage 2 CH-1, #34788). The five root stems channels_plugin.go, channels_runs.go,
+	// channels_handler.go, channels_admission.go and channels_stop.go stay as the hexagonal adapters: they own the
+	// prog/mu and routing locks, the frozen chanLive/threadBindingRef shapes, persistence/JSON and the map[string]any
+	// hub boundary. Most relocated declarations are (s *Service) receiver methods, which this top-level-name index does
+	// not cover; the free functions/vars that left the root are locked here. eachChannel's fan-out is now
+	// channelpace.InteractionFanout, sameChannelAskOccurrence's canonical form is channelpace.SameAskOccurrence, and
+	// clippedContextOpenRe moved verbatim. The root still keeps aliases for the symbols that must stay callable
+	// externally (turnOver, stripContext and the channelSendTimeout/featureOn constants), so those are deliberately
+	// not listed.
+	{"assistant", "assistant/channelpace", nil, []string{
+		"eachChannel", "sameChannelAskOccurrence", "clippedContextOpenRe",
+	}},
 	// The Inbox's chat visibility boundary on the model's tool calls (#7891): which source a chat tool reads, the veto
 	// before an Inbox conversation's call and the filter on a global search's or chat list's result. inbox_visibility.go
 	// (the Host, and the Inbox's side of the boundary, which reads and writes the Inbox's book under its lock) stays in

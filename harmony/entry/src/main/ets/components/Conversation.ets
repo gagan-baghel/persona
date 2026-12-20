@@ -1330,10 +1330,10 @@ export struct Conversation {
   }
   /** At the top, a pull reads the next page even when the list did not move; a failed page is read again. */
   private pullHistory(offset: number): void {
-    if (offset < 0 && this.firstVisibleIndex < this.readingPrefix()) this.pageHistory(this.firstVisibleIndex);
+    if (offset < 0 && this.firstVisibleIndex < this.readingPrefix()) { this.autoEarlierBudget.rearmForGesture(); this.pageHistory(this.firstVisibleIndex); }
   }
   private reachedEarliest(): void {
-    if (this.userScrolling) this.pageHistory(this.firstVisibleIndex);
+    if (this.userScrolling) { this.autoEarlierBudget.rearmForGesture(); this.pageHistory(this.firstVisibleIndex); }
   }
   /** Read the next older page as the reader nears the top. Each page is read once, unless its read failed. */
   private pageHistory(start: number): void {
@@ -1399,7 +1399,7 @@ export struct Conversation {
     this.trackScrollMotion(offset, source);
     this.userScrolling = true;
     this.relationAnchor = undefined;
-    if (offset < 0) this.atEnd = false;
+    if (offset < 0) this.atEnd = false; else this.autoEarlierBudget.observeUserScroll(offset);
     if (!this.atEnd && !this.resumeHistory) this.trackHistoryRendering(this.lastVisibleIndex);
   }
   private reachedLatest(): void {

@@ -156,7 +156,6 @@ const SHARED_INDEX: SearchGroup[] = [
     ),
     anchor: "follow-up-behavior",
   },
-  { tab: "persona", group: t("settings-assistantsettings.relay_replies"), anchor: "relay-replies" },
   { tab: "persona", group: t("settings-assistantsettings.recent_task_chats"), anchor: "recent-task-chats" },
   { tab: "persona", group: t("settings-assistantsettings.next_suggestions"), anchor: "next-suggestions" },
   { tab: "persona", group: t("settings-autocompact.main_title"), hint: words(t("settings-autocompact.title"), t("settings-autocompact.main_window")), anchor: "main-compact-window" },
@@ -377,7 +376,6 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.session_insights_title")), hint: t("settings-labs.session_insights_hint"), anchor: "session-insights-lab" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.timeline_highlights_title")), anchor: "configuration-assistant-timeline-highlights-timeline_highlights" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.main_context_menu_title")), hint: t("settings-labs.main_context_menu_hint"), anchor: "configuration-assistant-main-context-menu-main_context_menu" },
-  { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.hide_leader_view_bar_title")), hint: t("settings-labs.hide_leader_view_bar_hint"), anchor: "configuration-hide-leader-view-bar-hide_leader_view_bar" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.readable_work_rows_title")), hint: t("settings-labs.readable_work_rows_hint"), anchor: "readable-work-rows-lab" },
   { tab: "labs", group: path(t("settings-labs.work_area"), t("settings-labs.collaboration_workspace_title")), hint: words(t("settings-labs.collaboration_roles_title"), t("settings-labs.checkpoint_rewind_title"), t("settings-labs.worktree_build_cache_title")), anchor: "collaboration-workspace-lab" },
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.agents_highlights_title")), hint: t("settings-labs.agents_highlights_hint"), anchor: "configuration-assistant-agents-highlights-agents_highlights", target: "agents.highlights" },
@@ -387,7 +385,6 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.terminal_renderer")), hint: words(t("settings-labs.terminal_renderer_standard"), t("settings-labs.terminal_renderer_webgl")), anchor: "configuration-terminal-renderer" },
   { tab: "labs", group: path(t("settings-labs.area_agents"), t("settings-labs.terminal_local_output_title")), hint: t("settings-labs.terminal_local_output_hint"), anchor: "configuration-terminal-local-output-local_output" },
   { tab: "labs", group: path(t("settings-labs.area_sidebar"), t("settings-labs.sidebar_derived_nav_title")), hint: t("settings-labs.sidebar_derived_nav_hint"), anchor: "configuration-sidebar-derived-nav-derived_nav" },
-  { tab: "labs", group: path(t("settings-labs.leader_timeline_area"), t("settings-labs.leader_timeline_title")), hint: t("settings-labs.leader_timeline_hint"), anchor: "leader-timeline-lab" },
   { tab: "labs", group: path(t("settings-labs.meeting_auto_join_area"), t("settings-labs.meeting_auto_join_title")), hint: t("settings-labs.meeting_auto_join_hint"), anchor: "meeting-auto-join-lab" },
   { tab: "labs", group: path(t("settings-labs.online_meetings_area"), t("settings-labs.online_meetings_title")), hint: t("settings-labs.online_meetings_hint"), anchor: "online-meetings-lab" },
   // This hub

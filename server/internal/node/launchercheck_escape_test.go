@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
@@ -39,8 +40,8 @@ func TestCheckOutputRedactsInsideEscapes(t *testing.T) {
 func TestClaudeResultIgnoresEscapes(t *testing.T) {
 	out := "some banner\n\x1b]1337;RemoteHost=dev@workstation\x07" +
 		"{\"result\":\"hello\",\"is_error\":false,\"duration_ms\":12}\x1b[0m\n"
-	r, ok := claudeResult(out)
-	if !ok || r.result != "hello" || r.isError || r.millis != 12 {
+	r, ok := modelpool.ParseClaudeResult(out)
+	if !ok || r.Result() != "hello" || r.IsError() || r.Millis() != 12 {
 		t.Fatalf("claudeResult = %+v, ok=%v", r, ok)
 	}
 }

@@ -301,7 +301,7 @@ func TestEnginesExtraRuntimeSwitch(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		t.Cleanup(cancel)
 		termContexts[id] = ctx
-		n.setTermStream(id, &termStream{cancel: cancel})
+		n.setTermStream(id, newTestStream(cancel, nil))
 	}
 	n.eng.mu.Lock()
 	n.resetSignals()
@@ -563,7 +563,7 @@ func TestEnginesExtraTerminalEndReleasesEngineLocks(t *testing.T) {
 	n.sessionListingPending.Store(true)
 	n.eng.name = proto.EngineTern
 	n.hosts = host.NewRegistry(&bareHost{kind: host.Tern})
-	n.setTermStream(panePrefix+"tern:11", &termStream{cancel: func() {}})
+	n.setTermStream(panePrefix+"tern:11", newTestStream(func() {}, nil))
 
 	reader, writer := io.Pipe()
 	n.peer = rpc.New("n", writer)

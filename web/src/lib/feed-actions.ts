@@ -7,7 +7,7 @@ import {
   currentCard, draftHeaders, field, getFeedState, markDraftSent, receiveFeedItems, recordPlanDecision,
   routeTodoId, setFeedActionBusy, setRoute, type FeedItem, type PlanPermissionPreview, type PlanStartOptions, type PlanTask, type TaskPlan,
 } from "./feed";
-import { getInbox, itemPath, loadRoutedItem } from "./inbox";
+import { getInbox, itemPath, loadRoutedItem } from "./inbox-more";
 import { MANAGER_HEADER, managerHeaderFor, sameManager, stampedHeaders } from "./manager-choice";
 import { closePanel, getPanel } from "./panel";
 import { apiTaskTwin } from "./task-twin";

@@ -250,7 +250,8 @@ export function waitForEarlierRetry(ms: number, signal: AbortSignal): Promise<vo
 /** Bounded short-backoff waits for retrying a failed newest-page `/items` read when empty or unanchored. */
 export const ITEMS_AUTO_RETRY_DELAYS_MS = [2_000, 5_000, 10_000] as const;
 
-export type ItemsErrorKind = "timeout" | "failed" | "unavailable";
+/** `updating`: the computer is being updated (`node_updating`, #35788); the read works again once the update ends. */
+export type ItemsErrorKind = "timeout" | "failed" | "unavailable" | "updating";
 
 /** Classifies a newest-page `/items` error for user copy and bounded auto-retry eligibility. */
 export function classifyItemsError(e: unknown): { kind: ItemsErrorKind; retryable: boolean } {
@@ -259,6 +260,7 @@ export function classifyItemsError(e: unknown): { kind: ItemsErrorKind; retryabl
   if (e instanceof HubTimeoutError) return { kind: "timeout", retryable: true };
   if (isNetworkFailure(e)) return { kind: "failed", retryable: true };
   if (e instanceof ApiError) {
+    if (e.code === "node_updating") return { kind: "updating", retryable: true };
     if (e.code === "conversation_deleted") return { kind: "unavailable", retryable: false };
     if (e.code === "timeout" || e.status === 504 || e.status === 408) return { kind: "timeout", retryable: true };
     if (e.code === "assistant_offline" || e.code === "agent_stopped") return { kind: "unavailable", retryable: false };

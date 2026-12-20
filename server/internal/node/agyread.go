@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -234,31 +233,13 @@ func (n *Node) agyReadSnapshot(root *os.Root, key, conversation string, previous
 			rev.SetRewrite(agyDigest(fmt.Sprintf("%s:%x", old.Rewrite(), rev.Hash())))
 		}
 	}
-	var receipts map[string]bool
-	if receiptsFile != nil {
-		data, readErr := root.ReadFile(agyWakeReceipts)
-		latest, statErr := root.Lstat(agyWakeReceipts)
-		if readErr != nil || statErr != nil || !sameAgyExport(receiptsFile, latest) {
-			files.SetReceipts(nil)
-		}
-		if readErr == nil {
-			receipts = make(map[string]bool)
-			for row := range strings.SplitSeq(string(data), "\n") {
-				if row = strings.TrimRight(row, "\r"); row != "" {
-					receipts[row] = true
-				}
-			}
-		}
+	receipts, stableReceipts := transcriptindex.ReadWakeReceipts(root, agyWakeReceipts, receiptsFile, sameAgyExport)
+	if !stableReceipts {
+		files.SetReceipts(nil)
 	}
 	h := mapAgySteps(steps, info.ModTime(), receipts)
 	markTextLang(h.Items())
-	h.SetToken(empty.Token())
-	if rev.Branch() != "" || rev.Native() != "" || rev.Rewrite() != "" {
-		h.SetToken(h.Token() + (":" + rev.Branch() + ":" + rev.Native() + ":" + rev.Rewrite()))
-	}
-	if h.ObservedWakeRevision() != "" {
-		h.SetToken(h.Token() + (":wake:" + h.ObservedWakeRevision()))
-	}
+	h.SetToken(transcriptindex.BuildAgyHistoryToken(empty.Token(), rev.Branch(), rev.Native(), rev.Rewrite(), h.ObservedWakeRevision()))
 
 	n.mu.Lock()
 	n.agyRevisions.put(revisionKey, rev)
@@ -278,10 +259,12 @@ func (n *Node) agyRememberSnapshot(key string, files *agyPaneFiles, primary, ful
 		n.agySnapshotBytes -= old.weight
 		n.agySnapshots.delete(key)
 	}
-	weight := 2*primary.File().Size() + 1024*int64(cap(primary.Fold().Steps())+cap(h.Items()))
+	var fullSize int64
+	var fullStepsCap int
 	if full != nil {
-		weight += 2*full.File().Size() + 1024*int64(cap(full.Fold().Steps()))
+		fullSize, fullStepsCap = full.File().Size(), cap(full.Fold().Steps())
 	}
+	weight := transcriptindex.AgySnapshotWeight(primary.File().Size(), cap(primary.Fold().Steps()), cap(h.Items()), fullSize, fullStepsCap, full != nil)
 	if weight > agySnapshotBudget {
 		return
 	}

@@ -1,8 +1,8 @@
 import type { UIPlacementFormFactor } from '../core/UIPlacementProjection';
 import { SupervisionRoleActivity } from './SupervisionRoleActivity';
 import { resolveChatEntityNavigation } from '../models/SideSessions';
-import type { AuditTime, BackgroundRound, UnifiedBackgroundSummaryView, UnifiedCategoryView } from '../core/BackgroundActivity';
-import { activityFeedRound, auditTime, compareAuditTime, isServerBackgroundFold, splitBackgroundRounds, summarizeInternalReviewGroup, unifiedBackgroundGroups, unifiedBackgroundSummary } from '../core/BackgroundActivity';
+import type { AuditTime, BackgroundRound, UnifiedBackgroundGroup, UnifiedBackgroundSummaryView, UnifiedCategoryView } from '../core/BackgroundActivity';
+import { activityFeedRound, auditTime, BackgroundExpansionGeneration, compareAuditTime, isServerBackgroundFold, selectStandaloneServerFolds, splitBackgroundRounds, summarizeInternalReviewGroup, unifiedBackgroundGroups, unifiedBackgroundSummary } from '../core/BackgroundActivity';
 import { extractFeedPlansIndex, hydrateFeedItemsWithPlans, MAIN_FEED_TAIL_LIMIT, supportsFeedTail } from '../core/FeedTailProtocol';
 import {
   parsePrerequisiteTodoRaw,
@@ -138,6 +138,10 @@ export struct PhoneBackgroundActivity {
   // session-memory expansions of server scope="background" placeholders (never persisted).
   @Local unifiedSummary: UnifiedBackgroundSummaryView | undefined = undefined;
   @Local backgroundExpansions: Map<string, TranscriptItem[]> = new Map();
+  // Server scope="background" folds that replace every loose round between owner messages and so
+  // are stranded in the timeline (no activity row). They still need a lazy-expand entry (#35940).
+  @Local standaloneServerFolds: TranscriptItem[] = [];
+  private backgroundExpansionGeneration: BackgroundExpansionGeneration = new BackgroundExpansionGeneration();
   @Local feed: Record<string, Object>[] = [];
   @Local private eventRows: BoundRow<Record<string, Object>>[] = [];
   @Local opened: string[] = [];
@@ -221,16 +225,32 @@ export struct PhoneBackgroundActivity {
     this.taskRows = this.model.todos;
     this.busy = true; this.error = ''; this.more = false; this.cursor = ''; this.feed = []; this.eventRows = []; this.rounds = []; this.opened = [];
     this.unifiedSummary = undefined; this.backgroundExpansions = new Map();
+    this.standaloneServerFolds = []; this.backgroundExpansionGeneration.reset();
     try {
       this.transcript = this.model.readActivityTranscript(this.row, (items: readonly TranscriptItem[], more: boolean): void => {
         if (!this.current(ticket)) return;
+        // A transcript-file replacement can reuse session/seq/fold ids. Drop stale rendered
+        // expansions at the model's history-generation boundary (the model cache clears too).
+        if (this.backgroundExpansionGeneration.observe(this.transcript?.historyGeneration)) {
+          this.backgroundExpansions = new Map();
+        }
         const actual = this.model.mainActivityRow();
         const running = actual?.state === 'working' || actual?.state === 'running' || Wire.bool(actual?.data() || {}, 'working');
-        const next = Array.from(splitBackgroundRounds(items, running, this.rolesEnabled()).rounds);
+        const projection = splitBackgroundRounds(items, running, this.rolesEnabled());
+        const next = Array.from(projection.rounds);
         this.rounds = reconcileBoundRows(this.rounds, next, (round: BackgroundRound) => round.id,
           this.model, this.model, this.scope, this.scope);
         // Heterogeneous coalescing across the whole loaded tail: one summary with a category tally.
-        this.unifiedSummary = unifiedBackgroundSummary(unifiedBackgroundGroups(items, running));
+        const groups = unifiedBackgroundGroups(items, running);
+        this.unifiedSummary = unifiedBackgroundSummary(groups);
+        // Server folds stranded outside managed rounds still need a reachable lazy-expand entry.
+        const renderedFoldIds = new Set<string>();
+        for (const round of projection.rounds) {
+          for (const item of round.items) {
+            if (item.kind === 'fold') renderedFoldIds.add(item.id);
+          }
+        }
+        this.standaloneServerFolds = selectStandaloneServerFolds(items, groups, renderedFoldIds);
         this.more = more;
       }, (error: Error): void => { if (this.current(ticket)) this.error = error.message; });
       await Promise.all([this.transcript?.open(), this.openFeed(ticket), this.readTasks(ticket)]);
@@ -451,7 +471,7 @@ export struct PhoneBackgroundActivity {
       const expansion = await this.transcript?.expandBackgroundFold(item.id);
       if (!this.current(ticket) || !expansion) return;
       const next = new Map(this.backgroundExpansions);
-      next.set(item.id, expansion.items);
+      next.set(item.id, expansion.items.slice());
       this.backgroundExpansions = next;
     } catch (error) { if (this.current(ticket)) this.error = (error as Error).message; }
   }
@@ -636,7 +656,7 @@ export struct PhoneBackgroundActivity {
         this.disclosure(this.unifiedSummaryLabel(), 'unified-background', 'unified-background-summary')
         if (this.opened.includes('unified-background')) {
           Column({ space: 6 }) {
-            ForEach(this.unifiedSummary.categories, (category: UnifiedCategoryView) => {
+            ForEach(this.unifiedSummary.categories.slice(), (category: UnifiedCategoryView) => {
               Row() {
                 Text(tr(category.labelKey))
                   .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
@@ -652,6 +672,34 @@ export struct PhoneBackgroundActivity {
         }
       }.width('100%').alignItems(HorizontalAlign.Start)
     }
+  }
+
+  // Server `scope="background"` folds that replaced every loose round between owner messages have
+  // no activity row (`splitBackgroundRounds` parks them in the timeline). Render their lazy-expand
+  // entry here with the drawer's governed Disclosure primitive (the same one every other expandable
+  // row uses) so the on-demand range loader stays reachable in that common top-level case (#35940).
+  @Builder standaloneServerFoldRows() {
+    ForEach(this.standaloneServerFolds, (fold: TranscriptItem) => {
+      Column({ space: 4 }) {
+        Disclosure({
+          open: this.backgroundExpansionItems(fold.id).length > 0,
+          label: tr('activity_expand'),
+          tint: Colors.secondary,
+          compact: false,
+          fullWidth: true,
+          viewId: 'activity.fold.' + fold.id,
+          onToggle: (): void => this.changeFold(fold)
+        })
+        ForEach(this.backgroundExpansionItems(fold.id), (expanded: TranscriptItem) => {
+          if (this.transcriptLabel(expanded)) {
+            Text(this.transcriptLabel(expanded)).width('100%')
+              .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary'))
+              .fontColor(Colors.ink).textAlign(TextAlign.Start)
+          }
+        }, (expanded: TranscriptItem) => expanded.id)
+      }.width('100%').alignItems(HorizontalAlign.Start)
+    }, (fold: TranscriptItem) => fold.id)
   }
 
   @Builder dispatch(item: Record<string, Object>, agent?: TodoWorkspaceAgent, disambiguate: boolean = false) {
@@ -976,6 +1024,7 @@ export struct PhoneBackgroundActivity {
         Scroll() {
           Column({ space: 16 }) {
             this.unifiedSummaryRow()
+            this.standaloneServerFoldRows()
             ForEach(this.records, (record: BackgroundRecord) => {
               if (record.reviewGroup) this.reviewGroupRecord(record)
               else if (record.round) this.activity(record.round, record.at)

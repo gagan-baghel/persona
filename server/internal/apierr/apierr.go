@@ -229,7 +229,7 @@ func Body(status int, code string, err error) map[string]any {
 		body["retryable"], body["delivered"] = false, "none"
 	case "input_draft", "dialog_open", "prompt_changed":
 		body["retryable"], body["delivered"] = false, "none"
-	case "node_reconnecting":
+	case "node_reconnecting", proto.CodeNodeUpdating:
 		body["retryable"], body["delivered"] = true, "none"
 	case proto.CodeCodexNotLoggedIn, proto.CodeCodexInvalidConfigModel: // refused before anything was typed; fixing Codex auth or config.toml clears it
 		body["retryable"], body["delivered"] = false, "none"
@@ -329,7 +329,7 @@ func callStatus(err error) int {
 				status = http.StatusBadRequest
 			case "internal", "node_unreachable", "timeout", "delivery_unknown":
 				status = http.StatusBadGateway
-			case "node_reconnecting", proto.CodeTerminalNotReady: // the connection is reconnecting or the new tab would not take the start command; nothing ran
+			case "node_reconnecting", proto.CodeTerminalNotReady, proto.CodeNodeUpdating: // reconnecting, the new tab would not take the start command, or a read while the computer updates: nothing ran
 				status = http.StatusServiceUnavailable
 			case "deadline":
 				status = http.StatusGatewayTimeout
@@ -635,6 +635,8 @@ func callUserMessage(l i18n.Lang, status int, code string, err error, body map[s
 		base = "apierr-apierr.computer_partial_failed"
 	case code == "node_reconnecting" || errors.Is(err, ErrReconnecting) || errors.Is(err, rpc.ErrSuspended):
 		base = "apierr-apierr.computer_reconnecting"
+	case code == proto.CodeNodeUpdating:
+		base = "apierr-apierr.computer_updating"
 	case errors.Is(err, ErrOffline) || (code == "node_unreachable" && body["delivered"] == "none"):
 		base = "apierr-apierr.computer_offline"
 	case code == "node_unreachable":
@@ -711,6 +713,8 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 			}
 		case "node_reconnecting":
 			key = "rpc-errors.reconnecting"
+		case proto.CodeNodeUpdating:
+			key = "rpc-errors.updating"
 		case "delivery_unknown":
 			key = "rpc-errors.in_doubt"
 			if reason, _ := m["reason"].(string); reason == "guide_retry_refused" {
@@ -774,6 +778,7 @@ var rpcFailureKeys = map[string]string{
 	"skill_unavailable":            "rpc-errors.skill_unavailable",
 	"timeout":                      "rpc-errors.timeout",
 	"node_reconnecting":            "rpc-errors.reconnecting",
+	proto.CodeNodeUpdating:         "rpc-errors.updating", // a read while Persona updates the computer (devices deploy_reads.go, #35788)
 	"node_unreachable":             "rpc-errors.unreachable",
 	"data_dir_too_long":            "rpc-errors.data_dir_too_long", // no directory holds the runner's socket names (node/assistant_runner.go)
 	"internal":                     "rpc-errors.failed",
@@ -992,8 +997,6 @@ var reasonKeys = map[string]map[string]string{
 		"agy_companion_launcher_unsupported":  "rpc-errors.agy_companion_launcher_unsupported",
 		"inbox_launcher_unsupported":          "rpc-errors.inbox_launcher_unsupported",
 		"runtime_launcher_switch_unsupported": "rpc-errors.runtime_launcher_switch_unsupported",
-		"traex_inbox_only":                    "rpc-errors.traex_inbox_only",
-		"traex_assistant_origin":              "rpc-errors.traex_assistant_origin",
 	},
 }
 

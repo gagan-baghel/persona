@@ -7,7 +7,7 @@ import { isNoopReviewReceipt, parseInternalCardReviewItem } from './InternalCard
 import { projectUnifiedBackgroundGroups, summarizeUnifiedBackground } from './UnifiedBackgroundFold.ts';
 import type { ActivePendingSignals, UnifiedBackgroundGroup, UnifiedBackgroundSummaryView } from './UnifiedBackgroundFold.ts';
 export * from './InternalCardReview.ts';
-export { summarizeUnifiedBackground, summarizeServerBackgroundFold, unifiedCategoryLabelKey, isServerBackgroundFold } from './UnifiedBackgroundFold.ts';
+export { summarizeUnifiedBackground, summarizeServerBackgroundFold, unifiedCategoryLabelKey, isServerBackgroundFold, BackgroundExpansionGeneration, selectStandaloneServerFolds } from './UnifiedBackgroundFold.ts';
 export type { UnifiedBackgroundGroup, UnifiedBackgroundSummaryView, UnifiedCategoryView } from './UnifiedBackgroundFold.ts';
 
 /**

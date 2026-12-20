@@ -48,6 +48,8 @@ import { formatList, t } from "../../i18n";
 import { lazyPage } from "../../lib/lazy-page";
 import { TaskWorkspaceEditor, TaskWorkspaceLine } from "./TaskWorkspace";
 import { PlanPermissionNotice, PlanTaskPermissionNote, usePlanPermissionPreview } from "./PlanPermissionPreview";
+import type { RolePipelinePlanSpec } from "../../lib/role-pipeline";
+import { parseRolePipelineStageKind, type RolePipelineStageKind } from "../../lib/task-core-wire";
 
 // The plan's brief and editor remain separate intent-loaded chunks inside this on-demand card implementation.
 const PlanBrief = lazy(() => import("./TaskBrief").then((m) => ({ default: m.PlanBrief })));
@@ -55,7 +57,39 @@ const PlanEditDialog = lazyPage(() => import("./PlanEdit").then((m) => m.PlanEdi
 const SecondOpinionPanel = lazy(() => import("./SecondOpinionPanel"));
 
 const EMPTY_TODOS: Todo[] = [];
-const PlanPipelineChoice = lazy(() => import("./PlanPipelineChoice"));
+
+const PIPELINE_KIND_LABEL_KEYS: Record<RolePipelineStageKind, "role-pipeline.kind_investigate" | "role-pipeline.kind_design" | "role-pipeline.kind_implement" | "role-pipeline.kind_verify" | "role-pipeline.kind_review" | "role-pipeline.kind_custom"> = {
+  investigate: "role-pipeline.kind_investigate",
+  design: "role-pipeline.kind_design",
+  implement: "role-pipeline.kind_implement",
+  verify: "role-pipeline.kind_verify",
+  review: "role-pipeline.kind_review",
+  custom: "role-pipeline.kind_custom",
+};
+
+/** Read-only one-line stage summary shown on a plan task when the assistant chose a role pipeline. */
+export function planPipelineSummary(spec?: RolePipelinePlanSpec): string {
+  if (spec?.enabled !== true) return "";
+  if (spec.stages?.length) {
+    return spec.stages
+      .map((stage) => {
+        const rawKind = stage.kind?.trim().toLowerCase() ?? "";
+        if (rawKind) {
+          const parsed = parseRolePipelineStageKind(rawKind);
+          if (typeof parsed === "string") return t(PIPELINE_KIND_LABEL_KEYS[parsed]);
+          return stage.role?.trim() || parsed.unknown;
+        }
+        return stage.role?.trim() || "";
+      })
+      .filter(Boolean)
+      .join(" › ");
+  }
+  return [
+    t("role-pipeline.kind_investigate"),
+    t("role-pipeline.kind_implement"),
+    t("role-pipeline.kind_review"),
+  ].join(" › ");
+}
 
 /** A task of a started plan that did not start: why. */
 function PlanTaskFailed({ task }: { task: PlanTask }) {
@@ -191,7 +225,7 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
   const [legacyOverlap, setLegacyOverlap] = useState<{ planId: string; message: string; todoId: string; todoUrl: string }>({ planId: "", message: "", todoId: "", todoUrl: "" });
   const [runtimeConflicts, setRuntimeConflicts] = useState<{ planId: string; items: PlanTaskOverlap[] }>({ planId: "", items: [] });
   const [overrideStart, setOverrideStart] = useState<{ planId: string; map: Record<number, boolean> }>({ planId: "", map: {} });
-  const [pipelineChoice, setPipelineChoice] = useState<Record<number, import("../../lib/role-pipeline").RolePipelinePlanSpec | undefined>>({});
+  const collaborationRolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
   const [permissionChanged, setPermissionChanged] = useState(false);
   const draftKey = JSON.stringify([plan.manager, plan.id, plan.state, plan.tasks.map((task) => !!task.permission_deferred)]);
   const [draft, setDraft] = useState<{ key: string; edits: Partial<PlanTask>[]; editedIndices: Set<number> }>();
@@ -287,10 +321,11 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
   }) };
   const startEdits = () => {
     const edits = planUltracodeToSend(plan, ultracode, ultracodeBlockedNow) ?? plan.tasks.map(() => ({}));
-    const all = edits.map((e, i) => {
-      const withWorkspace = { ...activeDraft?.edits[i], ...e, ...(workspaceChoice[i] === undefined ? {} : { workspace: workspaceChoice[i] }) };
-      return pipelineChoice[i] === undefined ? withWorkspace : { ...withWorkspace, role_pipeline: pipelineChoice[i] };
-    });
+    const all = edits.map((e, i) => ({
+      ...activeDraft?.edits[i],
+      ...e,
+      ...(workspaceChoice[i] === undefined ? {} : { workspace: workspaceChoice[i] }),
+    }));
     return all.some((e) => Object.keys(e).length) ? all : undefined;
   };
   const selectedEdits = startEdits();
@@ -533,12 +568,12 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
                 busy={busy}
                 onUltra={(on) => setUltraChoice((ch) => ({ ...ch, [i]: on }))}
               />
-              {!tTask.readonly && c.willStart && (
-                <Suspense fallback={null}>
-                  <PlanPipelineChoice manager={planManager} value={pipelineChoice[i] ?? tTask.role_pipeline}
-                    onChange={(next) => setPipelineChoice((cur) => ({ ...cur, [i]: next }))} />
-                </Suspense>
-              )}
+              {!tTask.readonly && collaborationRolesOn && (() => {
+                const summary = planPipelineSummary(tTask.role_pipeline);
+                return summary ? (
+                  <div data-plan-pipeline-summary className="mt-1 truncate text-submeta text-ink-3">{summary}</div>
+                ) : null;
+              })()}
             </div>
             {sus && (
               <div role="status" data-plan-task-suspected={i} className="flex flex-col gap-2 rounded-control bg-orange-tint px-3 py-2 text-label text-orange">
@@ -683,6 +718,7 @@ export function PlanCardView({ plan, remember, scheduleGrant, editing, ultraChoi
         <PlanEditDialog
           plan={editedPlan}
           original={plan}
+          manager={planManager}
           coveredIndices={coveredIndicesSet}
           ultracode={ultracode}
           permissionPreview={preview}

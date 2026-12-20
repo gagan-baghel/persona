@@ -2,10 +2,10 @@ package shellread
 
 import (
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -22,17 +22,17 @@ const personadBypassMaxDepth = 4
 var (
 	// Marker quotes may be shell-escaped (\"jsonrpc\") when the JSON sits inside a quoted
 	// interpreter script.
-	jsonRPCMarkerPattern = regexp.MustCompile(`(?i)(\\?["']?jsonrpc\\?["']?\s*[:=]|notifications/initialized|tools/(call|list)|\\?["']kind\\?["']\s*:\s*\\?["']mcp\.)`)
-	personaSocketMarker  = regexp.MustCompile(`(?i)(node|hub|personad?|jarvisd)\.sock|\.(?:persona|jarvis)[\\/][^\s"']*\.sock`)
+	jsonRPCMarkerPattern = lazyre.New(`(?i)(\\?["']?jsonrpc\\?["']?\s*[:=]|notifications/initialized|tools/(call|list)|\\?["']kind\\?["']\s*:\s*\\?["']mcp\.)`)
+	personaSocketMarker  = lazyre.New(`(?i)(node|hub|personad?|jarvisd)\.sock|\.(?:persona|jarvis)[\\/][^\s"']*\.sock`)
 	// Fallback for unparseable text only; parsed commands use socketClients at command position.
 	socketClientWords = []string{
 		"curl ", "nc ", "ncat ", "socat ", "netcat ", "/dev/tcp/",
 		"python ", "python3 ", "perl ", "ruby ", "node ",
 	}
-	pythonListRPCPattern    = regexp.MustCompile(`(?i)(?:run|Popen|call|check_call|check_output)\s*\(\s*\[\s*["'][^"']*(?:personad|jarvisd|persona-node)(?:\.exe)?["']\s*,\s*["'](?:mcp|node)["']`)
-	interpreterShellPattern = regexp.MustCompile(`(?i)(?:system|exec|execSync|spawn|spawnSync)\s*\(\s*["'` + "`" + `][^"'` + "`" + `]{0,180}(?:personad|jarvisd|persona-node)[^"'` + "`" + `]{0,40}\s+mcp\b`)
-	printfVerbPattern       = regexp.MustCompile(`%[-+ #0-9.]*[sbqd]`)
-	envAssignmentPattern    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	pythonListRPCPattern    = lazyre.New(`(?i)(?:run|Popen|call|check_call|check_output)\s*\(\s*\[\s*["'][^"']*(?:personad|jarvisd|persona-node)(?:\.exe)?["']\s*,\s*["'](?:mcp|node)["']`)
+	interpreterShellPattern = lazyre.New(`(?i)(?:system|exec|execSync|spawn|spawnSync)\s*\(\s*["'` + "`" + `][^"'` + "`" + `]{0,180}(?:personad|jarvisd|persona-node)[^"'` + "`" + `]{0,40}\s+mcp\b`)
+	printfVerbPattern       = lazyre.New(`%[-+ #0-9.]*[sbqd]`)
+	envAssignmentPattern    = lazyre.New(`^[A-Za-z_][A-Za-z0-9_]*=`)
 	scriptEscapes           = strings.NewReplacer(`\n`, "\n", `\t`, "\t")
 )
 

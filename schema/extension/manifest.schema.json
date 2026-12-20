@@ -1490,7 +1490,8 @@
           },
           "description": "Argument JSON field paths carrying human-visible prose when audience is human_external (supports top-level, dot-nested and array-wildcard paths)."
         },
-        "agents": {"type": "boolean", "description": "The coding Agents Persona starts get the tool too; honoured only for a package from the official marketplace or one under extension dev. Without it only the assistant's conversations get it."}
+        "agents": {"type": "boolean", "description": "The coding Agents Persona starts get the tool too; honoured only for a package from the official marketplace or one under extension dev. Without it only the assistant's conversations get it."},
+        "external_data": {"type": "boolean", "x-side": "plugin", "description": "What the tool returns is third-party content (messages, transcripts, feeds, web pages). Read and mixed tools only. After a call returns, the hub marks the calling turn as an external-data turn: until the owner speaks again or the turn ends, no write in it is approved without the owner, even under autonomous policy."}
       },
       "required": ["id", "description", "input_schema", "access"]
     },

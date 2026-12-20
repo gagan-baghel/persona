@@ -276,7 +276,7 @@ var (
 	metricTime = listedMetric(metricDef{name: "persona.hub.request.time", unit: "ms", kind: "counter",
 		desc: "Time spent on them, summed: divided by persona.hub.requests it is the mean", keys: trafficKeys})
 	metricBusFrames = listedMetric(metricDef{name: "persona.hub.bus.frames", unit: "{frame}", kind: "counter",
-		desc: "Frames on the bus between the hub and its managers (while PERSONA_BUS_STATS=1)", keys: busKeys})
+		desc: "Frames on the bus between the hub and its managers", keys: busKeys})
 	metricBusSize = listedMetric(metricDef{name: "persona.hub.bus.size", unit: "By", kind: "counter",
 		desc: "Bytes of those frames", keys: busKeys})
 	metricFirstToken = listedMetric(metricDef{name: "persona.turn.first_token", unit: "ms", kind: "histogram",

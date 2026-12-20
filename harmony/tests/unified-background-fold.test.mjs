@@ -19,6 +19,8 @@ import {
   reduceBackgroundFoldPage,
   mergeFoldItems,
   BackgroundFoldSessionCache,
+  BackgroundExpansionGeneration,
+  selectStandaloneServerFolds,
   mergeContiguousTailWindow,
   summarizeUnifiedBackground,
   unifiedCategoryLabelKey,
@@ -126,7 +128,7 @@ test('multiple server background folds aggregate their category counts', () => {
   assert.equal(map.notice, 3);
 });
 
-test('projectUnifiedBackgroundGroups splits on real owner messages and keeps tail run', () => {
+test('projectUnifiedBackgroundGroups drops the foreground reply run and keeps the provenanced tail run', () => {
   const items = [
     userText(1, { client_msg_id: 'u1', text: 'first ask' }),
     call(2, 'mcp__persona__todo_get', 't1'),
@@ -137,11 +139,65 @@ test('projectUnifiedBackgroundGroups splits on real owner messages and keeps tai
     result(7, 't2', '{}'),
   ];
   const groups = projectUnifiedBackgroundGroups(items);
-  // One run between u1 and u2, one tail run after u2.
-  assert.equal(groups.length, 2);
-  assert.equal(groups[0].startSeq, 2);
-  assert.equal(groups[1].startSeq, 5);
+  // The run between u1 and u2 is the owner's foreground assistant reply (ordinary tool call, no
+  // automated-background provenance): it must not become a background group. Only the patrol tail
+  // run after u2 is projected.
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].startSeq, 5);
+  assert.equal(groups[0].count, 1);
+  assert.deepEqual(groups[0].categories.map(c => c.kind), ['patrol']);
   assert.ok(groups.every(g => g.collapsed));
+});
+
+test('foreground user turns with ordinary tools or a completed task_plan are never counted as background', () => {
+  // A real owner message followed by its visible assistant reply: ordinary tool call.
+  const ordinaryTools = [
+    userText(1, { client_msg_id: 'u1', text: 'summarize this' }),
+    call(2, 'mcp__persona__todo_get', 't1'),
+    result(3, 't1', '{"ok":true}'),
+    item(4, 'text', 'assistant', { text: 'Here is the summary.' }),
+  ];
+  const ordinaryGroups = projectUnifiedBackgroundGroups(ordinaryTools);
+  assert.deepEqual(ordinaryGroups, [], 'ordinary foreground tool work produces no background group');
+  assert.equal(summarizeUnifiedBackground(ordinaryGroups).total, 0);
+  assert.deepEqual(summarizeUnifiedBackground(ordinaryGroups).categories, []);
+
+  // A completed task_plan in the same foreground reply must not become settled_approval.
+  const completedPlan = [
+    userText(10, { client_msg_id: 'u2', text: 'plan this' }),
+    call(11, 'task_plan', 'plan1', { tool_input: { tasks: [] } }),
+    result(12, 'plan1', { plan_id: 'plan-done' }),
+    item(13, 'text', 'assistant', { text: 'Plan ready.' }),
+  ];
+  const planGroups = projectUnifiedBackgroundGroups(completedPlan);
+  assert.deepEqual(planGroups, [], 'a foreground completed task_plan is not a background approval');
+  assert.equal(summarizeUnifiedBackground(planGroups).total, 0);
+  assert.ok(!summarizeUnifiedBackground(planGroups).categories.some(c => c.kind === 'settled_approval'));
+
+  // A settled ask_user receipt in a foreground turn is likewise not background activity.
+  const foregroundAsk = [
+    userText(20, { client_msg_id: 'u3', text: 'do it' }),
+    call(21, 'mcp__persona__ask_user', 'ask1', { tool_input: { question: 'OK?' } }),
+    result(22, 'ask1', { interaction_id: 'ix-1' }),
+  ];
+  const askGroups = projectUnifiedBackgroundGroups(foregroundAsk);
+  assert.deepEqual(askGroups, []);
+});
+
+test('provenanced background sub-rounds still classify even when the same run has a foreground reply', () => {
+  // The run after a real boundary mixes the foreground reply with a later injected patrol round.
+  const mixed = [
+    userText(1, { client_msg_id: 'u1', text: 'go' }),
+    call(2, 'mcp__persona__todo_get', 't0'),
+    result(3, 't0', '{}'),
+    userText(4, { source: { kind: 'patrol' } }),
+    call(5, 'mcp__persona__todo_get', 't1'),
+    result(6, 't1', '{}'),
+  ];
+  const groups = projectUnifiedBackgroundGroups(mixed);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].count, 1);
+  assert.deepEqual(groups[0].categories.map(c => c.kind), ['patrol']);
 });
 
 // ------------------------------------------------------- settled approval auto-collapse
@@ -382,3 +438,119 @@ test('summarizeServerBackgroundFold reads rounds and categories and rejects work
   const work = item(11, 'fold', 'assistant', { fold: { id: 'f11', kind: 'fold' } });
   assert.equal(summarizeServerBackgroundFold(work), undefined);
 });
+
+// ----------------------------------------- #5 part-aware fold range boundaries
+
+test('insideFoldRange respects #part at both fold.seq/fold.id and through_seq/through_id', () => {
+  // Fold opens at seq 10 part 5 and closes at seq 20 part 3.
+  const fold = {
+    id: 'fold#5', seq: 10, kind: 'fold', role: 'assistant',
+    fold: { through_seq: 20, through_id: 'end#3', scope: 'background' },
+  };
+  const inOut = [
+    ['seq9 before start', { id: 'a#0', seq: 9 }, false],
+    ['seq10 part2 before fold.id part5', { id: 'early#2', seq: 10 }, false],
+    ['seq10 part5 equals fold part', { id: 'start#5', seq: 10 }, true],
+    ['seq10 part9 after fold part', { id: 'late#9', seq: 10 }, true],
+    ['seq15 inside', { id: 'mid#0', seq: 15 }, true],
+    ['seq20 part1 before through_id part3', { id: 'end#1', seq: 20 }, true],
+    ['seq20 part3 equals through_id', { id: 'end#3', seq: 20 }, true],
+    ['seq20 part9 after through_id part3', { id: 'beyond#9', seq: 20 }, false],
+    ['seq21 after through_seq', { id: 'z#0', seq: 21 }, false],
+  ];
+  for (const [label, candidate, expected] of inOut) {
+    assert.equal(insideFoldRange(candidate, fold), expected, label);
+  }
+});
+
+test('reduceBackgroundFoldPage drops same-seq sibling parts outside the #part span', () => {
+  const fold = {
+    id: 'fold#5', seq: 10, kind: 'fold', role: 'assistant',
+    fold: { through_seq: 12, through_id: 'end#2', scope: 'background' },
+  };
+  const page = [
+    { id: 'early#2', seq: 10, kind: 'text', role: 'assistant', text: 'before start part' },
+    { id: 'start#5', seq: 10, kind: 'text', role: 'assistant', text: 'in' },
+    { id: 'mid#0', seq: 11, kind: 'text', role: 'assistant', text: 'in' },
+    { id: 'end#2', seq: 12, kind: 'text', role: 'assistant', text: 'in' },
+    { id: 'late#9', seq: 12, kind: 'text', role: 'assistant', text: 'after end part' },
+  ];
+  const reduced = reduceBackgroundFoldPage(fold, page, false);
+  assert.deepEqual(reduced.items.map(i => i.id), ['start#5', 'mid#0', 'end#2']);
+});
+
+// ----------------------------------------- #6 numeric same-seq part ordering
+
+test('mergeFoldItems orders same-seq parts numerically (#2 before #10)', () => {
+  const merged = mergeFoldItems([
+    { id: 'm#10', seq: 5 },
+    { id: 'm#2', seq: 5 },
+    { id: 'm#1', seq: 5 },
+    { id: 'm#100', seq: 5 },
+  ], []);
+  assert.deepEqual(merged.map(i => i.id), ['m#1', 'm#2', 'm#10', 'm#100']);
+});
+
+test('mergeFoldItems keeps seq primary and de-duplicates by id first-wins', () => {
+  const merged = mergeFoldItems(
+    [{ id: 'b#1', seq: 2, text: 'old' }, { id: 'a#1', seq: 1 }],
+    [{ id: 'b#1', seq: 2, text: 'new' }, { id: 'c#1', seq: 3 }],
+  );
+  assert.deepEqual(merged.map(i => i.id), ['a#1', 'b#1', 'c#1']);
+  assert.equal(merged.find(i => i.id === 'b#1').text, 'old');
+});
+
+// ----------------------------------------- #3 history-generation invalidation
+
+test('BackgroundExpansionGeneration arms once then reports every history replacement', () => {
+  const gen = new BackgroundExpansionGeneration();
+  assert.equal(gen.observe(0), false, 'first generation is the baseline');
+  assert.equal(gen.observe(0), false, 'same generation publishes again without invalidating');
+  assert.equal(gen.observe(1), true, 'history replacement clears expansions');
+  assert.equal(gen.observe(1), false);
+  assert.equal(gen.observe(2), true);
+  gen.reset();
+  assert.equal(gen.observe(9), false, 'reset re-arms the baseline');
+  assert.equal(gen.observe(9), false);
+  assert.equal(gen.observe(10), true);
+});
+
+test('BackgroundExpansionGeneration tolerates a transcript without an epoch', () => {
+  const gen = new BackgroundExpansionGeneration();
+  assert.equal(gen.observe(undefined), false);
+  assert.equal(gen.observe(null), false);
+  assert.equal(gen.observe('nope'), false);
+  assert.equal(gen.observe(0), false);
+  assert.equal(gen.observe(1), true);
+});
+
+// ----------------------------------------- #2 standalone server fold reachability
+
+test('a server fold replacing every background round is selected as a standalone expand entry', () => {
+  const items = [
+    userText(1, { client_msg_id: 'u1', text: 'first' }),
+    serverFold(2, { id: 'bf-standalone', scope: 'background', rounds: 3, categories: [{ kind: 'patrol', count: 3 }] }),
+    userText(3, { client_msg_id: 'u2', text: 'second' }),
+  ];
+  const groups = projectUnifiedBackgroundGroups(items);
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0].serverFoldIds, ['i2']);
+  // No managed round owns the fold: it is stranded in splitBackgroundRounds' timeline.
+  const standalone = selectStandaloneServerFolds(items, groups, new Set());
+  assert.deepEqual(standalone.map(f => f.id), ['i2']);
+});
+
+test('selectStandaloneServerFolds excludes folds already rendered inside a managed round', () => {
+  const items = [
+    userText(1, { source: { kind: 'patrol' } }),
+    call(2, 'mcp__persona__todo_get', 't1'),
+    result(3, 't1', '{}'),
+    serverFold(4, { scope: 'background', rounds: 1 }),
+    serverFold(5, { scope: 'background', rounds: 2 }),
+  ];
+  const groups = projectUnifiedBackgroundGroups(items);
+  const rendered = new Set(['i4']); // i4 is inside a background round row; i5 is standalone
+  const standalone = selectStandaloneServerFolds(items, groups, rendered);
+  assert.deepEqual(standalone.map(f => f.id), ['i5']);
+});
+

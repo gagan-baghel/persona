@@ -348,6 +348,25 @@ export class AutoEarlierFillBudget {
     this.used = 0;
   }
 
+  /**
+   * A genuine user scroll toward newer rows (positive offset in Conversation's sign convention:
+   * negative pulls toward earlier/top rows) leaves the parked-at-top burst episode. Rearming here
+   * means returning to the top later starts a fresh bounded burst instead of staying rejected by
+   * an already-spent budget (#35940). Callers must only pass user-sourced, non-zero offsets.
+   */
+  observeUserScroll(offset: number): void {
+    if (Number.isFinite(offset) && offset > 0) this.reset();
+  }
+
+  /**
+   * An explicit pull-to-earlier or reach-start gesture is a deliberate new paging request, not
+   * another automatic back-pull in the same parked burst. Rearm so a spent cap cannot reject the
+   * gesture's page.
+   */
+  rearmForGesture(): void {
+    this.reset();
+  }
+
   get usedFills(): number {
     return this.used;
   }

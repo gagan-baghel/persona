@@ -9,7 +9,7 @@ import { TaskGoal, GoalReturn } from "./TaskGoal";
 import { VerificationFollowUp } from "./VerificationFollowUp";
 import { EvidenceLinks } from "./EvidenceLink";
 import { leaveChat, openAgent, openTask } from "../../lib/handoff";
-import { clickLink, linkHref } from "../../lib/links";
+import { clickLink, linkHref } from "../../lib/link-more";
 import { conversationRoute } from "../../lib/conversation-page";
 import { type ReactNode, Suspense, useEffect, useRef, useState } from "react";
 import { lazyPage } from "../../lib/lazy-page";

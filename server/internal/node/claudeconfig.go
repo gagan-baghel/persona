@@ -11,7 +11,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // ClaudeSetting is one Claude Code /config option the app may change. Only these keys are read or written;
@@ -84,51 +83,35 @@ func readSettingsFile(path string) (map[string]any, error) {
 	return raw, nil
 }
 
-// getClaudeSettings returns the editable options with their current values.
+// getClaudeSettings returns the editable options with their current values. The catalog projection, legacy-effort
+// handling and localized copy live in agentexec/claude (settings_view_w10c1.go); this reads the one file and maps the
+// typed views onto the shared ClaudeSetting record.
 func (n *Node) getClaudeSettings(lang i18n.Lang) ([]ClaudeSetting, error) {
-	raw, err := n.readClaudeSettings()
-	if err != nil {
+	path := n.claudeSettingsPath()
+	b, err := os.ReadFile(path)
+	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	out := make([]ClaudeSetting, len(claudeSettings))
-	for i, s := range claudeSettings {
-		s.Value = settingValue(raw, s.Key)
-		if s.Key == proto.ClaudeDefaultModeSetting {
-			s.Title = i18n.T(lang, "claude-settings.default_mode_title")
-			s.Detail = i18n.T(lang, "claude-settings.default_mode_detail")
+	views, err := claude.SettingViews(b, lang)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not valid JSON: %w", path, err)
+	}
+	out := make([]ClaudeSetting, len(views))
+	for i, v := range views {
+		out[i] = ClaudeSetting{
+			Key: v.Key(), Title: v.Title(), Detail: v.Detail(), Type: v.Type(),
+			Options: v.Options(), Default: v.Default(), Value: v.Value(), IgnoredValue: v.IgnoredValue(),
 		}
-		if s.Key == "effortLevel" {
-			s.Title = i18n.T(lang, "claude-settings.effort_title")
-			s.Detail = i18n.T(lang, "claude-settings.effort_detail")
-			if ignored, isMax := claude.EffortMaxIgnored(s.Value); isMax {
-				// Reading must not rewrite the file or present an ignored default as applied.
-				s.Value = nil
-				s.IgnoredValue = ignored
-				s.Detail = i18n.T(lang, "claude-settings.effort_max_ignored")
-			}
-		}
-		out[i] = s
 	}
 	return out, nil
 }
 
 // setClaudeSetting validates and writes one option (value nil removes it, i.e. back to the default).
 func (n *Node) setClaudeSetting(key string, value any) error {
-	var def *ClaudeSetting
-	for i := range claudeSettings {
-		if claudeSettings[i].Key == key {
-			def = &claudeSettings[i]
-		}
-	}
-	if def == nil {
-		return fmt.Errorf("setting %q is not editable from the app", key)
-	}
-	if err := claude.ValidateSettingValue(key, def.Type, def.Options, value); err != nil {
+	if _, err := claude.ValidateSettingWrite(key, value); err != nil {
 		return err
 	}
-	if key == "effortLevel" && value == effortAuto {
-		value = nil
-	}
+	value = claude.SettingWriteValue(key, value)
 	for _, path := range n.claudeSettingsPaths() {
 		if err := writeSetting(path, key, value); err != nil {
 			return err
@@ -152,34 +135,9 @@ func settingValue(raw map[string]any, key string) any {
 var agentConfigMu sync.Mutex
 
 // writeConfigFile replaces path with data through a temp file of its own (so two writers never share one), keeping the
-// file's mode, or defMode for a new file.
+// file's mode, or defMode for a new file. The atomic write rule lives in agentexec/claude (WriteSettingsFile).
 func writeConfigFile(path string, data []byte, defMode os.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	mode := defMode
-	if st, err := os.Stat(path); err == nil {
-		mode = st.Mode().Perm()
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.persona.tmp")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	err = f.Chmod(mode)
-	if err == nil {
-		_, err = f.Write(data)
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp, path)
-	}
-	if err != nil {
-		os.Remove(tmp)
-	}
-	return err
+	return claude.WriteSettingsFile(path, data, defMode)
 }
 
 // writeSetting locks the shared settings write, reads the current bytes and delegates the pure map/JSON merge to the

@@ -49,6 +49,8 @@ const usage = `usage:
                            pairing codes for phones, a computer's persona-link, another hub
   persona-hub peer add|list|remove|center …    linked hubs (docs/server/mesh.md)
   persona-hub doctor        check the hub's configuration, network and certificates (read only)
+  persona-hub trace [<id> | --recent] [--nodes] [--limit N] [--json]
+                           inspect causal trace spans across the hub, connected managers, and optionally nodes (read only)
   persona-hub admin …       the admin UI on this machine (docs/operations/admin.md)
   persona-hub manager-mode [child|service]
                            the built-in manager: started by the hub (child) or a service of its own (service)

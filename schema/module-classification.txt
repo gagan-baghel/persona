@@ -120,6 +120,7 @@ go server/internal/agentexec/agy/profile core
 go server/internal/agentexec/agy/promptnotice core
 go server/internal/agentexec/agy/quota core
 go server/internal/agentexec/agy/transcript core
+go server/internal/agentexec/agy/turnfsm core
 go server/internal/agentexec/agy/usagedir core
 go server/internal/agentexec/builtin core
 go server/internal/agentexec/cindy core
@@ -146,6 +147,7 @@ go server/internal/agentexec/codex/codexstart core
 go server/internal/agentexec/codex/codextakeover core
 go server/internal/agentexec/codex/traex core
 go server/internal/agentexec/light core
+go server/internal/agentexec/modelpool core
 go server/internal/agentexec/modelswitch core
 go server/internal/agentexec/remotedriver core
 go server/internal/agentexec/runtimereg core
@@ -232,6 +234,7 @@ go server/internal/assistant/autocompact core
 go server/internal/assistant/autofresh core
 go server/internal/assistant/autonomy core
 go server/internal/assistant/autonomy/integration core
+go server/internal/assistant/autonomy/taint core
 go server/internal/assistant/autopull core
 go server/internal/assistant/availability core
 go server/internal/assistant/behaviorevents core
@@ -695,6 +698,7 @@ go server/internal/buswire core
 go server/internal/cachewarm core
 go server/internal/captureswire core
 go server/internal/carrier core
+go server/internal/causaltrace core
 go server/internal/changelogwire core
 go server/internal/channel core
 go server/internal/channel/conformance core
@@ -969,6 +973,7 @@ go server/internal/noderunner/runnerproto core
 go server/internal/nodesign core
 go server/internal/nodeupdate core
 go server/internal/operations/backup core
+go server/internal/operations/dr core
 go server/internal/operations/profileexport core
 go server/internal/operations/recovery core
 go server/internal/orcart core
@@ -1035,6 +1040,7 @@ go server/internal/shareproxy core
 go server/internal/shellcmd core
 go server/internal/shellread core
 go server/internal/slowlinksoak core
+go server/internal/softfail core
 go server/internal/spacedoc core
 go server/internal/spacedoc/spacedocadapt core
 go server/internal/spendcap core
@@ -1076,6 +1082,7 @@ go server/internal/update core
 go server/internal/update/updatetest core
 go server/internal/updatelayers core
 go server/internal/upgrade core
+go server/internal/upgrade/cutovertrace core
 go server/internal/usagemeter core
 go server/internal/usagemeter/local core
 go server/internal/usagesource core
@@ -1086,6 +1093,7 @@ go server/internal/webasset/precompress core
 go server/internal/webpush core
 go server/internal/webpush/webpushtest core
 go server/internal/wireids core
+go server/internal/workflowbudget core
 go server/internal/workspaceboard core
 go server/internal/workspacenaming core
 go server/internal/workspacenaming/workspacenamingtest core

@@ -95,6 +95,9 @@ const TakeoverAction = lazy(() => import("../../chat/TakeoverAction"));
 const ClosedTaskNotice = lazy(() => import("../../chat/ClosedTaskNotice"));
 // Put in terminal on a reply's shell code blocks (ui/code-terminal.ts): its own chunk, loaded once one is drawn
 const PutInTerminal = lazy(() => import("../../chat/PutInTerminal").then((m) => ({ default: m.PutInTerminal })));
+// The first page refused while the chat's computer is updated (#35788): off the first screen, words and all. The
+// load-error notice and hint show it in their place, so they keep their conditions and Retry.
+const ItemsUpdatingNotice = lazy(() => import("../../chat/ItemsUpdatingNotice"));
 import { scrollBehavior } from "../../../ui/stream/motion";
 import { segmentChanges, shiftAbove, type SizeChange } from "../../chat/offscreen";
 import { workHeadCover } from "../../chat/work-head";
@@ -242,7 +245,7 @@ import { canFileSessionToDirection } from "../../../lib/direction-sessions-gate"
 import { canHandoffDirection } from "../../../lib/direction-handoff-gate";
 import { CHAT_PLACE_BOTTOM_GAP, chatPlaceIn, dropChatPlace, firstLineInView, handoffFrom, openTask, type HandoffFrom } from "../../../lib/handoff";
 import { mainChatReturnPosition } from "../../../lib/main-chat-return";
-import { externalOpening, openerOf } from "../../../lib/conversation-origins";
+import { externalOpening, openerOf } from "../../../lib/conversation-origin-reads";
 import { usePersona } from "../../assistant/Persona";
 import { agentLabel } from "../../../lib/mentions";
 import { ChatStageContext, ChatTail, useChatBar, useComposerAction } from "../../../core/ChatSlots";
@@ -255,7 +258,7 @@ import { BASE } from "../../../lib/base";
 import { usageLimitLabel } from "../../../lib/usage-limit";
 import { displayLines, feedClearFloorAt, getFeedState, loadedFrom, loadBeforeClearFeed, loadFeed, loadToday, onFeedClearFloor, preloadRoutedAnswer, retainFeedConversation, routeTodoId, sendRouted, setFeedClearFloor, setRoute, startOfDay, useEarlierFeed, useFeed, type DisplayLine, type FeedItem } from "../../../lib/feed";
 import { useMessageDisplayMode } from "./message-display-mode";
-import { onDemand } from "../../../lib/on-demand";
+import { useSessionFullLog } from "./use-session-full-log";
 import { splitBackgroundActivity } from "../../../lib/quiet-activity";
 import { CardConversation } from "../../../ui/AssistantCard";
 import { CardReplyPlaces, cardReplyPlaces } from "../../../lib/card-reply-place";
@@ -272,7 +275,7 @@ import { lazyDialog, lazyOverlay } from "../../LazyOverlay";
 import type { ReviewDraftInput } from "../../../sharing/ReviewShareDialog";
 import { AssistantUpdateSlot } from "../../chat/AssistantUpdateSlot";
 import { SwarmBoardSlot, SwarmHeaderOwnerContext } from "../../chat/SwarmBoardSlot";
-import { ConversationFrame, type LeaderView } from "./ConversationFrame";
+import { ConversationFrame } from "./ConversationFrame";
 import { BackgroundFoldGroup } from "../../chat/BackgroundFoldGroup";
 import { PinnedAnchorSlot } from "../../chat/PinnedAnchorSlot";
 import type { ReturnPosition } from "../../chat/PinnedAnchorBar";
@@ -337,7 +340,6 @@ const AutoClassifierBanner = lazyPage(() => import("../../chat/AutoClassifierBan
 const BackgroundActivity = lazyDialog(() => import("../../chat/BackgroundActivity").then((m) => m.default));
 // In-place editing and read-only history branch viewer load lazily off the first screen (#18238).
 const RewindEditController = lazy(() => import("../../chat/RewindEditController"));
-const leaderTimelineModule = onDemand(() => import("./LeaderTimelineBar"));
 // Candidate checkpoint fork bar loads lazily only while the workspace_checkpoint_rewind Labs switch is on.
 const CheckpointForkBar = lazy(() => import("../../chat/CheckpointForkBar").then((m) => ({ default: m.CheckpointForkBar })));
 
@@ -801,15 +803,22 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     onNewestItemsRequested?.();
     warmMarkdown();
   }, [onNewestItemsRequested]);
-  const [leaderFullLog, setLeaderFullLog] = useState(false);
+  // Session-temporary full-log escape hatch from the ··· menu: clearing it restores the default fold. It never
+  // persists, and switching conversations returns to the default fold (see useSessionFullLog).
+  const { fullLog, toggleFullLog } = useSessionFullLog(sid);
+  // The #24004 opt-in detaches routine background rounds into the Background activity drawer; while detached the
+  // inline fold request stays off and the drawer projects the rounds itself.
   const detachBackground = isMain && sid === assistantInfo?.main && assistantInfo.main_background_to_notifications === true;
-  const requestFoldBackground = Boolean((assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain)
-    && (isMain || Boolean(assistant && assistantInfo?.leaders?.includes(sid)))
-    && !leaderFullLog && !detachBackground);
+  const foldPolicyOn = Boolean(assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain);
+  const requestFoldBackground = Boolean(
+    foldPolicyOn
+      && (isMain || Boolean(assistant && assistantInfo?.leaders?.includes(sid)))
+      && !fullLog && !detachBackground,
+  );
   const live = useTranscript(mid, sid, {
     starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, clearFloorSeq: session?.clear_floor_seq,
     cache: cache ?? (mainCache ? { ...mainCache, main: true } : undefined), assistant,
-    foldBackground: requestFoldBackground, skipCacheSave: leaderFullLog,
+    foldBackground: requestFoldBackground, skipCacheSave: fullLog,
     idle: idle || state === "needs_you", pendingInput: () => previewInput.current,
     onNewestItemsRequested: isMain ? onMainNewestItemsRequested : onNewestItemsRequested, onFirstItemsRead, isFollowing,
   });
@@ -3093,12 +3102,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // (lib/stable-lines.ts); the task index likewise, or every row reading the context would render again
   const lastLines = useRef<ChatLine[] | undefined>(undefined);
   const pushGrading = useStore((s) => s.pushGrading);
-  const { foldBackground, foldRoutineRelayReplies, leaderTimelineMode, leaderView } = useMessageDisplayMode(sessionKey, {
-    chrome: chromePlacements, assistantInfo, sid, isMain, isDirectionLeader, notFound,
-  });
-  useEffect(() => {
-    setLeaderFullLog(leaderTimelineMode === "full");
-  }, [leaderTimelineMode]);
+  const { foldBackground } = useMessageDisplayMode({ assistantInfo, sid, isMain }, fullLog);
+  // The low-frequency ··· escape hatch is only meaningful where the default fold actually applies.
+  const foldLogToggle = foldPolicyOn ? { fullLog, onToggle: toggleFullLog } : undefined;
   const assistantPlans = useFeed((s) => (assistant ? s.plans : undefined));
   const activePending = useMemo<ActivePendingSignals | undefined>(() => {
     if (!assistant) return undefined;
@@ -3140,8 +3146,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const liveStreamingOwner = Boolean(live.streamingInput && streaming);
   const { allLines, inlineBackgroundFold } = useMemo(() => {
     const { lines, inlineBackgroundFold: folded } = projectChatLines(displayItems, {
-      live: !viewingHistory && lastLive && (!outgoing || liveStreamingOwner), background: foldBackground, main: isMain, leaderTimelineMode,
-      collaborationRoles, foldRoutineRelayReplies, detachBackground, pushGrading, latestReplyNeedsAttention, stale,
+      live: !viewingHistory && lastLive && (!outgoing || liveStreamingOwner), background: foldBackground, main: isMain, fullLog,
+      collaborationRoles, detachBackground, pushGrading, latestReplyNeedsAttention, stale,
       needsYou: waitingOnUser, statusUnknown: stateUnknown, confirmingEmpty: compactingTail,
       activePending, asked: askedModel, replyModelAgent, activeModelFallback,
     });
@@ -3150,8 +3156,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       allLines: stabilized,
       inlineBackgroundFold: folded || (!detachBackground && stabilized.some((line) => line.kind === "background_fold")),
     };
-  }, [displayItems, viewingHistory, lastLive, outgoing, liveStreamingOwner, foldBackground, isMain, leaderTimelineMode, collaborationRoles,
-    foldRoutineRelayReplies, detachBackground, pushGrading, latestReplyNeedsAttention, stale, waitingOnUser, stateUnknown,
+  }, [displayItems, viewingHistory, lastLive, outgoing, liveStreamingOwner, foldBackground, isMain, fullLog, collaborationRoles,
+    detachBackground, pushGrading, latestReplyNeedsAttention, stale, waitingOnUser, stateUnknown,
     compactingTail, activePending, askedModel, replyModelAgent, activeModelFallback]);
   lastLines.current = allLines;
   // The timeline split and the assistant display use the same history boundary: one feed walk per items change.
@@ -3325,6 +3331,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   );
   const itemsLoadError = !tr.items.length ? (tr.pageError || tr.error) : tr.anchored === false ? (tr.pageError ?? "") : "";
   const showItemsLoadError = Boolean(itemsLoadError && !detached && !notFound);
+  // The hub refused the first page because the chat's computer is being updated (node_updating, #35788).
+  const itemsUpdating = tr.pageErrorKind === "updating";
   // Keep empty-transcript "Loading chat" and inline "Processing…" mutually exclusive so at most one loader shows.
   const loadingChat = tr.loading && !tr.items.length && !opening && !hasFeedback && !showItemsLoadError;
   // While the first transcript page is not anchored, restored failed bubbles wait for the transcript; in-flight sends
@@ -5109,7 +5117,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         onTakeOver={footerTakeover && !footerTakeoverVisible && (claudeTakeover ?? session?.capabilities?.takeover)?.can_resume ? triggerTakeOver : undefined}
         onContinueTakeover={footerTakeover && (!claudeTakeover || session?.can_fork) ? triggerContinueTakeover : undefined}
         takeoverBusy={takeoverPending}
-        leaderView={leaderView}
+        foldLogToggle={foldLogToggle}
         swarmMid={!notFound ? mid : undefined}
         swarmSid={!notFound ? sid : undefined}
         swarmManager={session?.manager ?? assistantManager}
@@ -5122,7 +5130,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           mid, sid, layout: topicsLayout, manager: session?.manager ?? assistantManager,
           persistentFallback: isMain || directionName !== undefined, onJumpToItem: jumpToTopicItem, onOpenTodo: openTask,
         }}
-        leaderView={leaderView} lines={allLines} displayItems={displayItems}
       >
         {workspaceCheckpointFork && !embedded && !notFound && session && (
           <Suspense fallback={null}>
@@ -5210,6 +5217,11 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           retrying={itemsRetrying}
           autoRetryPending={Boolean(tr.autoRetryPending)}
           onRetry={retryItems}
+          updating={itemsUpdating && (
+            <Suspense fallback={null}>
+              <ItemsUpdatingNotice mid={mid} retrying={itemsRetrying} onRetry={retryItems} />
+            </Suspense>
+          )}
         />
       )}
       {chromePlacements.showPinnedAnchorBar && !notFound && (
@@ -5288,7 +5300,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             <LatestMessageTime.Provider value={latestTime}>
             {/* a first page that failed leaves the page blank under the notice: say what still works, Retry in reach (#28383) */}
             {showItemsLoadError && !tr.items.length && !loadingChat && !embedded && !viewingHistory && !displayItems.some((it) => !it.withdrawn) && shownPending.length === 0 && outbox.length === 0 && (
-              <ItemsLoadErrorHint canCompose={canCompose} retrying={itemsRetrying} onRetry={retryItems} />
+              <ItemsLoadErrorHint
+                canCompose={canCompose}
+                retrying={itemsRetrying}
+                onRetry={retryItems}
+                updating={itemsUpdating && (
+                  <Suspense fallback={null}>
+                    <ItemsUpdatingNotice mid={mid} hint retrying={itemsRetrying} onRetry={retryItems} />
+                  </Suspense>
+                )}
+              />
             )}
             {!tr.loading && !tr.error && !starting && !embedded && !viewingHistory && !reCtl?.tailRow && !displayItems.some((it) => !it.withdrawn) && !tr.streaming && shownPending.length === 0 && outbox.length === 0 && (!assistant || feed.length === 0) && (
               <LazyChatEmptyState
@@ -6008,7 +6029,7 @@ export const Header = memo(function Header({
   onTakeOver,
   onContinueTakeover,
   takeoverBusy = false,
-  leaderView,
+  foldLogToggle,
   swarmMid,
   swarmSid,
   swarmManager,
@@ -6069,8 +6090,8 @@ export const Header = memo(function Header({
   onContinueTakeover?: () => void;
   /** Disables top-bar ⋯ takeover items while a takeover request or confirmation dialog is active. */
   takeoverBusy?: boolean;
-  /** Existing direction view controls, available only after the leader-timeline placement is explicitly enabled. */
-  leaderView?: LeaderView;
+  /** Session-temporary full-log toggle for the ··· menu (only shown where default background folding applies). */
+  foldLogToggle?: { fullLog: boolean; onToggle: () => void };
   /** Stable primitive inputs for the lazy Live Swarm Board header trigger (keeps Header memo stable). */
   swarmMid?: string;
   swarmSid?: string;
@@ -6614,7 +6635,6 @@ export const Header = memo(function Header({
   });
 
   const menuLayout = agentMenuLayout.useModule(Boolean(session && menu.anchor));
-  const leaderLabels = leaderTimelineModule.useModule(Boolean(menu.anchor && leaderView))?.leaderTimelineLabels();
   const archiveMenuItems = session && menuLayout
     ? menuLayout.chatArchiveItems(session, features, archived, () => setDialog("delete"))
         .filter(({ key }) => key === "archive" ? overflowIds.has(CONVERSATION_ARCHIVE)
@@ -6745,17 +6765,28 @@ export const Header = memo(function Header({
     : panelItems.length && sessionItems.length
       ? [...panelItems, { ...sessionItems[0], divider: true }, ...sessionItems.slice(1)]
       : [...panelItems, ...sessionItems];
+  // #35466: the retired top LeaderTimelineBar's Full-log escape hatch survives as this session-only
+  // ··· row. It keeps the stable `leader-view-full` key and `leaderView.expand` target of the base
+  // menu action, so the governance entry ratchet sees the same action moving off the bar; its state
+  // source is now the unified default-fold session override (never persisted, reset per session).
+  const leaderView = foldLogToggle
+    ? { expanded: foldLogToggle.fullLog, expand: foldLogToggle.onToggle }
+    : undefined;
+  const leaderLabels = foldLogToggle
+    ? { fullLog: foldLogToggle.fullLog ? t("chat-chatview.restore_default_fold") : t("chat-chatview.expand_full_log") }
+    : undefined;
   if (leaderView && leaderLabels) {
     if (items.length) items[0] = { ...items[0], divider: true };
-    items.unshift(
-      { key: "leader-view-focused", label: leaderLabels.focused, icon: "list-filter", radio: true, checked: !leaderView.expanded, onSelect: leaderView.collapse },
-      { key: "leader-view-full", label: leaderLabels.fullLog, icon: "list", radio: true, checked: leaderView.expanded, onSelect: leaderView.expand },
-      leaderView.barHidden
-        ? { key: "leader-bar-visibility", label: leaderLabels.showBar, icon: "eye", onSelect: leaderView.restore }
-        : { key: "leader-bar-visibility", label: leaderLabels.hideBar, icon: "eye-off", onSelect: leaderView.dismiss },
-    );
+    items.unshift({
+      key: "leader-view-full",
+      label: leaderLabels.fullLog,
+      icon: leaderView.expanded ? "list-filter" : "list",
+      checkbox: true,
+      checked: leaderView.expanded,
+      onSelect: leaderView.expand,
+    });
   }
-  const showMore = items.length > 0 || Boolean(leaderView);
+  const showMore = items.length > 0 || Boolean(foldLogToggle);
   const showTakeoverButton = Boolean(
     fixed.controls.has("takeover-button") && !assistant && !hideTakeoverButtons && session &&
       (session.agent === "codex" || session.source_kind === "codex_history" || session.source_kind === "codex_app_server"),

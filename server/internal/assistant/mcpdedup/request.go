@@ -3,6 +3,7 @@ package mcpdedup
 import (
 	"context"
 	"encoding/json"
+	"sync/atomic"
 
 	"github.com/nwverse/persona/server/internal/assistant/foldadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -36,6 +37,8 @@ type Request struct {
 	clientSchemaSOTA          bool
 	clientSchemaCompact       bool
 	compactScheduleOnce       bool
+	// external is what Do learned of the result it handed back for this call (ExternalData); copies share it.
+	external *atomic.Bool
 }
 
 // DecodeRequest decodes the JSON params of a node "mcp.call" RPC.
@@ -88,6 +91,7 @@ func DecodeRequest(params json.RawMessage) (Request, error) {
 		clientSchemaSOTA:          wire.ClientSchemaSOTA,
 		clientSchemaCompact:       wire.ClientSchemaCompact,
 		compactScheduleOnce:       wire.CompactScheduleOnce,
+		external:                  new(atomic.Bool),
 	}, nil
 }
 
@@ -98,6 +102,7 @@ func NewRequest(sessionID, opID, name string, args json.RawMessage) Request {
 		args:      args,
 		sessionID: sessionID,
 		opID:      opID,
+		external:  new(atomic.Bool),
 	}
 }
 
@@ -139,6 +144,11 @@ func (r Request) VerifiedSecretStoreCaller() bool {
 	return r.verifiedSecretStoreCaller && r.name == "secret_store" && r.sessionID != "" &&
 		!r.assistant && !r.guest && !r.visibilityUnattributed
 }
+
+// ExternalData reports, once Do has returned for this call, whether the result it handed back, run now or replayed
+// from the call's receipt, is third-party content that taints the turn it reaches (an external_data tool's: its run
+// noted it, ExternalData), whatever that tool is by the replay (switched off, uninstalled, restarting).
+func (r Request) ExternalData() bool { return r.external != nil && r.external.Load() }
 
 // CallIDString returns the decoded string call_id, or "" if absent or non-string.
 func (r Request) CallIDString() string {

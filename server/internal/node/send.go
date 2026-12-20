@@ -558,7 +558,7 @@ func (n *Node) refreshFinishedHerdrPane(pane string) {
 		n.panesChanged()
 		n.notifySessionsSoon()
 		if n.events != nil {
-			n.events.poke(false)
+			n.events.Poke(false)
 		}
 	}
 }

@@ -172,6 +172,12 @@ export class TranscriptModel {
   private paneThinking: boolean = false;
   private paneCompacting: boolean = false;
   get historyKey(): string { return this.currentHistory() || ''; }
+  /**
+   * Monotonic history-replacement generation. Bumped in `observeHistory` whenever the node reports
+   * a new transcript `history` (which can reuse session/seq/fold ids). UI caches keyed by fold id
+   * invalidate on this same boundary, matching the model's own background-fold cache clear.
+   */
+  get historyGeneration(): number { return this.historyEpoch; }
   get continuityMode(): 'rustcore' | 'fallback' { return this.driver.mode; }
   get continuityDriver(): CoreContinuityDriver { return this.driver; }
   get liveTools(): readonly LiveToolCall[] { return this.toolActivity.calls; }

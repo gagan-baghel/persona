@@ -907,8 +907,10 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	defer cancel()
 	var said json.RawMessage
 	sentAt := time.Now()
+	ttftGen := h.currentProfileGen()
+	ttftKey := n.runtimeTrackKey(h, ttftGen, id)
 	if !command {
-		n.ttft.arm(id, sentAt, "")
+		n.ttft.armOwned(ttftKey, h.serial, ttftGen, sentAt, "")
 	}
 	requestedSendMode, _ := params["mode"].(string)
 	if ack := n.runtimeModeAckOf(id); requestedSendMode == "" || ack.host != h || ack.mode != requestedSendMode {
@@ -1001,7 +1003,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			}
 		}
 		if !command && !maybeDelivered(err) {
-			n.ttft.disarm(id, sentAt)
+			n.ttft.disarmOwned(ttftKey, h.serial, ttftGen, sentAt)
 		}
 		if isRPCError(err) {
 			return "", n.localizeSupervisionRefusal(ctx, n.runtimeBackgroundRefusal(ctx, id, err))
@@ -1035,7 +1037,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	queued := runtimeAnswerFlag(said, "queued")
 	if queued {
 		if !command {
-			n.ttft.disarm(id, sentAt)
+			n.ttft.disarmOwned(ttftKey, h.serial, ttftGen, sentAt)
 		}
 		sessionexec.MarkQueued(ctx, runtimeAnswerFlag(said, "queued_durable"))
 	}
@@ -1099,13 +1101,12 @@ func clientMsgIDFrom(ctx context.Context) string {
 	return id
 }
 
-// assistantSendResult builds the assistant.send RPC payload, including the settled permission_mode when known so the
-// hub reflects runtime-side mode degradation (for example agy falling back from auto to bypassPermissions). Queued
-// means the runtime accepted the input behind its active turn; it is not yet a transcript delivery.
-func (n *Node) assistantSendResult(id string, queued sessionexec.QueueReceipt) map[string]any {
+// assistantSendResult builds the assistant.send answer: queued (the runtime holds the input behind its active turn;
+// nil: this send cannot tell, left out), queued_durable, and the permission_mode a runtime may have degraded to.
+func (n *Node) assistantSendResult(id string, queued *sessionexec.QueueReceipt) map[string]any {
 	res := map[string]any{"session_id": id}
-	if queued.Queued() {
-		res["queued"] = true
+	if queued != nil {
+		res["queued"] = queued.Queued()
 		if queued.Durable() {
 			res["queued_durable"] = true
 		}
@@ -1154,6 +1155,15 @@ func (n *Node) assistantInterruptRuntime(ctx context.Context, id string) error {
 // interruptRuntimeTurn asks the current owner to stop just the turn. Only
 // an explicit Stop revokes the conversation's startup authorizations.
 func (n *Node) interruptRuntimeTurn(ctx context.Context, h *runtimeConn, id string, interactive bool) (bool, error) {
+	if h != nil && h.quarantined() {
+		return false, runtimeextras.ErrRuntimeQuarantined(h.label())
+	}
+	dctx := runtimeDispatchFrom(ctx)
+	if n.runtimes != nil {
+		if _, err := n.runtimes.checkDispatchCtx(h, id, isAgyDesktopSessionID(id), dctx); err != nil {
+			return false, err
+		}
+	}
 	cctx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 	defer cancel()
 	var out json.RawMessage
@@ -1197,13 +1207,14 @@ func (n *Node) runtimeStartWith(ctx context.Context, h *runtimeConn, params map[
 	if ms := runtimeextras.RuntimeStartTimeoutMS(cctx); ms > 0 {
 		callParams["timeout_ms"] = ms
 	}
+	startGen := h.currentProfileGen()
 	var res struct {
 		Session proto.Session `json:"session"`
 	}
 	if err := h.peer.Call(cctx, "session.start", callParams, &res); err != nil {
 		return nil, err
 	}
-	return n.listStarted(h, res.Session, "")
+	return n.listStartedAtGen(h, startGen, res.Session, "")
 }
 
 // runtimeInstructions is the first message's instructions for an assistant on a runtime: the memory it shares with
@@ -1285,18 +1296,12 @@ func (n *Node) restoreAssistantInstructionFallback(cwd string) {
 	}
 }
 
-// gateScript is a command gate's script in the assistant's directory, "" when its skill is not there.
+// gateScript finds a command gate's skill in this runtime view, the owner's skills, or the main assistant.
 func (n *Node) gateScript(cwd string, g *proto.CommandGate) string {
-	if g == nil || g.Script == "" {
+	if g == nil {
 		return ""
 	}
-	for _, dir := range []string{filepath.Join(cwd, ".agents", "skills"), filepath.Join(cwd, ".claude", "skills")} {
-		p := filepath.Join(dir, filepath.FromSlash(g.Script))
-		if strings.HasPrefix(filepath.Clean(p), filepath.Clean(dir)+string(os.PathSeparator)) && fileExists(p) {
-			return p
-		}
-	}
-	return ""
+	return assistantskills.GateScript(cwd, n.assistantDirOf(".persona/assistant"), assistantskills.UserDir(), g.Script)
 }
 
 // gateTool is the command gate offering the runtime tool name, nil when none does.
@@ -1321,7 +1326,7 @@ func (n *Node) gateTools() []proto.Tool {
 		if g.Tool == nil || g.Tool.Name == "" {
 			continue
 		}
-		if !fileExists(filepath.Join(assistantskills.UserDir(), filepath.FromSlash(g.Script))) && n.gateScript(identity.AssistantDir(n.home), &g) == "" {
+		if n.gateScript(identity.AssistantDir(n.home), &g) == "" {
 			continue
 		}
 		out = append(out, proto.Tool{Name: g.Tool.Name, Description: g.Tool.Description, InputSchema: gateToolSchema(g),

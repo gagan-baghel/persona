@@ -170,7 +170,7 @@ func (n *Node) callRuntimeTool(ctx context.Context, reg *runtimeRegistry, h *run
 		return nil, errUnsupportedForDaemons("non-A2A tools")
 	}
 	// As the assistant only for one of the assistant's conversations that this runtime runs.
-	owned := reg.owns(h, p.SessionID)
+	mcpGen, owned := reg.ownsGen(h, p.SessionID)
 	if (p.Name == assistantwire.ExpandEventTool || assistantwire.IsResourceLaneTool(p.Name)) && (!owned || p.SessionID == "") {
 		return proto.TextResult(verifiedSessionRequiredMsg(p.Name), true), nil
 	}
@@ -245,7 +245,11 @@ func (n *Node) callRuntimeTool(ctx context.Context, reg *runtimeRegistry, h *run
 	}
 	err := n.peer.Call(ctx, "mcp.call", params, &res)
 	if err == nil {
-		res = n.toolViews.stripRaw(p.SessionID, p.Name, res)
+		tvKey, serial, gen := "", 0, uint64(0)
+		if owned && reg.ownsAtGen(h, p.SessionID, mcpGen) {
+			tvKey, serial, gen = n.runtimeTrackKey(h, mcpGen, p.SessionID), h.serial, mcpGen
+		}
+		res = n.toolViews.stripRawOwned(tvKey, serial, gen, p.Name, res)
 	}
 	return res, err
 }

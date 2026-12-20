@@ -1460,7 +1460,7 @@ func (c *Component) ClassifyEndedMessageSend(ctx context.Context, id string, row
 			return FormatWithdrawOutcome(id, WithdrawStatusAlreadySent, "", c.lookupOutboundEventID(ctx, id, row, now), false), nil
 		case db.PreparedApprovalExecuting:
 			return FormatWithdrawOutcome(id, WithdrawStatusExecutionInProgress, "", "", false), nil
-		case db.PreparedApprovalFailed:
+		case db.PreparedApprovalFailed, db.PreparedApprovalUncertain:
 			return FormatWithdrawOutcome(id, WithdrawStatusExecutionUncertain, "", "", false), nil
 		case db.PreparedApprovalDenied:
 			return FormatWithdrawOutcome(id, WithdrawStatusAlreadyDenied, "", "", false), nil
@@ -1611,7 +1611,7 @@ func evaluateMessageSendCoalesce(
 				return "", ErrAlreadyAttempted
 			}
 			return "", fmt.Errorf("%w: idempotency_key conflict: message_send approval %s was already completed with different target or payload; use a new idempotency_key", ErrMessageSendConflict, bySendID.InteractionID)
-		case bySendID.State == db.PreparedApprovalExecuting || bySendID.State == db.PreparedApprovalFailed:
+		case bySendID.State == db.PreparedApprovalExecuting || bySendID.State == db.PreparedApprovalFailed || bySendID.State == db.PreparedApprovalUncertain:
 			return "", fmt.Errorf("%w: message_send approval %s is already %s; inspect current state before retrying", ErrMessageSendConflict, bySendID.InteractionID, bySendID.State)
 		}
 		// Terminal withdrawn/denied/expired/cancelled: allow fresh card (unless another active same-payload card exists via byHash).

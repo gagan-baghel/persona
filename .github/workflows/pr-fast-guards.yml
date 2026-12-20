@@ -43,6 +43,8 @@ jobs:
             /android/settings.gradle.kts
             /server/internal/db/
             /server/internal/archguard/
+            /server/internal/agentexec/agy/turnfsm/trace.go
+            /server/internal/agentexec/agy/turnfsm/tla/
             /server/go.mod
             /server/go.sum
             /CLAUDE.md
@@ -193,6 +195,12 @@ jobs:
           mode=()
           if grep -q -- '--pr-static' "$guard"; then mode=(--pr-static); fi
           python3 -I -B "$guard" "${mode[@]}" --root "$GITHUB_WORKSPACE" --base "$BASE" --head HEAD
+      # Pure-Python TLA<->Go edge drift guard; the script path-gates itself and
+      # skips when no turn-lifecycle path changed. The JSONL export/validation
+      # needs Go and runs in the archguard job below.
+      - name: AGY TLA/Go edge drift gate
+        shell: bash
+        run: python3 -I -B scripts/ci/agy_trace_check.py gate --base "$BASE"
       - name: Check formatting of changed Go files
         shell: bash
         run: |
@@ -279,3 +287,11 @@ jobs:
           if [[ -z "$existing" ]]; then source=HEAD; fi
           git -C "$GITHUB_WORKSPACE" show "$source:$helper" > "$RUNNER_TEMP/archguard_delta.py"
           python3 -I -B "$RUNNER_TEMP/archguard_delta.py" --base "$BASE"
+      # Path-gated JSONL cross-check: export a deterministic trace from the real
+      # turnfsm kernel and validate its edges/guards/invariants against the TLA
+      # model. The script exits 0 immediately when no guarded path changed.
+      - name: AGY turnfsm JSONL trace cross-check
+        env:
+          BASE: ${{ needs.static.outputs.base }}
+        shell: bash
+        run: bash scripts/ci/agy_trace_gate.sh --base "$BASE"

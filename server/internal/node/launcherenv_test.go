@@ -49,7 +49,7 @@ func legacyManagedEnv(l proto.ManagedLauncher) []string {
 	}
 	env = append(env, artifactsOff)
 	if !anthropicEndpoint(l.BaseURL) {
-		env = append(env, "ENABLE_TOOL_SEARCH=false")
+		env = append(env, "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1", "ENABLE_TOOL_SEARCH=false")
 	}
 	return env
 }

@@ -195,3 +195,19 @@ func TestComputerInspectCapabilityAnnouncedAndOptional(t *testing.T) {
 		t.Fatalf("%q is required: managers must keep driving older nodes without it", ComputerInspect)
 	}
 }
+
+func TestFallsBackToLegacyCallAndRetireCancel(t *testing.T) {
+	for _, m := range []string{StopIfIdle, RetireGuarded, SessionClose, SessionArchiveGuarded} {
+		if !SupportsRetireCancel(m) {
+			t.Fatalf("SupportsRetireCancel(%q) = false, want true", m)
+		}
+	}
+	if !FallsBackToLegacyCall(SessionClose) {
+		t.Fatal("FallsBackToLegacyCall(SessionClose) = false, want true")
+	}
+	for _, m := range []string{StopIfIdle, RetireGuarded, SessionArchiveGuarded, "session.send"} {
+		if FallsBackToLegacyCall(m) {
+			t.Fatalf("FallsBackToLegacyCall(%q) = true, want false", m)
+		}
+	}
+}

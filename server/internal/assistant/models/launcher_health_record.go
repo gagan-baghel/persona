@@ -538,9 +538,9 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 	if rec.State != HealthNotLoggedIn {
 		rec.SignedOutAt = time.Time{}
 	}
-	rec.RouteModel = ""
+	rec.RouteModel, rec.RouteWide = "", false
 	if !(target.multiProto && target.protocol != "") && rec.Kind == ErrKindModelRoute { // an endpoint's kind is not the record's
-		rec.RouteModel = nextRouteModel(old, kind, r, cleanErr)
+		rec.RouteModel, rec.RouteWide = nextRouteModel(old, kind, r, r.Err)
 	}
 	rec.recordModelCooldown(r, at)
 	if r.Ok {

@@ -317,7 +317,7 @@ func (s *Service) toolTodoGet(ctx context.Context, machine, self string, args js
 		b.WriteString("For explicit owner cancellation, its supervisor may use task_review verdict=cancelled with owner_cancel_decision_id from this follow-up and a note; it must also supervise the sources. This records owner abandonment on each source finding without completion. Otherwise the parent to-do's supervisor must dispose of each received finding with task_review verdict=findings and findings_review (for example, owner_drop_decision_id).\n")
 	}
 	if t.Supervision != nil {
-		if report := t.Supervision.Investigation; report != nil {
+		if report := t.Supervision.Investigation; !report.unreportedEmpty() {
 			body, err := json.Marshal(report)
 			if err != nil {
 				return "", err

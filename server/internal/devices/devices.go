@@ -774,10 +774,15 @@ func (d *Devices) forward(machine, event string, params any) {
 }
 
 // Call is devices.call: a call to a machine's node, coded for the hub (no_device, machine_offline, node_closed;
-// the node's own coded errors as they are; held for a session.send that may be, held.go).
+// the node's own coded errors as they are; held for a session.send that may be, held.go). A read of a computer being
+// updated says so instead of waiting (deploy_reads.go).
 func (d *Devices) Call(ctx context.Context, p devicewire.NodeCall) (json.RawMessage, error) {
+	ctx, settle, refused := d.updatingRead(ctx, p)
+	if refused != nil {
+		return nil, refused
+	}
 	out, err := d.callNode(ctx, p)
-	if err != nil {
+	if err = settle(err); err != nil {
 		return nil, wireError(err)
 	}
 	return out, nil
@@ -810,6 +815,9 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	if p.Method == proto.MethodTelemetrySpans {
 		return nil, errReservedTelemetrySpans
 	}
+	if p.Method == proto.MethodDebugTraceQuery {
+		return nil, errReservedDebugTraceQuery
+	}
 	m := d.machineByID(p.MachineID)
 	if m == nil {
 		return nil, &rpc.Error{Code: devicewire.CodeNoDevice, Message: fmt.Sprintf("no machine %q", p.MachineID)}
@@ -825,9 +833,10 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(p.TimeoutMS)*time.Millisecond)
 		defer cancel()
 	}
-	// The trace the hub's call carried goes on to the node, where a send's span starts under it (rpc.CallerTrace).
-	ctx = rpc.WithTrace(ctx, rpc.CallerTrace(ctx))
-	d.handedTrace(m.cfg.ID, rpc.CallerTrace(ctx)) // its node may relay spans of that trace (node_spans.go)
+	// The trace and lineage the hub's call carried go on to the node (rpc.CallerTrace / causaltrace).
+	var handedTP string
+	ctx, handedTP = propagateNodeTrace(ctx)
+	d.handedTrace(m.cfg.ID, handedTP) // its node may relay spans of that trace (node_spans.go)
 	params := p.Params
 	if len(params) == 0 {
 		params = json.RawMessage(`{}`)
@@ -1295,6 +1304,9 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	if strings.HasPrefix(method, "net.") {
 		return nil, errReservedNetMethod
 	}
+	if method == proto.MethodDebugTraceQuery {
+		return nil, errReservedDebugTraceQuery
+	}
 	m := d.machineByID(id)
 	if m == nil {
 		return nil, ErrNoMachine
@@ -1373,6 +1385,8 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	} else if isForegroundCallNodeRead(method, params) {
 		defer d.enterForegroundRead(m)()
 	}
+	ctx, handedTP := propagateNodeTrace(ctx)
+	d.handedTrace(m.cfg.ID, handedTP)
 	var out json.RawMessage
 	_, routeMeta, err := m.callWithSessionLane(ctx, method, params, func(callParams json.RawMessage) error {
 		out = nil

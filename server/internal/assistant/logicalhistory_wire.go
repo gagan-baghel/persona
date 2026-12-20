@@ -31,7 +31,7 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 		return c
 	}
 	h := logicalHistoryHost{s, s, s}
-	s.branches.CompareAndSwap(nil, logicalhistory.New(h, h, logicalhistory.WithPendingInteractions(s.pendingInteractionsForSession)))
+	s.branches.CompareAndSwap(nil, logicalhistory.New(h, h, logicalhistory.WithPendingInteractions(s.pendingInteractionsForSession), logicalhistory.WithOpenPlanIDs(s.openPlanIDsForSession)))
 	return s.branches.Load()
 }
 

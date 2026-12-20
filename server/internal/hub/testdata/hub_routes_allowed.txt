@@ -60,6 +60,8 @@ GET /api/v1/hub/changelog # deployed build history and derived release highlight
 GET /api/v1/hub/changelog/settings # Hub upgrade notification preference
 GET /api/v1/hub/errors/summary # hub process diagnostics
 GET /api/v1/hub/recovery # hub installation administration: read-only whole-install inventory
+GET /api/v1/hub/traces # hub causal trace ring inspection
+GET /api/v1/hub/traces/{id} # hub causal trace ring lookup by trace_id or lineage_id
 GET /api/v1/hub/update
 GET /api/v1/hub/update/backup-scope # hub installation administration: declared local backup metadata
 GET /api/v1/hub/update/backups # hub installation administration: owned local recovery snapshots

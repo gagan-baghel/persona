@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -117,16 +116,9 @@ var codexAppDBs = struct {
 var codexAppDBGlob = filepath.Glob
 
 // codexAppDBPath is the newest state database in home (state_5.sqlite in 2026-11): its number goes up with its schema.
+// The numeric selection rule lives in appdb.StateDBPath; the root glob seam is kept for the list-pass glob count.
 func codexAppDBPath(home string) string {
-	paths, _ := codexAppDBGlob(filepath.Join(home, "state_*.sqlite"))
-	best, bestN := "", -1
-	for _, p := range paths {
-		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), "state_"), ".sqlite"))
-		if err == nil && n > bestN {
-			best, bestN = p, n
-		}
-	}
-	return best
+	return appdb.StateDBPath(home, codexAppDBGlob)
 }
 
 // codexAppThreads: the database's unarchived rows of the chats the Codex App's sidebar lists, by thread id; nil without

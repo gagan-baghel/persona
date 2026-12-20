@@ -486,6 +486,7 @@ func (s *Service) relayLocked(ctx context.Context) bool {
 				// Keep the ID an older manager may already have sent. New
 				q[i].OnceID = legacyRelayMsgID(to, q[i])
 			}
+			s.autonomyEngine().RestoreRelayMark(to, relayMsgID(to, q[i]), q[i].Text, q[i].source(), q[i].DeliveryQueued, q[i].TriedAt, q[i].DoubtedAt) // a restart's taint (autonomy/taint)
 		}
 		rs.Queue[to] = q
 	}

@@ -3,8 +3,6 @@ package knowledge
 import (
 	"bytes"
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/nwverse/persona/server/internal/entityref"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -876,7 +873,7 @@ func ProjectKBEntityRef(kbKind, name, rawURL, machineKey, scope string) (entityr
 	key := strings.TrimSpace(machineKey)
 	refAlias := ""
 	if key != "" {
-		refAlias = kind.String() + ":" + opaqueEntityHandle(key)
+		refAlias = kind.String() + ":" + kb.OpaqueEntityHandle(key)
 	}
 	opts := []entityref.RefOption{
 		entityref.WithProvenance(entityref.SourceKB(), scope),
@@ -913,7 +910,7 @@ func ProjectKBDetailEntityRef(kbKind string, d *kb.Detail, scope string) (entity
 	candidates := make([]string, 0, 2+len(meta.SourceURLs))
 	candidates = append(candidates, meta.URL, meta.SourceURL)
 	candidates = append(candidates, meta.SourceURLs...)
-	displayURL, err := selectKBDisplayURL(candidates)
+	displayURL, err := kb.SelectDisplayURL(candidates)
 	if err != nil {
 		return entityref.Ref{}, err
 	}
@@ -946,54 +943,4 @@ func mapKBEntityKind(kbKind string) (entityref.EntityKind, bool) {
 	default:
 		return entityref.ParseEntityKind(kbKind)
 	}
-}
-
-func opaqueEntityHandle(rawKey string) string {
-	sum := sha256.Sum256([]byte(rawKey))
-	return hex.EncodeToString(sum[:4])
-}
-
-func selectKBDisplayURL(candidates []string) (string, error) {
-	selected := ""
-	for _, raw := range candidates {
-		for _, r := range raw {
-			if unicode.IsControl(r) {
-				return "", errors.New("knowledge: stored entity URL contains control characters")
-			}
-		}
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			continue
-		}
-		switch extractKBURIScheme(trimmed) {
-		case "javascript", "data", "vbscript":
-			return "", fmt.Errorf("knowledge: stored entity URL uses unsafe scheme %q", extractKBURIScheme(trimmed))
-		case "http", "https":
-			if selected == "" {
-				selected = trimmed
-			}
-		}
-	}
-	return selected, nil
-}
-
-func extractKBURIScheme(s string) string {
-	colon := strings.IndexByte(s, ':')
-	if colon <= 0 {
-		return ""
-	}
-	cand := s[:colon]
-	for i := 0; i < len(cand); i++ {
-		c := cand[i]
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-		isDigit := c >= '0' && c <= '9'
-		if i == 0 {
-			if !isAlpha {
-				return ""
-			}
-		} else if !isAlpha && !isDigit && c != '+' && c != '-' && c != '.' {
-			return ""
-		}
-	}
-	return strings.ToLower(cand)
 }

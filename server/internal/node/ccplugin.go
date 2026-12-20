@@ -811,9 +811,8 @@ func validCCPluginReqID(id string) bool { return peer.ValidReqID(id) }
 // clipReason keeps the historical helper name.
 func clipReason(s string) string { return peer.ClipReason(s) }
 
-// ccPluginNeedle/ccPluginSeen/ccPluginLineSeen keep the historical names.
-func ccPluginNeedle(text string) string             { return peer.PluginNeedle(text) }
-func ccPluginLineSeen(l []byte, needle string) bool { return peer.PluginLineSeen(l, needle) }
+// ccPluginNeedle/ccPluginSeen keep the historical names for root call sites.
+func ccPluginNeedle(text string) string { return peer.PluginNeedle(text) }
 func ccPluginSeen(path string, offset int64, needle string) bool {
 	return peer.PluginSeen(path, offset, needle)
 }

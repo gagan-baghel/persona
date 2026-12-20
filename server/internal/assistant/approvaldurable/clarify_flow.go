@@ -290,7 +290,7 @@ func (f ClarifyFlow) StartPreparedTimer(p ClarifyPort, card ClarifyCard) {
 	}
 	a.DecisionGen++
 	gen := a.DecisionGen
-	wait := min(max(0, time.Until(a.DecisionDeadline)), p.InitialWait())
+	wait := min(max(0, time.Until(a.DecisionDeadline)), a.Op.InitialWaitOr(p.InitialWait()))
 	a.DecisionTimer = time.AfterFunc(wait, func() {
 		f.ExpirePreparedGen(p, card, gen)
 	})

@@ -575,6 +575,7 @@
   "labs.health_main_chat": "持续健康对话",
   "labs.main_context_menu": "在主对话菜单中将上下文操作归入「上下文」",
   "labs.hide_leader_view_bar": "隐藏方向对话的「精简视图/完整日志」切换条",
+  "labs.sidebar_derived_click_popover": "单击对话行时弹出派生工作浮窗",
   "labs.workspace_checkpoint_rewind": "工作区检查点回退",
   "labs.timeline_highlights": "对话时间线重点",
   "labs.agents_highlights": "智能体重点",

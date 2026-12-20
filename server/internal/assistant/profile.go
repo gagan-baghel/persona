@@ -974,30 +974,6 @@ func inboxTriageEnabledOf(v Settings) bool    { return quietOn(v.InboxTriageEnab
 func inboxTranslateEnabledOf(v Settings) bool { return quietOn(v.InboxTranslateEnabled) }
 func schedulesPausedOf(v Settings) bool       { return v.SchedulesPaused != nil && *v.SchedulesPaused }
 
-// inboxTriagePurpose covers Sorting's own legacy purpose and each of its Inbox operations. Drafts, translation and
-// Agent naming are separate actions and do not follow the inbox triage switch.
-func inboxTriagePurpose(purpose string) bool {
-	return purpose == purposeTriage || purpose == purposeJudge || strings.HasPrefix(purpose, "inbox.triage.")
-}
-
-type inboxTriageCallKey struct{}
-
-func withInboxTriageCall(ctx context.Context) context.Context {
-	return context.WithValue(ctx, inboxTriageCallKey{}, true)
-}
-
-// inboxTriageModelAllowed keeps the shared legacy purpose available to todo categorization and changelog summaries;
-// only the Inbox's own wrappers mark that use. The operation-specific purposes belong only to the Inbox.
-func inboxTriageModelAllowed(ctx context.Context, v Settings, purpose string) bool {
-	if !inboxTriagePurpose(purpose) {
-		return true
-	}
-	if purpose == purposeTriage && ctx.Value(inboxTriageCallKey{}) == nil {
-		return true
-	}
-	return inboxTriageEnabledOf(v)
-}
-
 // mainTasksQuiet: a task opened from the main conversation now is quiet (main_tasks_quiet, on by default).
 func (s *Service) mainTasksQuiet(ctx context.Context) bool {
 	return quietOn(s.settings(ctx).MainTasksQuiet)

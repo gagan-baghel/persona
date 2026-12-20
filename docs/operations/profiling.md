@@ -70,12 +70,14 @@ only with maintainers.
 
 ## Manager bus traffic
 
-Manager bus traffic summaries are off by default. Set `PERSONA_BUS_STATS=1` in the hub's environment and restart it to
-log `bus traffic minute=…` lines. Each line gives the manager ID, connection generation, direction from the hub, and
+Native low-cardinality bus frame and byte counters are always on in memory, exported directly to OTel metrics (when
+configured) and exposed in `/api/v1/health/deep` (`bus_counters`) without parsing log lines. Per-minute log summaries
+are off by default: set `PERSONA_BUS_STATS=1` in the hub's environment and restart it to additionally log
+`bus traffic minute=…` lines. Each line gives the manager ID, connection generation, direction from the hub, and
 RPC method or event for a UTC minute. Replies use the request's method with `:resp` and unmatched replies use
 `unknown:resp`. The count, total bytes and largest envelope measure serialized RPC messages before WebSocket compression,
 excluding transport headers. The hub includes route templates and known device operations where available. The summaries
-contain only metadata. Remove the variable and restart the hub to turn them off.
+contain only metadata. Remove the variable and restart the hub to turn per-minute logging off.
 
 ## Memory guard
 

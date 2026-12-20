@@ -222,7 +222,7 @@ func (h *Hub) meshHandleLocked() *federation.Mesh {
 // no TryLock; construction only takes field addresses and needs no lock.
 func (h *Hub) peerComponent() *federation.Peer {
 	h.peerFedOnce.Do(func() {
-		h.peerFed = federation.NewPeer(federationPort{h}, h.meshHandleLocked(), &h.tunnel)
+		h.peerFed = federation.NewPeer(federationPort{h}, h.meshHandleLocked(), &h.tunnel, federation.DecodeMachineCfg[MachineConfig])
 	})
 	return h.peerFed
 }

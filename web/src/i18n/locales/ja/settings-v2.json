@@ -197,7 +197,7 @@
   "copy_unavailable": "この Persona サーバーまたはアシスタントでは移植可能設定のコピーを利用できません。",
   "copy_key_main_tasks_quiet": "メインチャットでバックグラウンドタスク通知を静かに保つ",
   "copy_key_supervised_tasks_quiet_unread": "監督対象タスクセッションを「未読」に入れない",
-  "copy_key_main_background_folded": "メインチャットでバックグラウンドタスクの進行を折りたたむ",
+  "copy_key_main_background_folded": "メイン会話と担当の会話でバックグラウンド活動を折りたたむ",
   "copy_key_recent_task_chats": "サイドバーの「最近」に定期タスクチャットを表示",
   "copy_key_idle_auto_compact": "アイドル時に会話を自動圧縮",
   "cap_surface_title": "アシスタントのツールを絞る",

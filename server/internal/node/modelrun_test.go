@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/agygeminidir"
@@ -812,7 +813,7 @@ func TestModelRunAgyFirstCancellationDeterminesOutcome(t *testing.T) {
 				cancelParent(context.DeadlineExceeded)
 			}
 			timeout := &rpc.Error{Code: proto.CodeModelRunTimeout}
-			answer, err := runAgyModelCommand(ctx, onAuth, cmd, proto.ModelRunParams{Launcher: "agy"}, timeout)
+			answer, err := runAgyModelCommandIn(ctx, onAuth, cmd, proto.ModelRunParams{Launcher: "agy"}, "", timeout)
 			if context.Cause(parent) != context.DeadlineExceeded || runCode(err) != tc.wantCode ||
 				(tc.wantCode == "" && (err != nil || answer.Text != "ok")) {
 				t.Fatalf("parent=%v answer=%q code=%q (want %q) err=%v", context.Cause(parent), answer.Text, runCode(err), tc.wantCode, err)
@@ -845,7 +846,7 @@ func TestModelRunAgyDeadlineReleasesInheritedOutput(t *testing.T) {
 	cmd.SysProcAttr = osproc.SessionGroupAttr()
 	cmd.Stdin = gate
 	var watchdog *time.Timer
-	out, _ := runWithEarlyAuthDetect(ctx, cancel, cmd, func(line string) bool {
+	out, _ := modelpool.RunWithEarlyAuthDetect(ctx, cancel, cmd, func(line string) bool {
 		if line == "holding" && setupGuard.Stop() {
 			// Start the cancellation and the regression guard only once the child owns stdout.
 			timer := time.AfterFunc(20*time.Millisecond, func() { cancel(context.DeadlineExceeded) })

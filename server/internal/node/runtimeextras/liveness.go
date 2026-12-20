@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/supervise/liveness"
 )
@@ -300,22 +302,58 @@ func (r *RuntimeProbeRunner) logTransition(tr liveness.Transition) {
 	if r.logf == nil {
 		return
 	}
+	logger := causaltrace.NewLogfAdapter(r.logf, "runtime")
 	if tr.SleepGap() {
-		r.logf("runtime liveness: runtime=%s serial=%d event=sleep_gap mode=%s from=%s to=%s wake_grace=%v",
-			r.runtime, r.serial, tr.Mode(), tr.From(), tr.To(), tr.InWakeGrace())
+		logger.Info("runtime liveness",
+			slog.String("runtime", r.runtime),
+			slog.Int("serial", r.serial),
+			slog.String("event", "sleep_gap"),
+			slog.String("mode", tr.Mode().String()),
+			slog.String("from", tr.From().String()),
+			slog.String("to", tr.To().String()),
+			slog.Bool("wake_grace", tr.InWakeGrace()),
+		)
 	}
 	switch {
 	case tr.WouldQuarantine():
-		r.logf("runtime liveness: runtime=%s serial=%d event=would_quarantine mode=%s strikes=%d false_alive_duration=%s",
-			r.runtime, r.serial, tr.Mode(), tr.Strikes(), tr.FalseAliveDuration())
+		logger.Warn("runtime liveness",
+			slog.String("runtime", r.runtime),
+			slog.Int("serial", r.serial),
+			slog.String("event", "would_quarantine"),
+			slog.String("mode", tr.Mode().String()),
+			slog.Int("strikes", tr.Strikes()),
+			slog.Duration("false_alive_duration", tr.FalseAliveDuration()),
+		)
 	case tr.ActionQuarantine():
-		r.logf("runtime liveness: runtime=%s serial=%d event=quarantined mode=%s from=%s to=%s strikes=%d",
-			r.runtime, r.serial, tr.Mode(), tr.From(), tr.To(), tr.Strikes())
+		logger.Warn("runtime liveness",
+			slog.String("runtime", r.runtime),
+			slog.Int("serial", r.serial),
+			slog.String("event", "quarantined"),
+			slog.String("mode", tr.Mode().String()),
+			slog.String("from", tr.From().String()),
+			slog.String("to", tr.To().String()),
+			slog.Int("strikes", tr.Strikes()),
+		)
 	case tr.Recovered():
-		r.logf("runtime liveness: runtime=%s serial=%d event=recovered mode=%s from=%s to=%s false_alive_duration=%s stall_duration=%s",
-			r.runtime, r.serial, tr.Mode(), tr.From(), tr.To(), tr.FalseAliveDuration(), tr.StallDuration())
+		logger.Info("runtime liveness",
+			slog.String("runtime", r.runtime),
+			slog.Int("serial", r.serial),
+			slog.String("event", "recovered"),
+			slog.String("mode", tr.Mode().String()),
+			slog.String("from", tr.From().String()),
+			slog.String("to", tr.To().String()),
+			slog.Duration("false_alive_duration", tr.FalseAliveDuration()),
+			slog.Duration("stall_duration", tr.StallDuration()),
+		)
 	case tr.Changed() && !tr.SleepGap():
-		r.logf("runtime liveness: runtime=%s serial=%d event=transition mode=%s from=%s to=%s strikes=%d",
-			r.runtime, r.serial, tr.Mode(), tr.From(), tr.To(), tr.Strikes())
+		logger.Info("runtime liveness",
+			slog.String("runtime", r.runtime),
+			slog.Int("serial", r.serial),
+			slog.String("event", "transition"),
+			slog.String("mode", tr.Mode().String()),
+			slog.String("from", tr.From().String()),
+			slog.String("to", tr.To().String()),
+			slog.Int("strikes", tr.Strikes()),
+		)
 	}
 }

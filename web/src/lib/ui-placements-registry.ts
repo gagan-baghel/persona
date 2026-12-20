@@ -128,7 +128,6 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       "core/conversation.goal-bar",
       "core/conversation.running-status-bar",
       "core/conversation.queue-strip",
-      "core/conversation.leader-timeline",
     ),
     {
       ...items(

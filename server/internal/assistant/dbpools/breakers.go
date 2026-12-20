@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
@@ -13,7 +14,20 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/breakerreg"
+	"github.com/nwverse/persona/server/internal/spendcap"
 )
+
+var workflowBudgetProbe atomic.Pointer[breakerreg.Probe]
+
+// SetWorkflowBudgetProbe registers (or clears when nil) the Manager workflow budget breaker probe
+// reported under "workflow.budget" by ManagerBreakerProbe.
+func SetWorkflowBudgetProbe(p breakerreg.Probe) {
+	if p == nil {
+		workflowBudgetProbe.Store(nil)
+		return
+	}
+	workflowBudgetProbe.Store(&p)
+}
 
 type extensionBreakersReader interface {
 	ExtensionBreakers(time.Time) []breakerreg.Snapshot
@@ -32,7 +46,20 @@ func ManagerBreakerProbe(_ context.Context, m *models.Component, cards *cardburs
 	})
 	reg.Register(func(now time.Time) []breakerreg.Snapshot { return channelPaceSnapshots(m, now) })
 	reg.Register(func(time.Time) []breakerreg.Snapshot { return launcherHealthSnapshots(m) })
+	reg.Register(func(now time.Time) []breakerreg.Snapshot {
+		if m == nil {
+			return breakerreg.SummarizeClosed("models.canary", nil, breakerreg.DefaultMaxActive)
+		}
+		return m.CanaryBreakerSnapshots(now)
+	})
 	reg.Register(cards.BreakerSnapshots)
+	reg.Register(func(now time.Time) []breakerreg.Snapshot { return spendcap.Default().BreakerSnapshots(now) })
+	reg.Register(func(now time.Time) []breakerreg.Snapshot {
+		if p := workflowBudgetProbe.Load(); p != nil && *p != nil {
+			return (*p)(now)
+		}
+		return nil
+	})
 	reg.Register(func(now time.Time) []breakerreg.Snapshot {
 		if r, ok := ext.(extensionBreakersReader); ok {
 			return r.ExtensionBreakers(now)

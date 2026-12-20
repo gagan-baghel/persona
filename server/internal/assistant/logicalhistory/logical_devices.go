@@ -15,11 +15,13 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -141,12 +143,12 @@ func (c *Component) RefreshLogicalIndex() {
 // DeviceSummaryNoDB reads a machine's live online summary strictly from memory, consulting the
 // cached logical index instead of querying Postgres when s.devs is a *logicalDevices wrapper.
 func (c *Component) DeviceSummaryNoDB(machine string) (devices.Summary, bool) {
-	if c.w.Devices() == nil {
+	if c.w.DeviceLayer() == nil {
 		return devices.Summary{}, false
 	}
-	ld, ok := c.w.Devices().(*LogicalDevices)
+	ld, ok := c.w.DeviceLayer().(*LogicalDevices)
 	if !ok {
-		return c.w.Devices().Summary(machine)
+		return c.w.DeviceLayer().Summary(machine)
 	}
 	if m, found := fleetinventory.ResolvePhysicalSummary(machine, ld.Canonical, ld.Devices.Summary, ld.liveTarget); found {
 		return m, true
@@ -158,12 +160,12 @@ func (c *Component) DeviceSummaryNoDB(machine string) (devices.Summary, bool) {
 // NodeSessionNoDB reads a session's live state strictly from memory, consulting the cached
 // logical index instead of querying Postgres when s.devs is a *logicalDevices wrapper.
 func (s *Component) NodeSessionNoDB(machine, session string) (proto.Session, bool) {
-	if s.w.Devices() == nil {
+	if s.w.DeviceLayer() == nil {
 		return proto.Session{}, false
 	}
-	ld, ok := s.w.Devices().(*LogicalDevices)
+	ld, ok := s.w.DeviceLayer().(*LogicalDevices)
 	if !ok {
-		return s.w.Devices().Session(machine, session)
+		return s.w.DeviceLayer().Session(machine, session)
 	}
 	_, index := s.LogicalIndexCached()
 	if index != nil {
@@ -195,10 +197,10 @@ func NewLogicalDevices(devices ports.Devices, c *Component) *LogicalDevices {
 }
 
 func (c *Component) PhysicalDevices() ports.Devices {
-	if d, ok := c.w.Devices().(*LogicalDevices); ok {
+	if d, ok := c.w.DeviceLayer().(*LogicalDevices); ok {
 		return d.Devices
 	}
-	return c.w.Devices()
+	return c.w.DeviceLayer()
 }
 
 func (d *logicalDevices) Has(machine string) bool {
@@ -496,18 +498,33 @@ func (d *logicalDevices) projectSessions(dst []proto.Session, machine string, ro
 		aliases := d.s.w.PhysicalAliases(machine)
 		lookup := conversationhistory.IndexLookup(index, func(string) []string { return aliases })
 		for i := len(dst); i < len(physical); i++ {
-			if c, err := lookup(machine, physical[i].SessionID); err == nil && c == nil {
+			if c, err := lookup(machine, physical[i].SessionID); err != nil {
+				complete = false
+			} else if c == nil {
 				out = append(out, physical[i])
 			}
 		}
 		clear(physical[len(out):])
 	} else if d.Devices.Has(machine) {
 		known = true
+		if _, _, ok := fleetinventory.SnapshotDeviceSessions(d.Devices, nil, d.Devices.Canonical(machine)); !ok {
+			complete = false
+		}
 	}
 	start := len(out)
+	checkedMachines := map[string]bool{machine: true}
 	for i := range rows {
 		c := &rows[i]
 		if c.MachineID == machine {
+			if a, ok := c.Active(); ok && complete {
+				am := d.Devices.Canonical(a.MachineID)
+				if am != "" && !checkedMachines[am] {
+					checkedMachines[am] = true
+					if _, _, aComplete := fleetinventory.SnapshotDeviceSessions(d.Devices, nil, am); !aComplete {
+						complete = false
+					}
+				}
+			}
 			if row, ok := d.logicalRow(c, false); ok {
 				out = append(out, row)
 				known = true
@@ -554,12 +571,15 @@ func (d *logicalDevices) CallNode(ctx context.Context, machine, method string, r
 }
 
 func (d *logicalDevices) Request(ctx context.Context, method string, raw json.RawMessage) (any, bool, error) {
-	if method == devicewire.MethodCall && ctx.Value(histguard.LogicalSourceKey{}) == nil {
+	if (method == devicewire.MethodCall || method == devicewire.MethodRetireCall) && ctx.Value(histguard.LogicalSourceKey{}) == nil {
 		var p devicewire.NodeCall
 		if err := json.Unmarshal(raw, &p); err != nil {
 			return nil, true, err
 		}
-		if out, handled, err := d.s.w.LogicalCall(context.WithValue(ctx, LogicalTransportKey{}, p), p.MachineID, p.Method, p.Params); handled {
+		if method == devicewire.MethodRetireCall && !nodeproto.SupportsRetireCancel(p.Method) {
+			return nil, true, &rpc.Error{Code: bus.CodeInvalidParams, Message: "devices.retire_call requires a cancellable retirement method"}
+		}
+		if out, handled, err := d.s.w.LogicalCall(WithLogicalTransport(ctx, method, p), p.MachineID, p.Method, p.Params); handled {
 			return out, true, err
 		}
 	}
@@ -829,7 +849,7 @@ func (s *Component) IsZeroTurnPlaceholderConversation(ctx context.Context, machi
 // LogicalLiveTarget is the machine a logical machine id's live segment runs on now (liveTarget), with its canonical id;
 // false when the assistant's devices are not the logical layer or machine is not redirected.
 func (c *Component) LogicalLiveTarget(machine string) (target, canonical string, ok bool) {
-	ld, logical := c.w.Devices().(*LogicalDevices)
+	ld, logical := c.w.DeviceLayer().(*LogicalDevices)
 	if !logical {
 		return "", "", false
 	}

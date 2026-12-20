@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"io"
 	"os"
 	"os/exec"
@@ -98,13 +99,13 @@ func TestEffortPickerAndOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := effortPicker(string(b)); got != "slider" {
+	if got := modelpool.EffortPicker(string(b)); got != "slider" {
 		t.Fatalf("slider: %q", got)
 	}
-	if got := effortPicker("Choose effort\n  ● high  for this session only (s)"); got != "list" {
+	if got := modelpool.EffortPicker("Choose effort\n  ● high  for this session only (s)"); got != "list" {
 		t.Fatalf("list: %q", got)
 	}
-	if got := effortPicker("❯ \n  ⏸ manual mode on"); got != "" {
+	if got := modelpool.EffortPicker("❯ \n  ⏸ manual mode on"); got != "" {
 		t.Fatalf("none: %q", got)
 	}
 	// Claude Code 2.1.330 (#13534): Enter saves the level as the default for new sessions, "s" keeps it to this session.
@@ -113,16 +114,16 @@ func TestEffortPickerAndOutcome(t *testing.T) {
 		"wrapped":    "  ←/→ to adjust · s to use this session\n  only · Enter to save · Esc to\n  cancel",
 		"bare hints": "  ←/→ adjust · s use this session only · enter save · esc cancel",
 	} {
-		if got := effortPicker(effortSlider330(footer)); got != "session-slider" {
+		if got := modelpool.EffortPicker(effortSlider330(footer)); got != "session-slider" {
 			t.Errorf("2.1.330 %s: %q", name, got)
 		}
 	}
 	// Already on the session's own level: Enter says it only uses it for this session, and there is no "s".
-	if got := effortPicker(effortSlider330("  ←/→ to adjust · Enter to use this session only · Esc to cancel")); got != "slider" {
+	if got := modelpool.EffortPicker(effortSlider330("  ←/→ to adjust · Enter to use this session only · Esc to cancel")); got != "slider" {
 		t.Fatalf("2.1.330 Enter for this session: %q", got)
 	}
 	// After it closes, the confirmation is not the picker.
-	if got := effortPicker("❯ /effort\n  ⎿  Set effort level to medium (this session only)\n\n❯ "); got != "" {
+	if got := modelpool.EffortPicker("❯ /effort\n  ⎿  Set effort level to medium (this session only)\n\n❯ "); got != "" {
 		t.Fatalf("closed: %q", got)
 	}
 	// A launcher's CLAUDE_CODE_EFFORT_LEVEL wins over the session's: told, not claimed as done.
@@ -157,7 +158,7 @@ func TestEffortPicker330(t *testing.T) {
 		{"no session binding", slider330Body + "  ←/→ to adjust · Enter to save · Esc to cancel\n", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := effortSliderConfirmKey(tt.screen); got != tt.key {
+			if got := modelpool.EffortSliderConfirmKey(tt.screen); got != tt.key {
 				t.Errorf("confirmation key = %q, want %q", got, tt.key)
 			}
 			want := ""
@@ -167,7 +168,7 @@ func TestEffortPicker330(t *testing.T) {
 			case "enter":
 				want = "slider"
 			}
-			if got := effortPicker(tt.screen); got != want {
+			if got := modelpool.EffortPicker(tt.screen); got != want {
 				t.Errorf("picker = %q, want %q", got, want)
 			}
 		})
@@ -220,7 +221,7 @@ func TestTuiSetEffortConfirmsForThisSession(t *testing.T) {
 		if err := n.tuiSetEffort(context.Background(), "w1:p1", "medium"); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if len(f.keys) != 3 || !slices.Equal(f.keys[0], []string{"enter"}) || !slices.Equal(f.keys[1], effortPickerKeys("medium")) ||
+		if len(f.keys) != 3 || !slices.Equal(f.keys[0], []string{"enter"}) || !slices.Equal(f.keys[1], modelpool.EffortPickerKeys("medium")) ||
 			!slices.Equal(f.keys[2], []string{c.confirm}) {
 			t.Fatalf("%s: keys %v, want the confirm %q", name, f.keys, c.confirm)
 		}
@@ -230,7 +231,7 @@ func TestTuiSetEffortConfirmsForThisSession(t *testing.T) {
 func TestEffortPickerKeys(t *testing.T) {
 	// The picker opens on the session's level; 6 lefts reach low (past ultracode on the slider), then one right per slot.
 	for level, rights := range map[string]int{"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4} {
-		keys := effortPickerKeys(level)
+		keys := modelpool.EffortPickerKeys(level)
 		if len(keys) != 6+rights || slices.ContainsFunc(keys[:6], func(k string) bool { return k != "left" }) ||
 			slices.ContainsFunc(keys[6:], func(k string) bool { return k != "right" }) {
 			t.Errorf("%s: %v", level, keys)
@@ -253,7 +254,7 @@ func TestTuiPickDefaultEffort(t *testing.T) {
 	// Opened on xhigh; lefts land on low, one right reaches medium, the model's default.
 	f := &fakePane{screens: []string{picker(3), picker(0), picker(1), picker(2)}}
 	n := &Node{hosts: herdrHosts(f.serve(t))}
-	if err := n.tuiPickDefaultEffort(context.Background(), "w1:p1"); err != nil {
+	if err := modelpool.PickDefaultEffort(context.Background(), modesPaneDriver{n}, "w1:p1"); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.keys) != 2 || len(f.keys[0]) != 6 || f.keys[0][0] != "left" || !slices.Equal(f.keys[1], []string{"right"}) {
@@ -262,7 +263,7 @@ func TestTuiPickDefaultEffort(t *testing.T) {
 	// No slot marked as the default (an organization's setting): give up instead of guessing.
 	f = &fakePane{screens: []string{picker(0), picker(0), picker(2), picker(2), picker(2), picker(2)}}
 	n = &Node{hosts: herdrHosts(f.serve(t))}
-	if err := n.tuiPickDefaultEffort(context.Background(), "w1:p1"); err == nil {
+	if err := modelpool.PickDefaultEffort(context.Background(), modesPaneDriver{n}, "w1:p1"); err == nil {
 		t.Fatal("no default found but no error")
 	}
 }

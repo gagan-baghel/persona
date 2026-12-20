@@ -1325,6 +1325,22 @@ func (s launchSelection) launcher() string {
 	return cmp.Or(sel, strings.TrimSpace(s.spaceDefs.Launcher), strings.TrimSpace(s.modelDefs.Launcher))
 }
 
+// model is the model the selection starts launcher() on: the draft's own, else the model of the layer launcher() took
+// the launcher from; "" for the launcher's own default.
+func (s launchSelection) model() string {
+	if m := strings.TrimSpace(s.draft.Model); m != "" || strings.TrimSpace(s.draft.Launcher) != "" {
+		return m
+	}
+	switch {
+	case s.presetInput != nil && strings.TrimSpace(s.presetInput.Launcher) != "":
+		return presetModel(s.presetInput)
+	case strings.TrimSpace(s.spaceDefs.Launcher) != "":
+		return strings.TrimSpace(s.spaceDefs.Model)
+	default:
+		return strings.TrimSpace(s.modelDefs.Model)
+	}
+}
+
 // selectLaunch is the first step of resolveLaunch, which TaskStartLauncher shares so the two judge a start the same
 // way: own launcher, then the tier pick (the start's own tier, or under collaboration roles the default role), then a
 // direction pin or the space's defaults, then the profile's balanced pool, then agent.new. A direction pin sets
@@ -1418,17 +1434,25 @@ func (c *Component) selectLaunch(ctx context.Context, req *LaunchResolveReq, dra
 // task that follows a direction pin, its space's default or the balanced pool gets recommended a computer without it.
 // req is the task's dispatch request without a target; a selection that names no launcher is the agent.new default.
 func (c *Component) TaskStartLauncher(ctx context.Context, req LaunchResolveReq, machine string) (string, error) {
+	launcher, _, err := c.taskStartSelection(ctx, req, machine)
+	return launcher, err
+}
+
+// taskStartSelection is TaskStartLauncher with the model the selection starts that launcher on: the draft's own, else
+// the model of the layer that named the launcher (the tier pick's preset, the space's or the direction pin's defaults,
+// agent.new); "" for the launcher's own default.
+func (c *Component) taskStartSelection(ctx context.Context, req LaunchResolveReq, machine string) (launcher, model string, err error) {
 	if own := strings.TrimSpace(req.Draft.Launcher); own != "" {
-		return own, nil // the selection's first step, without rolling a tier pick it would bypass
+		return own, strings.TrimSpace(req.Draft.Model), nil // the selection's first step, without rolling a tier pick it would bypass
 	}
 	req.TaskDispatch, req.Target = true, nil
 	draft := req.Draft
 	draft.Machine = machine
 	sel, err := c.selectLaunch(ctx, &req, draft, machine, nil)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return c.StartLauncher(ctx, sel.launcher()), nil
+	return c.StartLauncher(ctx, sel.launcher()), sel.model(), nil
 }
 
 // targetCompatibilityLauncher finds the failed channel's launcher among the launchers the target computer actually
@@ -1517,9 +1541,18 @@ func targetCompatibilityLauncher(d ExecDecl, target []proto.Launcher, channel st
 // channel and speed choices. Automatic placement must not judge only the default launcher and then
 // choose a computer where the real start is refused for one of those constraints.
 func (c *Component) TaskStartCompatibility(ctx context.Context, req LaunchResolveReq, machine string) (string, error) {
+	launcher, _, err := c.TaskStartCompatibilityModel(ctx, req, machine)
+	return launcher, err
+}
+
+// TaskStartCompatibilityModel is TaskStartCompatibility with the model the start runs on that launcher ("" for the
+// launcher's own default): a preset's model when the task names only the preset. The placement health gate judges
+// that model (LauncherUnusableNowFor), not the task's possibly empty field, or a model_route failure on another model
+// refuses the computer the start would succeed on (#35918 review).
+func (c *Component) TaskStartCompatibilityModel(ctx context.Context, req LaunchResolveReq, machine string) (launcher, model string, err error) {
 	if strings.TrimSpace(req.Draft.Runtime) == "" && strings.TrimSpace(req.Draft.Channel) == "" &&
 		strings.TrimSpace(req.Draft.Speed) == "" && strings.TrimSpace(req.Draft.Preset) == "" {
-		return c.TaskStartLauncher(ctx, req, machine)
+		return c.taskStartSelection(ctx, req, machine)
 	}
 	req.TaskDispatch, req.Target = true, nil
 	req.Draft.Machine = machine
@@ -1533,12 +1566,14 @@ func (c *Component) TaskStartCompatibility(ctx context.Context, req LaunchResolv
 	}
 	resolved, _, err := c.ResolveLaunch(ctx, req)
 	if blocked := HealthBlockedLauncher(err); blocked != "" {
-		return blocked, nil // the caller's launcher-health path decides whether this is only a transient failure
+		// the caller's launcher-health path decides whether this is only a transient failure; the resolve judged the
+		// draft's model, so the gate judges it too
+		return blocked, strings.TrimSpace(req.Draft.Model), nil
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return c.StartLauncher(ctx, cmp.Or(resolved.LegacyLauncher, resolved.Runtime)), nil
+	return c.StartLauncher(ctx, cmp.Or(resolved.LegacyLauncher, resolved.Runtime)), resolved.EffectiveModel(), nil
 }
 
 // FitTaskLaunch rechecks launch compatibility on the destination after placement reroutes a task.

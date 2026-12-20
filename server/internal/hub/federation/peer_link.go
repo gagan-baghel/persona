@@ -530,10 +530,11 @@ func (h *peer) unpairFromLink(l *peerLink) (func(), error) {
 }
 
 func (h *peer) receivePeerRecord(l *peerLink, raw json.RawMessage) {
-	var rec Record
-	if json.Unmarshal(raw, &rec) == nil {
-		h.MeshRecord(l, &rec)
+	rec, err := DecodeRecord(raw, h.decodeCfg)
+	if err != nil {
+		return
 	}
+	h.MeshRecord(l, rec)
 }
 
 // stopPeerLinks is part of the shutdown: every link gets a 1001, the dialers stop.

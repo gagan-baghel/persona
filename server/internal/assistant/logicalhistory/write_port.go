@@ -34,7 +34,9 @@ const (
 // signature names only types this package or a lower shared package defines, so the root adapter can implement it
 // without either package importing the other. The root's logicalHistoryHost implements both Host and WritePort.
 type WritePort interface {
-	Devices() ports.Devices
+	// DeviceLayer is the assistant's device layer, possibly the LogicalDevices wrapper. It is not named Devices: the
+	// hub storeguard reads an interface method of that name as (*db.DB).Devices, which reads the hub's devices table.
+	DeviceLayer() ports.Devices
 	Epoch() string
 	PhysicalSameMachine(a, b string) bool
 	PhysicalAliases(machine string) []string

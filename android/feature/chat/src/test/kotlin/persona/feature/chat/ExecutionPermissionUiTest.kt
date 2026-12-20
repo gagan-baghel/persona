@@ -247,6 +247,100 @@ class ExecutionPermissionUiTest {
         assertTrue(startedReadyOnly)
     }
 
+    @Test fun planPermissionModeOverrideRepreviewsAndSubmitsFreshSnapshot() {
+        val previewCalls = mutableListOf<List<PlanTask>?>()
+        var submittedEdits: List<PlanTask>? = null
+        var submittedPermissions: List<TaskPermissionPreview> = emptyList()
+        val plan = TaskPlan(
+            id = "plan-override-1",
+            conversation = "conv-1",
+            state = "open",
+            tasks = listOf(
+                PlanTask(title = "Update config", machine = "mac-studio", cwd = "/Users/me/server", permission = "auto"),
+            ),
+        )
+        val api = object : TasksApi {
+            override val features = MutableStateFlow(setOf(TASK_PLAN_PERMISSION_PREVIEW_FEATURE))
+            override suspend fun todos(): List<Todo> = emptyList()
+            override suspend fun feed(conversation: String, since: String?): FeedResponse = FeedResponse()
+            override suspend fun startPlan(id: String, remember: Boolean): TaskPlan = error("legacy start unused")
+            override suspend fun dismissPlan(id: String): TaskPlan = plan.copy(state = "dismissed")
+            override suspend fun retryTask(todoId: String): Todo = error("unused")
+            override suspend fun removeTask(todoId: String) = Unit
+            override suspend fun route(conversation: String, todoId: String, text: String): FeedItem = error("unused")
+            override suspend fun today(conversation: String): FeedItem = error("unused")
+            override suspend fun mainConversation(): String? = null
+            override suspend fun inboxReply(itemId: String, text: String, card: String?) = Unit
+            override suspend fun previewPlanPermissions(id: String, tasks: List<PlanTask>?): PlanPermissionReview {
+                previewCalls += tasks
+                val requested = tasks?.firstOrNull()?.permission ?: "auto"
+                return PlanPermissionReview(
+                    readyCount = 1,
+                    blockedCount = 0,
+                    permissions = listOf(
+                        TaskPermissionPreview(
+                            requested = requested,
+                            effective = requested,
+                            source = if (requested == "default") "explicit" else "agent",
+                            revision = if (requested == "default") "rev-fresh-2" else "rev-initial-1",
+                            allowedModes = listOf("default", "auto"),
+                            machine = "mac-studio",
+                            roleLabel = "Builder",
+                            workspace = "/Users/me/server",
+                            host = "herdr",
+                            agent = "Claude Code",
+                        ),
+                    ),
+                )
+            }
+            override suspend fun startPlanWithPermissions(
+                id: String,
+                remember: Boolean,
+                tasks: List<PlanTask>?,
+                permissions: List<TaskPermissionPreview>,
+                startReadyOnly: Boolean,
+            ): TaskPlan {
+                submittedEdits = tasks
+                submittedPermissions = permissions
+                return plan.copy(state = "started", tasks = listOf(plan.tasks[0].copy(todoId = "t-1")))
+            }
+        }
+        val store = TasksStore(api, connection, scope)
+        store.reloadTodos()
+        val host = AssistantTaskHost(
+            tasks = store,
+            conversation = "conv-1",
+            sessions = emptyList(),
+            machineName = { if (it == "mac-studio") "Mac Studio" else it },
+            onOpen = {},
+            onError = { throw it },
+            say = {},
+        )
+        rule.setContent {
+            PersonaTheme(darkTheme = false, style = AppStyle.Glass, reduceMotion = true) {
+                PlanCard(plan, host)
+            }
+        }
+        rule.waitForIdle()
+        assertEquals(1, previewCalls.size)
+
+        rule.onNodeWithTag("plan-task-perm-0-adjust", useUnmergedTree = true).performClick()
+        rule.onNodeWithTag("plan-task-perm-0-option-default", useUnmergedTree = true).performClick()
+        rule.waitForIdle()
+
+        assertEquals(2, previewCalls.size)
+        assertEquals("default", previewCalls[1]?.single()?.permission)
+
+        rule.onNodeWithTag("plan-start-plan-override-1").performClick()
+        rule.waitForIdle()
+
+        assertEquals("default", submittedEdits?.single()?.permission)
+        assertEquals("default", submittedPermissions.single().requested)
+        assertEquals("default", submittedPermissions.single().effective)
+        assertEquals("explicit", submittedPermissions.single().source)
+        assertEquals("rev-fresh-2", submittedPermissions.single().revision)
+    }
+
     private fun capture(tag: String, filename: String) {
         val directory = File(System.getProperty("persona.shots") ?: "build/permission-ux-shots").also { it.mkdirs() }
         val image = rule.onNodeWithTag(tag).captureToImage().asAndroidBitmap()

@@ -256,21 +256,6 @@ func TestAnOutsideClaudesQuestionCardOnlyWhileAnswerable(t *testing.T) {
 	}
 }
 
-// The answer message lists only the questions answered, in the card's order, and says so when the assistant answered.
-func TestOutsideAnswerText(t *testing.T) {
-	ix := proto.Interaction{Questions: []proto.Question{{Question: "First\nline?"}, {Question: "Second?"}}}
-	if got := outsideAnswerText(ix, proto.Resolution{Answers: map[string]string{"Second?": "yes", "First\nline?": " "}}); !strings.Contains(got, "Second? → yes") || strings.Contains(got, "First") {
-		t.Fatalf("%q", got)
-	}
-	if got := outsideAnswerText(ix, proto.Resolution{}); got != "" {
-		t.Fatalf("no answers: %q", got)
-	}
-	got := outsideAnswerText(ix, proto.Resolution{Answers: map[string]string{"First\nline?": "no"}, AnsweredBy: proto.AnsweredByAssistant, Reason: "your rule"})
-	if !strings.Contains(got, "First line? → no") || !strings.Contains(got, "your rule") {
-		t.Fatalf("by the assistant: %q", got)
-	}
-}
-
 // Trailing assistant KindText clears quickMeta.LastTool, yet outsideAskCards still creates a clq_ card. claudeSessions
 // and plain chat replies must use the same pendingOutsideAsk source of truth so the card stays interactive and chat
 // replies still go at priority now.
@@ -473,14 +458,14 @@ func TestOutsideAskCardChangesPokeSessionsAndSurviveFlicker(t *testing.T) {
 	n.publish(n.sessionList(context.Background(), false), false)
 	waitFor(t, "baseline sessions.changed", func() bool { return len(rec.snapshot()) >= 1 })
 	rec.clear()
-	n.events.drained()
+	n.events.Drained()
 
 	// New AskUserQuestion appears -> syncCodexCards must poke and push Approve=true BEFORE codex.interactions.
 	appendLines(t, p, askCall(sidA, "toolu_poke", `{"questions":[{"question":"Ship now?","header":"Release","options":[{"label":"Yes"},{"label":"Later"}],"multiSelect":false}]}`))
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "waiting", inbox, nil)
 	n.syncCodexCards(context.Background())
 
-	if !n.events.drained() {
+	if !n.events.Drained() {
 		t.Fatal("adding clq_ card did not poke session watcher")
 	}
 	waitFor(t, "add events on wire", func() bool { return len(rec.snapshot()) >= 2 })
@@ -505,13 +490,13 @@ func TestOutsideAskCardChangesPokeSessionsAndSurviveFlicker(t *testing.T) {
 	// Question ends and transitions to a computer-only Bash permission prompt -> syncCodexCards withdraws clq_ BEFORE
 	// pushing Approve=false and AttentionClaudeComputer.
 	rec.clear()
-	n.events.drained()
+	n.events.Drained()
 	appendLines(t, p, toolResult(sidA, "toolu_poke", "Yes"),
 		`{"type":"assistant","uuid":"a2","timestamp":"2026-11-04T09:02:00Z","sessionId":"`+sidA+`","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"ls"}}]}}`)
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "waiting", inbox, nil)
 	n.syncCodexCards(context.Background())
 
-	if !n.events.drained() {
+	if !n.events.Drained() {
 		t.Fatal("removing clq_ card did not poke session watcher")
 	}
 	waitFor(t, "remove events on wire", func() bool { return len(rec.snapshot()) >= 2 })

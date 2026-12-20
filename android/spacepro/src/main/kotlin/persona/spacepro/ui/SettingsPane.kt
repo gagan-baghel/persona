@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +45,7 @@ import persona.spacepro.state.HubWebDestination
 import persona.spacepro.state.PairingStatus
 import persona.spacepro.state.SettingsSection
 import persona.spacepro.state.SpatialAppearance
+import persona.spacepro.state.SpatialTypographyScale
 import persona.spacepro.state.SpatialUiState
 import persona.spacepro.state.WorkspaceMode
 import persona.spacepro.tunnel.SshTunnelForm
@@ -65,6 +68,7 @@ fun SettingsPane(
     onExitDemo: () -> Unit,
     onSelectLanguage: (String) -> Unit,
     onSelectAppearance: (SpatialAppearance) -> Unit = {},
+    onSelectTypographyScale: (SpatialTypographyScale) -> Unit = {},
     onLaunchSystemQr: () -> Unit,
     onOpenVoiceOrb: () -> Unit,
     sshTunnel: SshTunnelForm = SshTunnelForm(),
@@ -143,8 +147,10 @@ fun SettingsPane(
                     SettingsSection.Language -> LanguageAndAppearanceSettingsCard(
                         selectedTag = state.selectedLanguageTag,
                         selectedAppearance = state.spatialAppearance,
+                        selectedTypographyScale = state.spatialTypographyScale,
                         onSelectLanguage = onSelectLanguage,
                         onSelectAppearance = onSelectAppearance,
+                        onSelectTypographyScale = onSelectTypographyScale,
                     )
                     SettingsSection.About -> AboutAndSpatialCard(
                         onLaunchSystemQr = onLaunchSystemQr,
@@ -436,8 +442,10 @@ private fun ConnectionSettingsCard(
 private fun LanguageAndAppearanceSettingsCard(
     selectedTag: String,
     selectedAppearance: SpatialAppearance,
+    selectedTypographyScale: SpatialTypographyScale,
     onSelectLanguage: (String) -> Unit,
     onSelectAppearance: (SpatialAppearance) -> Unit,
+    onSelectTypographyScale: (SpatialTypographyScale) -> Unit,
 ) {
     val palette = LocalSpatialPalette.current
     val options = listOf(
@@ -449,6 +457,7 @@ private fun LanguageAndAppearanceSettingsCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .readingSurface(fill = palette.cardSurface)
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapRelaxed),
@@ -504,6 +513,10 @@ private fun LanguageAndAppearanceSettingsCard(
                 }
             }
         }
+        SpatialTypographyScaleSection(
+            selectedScale = selectedTypographyScale,
+            onSelectScale = onSelectTypographyScale,
+        )
     }
 }
 

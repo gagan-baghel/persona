@@ -215,7 +215,7 @@ func TestFinishedTerminalSessionMovedPanes(t *testing.T) {
 		[]any{shellPane("w1:p1", "w1:t1", "w1", cwd, sidA), claudePane(sidA, "w1:p2", "w1:t2", "w1", cwd)}))
 	f.setScreen("w1:p1", "% ")
 	listSessions(t, n)
-	n.setTermStream(sidA, &termStream{cancel: func() {}})
+	n.setTermStream(sidA, newTestStream(func() {}, nil))
 	got := rounds(t, n, time.Now(), 0, testGrace)
 	if !slices.Equal(got[1], []string{"w1:p1"}) {
 		t.Fatalf("closed %q", got)

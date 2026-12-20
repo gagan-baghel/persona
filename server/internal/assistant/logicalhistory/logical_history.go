@@ -291,10 +291,23 @@ func (s *Component) backgroundPendingIDs(machine, sid string) []string {
 	return transcript.PendingToolUseIDsFromInteractions(s.pendingInteractions(machine, sid))
 }
 
+// backgroundOpenPlanIDs resolves the open plan-id set for a background fold from the root-injected plan reader.
+func (s *Component) backgroundOpenPlanIDs(ctx context.Context, machine, sid string) []string {
+	if s.openPlanIDs == nil {
+		return nil
+	}
+	return s.openPlanIDs(ctx, machine, sid)
+}
+
 func (s *Component) page(ctx context.Context, st ports.LogicalConversationStore, c *db.LogicalConversation, p durablehistory.Params, handoff bool) (durablehistory.Page, error) {
 	if p.FoldBackground && len(p.PendingToolUseIDs) == 0 {
 		// O(1) live-card boundary from the manager fleet; absent injection keeps transcript-intrinsic boundaries.
 		p.PendingToolUseIDs = s.backgroundPendingIDs(c.MachineID, c.SessionID)
+	}
+	if p.FoldBackground {
+		// Union the authoritative open-plan set so a caller-supplied list cannot hide a real awaiting plan; the fold
+		// deduplicates ids.
+		p.ActivePlanIDs = append(p.ActivePlanIDs, s.backgroundOpenPlanIDs(ctx, c.MachineID, c.SessionID)...)
 	}
 	page := durablehistory.Page{History: c.History, Items: []proto.Item{}, ClearFloorSeq: c.ClearFloorSeq}
 	segs := HistorySegments(c, p.IncludeBeforeClear)

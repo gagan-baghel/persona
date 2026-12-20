@@ -61,6 +61,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
@@ -137,8 +138,7 @@ fun CompanionSubwindowContent(
     onRefreshSessionReview: ((SessionKey) -> Unit)? = null,
     onStartSessionReview: ((SessionKey, SessionReviewRequest) -> Unit)? = null,
     onCloseSessionReviewPicker: ((SessionKey) -> Unit)? = null,
-    onRefreshSessionFiles: ((SessionKey) -> Unit)? = null,
-    onToggleSessionFileDiff: ((SessionKey, String, Boolean) -> Unit)? = null,
+    sessionFilesActions: SessionFilesActions? = null,
     agentLifecycleActions: AgentLifecycleActions? = null,
     agentModeActions: AgentModeActions? = null,
     terminalPaneCallbacks: TerminalPaneCallbacks? = null,
@@ -292,8 +292,7 @@ fun CompanionSubwindowContent(
                 onRefreshSessionReview = onRefreshSessionReview,
                 onStartSessionReview = onStartSessionReview,
                 onCloseSessionReviewPicker = onCloseSessionReviewPicker,
-                onRefreshSessionFiles = onRefreshSessionFiles,
-                onToggleSessionFileDiff = onToggleSessionFileDiff,
+                sessionFilesActions = sessionFilesActions,
                 agentLifecycleActions = agentLifecycleActions,
                 lifecycleTrayOpen = lifecycleTrayOpen,
                 swarmBoardActions = swarmBoardActions,
@@ -357,8 +356,7 @@ private fun ColumnScope.AgentInspectorSubwindow(
     onRefreshSessionReview: ((SessionKey) -> Unit)? = null,
     onStartSessionReview: ((SessionKey, SessionReviewRequest) -> Unit)? = null,
     onCloseSessionReviewPicker: ((SessionKey) -> Unit)? = null,
-    onRefreshSessionFiles: ((SessionKey) -> Unit)? = null,
-    onToggleSessionFileDiff: ((SessionKey, String, Boolean) -> Unit)? = null,
+    sessionFilesActions: SessionFilesActions? = null,
     agentLifecycleActions: AgentLifecycleActions? = null,
     lifecycleTrayOpen: Boolean = false,
     swarmBoardActions: SwarmBoardActions? = null,
@@ -473,8 +471,7 @@ private fun ColumnScope.AgentInspectorSubwindow(
                     SpatialSessionFilesPane(
                         sessionKey = mode.sessionKey,
                         filesState = state.sessionFilesBySession[mode.sessionKey],
-                        onRefresh = { onRefreshSessionFiles?.invoke(mode.sessionKey) },
-                        onToggleDiff = { path, staged -> onToggleSessionFileDiff?.invoke(mode.sessionKey, path, staged) },
+                        actions = sessionFilesActions,
                     )
                 }
             }
@@ -522,8 +519,27 @@ fun LiveTerminalPanel(
     var cmdInput by remember(sessionKey) { mutableStateOf("") }
     var copied by remember(sessionKey) { mutableStateOf(false) }
     val density = LocalDensity.current
+    val typographyScale = LocalSpatialTypographyScale.current
+    val terminalFontSp = SpatialTypographyMetrics.metaFontSp(typographyScale)
     val focusRequester = remember(sessionKey) { FocusRequester() }
-    var fitted by remember(sessionKey) { mutableStateOf<TerminalSize?>(null) }
+    var containerSizePx by remember(sessionKey) { mutableStateOf(IntSize.Zero) }
+    val fitted = remember(containerSizePx, terminalFontSp, density.density, density.fontScale) {
+        if (containerSizePx.width <= 0 || containerSizePx.height <= 0) {
+            null
+        } else {
+            val inner = TerminalPanelPadding.value * 2
+            val cell = TerminalGeometry.estimateCell(
+                fontSp = terminalFontSp,
+                lineSpacingDp = TerminalLineSpacing.value,
+                fontScale = density.fontScale,
+            )
+            TerminalGeometry.fit(
+                widthDp = containerSizePx.width / density.density - inner,
+                heightDp = containerSizePx.height / density.density - inner,
+                cell = cell,
+            )
+        }
+    }
     val listState = rememberLazyListState()
     val styledLines = remember(snapshot) {
         snapshot?.styledLines?.takeIf { it.isNotEmpty() }
@@ -663,17 +679,7 @@ fun LiveTerminalPanel(
                 .readingSurface(fill = palette.terminalSurface)
                 .spatialControlFocus()
                 .onSizeChanged { px ->
-                    val inner = TerminalPanelPadding.value * 2
-                    val cell = TerminalGeometry.estimateCell(
-                        fontSp = SpatialTokens.MetaFontSize.value,
-                        lineSpacingDp = TerminalLineSpacing.value,
-                        fontScale = density.fontScale,
-                    )
-                    fitted = TerminalGeometry.fit(
-                        widthDp = px.width / density.density - inner,
-                        heightDp = px.height / density.density - inner,
-                        cell = cell,
-                    )
+                    containerSizePx = px
                 }
                 .focusRequester(focusRequester)
                 .onPreviewKeyEvent { event ->

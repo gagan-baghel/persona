@@ -20,11 +20,16 @@ type peer struct {
 	// the root's public.go/http.go crossings and the moved tunnel core mutate
 	// the same slot books/listener.
 	Tunnel *TunnelState
+
+	// decodeCfg normalizes a remote machine cfg through the root's concrete
+	// MachineConfig type so it is never retained as map[string]any.
+	decodeCfg MachineCfgDecoder
 }
 
-// NewPeer binds a Host, its live mesh handle and the root tunnel state.
-func NewPeer(host Host, mesh *Mesh, tunnel *TunnelState) *peer {
-	return &peer{Host: host, Mesh: mesh, Tunnel: tunnel}
+// NewPeer binds a Host, its live mesh handle, the root tunnel state and the
+// root-owned machine cfg decoder.
+func NewPeer(host Host, mesh *Mesh, tunnel *TunnelState, decodeCfg MachineCfgDecoder) *peer {
+	return &peer{Host: host, Mesh: mesh, Tunnel: tunnel, decodeCfg: decodeCfg}
 }
 
 // TunnelStateView returns the shared tunnel state for root field access.

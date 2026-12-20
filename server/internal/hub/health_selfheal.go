@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -96,21 +95,22 @@ type managerDeepSection struct {
 }
 
 type healthDeepResponse struct {
-	Ready                         bool                            `json:"ready"`
-	Reason                        string                          `json:"reason,omitempty"`
-	Hub                           hubDeepSection                  `json:"hub"`
-	Manager                       *assistantwire.HealthDeepReport `json:"manager,omitempty"`
-	ManagerError                  string                          `json:"manager_error,omitempty"`
-	LastStackDumpFailure          string                          `json:"last_stack_dump_error,omitempty"`
-	Managers                      map[string]managerDeepSection   `json:"managers,omitempty"`
-	AgedIdleInTx                  int                             `json:"aged_idle_in_tx"`
-	DBPoolReentrantAcquireTotal   int64                           `json:"db_pool_reentrant_acquire_total"`
-	DBLockWaiting                 int                             `json:"db_lock_waiting"`
-	DBLockNotAvailableTotal       int64                           `json:"db_lock_not_available_total"`
-	ExtensionLeaseRenewAgeSeconds float64                         `json:"extension_lease_renew_age_seconds"`
-	Circuit                       hubhealth.State                 `json:"circuit"`
-	Breakers                      []assistantwire.BreakerSnapshot `json:"breakers,omitempty"`
-	Timestamp                     time.Time                       `json:"timestamp"`
+	Ready                         bool                              `json:"ready"`
+	Reason                        string                            `json:"reason,omitempty"`
+	Hub                           hubDeepSection                    `json:"hub"`
+	Manager                       *assistantwire.HealthDeepReport   `json:"manager,omitempty"`
+	ManagerError                  string                            `json:"manager_error,omitempty"`
+	LastStackDumpFailure          string                            `json:"last_stack_dump_error,omitempty"`
+	Managers                      map[string]managerDeepSection     `json:"managers,omitempty"`
+	AgedIdleInTx                  int                               `json:"aged_idle_in_tx"`
+	DBPoolReentrantAcquireTotal   int64                             `json:"db_pool_reentrant_acquire_total"`
+	DBLockWaiting                 int                               `json:"db_lock_waiting"`
+	DBLockNotAvailableTotal       int64                             `json:"db_lock_not_available_total"`
+	ExtensionLeaseRenewAgeSeconds float64                           `json:"extension_lease_renew_age_seconds"`
+	Circuit                       hubhealth.State                   `json:"circuit"`
+	Breakers                      []assistantwire.BreakerSnapshot   `json:"breakers,omitempty"`
+	BusCounters                   *assistantwire.BusCountersSummary `json:"bus_counters,omitempty"`
+	Timestamp                     time.Time                         `json:"timestamp"`
 	readyStage                    string
 }
 
@@ -173,22 +173,7 @@ func (h *Hub) requestManagerGoroutineDump(id string) hubhealth.DumpResult {
 		return hubhealth.DumpFailed("manager_offline")
 	}
 	res, err := buswire.Call(dctx, h.managerCaller(id), assistantwire.DebugGoroutineDumpMethod, buswire.None{})
-	if err != nil {
-		switch {
-		case buswire.IsUnknownMethodErr(err):
-			return hubhealth.DumpFailed("unsupported_legacy_manager")
-		case errors.Is(err, context.DeadlineExceeded):
-			return hubhealth.DumpFailed("timeout")
-		case errors.Is(err, errBusOffline):
-			return hubhealth.DumpFailed("manager_offline")
-		default:
-			return hubhealth.DumpFailed("rpc_error: " + clip(err.Error(), 120))
-		}
-	}
-	if strings.TrimSpace(res.Stack) == "" {
-		return hubhealth.DumpFailed("empty_stack_dump")
-	}
-	return hubhealth.DumpOK(res.Stack, res.Goroutines, res.Truncated)
+	return hubhealth.ClassifyGoroutineDump(res, err, errors.Is(err, errBusOffline))
 }
 
 type managerProbeOutcome struct {
@@ -354,6 +339,7 @@ func (h *Hub) probeDeepHealth(ctx context.Context, advanceCircuit bool) (healthD
 	}
 	resp.Circuit = assistantState
 	resp.Breakers = hubhealth.CollectDeepBreakers(&h.healthMon.registry, h.healthMon.circuit, hubSec.DBReachable, h.bus.storeDown.Load(), mgrBreakers, now)
+	resp.BusCounters = hubhealth.BusCountersSummary(&h.bus.counters)
 	return resp, resp.Ready, nil
 }
 
@@ -363,24 +349,7 @@ func (h *Hub) probeDeepHealth(ctx context.Context, advanceCircuit bool) (healthD
 func (h *Hub) ready(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	resp, ok, _ := h.probeDeepHealth(r.Context(), false)
-	status := http.StatusOK
-	if !ok {
-		status = http.StatusServiceUnavailable
-	}
-	body := map[string]any{"ready": ok}
-	if resp.Reason != "" {
-		body["reason"] = resp.Reason
-	}
-	if h.sourceOf(r) != sourcePublic {
-		body["stage"] = resp.readyStage
-		body["hub_db_reachable"] = resp.Hub.DBReachable
-		body["aged_idle_in_tx"] = resp.AgedIdleInTx
-		body["db_pool_reentrant_acquire_total"] = resp.DBPoolReentrantAcquireTotal
-		body["extension_lease_renew_age_seconds"] = resp.ExtensionLeaseRenewAgeSeconds
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	hubhealth.WriteReadyResponse(w, ok, h.sourceOf(r) != sourcePublic, resp.Reason, resp.readyStage, resp.Hub.DBReachable, resp.AgedIdleInTx, resp.DBPoolReentrantAcquireTotal, resp.ExtensionLeaseRenewAgeSeconds)
 }
 
 // healthz answers GET /healthz with GET /api/v1/ready's answer, plus 503 center_unreachable on a disconnected member (#28863).

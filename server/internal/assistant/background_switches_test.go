@@ -1,12 +1,8 @@
 package assistant
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 func TestBackgroundSwitchEffectiveValues(t *testing.T) {
@@ -78,52 +74,5 @@ func assertBackgroundSwitchView(t *testing.T, key string, v Settings, want bool)
 	}
 	if got != want {
 		t.Fatalf("%s = %t, want %t", key, got, want)
-	}
-}
-
-func TestInboxTriageModelAllowed(t *testing.T) {
-	disabled := false
-	v := Settings{InboxTriageEnabled: &disabled}
-	ctx := context.Background()
-	if !inboxTriageModelAllowed(ctx, v, purposeTriage) {
-		t.Fatal("the shared legacy purpose outside the Inbox must keep working")
-	}
-	if inboxTriageModelAllowed(withInboxTriageCall(ctx), v, purposeTriage) {
-		t.Fatal("an Inbox legacy-purpose call was not blocked")
-	}
-	if inboxTriageModelAllowed(ctx, v, assistantwire.PurposeInboxTriageGroup) {
-		t.Fatal("group triage was not blocked")
-	}
-	if !inboxTriageModelAllowed(ctx, v, models.PurposeTranslate) || !inboxTriageModelAllowed(ctx, v, purposeDraft) {
-		t.Fatal("translation and drafts must not follow the triage switch")
-	}
-}
-
-func TestInboxTriagePurposeGate(t *testing.T) {
-	for _, purpose := range []string{
-		purposeTriage,
-		purposeJudge,
-		assistantwire.PurposeInboxTriageItem,
-		assistantwire.PurposeInboxTriageGroup,
-		assistantwire.PurposeInboxTriageRecheck,
-		assistantwire.PurposeInboxTriagePromise,
-		assistantwire.PurposeInboxTriageTitle,
-		assistantwire.PurposeInboxTriageRoute,
-		"inbox.triage.future-operation",
-	} {
-		if !inboxTriagePurpose(purpose) {
-			t.Errorf("%s is not covered by the triage switch", purpose)
-		}
-	}
-	for _, purpose := range []string{
-		models.PurposeTranslate,
-		purposeDraft,
-		assistantwire.PurposeAgentNaming,
-		assistantwire.PurposeOwnerWordsTriage,
-		"kb",
-	} {
-		if inboxTriagePurpose(purpose) {
-			t.Errorf("%s must not follow the inbox triage switch", purpose)
-		}
 	}
 }

@@ -85,7 +85,7 @@ func TestModelRouteCheckBlocksOnlyItsModel(t *testing.T) {
 
 	// A second, different model that cannot be routed either: the failure is the channel's.
 	rec = c.RecordHealth(ctx, "box", "agy", HealthResult{Agent: "agy", Err: "Unknown model ID: gemini-4-carbon", Source: HealthSourceStart})
-	if rec.Kind != ErrKindModelRoute || rec.RouteModel != "" {
+	if rec.Kind != ErrKindModelRoute || rec.RouteModel != "" || !rec.RouteWide {
 		t.Fatalf("two models failing to route must block the launcher: %+v", rec)
 	}
 	if _, bad := c.LauncherUnusableFor(ctx, "box", "agy", high); !bad {
@@ -113,9 +113,91 @@ func TestFailedRouteModel(t *testing.T) {
 		{"", "agy: unknown model id: 'gemini-x'.\nsee logs", "gemini-x"},
 		{"gemini-4-neon-high", "Unknown model ID: something else", "gemini-4-neon-high"},
 		{"", "model route failed", ""},
+		// #35918 review: the words after the id are no part of it, and words that may be are no id for certain.
+		{"", "Unknown model ID: gemini-x. see logs", "gemini-x"},
+		{"", "Unknown model ID: gemini-x\nsee logs", "gemini-x"},
+		{"", "Unknown model ID: \"gemini 4 neon\" (see logs)", "gemini 4 neon"},
+		{"", "Unknown model ID: gemini-x see logs", ""},
+		{"", "Unknown model ID: 'gemini-x", ""},
 	} {
 		if got := failedRouteModel(tc.model, tc.err); got != tc.want {
 			t.Errorf("failedRouteModel(%q, %q) = %q, want %q", tc.model, tc.err, got, tc.want)
 		}
+	}
+}
+
+// The record reads the model from the raw error, not the one-line summary it keeps: the summary joins the error with
+// the next line of detail, which read as part of the id and let the failing model through (#35918 review).
+func TestModelRouteRecordIgnoresTrailingDetail(t *testing.T) {
+	ctx := t.Context()
+	c, _ := newRoleLaunchComponent(t, proto.Launcher{Name: "agy", Agent: "agy", Source: "agy"})
+	fail := HealthResult{Agent: "agy", Err: "Unknown model ID: gemini-x\nsee logs", Source: HealthSourceCheck}
+	c.RecordHealth(ctx, "box", "agy", fail)
+	rec := c.RecordHealth(ctx, "box", "agy", fail)
+	if rec.Kind != ErrKindModelRoute || rec.RouteModel != "gemini-x" {
+		t.Fatalf("the record must name the id alone: %+v", rec)
+	}
+	if _, bad := c.LauncherUnusableFor(ctx, "box", "agy", "gemini-x"); !bad {
+		t.Fatal("the model that failed to route was let through")
+	}
+	if _, bad := c.LauncherUnusableFor(ctx, "box", "agy", "gemini-y"); bad {
+		t.Fatal("another model was blocked")
+	}
+
+	// Words that may or may not belong to the id: the failure is the launcher's.
+	c2, _ := newRoleLaunchComponent(t, proto.Launcher{Name: "agy", Agent: "agy", Source: "agy"})
+	uncertain := HealthResult{Agent: "agy", Err: "Unknown model ID: gemini-x see logs", Source: HealthSourceCheck}
+	c2.RecordHealth(ctx, "box", "agy", uncertain)
+	rec = c2.RecordHealth(ctx, "box", "agy", uncertain)
+	if rec.Kind != ErrKindModelRoute || rec.RouteModel != "" || !rec.RouteWide {
+		t.Fatalf("an uncertain id must block the launcher: %+v", rec)
+	}
+	if _, bad := c2.LauncherUnusableFor(ctx, "box", "agy", "gemini-x"); !bad {
+		t.Fatal("an uncertain id let the model through")
+	}
+}
+
+// Once model_route failures in a row stop standing against one model, the launcher stays blocked: a later failure
+// naming only one of the models does not narrow it again, whichever way the block was widened (#35918 review).
+func TestModelRouteWideBlockIsSticky(t *testing.T) {
+	ctx := t.Context()
+	routeFail := func(model string) HealthResult {
+		return HealthResult{Agent: "agy", Err: "Unknown model ID: " + model, Source: HealthSourceCheck}
+	}
+	for _, tc := range []struct {
+		name  string
+		first HealthResult
+	}{
+		{"two different models", routeFail("gemini-a")},
+		{"a failure naming no model", HealthResult{Agent: "agy", Err: "agy: model route failed", Kind: ErrKindModelRoute, Source: HealthSourceCheck}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newRoleLaunchComponent(t, proto.Launcher{Name: "agy", Agent: "agy", Source: "agy"})
+			c.RecordHealth(ctx, "box", "agy", tc.first)
+			rec := c.RecordHealth(ctx, "box", "agy", routeFail("gemini-b"))
+			if tc.first.Kind == "" { // the first named gemini-a: the second, another model, widens the block
+				if rec.RouteModel != "" || !rec.RouteWide {
+					t.Fatalf("two models failing to route must block the launcher: %+v", rec)
+				}
+			}
+			for range 2 {
+				rec = c.RecordHealth(ctx, "box", "agy", routeFail("gemini-b"))
+			}
+			if rec.Kind != ErrKindModelRoute || rec.RouteModel != "" || !rec.RouteWide {
+				t.Fatalf("a repeated failure on one model narrowed the launcher-wide block: %+v", rec)
+			}
+			for _, m := range []string{"gemini-a", "gemini-c"} {
+				if _, bad := c.LauncherUnusableFor(ctx, "box", "agy", m); !bad {
+					t.Fatalf("%s became usable while the launcher-wide block stands", m)
+				}
+			}
+
+			// A passing check ends the run: the next failure again stands against its model only.
+			c.RecordHealth(ctx, "box", "agy", HealthResult{Ok: true, Agent: "agy", Model: "gemini-a", Source: HealthSourceCheck})
+			rec = c.RecordHealth(ctx, "box", "agy", routeFail("gemini-b"))
+			if rec.RouteModel != "gemini-b" || rec.RouteWide {
+				t.Fatalf("after a pass, a failure must name its model again: %+v", rec)
+			}
+		})
 	}
 }

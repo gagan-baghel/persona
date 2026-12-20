@@ -22,7 +22,7 @@ import { channelOf, useChannels } from "../../lib/channel-source";
 import { splitQuotes } from "../../lib/drafts";
 import { cx, EASE } from "../../ui/atoms";
 import { ChannelMark, OriginMark } from "../../ui/ChannelMark";
-import { openerFrom, type ExternalOrigin } from "../../lib/conversation-origins";
+import { openerFrom, type ExternalOrigin } from "../../lib/conversation-origin-reads";
 import { MessageBody } from "../../ui/MessageBody";
 import { messageStream } from "../shell/chat/MessageStream";
 import { useMessageProcessBlocks } from "../shell/chat/message-display-mode";

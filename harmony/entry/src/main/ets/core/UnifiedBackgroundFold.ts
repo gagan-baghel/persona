@@ -5,10 +5,12 @@
 //   - web/src/views/chat/BackgroundFoldGroup.tsx (heterogeneous tally / category breakdown)
 //   - web/src/lib/background-fold-fetch.ts  (on-demand range expansion planner)
 //
-// It is deliberately a pure, dependency-free module (only type-only imports) so the Node host
-// suite can exercise every rule without the Rust helper or an ArkTS runtime. Unknown wire fields
-// and older hubs that omit scope/rounds/categories degrade to the original `work` semantics.
+// It is a pure projection module. It reuses Domain's part-aware `foldContains` / `compareItems`
+// primitives so `#part` boundaries and numeric ordering stay identical to the transcript store;
+// Domain itself is platform-free and loads under the Node host suite. Unknown wire fields and
+// older hubs that omit scope/rounds/categories degrade to the original `work` semantics.
 
+import { compareItems, foldContains } from './Domain.ts';
 import type { TranscriptFold, TranscriptItem } from './Domain';
 
 /** One category count inside a server background fold (proto.FoldCategoryCount). */
@@ -327,6 +329,14 @@ export interface UnifiedGroupOptions {
   /** The run is the still-running live tail round: always keep it expanded. */
   readonly running?: boolean;
   readonly active?: ActivePendingSignals;
+  /**
+   * Projection mode: a loose sub-round contributes only when it carries validated automated
+   * background provenance. The transcript projection spans real owner boundaries, so the
+   * assistant reply immediately after an owner message is foreground work and must never be
+   * counted as internal_review/settled_approval. Server `scope="background"` folds still count
+   * independently of this flag because the server is authoritative for them.
+   */
+  readonly requireBackgroundProvenance?: boolean;
 }
 
 /** A source block explicitly carrying the owner's own words/subscription stays fail-visible. */
@@ -391,13 +401,23 @@ function segmentSubRounds(items: readonly TranscriptItem[]): TranscriptItem[][] 
   return rounds;
 }
 
-/** Classify one sub-round; undefined means it carries no foldable background contribution. */
-function classifySubRound(round: readonly TranscriptItem[], active?: ActivePendingSignals): UnifiedBackgroundCategory | undefined {
+/**
+ * Classify one sub-round; undefined means it carries no foldable background contribution.
+ * In projection mode (`requireProvenance`), a loose round without validated automated-background
+ * provenance is the owner's foreground turn and is never counted, even if it contains ordinary
+ * tool calls or a completed task_plan/ask_user receipt.
+ */
+function classifySubRound(
+  round: readonly TranscriptItem[],
+  active?: ActivePendingSignals,
+  requireProvenance: boolean = false,
+): UnifiedBackgroundCategory | undefined {
   const results = buildResultMap(round);
   const signal = roundSignal(round, results, active);
+  const sourced = sourceCategory(round);
+  if (requireProvenance && sourced === undefined) return undefined;
   if (signal === 'owner') return undefined; // whole-run guard keeps the group open
   if (signal === 'settled') return 'settled_approval';
-  const sourced = sourceCategory(round);
   if (sourced) return sourced;
   return round.some(i => i.kind === 'tool_use' || i.kind === 'tool_result') ? 'internal_review' : undefined;
 }
@@ -447,7 +467,7 @@ export function buildUnifiedBackgroundGroup(
   // heterogeneous supervision/patrol/review/approval activity coalesces into one breakdown.
   const loose = items.filter(item => item.kind !== 'fold');
   for (const subRound of segmentSubRounds(loose)) {
-    const category = classifySubRound(subRound, options.active);
+    const category = classifySubRound(subRound, options.active, options.requireBackgroundProvenance === true);
     if (category) bumpCategory(counts, category);
   }
 
@@ -479,9 +499,12 @@ export function projectUnifiedBackgroundGroups(
   let run: TranscriptItem[] = [];
   const flush = (): void => {
     if (run.length === 0) return;
-    const group = buildUnifiedBackgroundGroup(run, options);
-    if (group) groups.push(group);
+    // Projection spans real owner boundaries, so loose rounds must carry automated-background
+    // provenance. A run with no counted contribution (the owner's ordinary foreground reply)
+    // is not a background group and must not surface as an empty/fail-visible summary row.
+    const group = buildUnifiedBackgroundGroup(run, { ...options, requireBackgroundProvenance: true });
     run = [];
+    if (group && group.count > 0) groups.push(group);
   };
   for (const item of items) {
     if (isRealUserBoundary(item)) {
@@ -526,11 +549,13 @@ export function backgroundFoldRangeQuery(fold: TranscriptItem, continueFrom?: nu
   return 'from_seq=' + String(from) + '&through_seq=' + String(through) + '&fold_work=1&lazy_images=1';
 }
 
-/** Whether a range item belongs inside the fold's seq span (inclusive). */
+/**
+ * Whether an item belongs inside the fold's span, including `#part` boundaries. A whole-seq
+ * comparison would pull same-seq sibling parts earlier than `fold.id` or later than
+ * `fold.through_id` into the expansion, so delegate to the store's part-aware `foldContains`.
+ */
 export function insideFoldRange(item: TranscriptItem, fold: TranscriptItem): boolean {
-  const through = fold.fold?.through_seq;
-  if (typeof through !== 'number') return false;
-  return item.seq >= fold.seq && item.seq <= through;
+  return foldContains(fold, item);
 }
 
 /**
@@ -563,7 +588,8 @@ export function mergeFoldItems(
   const byId = new Map<string, TranscriptItem>();
   for (const item of left) byId.set(item.id, item);
   for (const item of right) if (!byId.has(item.id)) byId.set(item.id, item);
-  return [...byId.values()].sort((a, b) => a.seq - b.seq || a.id.localeCompare(b.id));
+  // Numeric `#part` order, not lexicographic id order (`#10` must follow `#2`).
+  return [...byId.values()].sort(compareItems);
 }
 
 /**
@@ -605,6 +631,44 @@ export class BackgroundFoldSessionCache {
   }
 }
 
+/**
+ * Tracks the transcript history generation for UI-side expansion state. Replacing a transcript
+ * file can reuse the same session/seq/fold ids while the node reports a new `history`
+ * (docs/lessons/harmony.md, "Transcript pages belong to one history"); `TranscriptModel` bumps
+ * its history epoch and clears `BackgroundFoldSessionCache` at that boundary. The drawer's
+ * rendered `backgroundExpansions` must invalidate on the same generation change, otherwise stale
+ * expansions from the old history stay mounted under identical fold ids.
+ *
+ * The first observed generation establishes the baseline without invalidating (the map starts
+ * empty); every later change returns true so the caller drops its expansions.
+ */
+export class BackgroundExpansionGeneration {
+  private generation: number = -1;
+
+  /** Feed the model's current history epoch; true when a replacement requires clearing expansions. */
+  observe(generation: unknown): boolean {
+    const value = typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 0
+      ? generation
+      : 0;
+    if (this.generation === -1) {
+      this.generation = value;
+      return false;
+    }
+    if (value === this.generation) return false;
+    this.generation = value;
+    return true;
+  }
+
+  /** Re-arm the baseline after a full reload (the caller already cleared the map). */
+  reset(): void {
+    this.generation = -1;
+  }
+
+  get current(): number {
+    return this.generation;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Bounded contiguous tail-window merge for backward paging (cache audit)
 // ---------------------------------------------------------------------------
@@ -626,7 +690,7 @@ export function mergeContiguousTailWindow(
   const byId = new Map<string, TranscriptItem>();
   for (const item of current) byId.set(item.id, item);
   for (const item of older) if (!byId.has(item.id)) byId.set(item.id, item);
-  const all = [...byId.values()].sort((a, b) => a.seq - b.seq || a.id.localeCompare(b.id));
+  const all = [...byId.values()].sort(compareItems);
   const bounded = maxItems > 0 && all.length > maxItems ? all.slice(all.length - maxItems) : all;
   const trimmed = bounded.length < all.length;
   return { items: bounded, hasMore: serverHasMore === true || trimmed };
@@ -693,6 +757,37 @@ export interface ServerBackgroundFoldView {
   readonly foldId: string;
   readonly total: number;
   readonly categories: readonly UnifiedCategoryView[];
+}
+
+/**
+ * Select server background folds that the unified groups reference but that no managed activity
+ * round row renders. When one server fold replaces every loose background round between two real
+ * owner messages, `splitBackgroundRounds` leaves it in the ignored timeline, so without this the
+ * fold has no clickable lazy-expand entry. Folds already owned by a round are excluded because
+ * the round's work summary already renders their expand button.
+ */
+export function selectStandaloneServerFolds(
+  items: readonly TranscriptItem[],
+  groups: readonly UnifiedBackgroundGroup[],
+  renderedFoldIds: ReadonlySet<string>,
+): TranscriptItem[] {
+  const byId = new Map<string, TranscriptItem>();
+  for (const item of items) {
+    if (item.kind === 'fold') byId.set(item.id, item);
+  }
+  const seen = new Set<string>();
+  const out: TranscriptItem[] = [];
+  for (const group of groups) {
+    for (const foldId of group.serverFoldIds) {
+      if (seen.has(foldId) || renderedFoldIds.has(foldId)) continue;
+      const fold = byId.get(foldId);
+      if (fold && isServerBackgroundFold(fold)) {
+        seen.add(foldId);
+        out.push(fold);
+      }
+    }
+  }
+  return out;
 }
 
 export function summarizeServerBackgroundFold(item: TranscriptItem): ServerBackgroundFoldView | undefined {

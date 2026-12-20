@@ -53,6 +53,19 @@ func (d *DB) SupervisedJob(ctx context.Context, id bgjobwire.JobID) (bgjobwire.J
 	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[bgjobwire.Job])
 }
 
+// SupervisedJobByDedupKey finds the newest registration for a probe identity.
+// Discovery treats any historical row as evidence that the operator already
+// owns or removed that line; it never recreates a disabled or completed row.
+func (d *DB) SupervisedJobByDedupKey(ctx context.Context, key string) (bgjobwire.Job, error) {
+	rows, err := d.pool.Query(ctx, `SELECT `+jobColumns+` FROM supervised_jobs
+ WHERE dedup_key=$1 ORDER BY created_at DESC, id DESC LIMIT 1`, key)
+	if err != nil {
+		return bgjobwire.Job{}, err
+	}
+	defer rows.Close()
+	return pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[bgjobwire.Job])
+}
+
 // DueSupervisedJobs also picks up a terminal observation whose outbox write
 // did not finish before a handover. It never reopens a completed job.
 func (d *DB) DueSupervisedJobs(ctx context.Context, now time.Time, source string) ([]bgjobwire.Job, error) {

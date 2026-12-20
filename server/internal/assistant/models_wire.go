@@ -75,7 +75,7 @@ func (h modelsHost) AssistantID() string { return h.s.id }
 // purposes, including manual translation and draft replies, are unaffected.
 func (h modelsHost) ModelPurposeAllowed(ctx context.Context, purpose string) bool {
 	v, _ := h.s.settingsLastGood(ctx)
-	return inboxTriageModelAllowed(ctx, v, purpose)
+	return models.InboxTriageModelAllowed(ctx, inboxTriageEnabledOf(v), purpose)
 }
 
 func (h modelsHost) BotmuxOwnerNodeCall(ctx context.Context, machine string) (devicewire.NodeCall, bool) {

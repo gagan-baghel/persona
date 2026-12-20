@@ -16,6 +16,8 @@ const (
 type BroadcastItem struct {
 	typ       string
 	data      []byte
+	trace     string
+	lineage   string
 	gap       bool
 	dropped   int64
 	inboxInv  bool
@@ -27,6 +29,12 @@ func (i BroadcastItem) Type() string { return i.typ }
 
 // Data is the canonical JSON payload for a normal item.
 func (i BroadcastItem) Data() []byte { return i.data }
+
+// Trace returns the optional W3C traceparent captured when this broadcast was admitted.
+func (i BroadcastItem) Trace() string { return i.trace }
+
+// Lineage returns the optional causal lineage_id captured when this broadcast was admitted.
+func (i BroadcastItem) Lineage() string { return i.lineage }
 
 // IsGap reports whether this item represents one or more dropped broadcasts.
 func (i BroadcastItem) IsGap() bool { return i.gap }
@@ -45,6 +53,8 @@ type broadcastNode struct {
 	typ        string
 	key        string
 	data       []byte
+	trace      string
+	lineage    string
 	weight     int64
 
 	gap       bool
@@ -96,6 +106,11 @@ func NewBroadcastQueue(maxItems int, maxBytes int64) *BroadcastQueue {
 // the newer payload replaces it in place. Overflowing items are tail-dropped into a single
 // collapsed gap sentinel preserving inbox and health side-effect flags.
 func (q *BroadcastQueue) Enqueue(typ, key string, data []byte, weight int64) (coalesced, overflowed bool) {
+	return q.EnqueueTraced(typ, key, data, weight, "", "")
+}
+
+// EnqueueTraced is Enqueue with optional W3C traceparent and causal lineage_id preserved for async span links.
+func (q *BroadcastQueue) EnqueueTraced(typ, key string, data []byte, weight int64, trace, lineage string) (coalesced, overflowed bool) {
 	if n := int64(len(data)); n > weight {
 		weight = n
 	}
@@ -110,6 +125,8 @@ func (q *BroadcastQueue) Enqueue(typ, key string, data []byte, weight int64) (co
 			if q.count == 1 || q.bytes+delta <= q.maxBytes {
 				node.typ = typ
 				node.data = data
+				node.trace = trace
+				node.lineage = lineage
 				node.weight = weight
 				q.bytes += delta
 				q.coalesced++
@@ -129,10 +146,12 @@ func (q *BroadcastQueue) Enqueue(typ, key string, data []byte, weight int64) (co
 	}
 	if q.count < q.maxItems && (q.count == 0 || q.bytes+weight <= q.maxBytes) {
 		node := &broadcastNode{
-			typ:    typ,
-			key:    key,
-			data:   data,
-			weight: weight,
+			typ:     typ,
+			key:     key,
+			data:    data,
+			trace:   trace,
+			lineage: lineage,
+			weight:  weight,
 		}
 		q.appendLocked(node)
 		if key != "" {
@@ -175,8 +194,10 @@ func (q *BroadcastQueue) Next() (BroadcastItem, bool) {
 			q.count--
 			q.bytes -= n.weight
 			item := BroadcastItem{
-				typ:  n.typ,
-				data: n.data,
+				typ:     n.typ,
+				data:    n.data,
+				trace:   n.trace,
+				lineage: n.lineage,
 			}
 			q.mu.Unlock()
 			return item, true

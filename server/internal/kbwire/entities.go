@@ -233,6 +233,7 @@ type Entry struct {
 	Relevance           int               `json:"relevance"`
 	Tags                []string          `json:"tags,omitempty"`
 	Updated             time.Time         `json:"updated"`
+	Seen                time.Time         `json:"seen,omitzero"`
 	BodyState           string            `json:"body_state,omitempty"`
 	BodyBytes           int               `json:"body_bytes,omitempty"`
 	BodyFetchedAt       time.Time         `json:"body_fetched_at,omitzero"`

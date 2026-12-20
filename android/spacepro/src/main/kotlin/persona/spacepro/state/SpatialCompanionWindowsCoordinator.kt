@@ -98,10 +98,17 @@ internal class SpatialCompanionWindowsCoordinator(
             capturedFocusEpoch = runtime.overviewFocusEpoch
             alreadyOpen = state.value.overviewWindowOpen || runtime.pendingOverviewLaunch?.isRecall == true
             state.update {
-                if (!it.overviewExcludedByFocus && it.overviewFocusEpoch == capturedFocusEpoch) {
+                if (!it.overviewExcludedByFocus &&
+                    it.overviewFocusEpoch == capturedFocusEpoch &&
+                    it.activeCustomDeskPresetId == null
+                ) {
                     it
                 } else {
-                    it.copy(overviewExcludedByFocus = false, overviewFocusEpoch = capturedFocusEpoch)
+                    it.copy(
+                        overviewExcludedByFocus = false,
+                        overviewFocusEpoch = capturedFocusEpoch,
+                        activeCustomDeskPresetId = null,
+                    )
                 }
             }
         }
@@ -243,12 +250,16 @@ internal class SpatialCompanionWindowsCoordinator(
                 phase = if (alreadyMounted && existing != null) existing.phase else ScreenPhase.Unknown,
                 os = RemoteScreenTargets.osOf(currentMachine) ?: existing?.os,
             )
+            if (expectedLayoutVersion == null && currentState.activeCustomDeskPresetId != null) {
+                state.update { it.copy(activeCustomDeskPresetId = null) }
+            }
             if (context == null) {
                 runtime.activeRemoteScreenLaunchToken = if (alreadyMounted) null else launchOwner.launchToken
                 state.update { current ->
                     current.copy(
                         remoteScreenTargets = current.remoteScreenTargets + (machine.id to target),
                         activeRemoteScreenMachineId = machine.id,
+                        activeCustomDeskPresetId = if (expectedLayoutVersion == null) null else current.activeCustomDeskPresetId,
                     )
                 }
             }
@@ -550,10 +561,13 @@ internal class SpatialCompanionWindowsCoordinator(
             } else {
                 runtime.attachedRemoteScreens.indexOfLast { it.machineId == cleanId }
             }
-            if (idx >= 0) {
+            val removedAttachment = if (idx >= 0) {
                 runtime.attachedRemoteScreens.removeAt(idx)
+            } else {
+                null
             }
             val minEpoch = runtime.remoteScreenFocusEpoch
+            val removedWasCurrentEpoch = removedAttachment != null && removedAttachment.focusEpoch >= minEpoch
             val hasSaveableForMachine = runtime.attachedRemoteScreens.any {
                 it.machineId == cleanId && it.focusEpoch >= minEpoch
             }
@@ -565,9 +579,20 @@ internal class SpatialCompanionWindowsCoordinator(
             val hasRelocalizedForMachine = runtime.relocalizedMountedRemoteScreens.any { it.machineId == cleanId }
             state.update { current ->
                 var next = current
-                if (!hasSaveableForMachine && !hasActivePendingOwner && !hasRelocalizedForMachine && next.activeRemoteScreenMachineId == cleanId) {
-                    val fallbackId = runtime.fallbackOnlineRemoteScreenIdLocked(current.onlineMachineIds, markPromoted = true)
-                    next = next.copy(activeRemoteScreenMachineId = fallbackId)
+                if (!hasSaveableForMachine && !hasActivePendingOwner && !hasRelocalizedForMachine) {
+                    if (next.activeRemoteScreenMachineId == cleanId) {
+                        val fallbackId = runtime.fallbackOnlineRemoteScreenIdLocked(current.onlineMachineIds, markPromoted = true)
+                        next = next.copy(activeRemoteScreenMachineId = fallbackId)
+                    }
+                    if (removedWasCurrentEpoch) {
+                        val activePresetMatchesMachine = next.activeCustomDeskPresetId?.let { activeId ->
+                            next.customDeskPresets.firstOrNull { it.id == activeId }
+                                ?.snapshot?.remoteScreenMachineId == cleanId
+                        } == true
+                        if (activePresetMatchesMachine) {
+                            next = next.copy(activeCustomDeskPresetId = null)
+                        }
+                    }
                 }
                 val existingTarget = next.remoteScreenTargets[cleanId]
                 if (existingTarget != null) {
@@ -682,14 +707,33 @@ internal class SpatialCompanionWindowsCoordinator(
 
     fun detachOverviewWindow(attachmentId: Long? = null) {
         synchronized(runtime.hubStorageLock) {
+            val minEpoch = runtime.overviewFocusEpoch
+            val removedWasCurrentEpoch: Boolean
             if (attachmentId != null) {
-                val removed = runtime.attachedOverviews.removeAll { it.id == attachmentId }
-                if (!removed) return
+                val idx = runtime.attachedOverviews.indexOfFirst { it.id == attachmentId }
+                if (idx < 0) return
+                val removed = runtime.attachedOverviews.removeAt(idx)
+                removedWasCurrentEpoch = removed.focusEpoch >= minEpoch
             } else {
+                removedWasCurrentEpoch = runtime.attachedOverviews.any { it.focusEpoch >= minEpoch }
                 runtime.attachedOverviews.clear()
             }
-            val stillOpen = runtime.attachedOverviews.any { it.focusEpoch >= runtime.overviewFocusEpoch }
-            state.update { if (it.overviewWindowOpen == stillOpen) it else it.copy(overviewWindowOpen = stillOpen) }
+            val stillOpen = runtime.attachedOverviews.any { it.focusEpoch >= minEpoch }
+            state.update { current ->
+                val clearPreset = removedWasCurrentEpoch && !stillOpen &&
+                    current.activeCustomDeskPresetId?.let { activeId ->
+                        current.customDeskPresets.firstOrNull { it.id == activeId }
+                            ?.snapshot?.overviewOpen == true
+                    } == true
+                if (current.overviewWindowOpen == stillOpen && !clearPreset) {
+                    current
+                } else {
+                    current.copy(
+                        overviewWindowOpen = stillOpen,
+                        activeCustomDeskPresetId = if (clearPreset) null else current.activeCustomDeskPresetId,
+                    )
+                }
+            }
             onReconcileMachinesPeriodicRefreshLocked()
         }
     }

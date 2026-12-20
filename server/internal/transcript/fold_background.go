@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -24,6 +25,9 @@ type BackgroundFoldOptions struct {
 	// activePendingToolUseIDs are tool-use ids whose owner-facing card is still waiting (live approvals, decisions
 	// or plan starts). A background round touching any of them is never folded.
 	activePendingToolUseIDs []string
+	// activePlanIDs are task_plan receipt plan_ids whose plan is still open and awaiting the owner's Start. A
+	// background round whose task_plan receipt names one is never folded.
+	activePlanIDs []string
 	// tailLive marks the page's newest round as an unfinished live turn. It is never folded.
 	tailLive bool
 }
@@ -39,12 +43,31 @@ func (o BackgroundFoldOptions) WithTailLive(tailLive bool) BackgroundFoldOptions
 	return o
 }
 
+// WithActivePlanIDs returns a copy carrying the open task-plan id set.
+func (o BackgroundFoldOptions) WithActivePlanIDs(activePlanIDs []string) BackgroundFoldOptions {
+	o.activePlanIDs = activePlanIDs
+	return o
+}
+
 func (o BackgroundFoldOptions) pendingSet() map[string]bool {
 	if len(o.activePendingToolUseIDs) == 0 {
 		return nil
 	}
 	set := make(map[string]bool, len(o.activePendingToolUseIDs))
 	for _, id := range o.activePendingToolUseIDs {
+		if id != "" {
+			set[id] = true
+		}
+	}
+	return set
+}
+
+func (o BackgroundFoldOptions) planSet() map[string]bool {
+	if len(o.activePlanIDs) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(o.activePlanIDs))
+	for _, id := range o.activePlanIDs {
 		if id != "" {
 			set[id] = true
 		}
@@ -80,13 +103,14 @@ func FoldBackground(items []proto.Item, opts BackgroundFoldOptions) []proto.Item
 		return nil
 	}
 	pending := opts.pendingSet()
+	plans := opts.planSet()
 	paired := pairedToolUseIDs(items)
 	rounds := partitionBackgroundRounds(items)
 
 	out := make([]proto.Item, 0, len(items))
 	for i := 0; i < len(rounds); {
 		r := rounds[i]
-		if !r.foldable || r.kind == "" || (opts.tailLive && r.tail) || roundHasHardBoundary(items[r.start:r.end], pending, paired) {
+		if !r.foldable || r.kind == "" || (opts.tailLive && r.tail) || roundHasHardBoundary(items[r.start:r.end], pending, plans, paired) {
 			out = append(out, items[r.start:r.end]...)
 			i++
 			continue
@@ -95,7 +119,7 @@ func FoldBackground(items []proto.Item, opts BackgroundFoldOptions) []proto.Item
 		j := i + 1
 		for j < len(rounds) {
 			nr := rounds[j]
-			if !nr.foldable || nr.kind == "" || (opts.tailLive && nr.tail) || roundHasHardBoundary(items[nr.start:nr.end], pending, paired) {
+			if !nr.foldable || nr.kind == "" || (opts.tailLive && nr.tail) || roundHasHardBoundary(items[nr.start:nr.end], pending, plans, paired) {
 				break
 			}
 			j++
@@ -146,30 +170,81 @@ func partitionBackgroundRounds(items []proto.Item) []backgroundRound {
 	return rounds
 }
 
-// isBackgroundRoundStart reports whether it opens a new turn group: a real/automated user text or image input, or a
-// wake notice. Tool results (role user but ToolUseID set) stay inside their turn.
+// isBackgroundRoundStart reports whether it opens a new turn group: a real/automated user text or image input, a
+// genuine owner message queued mid-turn, or a wake notice. Tool results (role user but ToolUseID set) stay inside their
+// turn. A queued automated system injection is not an owner boundary and keeps the legacy absorption behaviour.
 func isBackgroundRoundStart(it proto.Item) bool {
-	if it.Queued {
-		return false
-	}
 	if it.Wake {
 		return true
 	}
 	if it.Role != "user" || it.ToolUseID != "" || it.Task != nil {
 		return false
 	}
-	return it.Kind == proto.KindText || it.Kind == proto.KindImage
+	if it.Kind != proto.KindText && it.Kind != proto.KindImage {
+		return false
+	}
+	if it.Queued {
+		return isQueuedOwnerInput(it)
+	}
+	return true
+}
+
+// isQueuedOwnerInput reports a queued text/image row the owner typed while the agent worked, as opposed to an
+// automated system injection delivered into the same queue. A user-level supervision injection or a structured
+// background source that carries the owner's own quote/subscription is still an owner boundary; only a non-user
+// injected automation marker or a plain non-owner background source disqualifies it. Owner signals are checked
+// before the injection block so an owner-sourced row that also parses as an injection is never absorbed (#35970).
+func isQueuedOwnerInput(it proto.Item) bool {
+	in := it.Injected
+	if in == nil {
+		in = prompts.ParseInjected(it.Text)
+	}
+	// A level=user supervision injection is an owner-facing action even though it carries an injection block.
+	if in != nil && in.Level == "user" {
+		return true
+	}
+	src := prompts.ItemSource(it)
+	// An owner quote/subscription is the owner's own boundary even when the row also carries an injection block.
+	if src != nil && (src.OwnerQuoted || src.OwnerSubscribed) {
+		return true
+	}
+	if in != nil {
+		return false
+	}
+	if src != nil && isAutomatedBackgroundSourceKind(src.Kind) {
+		return false
+	}
+	return true
+}
+
+func isAutomatedBackgroundSourceKind(kind string) bool {
+	switch kind {
+	case proto.SourceSupervision, proto.SourceConversation, proto.SourcePatrol, proto.SourceFollowup,
+		proto.SourceScheduledTask, proto.SourceNotice, proto.SourceExtension:
+		return true
+	}
+	return false
 }
 
 // classifyBackgroundRound returns the category and whether the round is eligible for background folding. Unknown
-// provenance and owner-protected input fail closed (not foldable). A round built around settled approval/review
-// calls is classified settled_approval regardless of its opening source.
+// provenance and owner-protected input fail closed (not foldable). A round built around settled approval/review calls
+// is classified settled_approval only when the round has independently verified background provenance; the pairing
+// never overrides an owner boundary or promotes a source-less ordinary prompt.
 func classifyBackgroundRound(group []proto.Item) (proto.FoldBackgroundCategory, bool) {
+	opening := backgroundOpeningInput(group)
+	// Owner protection is absolute: no paired approval/review call may reclassify an owner-quoted/subscribed or
+	// canonical owner-request opening as settled_approval.
+	if opening != nil && openingIsOwnerProtected(opening) {
+		return "", false
+	}
 	category, foldable := classifyBackgroundSource(group)
 	if !foldable {
-		// A wake-only group without a text opening may still be a settled approval/review run.
-		if cat, ok := settledApprovalCategory(group); ok {
-			return cat, true
+		// A wake-only group without a text opening may still be a settled approval/review run. The wake marker is
+		// itself the independent background provenance; a plain source-less owner prompt never reaches this fallback.
+		if opening == nil && roundOpensWithWake(group) {
+			if cat, ok := settledApprovalCategory(group); ok {
+				return cat, true
+			}
 		}
 		return "", false
 	}
@@ -179,14 +254,39 @@ func classifyBackgroundRound(group []proto.Item) (proto.FoldBackgroundCategory, 
 	return category, true
 }
 
-// classifyBackgroundSource classifies the round from its opening input's provenance.
+// openingIsOwnerProtected reports the historical and structured owner boundaries: an explicit owner_quoted /
+// owner_subscribed source, or a canonical owner-request relay block carrying the owner's own words even when the
+// persisted source flags are absent.
+func openingIsOwnerProtected(opening *proto.Item) bool {
+	if src := prompts.ItemSource(*opening); src != nil && (src.OwnerQuoted || src.OwnerSubscribed) {
+		return true
+	}
+	return prompts.ParseRelayQuoteID(opening.Text) != ""
+}
+
+// roundOpensWithWake reports whether the group's first item is a wake boundary (a background task/system wake).
+func roundOpensWithWake(group []proto.Item) bool {
+	return len(group) > 0 && group[0].Wake
+}
+
+// classifyBackgroundSource classifies the round from its opening input's provenance. It uses prompts.ItemSource so
+// message-source metadata embedded in historical text is recovered, not only the structured Source field.
 func classifyBackgroundSource(group []proto.Item) (proto.FoldBackgroundCategory, bool) {
 	opening := backgroundOpeningInput(group)
 	if opening == nil {
 		return "", false
 	}
-	if opening.Source != nil {
-		src := opening.Source
+	// Resolve the injection first. A level=user supervision action is owner-visible even when SourceFromInjected
+	// synthesizes a background source (system/supervise -> supervision); the source-kind switch below must not
+	// classify it foldable before this gate runs (#35970).
+	in := opening.Injected
+	if in == nil {
+		in = prompts.ParseInjected(opening.Text)
+	}
+	if in != nil && in.Level == "user" {
+		return "", false
+	}
+	if src := prompts.ItemSource(*opening); src != nil {
 		if src.OwnerQuoted || src.OwnerSubscribed {
 			return "", false
 		}
@@ -198,15 +298,11 @@ func classifyBackgroundSource(group []proto.Item) (proto.FoldBackgroundCategory,
 		case proto.SourcePatrol:
 			return proto.FoldCategoryPatrol, true
 		case proto.SourceFollowup:
-			in := opening.Injected
-			if in == nil {
-				in = prompts.ParseInjected(opening.Text)
-			}
-			// A follow-up that continues the owner's own work (usage-limit reset, wake for what it waits on) is not
-			// a background round. An untitled, unmarked follow-up may be the owner's reminder: fail closed.
 			if prompts.ContinuesOwnWork(in) {
 				return "", false
 			}
+			// A follow-up that continues the owner's own work (usage-limit reset, wake for what it waits on) is not
+			// a background round. An untitled, unmarked follow-up may be the owner's reminder: fail closed.
 			if strings.TrimSpace(src.Title) == "" && in == nil {
 				return "", false
 			}
@@ -214,18 +310,15 @@ func classifyBackgroundSource(group []proto.Item) (proto.FoldBackgroundCategory,
 		case proto.SourceScheduledTask:
 			return proto.FoldCategoryScheduledTask, true
 		case proto.SourceNotice:
+			// A task notice with needs/failed/interrupted state is owner-visible; only a completed done notice folds.
+			if taskNoticeIsUnfinished(opening) {
+				return "", false
+			}
 			return proto.FoldCategoryNotice, true
 		}
 	}
 	// Provenance may be embedded in the text instead of the structured Source field.
-	in := opening.Injected
-	if in == nil {
-		in = prompts.ParseInjected(opening.Text)
-	}
 	if in != nil {
-		if in.Level == "user" {
-			return "", false // an explicit user-visible supervision action
-		}
 		switch in.Kind {
 		case proto.InjectedSystem:
 			if in.State == "supervise" {
@@ -246,11 +339,20 @@ func classifyBackgroundSource(group []proto.Item) (proto.FoldBackgroundCategory,
 			}
 		}
 	}
-	// A round built around settled internal reviews/approvals is still background work.
-	if category, ok := settledApprovalCategory(group); ok {
-		return category, true
-	}
 	return "", false
+}
+
+// taskNoticeIsUnfinished reports whether the opening carries a task_notice injection whose state is anything other
+// than done (needs/failed/interrupted/empty). A plain notice without a task_notice marker is not gated here.
+func taskNoticeIsUnfinished(opening *proto.Item) bool {
+	in := opening.Injected
+	if in == nil {
+		in = prompts.ParseInjected(opening.Text)
+	}
+	if in == nil || in.Kind != proto.InjectedTaskNotice {
+		return false
+	}
+	return in.State != "done"
 }
 
 // backgroundOpeningInput returns the group's opening user text/image item.
@@ -323,9 +425,10 @@ func pairedToolUseIDs(items []proto.Item) map[string]bool {
 }
 
 // roundHasHardBoundary implements the fail-visible hard boundaries that never fold: terminal errors/interrupts/
-// refusals, urgent calls, owner-quoted pushes, user-visible supervision finishes, active pending cards and an
+// refusals, urgent calls, owner-quoted pushes, user-visible tool outcomes (notify_user/task_review/ask_escalate),
+// user-visible supervision finishes, a substantive final answer, active pending cards and open task plans, and an
 // unpaired tool call (a live turn).
-func roundHasHardBoundary(group []proto.Item, pending, paired map[string]bool) bool {
+func roundHasHardBoundary(group []proto.Item, pending, plans, paired map[string]bool) bool {
 	seenCall := map[string]bool{}
 	for _, it := range group {
 		if it.Kind == proto.KindFold {
@@ -358,7 +461,7 @@ func roundHasHardBoundary(group []proto.Item, pending, paired map[string]bool) b
 			if isUrgentCallTool(it.ToolName) {
 				return true
 			}
-			if toolInputCarriesOwnerQuote(it.ToolInput) {
+			if toolInputCarriesOwnerQuote(it) {
 				return true
 			}
 			name, input := supervisionToolCall(it)
@@ -374,9 +477,222 @@ func roundHasHardBoundary(group []proto.Item, pending, paired map[string]bool) b
 					return true
 				}
 			}
+			if outcome := pairedResult(group, it.ToolUseID); ownerFacingToolOutcome(it, name, input, outcome) {
+				return true
+			}
+			if foldToolBareName(it) == "task_plan" && openTaskPlanReceipt(group, it, plans) {
+				return true
+			}
+		}
+	}
+	if roundHasSubstantiveFinalReply(group) {
+		return true
+	}
+	return false
+}
+
+// ownerFacingToolOutcome mirrors web roundSignal's owner-visible tool outcomes for the supervision tools. A successful
+// explicit P1 notify_user without the owner's words is background news and stays foldable; an internal custody-chain
+// ask_escalate ({"background":true}) is not owner-facing. Errors are ignored here because an error outcome is not a
+// successful owner action (terminal errors are caught separately).
+func ownerFacingToolOutcome(use proto.Item, name string, input json.RawMessage, result *proto.Item) bool {
+	// An oversized persisted task_review row can be stored with Complete=false and truncated arguments. The input
+	// cannot prove an internal verdict, so fail closed regardless of the paired outcome's success/error state.
+	if name == "task_review" && use.Stored != nil && !use.Stored.Complete {
+		return true
+	}
+	if result == nil || result.IsError {
+		return false
+	}
+	switch name {
+	case "notify_user":
+		return !backgroundNewsNotice(input)
+	case "task_review":
+		return taskReviewIsOwnerFacing(input, result)
+	case "ask_escalate":
+		return !internalAskEscalateResult(*result)
+	default:
+		return false
+	}
+}
+
+// backgroundNewsNotice reports the explicit P1 mute notice the client grades as background news: push_level=P1 and no
+// owner_quote. The input is already the unwrapped inner tool arguments.
+func backgroundNewsNotice(input json.RawMessage) bool {
+	var args struct {
+		PushLevel  string `json:"push_level"`
+		OwnerQuote string `json:"owner_quote"`
+	}
+	if json.Unmarshal(input, &args) != nil {
+		return false
+	}
+	return args.PushLevel == "P1" && strings.TrimSpace(args.OwnerQuote) == ""
+}
+
+// taskReviewIsOwnerFacing mirrors the client task_review rule: needs_user, an accepted verdict with user_check, or an
+// accepted receipt that is not explicitly marked background=true keeps the round visible. A parked/rework verdict
+// stays visible when the receipt shows the server converted it into an owner decision. Missing, truncated or
+// non-JSON inputs fail closed.
+func taskReviewIsOwnerFacing(input json.RawMessage, result *proto.Item) bool {
+	var review struct {
+		Verdict   string `json:"verdict"`
+		UserCheck bool   `json:"user_check"`
+	}
+	// Missing, truncated or non-JSON arguments leave the verdict unknown; fail closed instead of folding it.
+	if json.Unmarshal(input, &review) != nil {
+		return true
+	}
+	switch review.Verdict {
+	case "needs_user":
+		return true
+	case "accepted":
+		if review.UserCheck {
+			return true
+		}
+		var receipt struct {
+			Background bool `json:"background"`
+		}
+		if json.Unmarshal(receiptObjectBytes(result.Text), &receipt) != nil || !receipt.Background {
+			return true
+		}
+		return false
+	case "parked", "rework":
+		// The server may have converted a postponement/rework into an owner decision (a postponement consent ask,
+		// a user-waiting receipt, or an owner_action JSON receipt). Those signals keep the round visible.
+		return result != nil && taskReviewEscalatedToOwner(*result)
+	default:
+		return false
+	}
+}
+
+// openTaskPlanReceipt reports whether a task_plan call's paired receipt names a plan still in the active open set.
+func openTaskPlanReceipt(group []proto.Item, use proto.Item, activePlans map[string]bool) bool {
+	if len(activePlans) == 0 {
+		return false
+	}
+	result := pairedResult(group, use.ToolUseID)
+	if result == nil {
+		return false
+	}
+	planID := taskPlanReceiptID(result)
+	return planID != "" && activePlans[planID]
+}
+
+// planNeedsStartIDRe extracts the plan id from the production plain-text Start receipt
+// ("Plan <id> needs the user's Start ..."), aligned with taskPlanNeedsStart and the web PLAN_NEEDS_START_RE.
+var planNeedsStartIDRe = lazyre.New(`^Plan\s+([^\s]+)\s+needs the user's Start\b`)
+
+// taskPlanReceiptID reads plan_id (falling back to id) from a task_plan receipt, tolerating timestamp headers and
+// surrounding prose the same way the client receipt parser does. It also extracts the id from the plain-text Start
+// receipt ("Plan <id> needs the user's Start ...") that production task_plan emits when the card is open.
+func taskPlanReceiptID(result *proto.Item) string {
+	if result == nil {
+		return ""
+	}
+	raw := strings.TrimSpace(StripToolResultTimestampHeaders(result.Text))
+	if m := planNeedsStartIDRe.FindStringSubmatch(raw); m != nil {
+		return m[1]
+	}
+	var rec struct {
+		PlanID string `json:"plan_id"`
+		ID     string `json:"id"`
+	}
+	if json.Unmarshal(receiptObjectBytes(result.Text), &rec) != nil {
+		return ""
+	}
+	if id := strings.TrimSpace(rec.PlanID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(rec.ID)
+}
+
+// receiptObjectBytes extracts the first balanced-looking JSON object from a receipt body (first { to last }), after
+// stripping runtime timestamp headers. Returns the original bytes when no object spans are present.
+func receiptObjectBytes(text string) []byte {
+	trimmed := StripToolResultTimestampHeaders(text)
+	start := strings.IndexByte(trimmed, '{')
+	end := strings.LastIndexByte(trimmed, '}')
+	if start < 0 || end <= start {
+		return []byte(trimmed)
+	}
+	return []byte(trimmed[start : end+1])
+}
+
+// foldToolBareName returns the canonical Persona bare tool name for a call, reusing the shared PersonaToolCall
+// normalization so dispatch envelopes, MCP-qualified names and historical dotted names (persona.<tool>,
+// jarvis.<tool>) all resolve to the same bare name.
+func foldToolBareName(use proto.Item) string {
+	name, _ := PersonaToolCall(use)
+	return name
+}
+
+// roundHasSubstantiveFinalReply mirrors web hasBackgroundReply: the round's last relevant item must be a genuine,
+// non-narration, non-heartbeat assistant answer. A silent supervision finish quiets the reply because the round
+// settled with visibility=silent. Intermediate narration and quiet acknowledgements do not count.
+func roundHasSubstantiveFinalReply(group []proto.Item) bool {
+	var last *proto.Item
+	for i := range group {
+		it := &group[i]
+		if itemIsReplyRelevant(it) {
+			last = it
+		}
+	}
+	if last == nil || last.Role != "assistant" || last.Kind != proto.KindText {
+		return false
+	}
+	if strings.TrimSpace(last.Text) == "" || last.Narration || last.CodexHeartbeatQuiet {
+		return false
+	}
+	if roundSettledSilent(group) {
+		return false
+	}
+	return true
+}
+
+// itemIsReplyRelevant mirrors the client relevance set for locating the round's final reply.
+func itemIsReplyRelevant(it *proto.Item) bool {
+	if it.Role == "assistant" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) != "" {
+		return true
+	}
+	switch it.Kind {
+	case proto.KindToolUse, proto.KindThinking, proto.KindFold:
+		return true
+	}
+	if it.Wake || it.ModelRefusal != nil {
+		return true
+	}
+	if it.Kind == proto.KindNotice && it.Text == InterruptedNotice {
+		return true
+	}
+	return false
+}
+
+// roundSettledSilent reports a successful paired supervision_finish receipt with visibility=silent.
+func roundSettledSilent(group []proto.Item) bool {
+	for i := range group {
+		result := &group[i]
+		if result.Kind != proto.KindToolResult || result.IsError || result.ToolUseID == "" {
+			continue
+		}
+		use := findToolUse(group, result.ToolUseID)
+		if use == nil {
+			continue
+		}
+		name, _ := supervisionToolCall(*use)
+		if silentSupervisionFinish(name, *result) {
+			return true
 		}
 	}
 	return false
+}
+
+func findToolUse(group []proto.Item, toolUseID string) *proto.Item {
+	for i := range group {
+		if group[i].Kind == proto.KindToolUse && group[i].ToolUseID == toolUseID {
+			return &group[i]
+		}
+	}
+	return nil
 }
 
 func pairedResult(group []proto.Item, toolUseID string) *proto.Item {
@@ -423,8 +739,14 @@ func isUrgentCallTool(name string) bool {
 	return canonical == "urgent_call"
 }
 
-// toolInputCarriesOwnerQuote reports an explicit non-empty owner_quote in a call's arguments.
-func toolInputCarriesOwnerQuote(raw []byte) bool {
+// toolInputCarriesOwnerQuote reports an explicit non-empty owner_quote in a call's arguments. A persona_call /
+// persona_tool_call dispatch envelope carries the real arguments under "arguments", so unpack it with the same
+// FoldInnerCall logic supervisionToolCall uses before inspecting owner_quote.
+func toolInputCarriesOwnerQuote(use proto.Item) bool {
+	raw := use.ToolInput
+	if _, args, ok := compat.FoldInnerCall(use.ToolName, raw); ok {
+		raw = args
+	}
 	if len(raw) == 0 || !strings.Contains(string(raw), "owner_quote") {
 		return false
 	}

@@ -17,6 +17,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.intOrNull
+import persona.core.contracts.generated.CollaborationRoleSlug
+import persona.core.contracts.generated.RolePipelineStageKind
 import persona.core.contracts.generated.TodoDecisionOption
 import persona.core.contracts.generated.TodoCounts
 import persona.core.contracts.generated.TodoBoardProjection
@@ -99,12 +101,26 @@ data class PlanTask(
     val resolved: TaskResolvedLaunch? = null,
     /** Candidate chosen by hubs that publish dispatch metadata. */
     val dispatch: TaskDispatch? = null,
+    /** Read-only role pipeline spec proposed by the assistant (#35771). */
+    @SerialName("role_pipeline") val rolePipeline: PlanRolePipelineSpec? = null,
     val prerequisites: List<TaskPrerequisite>? = null,
 ) {
     val placementWait get() = queue?.takeIf { it.key == "pending_placement" }?.reason?.takeIf(String::isNotBlank)
     /** The directory's last part: how the user names a project. */
     val project get() = compactFolderName(cwd)
 }
+
+@Serializable
+data class PlanRolePipelineStage(
+    val kind: RolePipelineStageKind? = null,
+    val role: CollaborationRoleSlug? = null,
+)
+
+@Serializable
+data class PlanRolePipelineSpec(
+    val enabled: Boolean = false,
+    val stages: List<PlanRolePipelineStage> = emptyList(),
+)
 
 @Serializable
 data class TaskPrerequisite(
@@ -851,6 +867,7 @@ object PlanTaskSerializer : WireSerializer<PlanTask>(PlanTask.generatedSerialize
             permissionDeferred = null,
             permissionConfirmation = null,
             nativePermission = null,
+            rolePipeline = null,
         ))
 }
 object TaskPlanSerializer : WireSerializer<TaskPlan>(TaskPlan.generatedSerializer())

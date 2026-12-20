@@ -337,6 +337,5 @@
   "plan_machine_pinned_local": "已固定在当前电脑执行（{reason}）。",
   "placement_headroom_memory": "可用内存 {free}",
   "placement_headroom_active": "运行中 {count} 个",
-  "placement_headroom_load": "负载 {load}/{cores} 核",
-  "plan_permission_adjust_task": "调整这项"
+  "placement_headroom_load": "负载 {load}/{cores} 核"
 }

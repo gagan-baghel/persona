@@ -630,7 +630,7 @@ func isSessionWriteMethod(method string) bool {
 	case "session.send", proto.MethodSessionSendUnseen, "session.send_once", "session.a2a.send", "session.send.a2a_idle",
 		"session.a2a.wake", "session.interrupt", "session.attach", "session.modes", "session.speed", "session.ultracode",
 		"session.rewind", "codex.answer", "session.keys", "session.queue.edit", "session.queue.send_now",
-		"session.rename", "session.close", nodeproto.MethodSessionClear, "session.archive", "session.unarchive",
+		"session.rename", "session.close", nodeproto.MethodSessionClear, "session.archive", "session.archive_guarded", "session.unarchive",
 		"session.retire", "session.retire_guarded", "session.stop", nodeproto.StopIfIdle:
 		return true
 	default:

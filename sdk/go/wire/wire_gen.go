@@ -1589,6 +1589,10 @@ type MCPToolItem struct {
 	// The coding Agents Persona starts get the tool too; honoured only for a package from the official marketplace or
 	// one under extension dev. Without it only the assistant's conversations get it.
 	Agents bool `json:"agents,omitempty"`
+	// What the tool returns is third-party content (messages, transcripts, feeds, web pages). Read and mixed tools only.
+	// After a call returns, the hub marks the calling turn as an external-data turn: until the owner speaks again or the
+	// turn ends, no write in it is approved without the owner, even under autonomous policy.
+	ExternalData bool `json:"external_data,omitempty"`
 }
 
 // PromptSectionContributionID: identifies one prompt section within its extension.
@@ -8612,17 +8616,27 @@ type KBHandle struct {
 }
 
 // KBListParams: kb.list: one kind's entities, ranked; pages are not a snapshot (deduplicate, read again when needed).
+// With bodyless_only, kind may be empty for docs and meetings or name docs, meetings or events; untitled link-only
+// stubs are included, sensitive entries hidden from the caller are omitted before paging, limit defaults to 500 and
+// may be at most 2000, and observed_since filters on max(at, seen). bodyless_only cannot be combined with body_state,
+// tag or since; exclude_source is valid only with bodyless_only.
 type KBListParams struct {
-	Kind string `json:"kind"`
+	Kind string `json:"kind,omitempty"`
 	// Match any listed body state before pagination. An empty list allows all states.
 	BodyState       []string `json:"body_state,omitempty"`
 	IncludeUntitled bool     `json:"include_untitled,omitempty"`
 	Tag             string   `json:"tag,omitempty"`
-	// 0 is 30.
+	// 0 is 30, or 500 with bodyless_only. Ordinary lists reject more than 200; bodyless_only allows up to 2000.
 	Limit  int `json:"limit,omitempty"`
 	Offset int `json:"offset,omitempty"`
 	// An RFC 3339 time: only entities updated at or after it (a chat: its last message).
 	Since string `json:"since,omitempty"`
+	// Return only URL-bearing items with no stored body content or body hash.
+	BodylessOnly bool `json:"bodyless_only,omitempty"`
+	// An optional RFC 3339 lower bound on max(at, seen), inclusive; empty or omitted disables it.
+	ObservedSince string `json:"observed_since,omitempty"`
+	// With bodyless_only, an optional connector/source id to skip.
+	ExcludeSource string `json:"exclude_source,omitempty"`
 }
 
 type KBListResult struct {
@@ -8632,6 +8646,8 @@ type KBListResult struct {
 	Total int      `json:"total"`
 	// Where the next page starts; none at the end.
 	NextOffset *int `json:"next_offset,omitempty"`
+	// True when this answer is a bodyless_only request; absent from older hubs and ordinary lists.
+	BodylessOnly bool `json:"bodyless_only,omitempty"`
 }
 
 type KBEntry struct {
@@ -8642,9 +8658,11 @@ type KBEntry struct {
 	// P0 (critical) … P3 (ignorable).
 	Importance string `json:"importance,omitempty"`
 	// 0–100: how much it concerns the owner.
-	Relevance           int       `json:"relevance"`
-	Tags                []string  `json:"tags,omitempty"`
-	Updated             time.Time `json:"updated"`
+	Relevance int       `json:"relevance"`
+	Tags      []string  `json:"tags,omitempty"`
+	Updated   time.Time `json:"updated"`
+	// When the source last observed the item; absent when unknown.
+	Seen                time.Time `json:"seen,omitzero"`
 	BodyState           string    `json:"body_state,omitempty"`
 	BodyBytes           int       `json:"body_bytes,omitempty"`
 	BodyFetchedAt       time.Time `json:"body_fetched_at,omitzero"`
@@ -8703,16 +8721,27 @@ type KBRecentResult struct {
 	NextOffset *int      `json:"next_offset,omitempty"`
 }
 
-// KBGetParams: kb.get: one entity, with its most recent messages (recent_chars, none is 12000; 0 leaves them out).
-// Live agents are not in it.
+// KBGetParams: kb.get: ordered document batches by ids with optional bodies, or one entity, with its most recent
+// messages (recent_chars, none is 12000; 0 leaves them out). Live agents are not in it.
 type KBGetParams struct {
-	Kind        string `json:"kind"`
-	ID          string `json:"id"`
-	RecentChars *int   `json:"recent_chars,omitempty"`
+	Kind        string    `json:"kind"`
+	ID          string    `json:"id,omitempty"`
+	IDs         []KBDocID `json:"ids,omitempty"`
+	IncludeBody bool      `json:"include_body,omitempty"`
+	RecentChars *int      `json:"recent_chars,omitempty"`
 }
 
 type KBGetResult struct {
-	Detail KBDetail `json:"detail"`
+	Detail    KBDetail        `json:"detail"`
+	Documents []KBGetDocument `json:"documents,omitempty"`
+}
+
+type KBGetDocument struct {
+	ID       KBDocID `json:"id"`
+	Status   string  `json:"status"`
+	Title    string  `json:"title,omitempty"`
+	Revision int64   `json:"revision,omitempty"`
+	Body     string  `json:"body,omitempty"`
 }
 
 type KBDetail struct {
@@ -9598,6 +9627,7 @@ type KBRegenerateRecapResult struct {
 // The same params again change nothing; a recording the user deleted is not made again (deleted). A recording with
 // minutes is kept past recording_days, its minutes until minutes_days.
 type KBPutRecordingParams struct {
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
 	// A UUID the extension picks; one derived from its own source id makes a retry land on the same recording.
 	ID    KBRecordingID `json:"id"`
 	Title string        `json:"title,omitempty"`
@@ -16219,6 +16249,7 @@ var newDef = map[string]func() any{
 	"KBRecentResult":                      func() any { return new(KBRecentResult) },
 	"KBGetParams":                         func() any { return new(KBGetParams) },
 	"KBGetResult":                         func() any { return new(KBGetResult) },
+	"KBGetDocument":                       func() any { return new(KBGetDocument) },
 	"KBDetail":                            func() any { return new(KBDetail) },
 	"KBDetailSpeakers":                    func() any { return new(KBDetailSpeakers) },
 	"KBDetailSpeakerPerson":               func() any { return new(KBDetailSpeakerPerson) },

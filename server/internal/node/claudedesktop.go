@@ -60,27 +60,13 @@ func claudeDesktopDataDirs(home, platform, local, roaming string) []string {
 
 func desktopDataDirs(goos, home string) []string { return desktop.DataDirs(goos, home) }
 
-func desktopIndexFiles(dirs []string) (entries, markers []string) {
-	return desktop.IndexFiles(dirs)
-}
-
-func desktopSessions(read []desktopEntryFile) []desktopSession { return desktop.Sessions(read) }
-
 func desktopAssociationTranscripts(e claudeDesktopEntry) []string {
 	return desktop.AssociationTranscripts(e)
 }
 
 func desktopPathInAny(path string, dirs []string) bool { return desktop.PathInAny(path, dirs) }
 
-func filterDeletedMarkers(markers []string) (map[string]bool, []string) {
-	return desktop.FilterDeletedMarkers(markers)
-}
-
 func readClaudeDesktopEntry(path string) claudeDesktopEntry { return desktop.ReadEntry(path) }
-
-func mentionedIDs(path string) []string { return desktop.MentionedIDs(path) }
-
-func localID(id string) string { return desktop.LocalID(id) }
 
 func wentOn(sessions []claudeDesktopNow, listed map[string]bool) bool {
 	return desktop.WentOn(sessions, listed)
