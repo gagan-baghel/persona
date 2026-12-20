@@ -463,7 +463,8 @@ type relayHub struct {
 	queued     bool
 	fail       error
 	queuedLine bool
-	duplicates bool // a repeat under a once_id already sent is answered as a duplicate, as a current node does
+	duplicates bool          // a repeat under a once_id already sent is answered as a duplicate, as a current node does
+	repeatHold chan struct{} // when set, a repeat is answered once it closes
 	mu         sync.Mutex
 	last       string
 	onceIDs    []string // the once_id of each message sent, in order
@@ -499,9 +500,12 @@ func (h *relayHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (j
 			default:
 			}
 		}
-		if h.hold != nil {
+		if hold := h.hold; hold != nil || repeat && h.repeatHold != nil {
+			if hold == nil {
+				hold = h.repeatHold
+			}
 			select {
-			case <-h.hold:
+			case <-hold:
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			}

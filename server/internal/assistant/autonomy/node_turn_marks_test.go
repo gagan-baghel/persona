@@ -2,6 +2,7 @@ package autonomy
 
 import (
 	"encoding/json"
+	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -10,22 +11,32 @@ import (
 // The tests below walk a third-party message's mark through the node's reports of its turns (the session.turn event,
 // package taint's node_turns.go), beside the session list's edges, in the orders they can reach the manager.
 
-// reportTurn is the node's report that c-main's turn runs input id (a relay's once_id): opening it, or taken into the
-// running turn (joined).
-func reportTurn(e *Engine, id string, joined bool) {
-	b, _ := json.Marshal(map[string]any{"session_id": "c-main", "once_id": id, "joined": joined})
+// nodeTurnSeq is the number of the turn each engine's node last opened (a *int), as one process numbers its turns.
+var nodeTurnSeq sync.Map
+
+// reportNode hands e the node's report of c-main's turn on srv with fields, numbered as process p1 numbers them:
+// opens starts the next turn; otherwise it names the turn open.
+func reportNode(e *Engine, fields map[string]any, opens bool) {
+	n, _ := nodeTurnSeq.LoadOrStore(e, new(int))
+	if opens {
+		*n.(*int)++
+	}
+	fields["session_id"], fields["process"], fields["turn"] = "c-main", "p1", *n.(*int)
+	b, _ := json.Marshal(fields)
 	e.NoteNodeTurnJSON("srv", b)
 }
 
-// reportOwnTurn is the node's report that c-main's turn opens with the owner's message id (a client_msg_id, no mark).
-func reportOwnTurn(e *Engine, id string) {
-	e.NoteNodeTurnJSON("srv", json.RawMessage(`{"session_id":"c-main","client_msg_id":"`+id+`"}`))
+// reportTurn is the node's report that c-main's turn runs input id (a relay's once_id): opening it, or taken into the
+// running turn (joined).
+func reportTurn(e *Engine, id string, joined bool) {
+	reportNode(e, map[string]any{"once_id": id, "joined": joined}, !joined)
 }
 
+// reportOwnTurn is the node's report that c-main's turn opens with the owner's message id (a client_msg_id, no mark).
+func reportOwnTurn(e *Engine, id string) { reportNode(e, map[string]any{"client_msg_id": id}, true) }
+
 // reportTurnEnded is the node's report that c-main's turn ended.
-func reportTurnEnded(e *Engine) {
-	e.NoteNodeTurnJSON("srv", json.RawMessage(`{"session_id":"c-main","ended":true}`))
-}
+func reportTurnEnded(e *Engine) { reportNode(e, map[string]any{"ended": true}, false) }
 
 // Open question 12: the owner's message (or a scheduled wake) waits on the node ahead of a relay, and the runtime runs
 // them as turns of their own, one after the other. The owner's turn starts first and takes the head of the line, the
@@ -160,8 +171,8 @@ func TestReportsThatNameNoMessageMoveNothing(t *testing.T) {
 	e := relayMarkEngine()
 	turnStarts(e)
 	send(e, "r1", answeredQueued)
-	e.NoteNodeTurnJSON("pc", json.RawMessage(`{"session_id":"c-main","once_id":"r1"}`))
-	e.NoteNodeTurnJSON("pc", json.RawMessage(`{"session_id":"c-main","ended":true}`))
+	e.NoteNodeTurnJSON("pc", json.RawMessage(`{"session_id":"c-main","once_id":"r1","process":"p9","turn":1}`))
+	e.NoteNodeTurnJSON("pc", json.RawMessage(`{"session_id":"c-main","process":"p9","turn":1,"ended":true}`))
 	e.NoteNodeTurnJSON("srv", json.RawMessage(`{"session_id":`))
 	e.NoteNodeTurnJSON("srv", json.RawMessage(`{"once_id":"r1"}`))
 	turnEnds(e)
@@ -234,7 +245,7 @@ func TestASharesMarkEndsWithItsOwnReportedTurn(t *testing.T) {
 		e := relayMarkEngine()
 		e.NoteSendTurn("srv", "c-main", "share-1", prompts.RenderUntrustedQuotedContent("a stranger's post"), true, relayMarkT0)
 		if reported {
-			e.NoteNodeTurnJSON("srv", json.RawMessage(`{"session_id":"c-main","client_msg_id":"share-1"}`))
+			reportOwnTurn(e, "share-1")
 		}
 		turnStarts(e)
 		if !relayTainted(e) {
@@ -314,7 +325,7 @@ func TestAnIdlessOpeningEndsTheTurnBefore(t *testing.T) {
 	send(e, "r1", answeredNow)
 	reportTurn(e, "r1", false)
 	turnStarts(e)
-	e.NoteNodeTurnJSON("srv", json.RawMessage(`{"session_id":"c-main"}`)) // the next turn, back to back
+	reportNode(e, map[string]any{}, true) // the next turn, back to back
 	if relayTainted(e) {
 		t.Fatal("the relay's mark outlived the turn that ran it")
 	}
@@ -334,5 +345,36 @@ func TestReportsOfEndsAloneMoveMarksAsBefore(t *testing.T) {
 	turnStarts(e)
 	if relayTainted(e) {
 		t.Fatal("a conversation whose node reports only turn ends handed the mark back")
+	}
+}
+
+// Item 8 of the review of #36051: a new conversation's first message runs with its start, and the node's report of
+// the turn running it reaches the manager before the start returns and the manager marks the message (NoteFirstTurn),
+// the list showing the turn running by then. The mark goes to that turn: its end ends it, so the turn after asks
+// nothing (one more on main, two on the head before). Reported over before the mark, the message's mark waits for the
+// next turn, as on main.
+func TestAFirstMessageReportedBeforeItsMarkTaintsItsOwnTurn(t *testing.T) {
+	for _, endedFirst := range []bool{false, true} {
+		e := relayMarkEngine()
+		reportOwnTurn(e, "first-1")
+		turnStarts(e)
+		if endedFirst {
+			reportTurnEnded(e)
+		}
+		e.NoteFirstTurn("srv", "c-main", "first-1", prompts.RenderUntrustedQuotedContent("a forwarded mail"), false, relayMarkT0)
+		if !relayTainted(e) {
+			t.Fatalf("ended first=%v: the first message's turn is not tainted", endedFirst)
+		}
+		if !endedFirst {
+			reportTurnEnded(e)
+		}
+		turnEnds(e)
+		for i := range 2 {
+			turnStarts(e)
+			if tainted := relayTainted(e); tainted != (endedFirst && i == 0) {
+				t.Fatalf("ended first=%v: turn %d after the first message's tainted=%v", endedFirst, i+1, tainted)
+			}
+			turnEnds(e)
+		}
 	}
 }

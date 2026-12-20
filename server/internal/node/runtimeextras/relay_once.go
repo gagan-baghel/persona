@@ -38,11 +38,16 @@ func ApplyRuntimeSendIDs(ctx context.Context, params map[string]any, clientMsgID
 	}
 }
 
-// ResolveAssistantDedupKey returns the node deduplication key for an assistant.send call,
-// preferring once_id over client_msg_id.
-func ResolveAssistantDedupKey(onceID assistantwire.RelayOnceID, clientMsgID string) string {
+// ResolveAssistantDedupKey returns the node deduplication key for an assistant.send call to session, preferring
+// once_id over client_msg_id, "" with neither. It is the conversation's: the same id sent to another conversation is
+// another message, which goes in, not a repeat answered with the first one's receipt.
+func ResolveAssistantDedupKey(session string, onceID assistantwire.RelayOnceID, clientMsgID string) string {
+	id := clientMsgID
 	if onceID != "" {
-		return string(onceID)
+		id = string(onceID)
 	}
-	return clientMsgID
+	if id == "" {
+		return ""
+	}
+	return session + "\x00" + id
 }

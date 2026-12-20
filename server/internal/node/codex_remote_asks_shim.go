@@ -26,8 +26,6 @@ type codexRemoteRequest = codexask.RemoteRequest
 type codexNetworkAmendment = codexask.NetworkAmendment
 type codexApprovalAmendments = codexask.ApprovalAmendments
 
-func codexPolicyHost(host string) bool { return codexask.PolicyHost(host) }
-
 func compactJSON(raw json.RawMessage) string { return codexask.CompactJSON(raw) }
 
 func codexElicitationObject(raw json.RawMessage) bool { return codexask.ElicitationObject(raw) }

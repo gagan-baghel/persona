@@ -232,8 +232,9 @@ type assistantProc struct {
 	written []assistantInput
 	// lifecycle: it printed a command_lifecycle line, so it says what became of every message (Claude Code 2.1.322
 	// says queued within a millisecond of the write, measured); until it says it, a message may still be on its way in
-	// (workingLocked).
+	// (workingLocked). turns: which turn it runs, as its reader sees its lines (the reports of turnStarted).
 	lifecycle bool
+	turns     runtimeextras.TurnState
 
 	// owner routes via the stable Resident Router: one shared per resident process, rebound on reconnect, or private per proc standalone (#4259); zero in synthetic tests.
 	owner resident.Owner[*Node]
@@ -2051,7 +2052,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		}
 		p.mu.Lock()
 		wasBusy := p.busy
-		in.turn, p.busy = in.turn.Written(!wasBusy), true
+		p.busy = true
 		p.printed() // Claude's idle record and transcript can still describe the previous turn.
 		p.turnInterrupted = false
 		p.turnError = ""
@@ -2430,6 +2431,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 				p.turnErrorKind = ""
 				resumed := !p.busy
 				p.busy = true
+				p.turns.Began() // a message taken in now joins this turn, whoever started it
 				p.finalMessage = false
 				p.lastActive = time.Now()
 				first := false
@@ -2513,7 +2515,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 				}
 			}
 			p.mu.Lock()
-			reportCompaction, reportsTurns := p.manual || p.releaseCompaction, p.lifecycle
+			reportCompaction, reportsTurns, turnEnded := p.manual || p.releaseCompaction, p.lifecycle, runtimeextras.TurnReport{}
 			compactLang, compactCanceled := p.compactLang, p.compactCanceled
 			contextTokens := p.context
 			p.interruptedAt = steerrest.ObserveInterrupt(p.interruptedAt, ev.Result, ev.InterruptAt, time.Now()) // transcript time beats read time (#33624 R2-Q3)
@@ -2524,6 +2526,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			p.compacting = false
 			if !recovering {
 				p.busy = false
+				turnEnded = p.turns.Ended(p.id)
 				p.finalMessage = false
 				// A failed turn (is_error, or an answer that is only an auth / upstream error) is the session's turn
 				// error, as Codex's is: the apps show it failed and the push says so (#4669). The transcript may hold no
@@ -2553,7 +2556,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			n.emitDelta(p.id, "")
 			if !recovering {
 				if reportsTurns { // it said which turn runs each message (command_lifecycle): the turn's end too
-					runtimeextras.TurnEnded(p.id).Send(n.peer)
+					turnEnded.Send(n.peer)
 				}
 				n.notifySessionsSoon() // not here on the reader: a long build held up the control answers a send waits on
 				go n.checkTurnUsage(p, ev.IsError && promptTooLong(ev.Result))

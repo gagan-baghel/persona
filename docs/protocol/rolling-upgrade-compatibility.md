@@ -1166,16 +1166,24 @@ going offline and a hub restart (D10 and D13 of `docs/plans/plan-derived-counts.
 Two additive node fields feed the manager's external-data taint (`server/internal/assistant/autonomy/taint`), with no
 capability, protocol version, table or migration. A node event `session.turn` (`nodeproto.EventSessionTurn`) says which
 message a conversation's turn runs, from a runtime that says so (headless Claude Code's `command_lifecycle`):
-`{session_id, client_msg_id?, once_id?, joined?}` when a turn opens with an input, or takes one in (`joined`), and
-`{session_id, ended: true}` when it ends. The `assistant.send` answer to a repeat under a `once_id`, which replays its
-first send's receipt, carries `duplicate: true`.
+`{session_id, client_msg_id?, once_id?, process, turn, joined?}` when turn `turn` of the process `process` opens with an
+input, or takes one in (`joined`), and `{session_id, process, turn, ended: true}` when it ends. The node numbers each
+process's turns in the order the process prints its lines, so an end that arrives late, or comes from another process
+of the same conversation, ends no newer turn's mark; an end that numbers no turn ends none. `{session_id,
+client_msg_id?, once_id?, held: true}` says a message the node held behind a turn for a compaction goes in now. The
+`assistant.send` answer to a repeat under a `once_id` (made per conversation: the same id sent to another conversation
+is a new message), which replays its first send's receipt, carries `duplicate: true`. Without any node field, the
+manager also keeps a place in the line for each input the node answers `queued: true` (`assistant.send`, `session.send`,
+`session.send_once`) or that is sent while a turn is seen running, and reads the queue a session row shows
+(`Session.Queued`), so a third-party message queued behind such an input keeps its mark for its own turn on a runtime
+that runs its queue as turns of their own.
 
 | Pair | Behavior |
 | --- | --- |
-| New node, new manager | A third-party message's mark goes to the turn the node says runs it, not to the turn at the head of the line, and ends with that turn's reported end; a repeat answered as a duplicate taints one turn at most. |
+| New node, new manager | A third-party message's mark goes to the turn the node says runs it, not to the turn at the head of the line, and ends with that turn's reported end; a held message's mark goes to the turn after the node writes it; a repeat answered as a duplicate taints one turn at most. |
 | New node, older manager | The older manager ignores `session.turn` (its node-event switch has no case for it) and `duplicate` (an unknown answer field), and moves marks by the session list as before. |
-| Older node, new manager | No `session.turn` comes and no answer says `duplicate`: the manager moves marks by the session list and the `queued` answers exactly as before. |
-| Node runtime that does not report (Codex, interactive Claude Code, runtimes on the runtime socket) | Sends no `session.turn`; its conversations' marks move as with an older node. |
+| Older node, new manager | No `session.turn` comes and no answer says `duplicate`; the places of queued inputs and the shown queue still keep a third-party message's mark for its own turn where its `queued` answers and its rows say so. |
+| Node runtime that does not report (Codex, interactive Claude Code, runtimes on the runtime socket, terminal panes) | Sends no `session.turn`; its conversations' marks move by the session list, the `queued` answers and the shown queue. |
 
 ## Withdrawn messages (`withdrawn`, #24231)
 

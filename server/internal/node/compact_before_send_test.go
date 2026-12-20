@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -135,5 +136,18 @@ func TestSendAfterTurnReleasesInputDuringRetryWait(t *testing.T) {
 			t.Fatalf("input available = %t at %v, holder ended at %v", ok, retry, end)
 		}
 		release()
+	})
+}
+
+// A message held behind a turn for a compaction is reported as it goes in, before it is written (the held loop's
+// attempt): the manager gives its mark to the next turn, whatever turns ran while it waited (autonomy/taint).
+func TestAHeldMessageIsReportedBeforeItGoesIn(t *testing.T) {
+	n := codexTestNode(t)
+	hub := withFakeHub(t, n)
+	_ = n.compactThenSendLockedOnce(t.Context(), "held-s1", "held", nil, sendOpts{ClientMsgID: "c-held"}) // no Agent runs it
+	cliWait(t, "the held message's report", func() bool {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		return slices.Contains(hub.byEvent["session.turn"], `{"session_id":"held-s1","client_msg_id":"c-held","held":true}`)
 	})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,17 +18,29 @@ import (
 // event, beside the session list), on Postgres, and check after each that an autonomous outward write asks the owner
 // exactly while a turn runs third-party content (autonomy/taint).
 
-// reportTurn hands the manager the node's report that main-sess's turn runs the input whose field (client_msg_id or
-// once_id) is id: a turn it opens, or (joined) the running one, which took it in.
-func reportTurn(svc *assistant.Service, field, id string, joined bool) {
-	b, _ := json.Marshal(map[string]any{"session_id": "main-sess", field: id, "joined": joined})
+// nodeTurnSeq is the number of the turn each manager's node last opened (a *int), as one process numbers its turns.
+var nodeTurnSeq sync.Map
+
+// reportNode hands the manager the node's report of main-sess's turn with fields, numbered as process p1 numbers
+// them: opens starts the next turn; otherwise it names the turn open.
+func reportNode(svc *assistant.Service, fields map[string]any, opens bool) {
+	n, _ := nodeTurnSeq.LoadOrStore(svc, new(int))
+	if opens {
+		*n.(*int)++
+	}
+	fields["session_id"], fields["process"], fields["turn"] = "main-sess", "p1", *n.(*int)
+	b, _ := json.Marshal(fields)
 	svc.NodeEvent("server", "session.turn", b)
 }
 
-// reportTurnEnded hands the manager the node's report that main-sess's turn ended.
-func reportTurnEnded(svc *assistant.Service) {
-	svc.NodeEvent("server", "session.turn", json.RawMessage(`{"session_id":"main-sess","ended":true}`))
+// reportTurn hands the manager the node's report that main-sess's turn runs the input whose field (client_msg_id or
+// once_id) is id: a turn it opens, or (joined) the running one, which took it in.
+func reportTurn(svc *assistant.Service, field, id string, joined bool) {
+	reportNode(svc, map[string]any{field: id, "joined": joined}, !joined)
 }
+
+// reportTurnEnded hands the manager the node's report that main-sess's turn ended.
+func reportTurnEnded(svc *assistant.Service) { reportNode(svc, map[string]any{"ended": true}, false) }
 
 // sendQuote sends main-sess a message carrying quoted third-party content under client_msg_id id.
 func sendQuote(t *testing.T, ctx context.Context, svc *assistant.Service, id string) {
@@ -157,45 +170,54 @@ func TestReportedBackToBackTurnsTaintOnlyTheMessagesOwn(t *testing.T) {
 // tries it again under its once_id after its own turn ended, and the node answers with its first send's receipt,
 // queued: true. On main the manager cannot tell that from a new delivery behind a turn it has not seen, and two turns
 // after the outcome's own ask the owner. The node marks the replayed receipt as a duplicate: nothing new reached the
-// conversation, so one turn at most.
+// conversation, so one turn at most, also when a turn starts while the repeat waits for its answer and takes the mark
+// its send made (midRPC).
 func TestARepeatAnsweredAsADuplicateTaintsOneTurnAtMost(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-	clock := &testClock{now: time.Now().UTC()}
-	svc, hub, r, database := relayService(t, relayAnswers{queued: true, duplicates: true, clock: clock.Now})
-	listed(svc, hub, proto.StatusIdle)
-	outcome := deliverFeedOutcome(t, ctx, svc, hub, r)
-	waitRelayRows(t, ctx, database, "the outcome queued on the node", queuedOnNode)
-	listed(svc, hub, proto.StatusWorking) // the turn it waited behind
-	listed(svc, hub, proto.StatusDone)
-	listed(svc, hub, proto.StatusWorking) // its own
-	if !askOutward(t, ctx, svc, hub, "main-sess", "ix_outcome_own_turn") {
-		t.Fatal("the outcome's own turn wrote outward without the owner")
-	}
-	listed(svc, hub, proto.StatusDone)
-	// The relay waits for the outcome's line, which never shows, then looks for it and tries it again. Each step is
-	// past the longest wait between its looks, and no turn runs meanwhile.
-	for repeated := false; !repeated; {
-		var before relayRow
-		waitRelayRows(t, ctx, database, "the outcome's row", func(rows []relayRow) bool {
-			if len(rows) == 1 {
-				before = rows[0]
+	for _, midRPC := range []bool{false, true} {
+		t.Run(fmt.Sprintf("turn_starts_mid_rpc=%v", midRPC), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			clock := &testClock{now: time.Now().UTC()}
+			svc, hub, r, database := relayService(t, relayAnswers{queued: true, duplicates: true, holdRepeats: midRPC, clock: clock.Now})
+			listed(svc, hub, proto.StatusIdle)
+			outcome := deliverFeedOutcome(t, ctx, svc, hub, r)
+			waitRelayRows(t, ctx, database, "the outcome queued on the node", queuedOnNode)
+			listed(svc, hub, proto.StatusWorking) // the turn it waited behind
+			listed(svc, hub, proto.StatusDone)
+			listed(svc, hub, proto.StatusWorking) // its own
+			if !askOutward(t, ctx, svc, hub, "main-sess", "ix_outcome_own_turn") {
+				t.Fatal("the outcome's own turn wrote outward without the owner")
 			}
-			return len(rows) == 1
+			listed(svc, hub, proto.StatusDone)
+			// The relay waits for the outcome's line, which never shows, then looks for it and tries it again. Each step is
+			// past the longest wait between its looks, and no turn runs meanwhile.
+			for repeated := false; !repeated; {
+				var before relayRow
+				waitRelayRows(t, ctx, database, "the outcome's row", func(rows []relayRow) bool {
+					if len(rows) == 1 {
+						before = rows[0]
+					}
+					return len(rows) == 1
+				})
+				clock.add(time.Minute + time.Second)
+				listed(svc, hub, proto.StatusIdle)
+				repeated = waitLookOrRepeat(t, ctx, database, r, outcome, before)
+			}
+			if midRPC { // the next turn starts while the repeat waits for its answer
+				listed(svc, hub, proto.StatusWorking)
+				close(r.repeatHold)
+			}
+			waitRelayRows(t, ctx, database, "the repeat answered as queued", queuedOnNode)
+			listed(svc, hub, proto.StatusWorking)
+			if !askOutward(t, ctx, svc, hub, "main-sess", "ix_after_repeat") {
+				t.Fatal("the turn after the repeat wrote outward without the owner (failing closed, it asks once)")
+			}
+			listed(svc, hub, proto.StatusDone)
+			listed(svc, hub, proto.StatusWorking)
+			if askOutward(t, ctx, svc, hub, "main-sess", "ix_second_after_repeat") {
+				t.Fatal("a repeat the node answered as a duplicate tainted two turns")
+			}
 		})
-		clock.add(time.Minute + time.Second)
-		listed(svc, hub, proto.StatusIdle)
-		repeated = waitLookOrRepeat(t, ctx, database, r, outcome, before)
-	}
-	waitRelayRows(t, ctx, database, "the repeat answered as queued", queuedOnNode)
-	listed(svc, hub, proto.StatusWorking)
-	if !askOutward(t, ctx, svc, hub, "main-sess", "ix_after_repeat") {
-		t.Fatal("the turn after the repeat wrote outward without the owner (failing closed, it asks once)")
-	}
-	listed(svc, hub, proto.StatusDone)
-	listed(svc, hub, proto.StatusWorking)
-	if askOutward(t, ctx, svc, hub, "main-sess", "ix_second_after_repeat") {
-		t.Fatal("a repeat the node answered as a duplicate tainted two turns")
 	}
 }
 

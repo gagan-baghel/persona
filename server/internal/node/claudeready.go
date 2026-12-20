@@ -218,8 +218,6 @@ func securityNotesKeys(screenText string) []string { return claude.SecurityNotes
 
 func unframed(screenText string) string { return claude.Unframed(screenText) }
 
-func styleChoice(line string) string { return claude.StyleChoice(line) }
-
 const bypassConfirmQuestion = claude.BypassConfirmQuestion
 
 func bypassConfirmKeys(screenText string) []string { return claude.BypassConfirmKeys(screenText) }

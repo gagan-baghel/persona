@@ -75,6 +75,16 @@ func (e *Engine) NoteNodeTurnJSON(machine string, p json.RawMessage) {
 	e.tracker().NoteNodeTurnJSON(machine, p)
 }
 
+// TrackInputQueued is taint.Tracker.TrackInputQueued.
+func (e *Engine) TrackInputQueued(machine string, p map[string]any, res json.RawMessage, now time.Time) {
+	e.tracker().TrackInputQueued(machine, p, res, now)
+}
+
+// NoteExternalDataQueue is taint.Tracker.NoteExternalDataQueue.
+func (e *Engine) NoteExternalDataQueue(machine, session, status string, queued int) {
+	e.tracker().NoteExternalDataQueue(machine, session, status, queued)
+}
+
 // NoteExternalDataTurnStarted is taint.Tracker.NoteExternalDataTurnStarted.
 func (e *Engine) NoteExternalDataTurnStarted(machine, session string) {
 	e.tracker().NoteExternalDataTurnStarted(machine, session)

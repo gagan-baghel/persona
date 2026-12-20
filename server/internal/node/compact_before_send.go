@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/compactliveness"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -211,6 +212,9 @@ func (n *Node) compactThenSend(ctx context.Context, id, text string, images []pr
 			n.logf("session %s: compacted in %s; the message goes in now", short(id), time.Since(began).Round(time.Second))
 			noteCompact(ctx, false, true)
 		}
+	}
+	if !allowHold { // a message held behind a turn (sendAfterTurn): the next turn is its own, whatever ran meanwhile
+		runtimeextras.HeldInput(id, runtimeextras.InputNamed(opts.ClientMsgID, opts.OnceID)).Send(n.peer)
 	}
 	return n.sendLocked(ctx, id, text, images, opts)
 }

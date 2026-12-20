@@ -285,10 +285,6 @@ func agyEffortCommand(effort string) (string, error) { return agy.EffortCommand(
 // agySwitchUnconfirmed indicates that the agy terminal screen showed neither confirmation nor rejection.
 type agySwitchUnconfirmed = agy.SwitchUnconfirmed
 
-func isAgySwitchUnconfirmed(err error) bool { return agy.IsSwitchUnconfirmed(err) }
-
-func isAgyRuleLine(line string) bool { return agy.IsRuleLine(line) }
-
 // agyInputBoxBounds locates the top and bottom rule indices of agy's bottom input box, or (-1, -1) if absent.
 // Antigravity may render footer bars separated by horizontal rules below the input box (for example, running
 // background tasks or cron schedules), so scan rule pairs bottom-up and match the prompt box starting with `>`.

@@ -106,7 +106,8 @@ func (p *assistantProc) commandLifecycle(id, state string) bool {
 }
 
 // turnStarted is the report of the turn Claude Code starts message id in (nodeproto.EventSessionTurn), made before
-// commandLifecycle makes the process busy, so no list shows that turn before the manager has the report.
+// commandLifecycle makes the process busy, so no list shows that turn before the manager has the report. Which turn
+// it is the reader's order says (p.turns), not when the message was written.
 func (p *assistantProc) turnStarted(id string) runtimeextras.TurnReport {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -114,7 +115,7 @@ func (p *assistantProc) turnStarted(id string) runtimeextras.TurnReport {
 	if i := slices.IndexFunc(p.written, func(w assistantInput) bool { return w.id == id }); i >= 0 {
 		in = p.written[i]
 	}
-	return in.turn.Started(p.id, p.busy)
+	return p.turns.Started(p.id, in.turn)
 }
 
 // queuedLocked is what waits, in order (p.mu held).

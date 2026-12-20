@@ -1277,6 +1277,8 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 	if sent, ok := params.(map[string]any); ok && method == DeviceAssistantSend {
 		s.northStar().RecordManagerSend(device, sent, res, err) // the north star's availability (northstar/north_star.go)
 		s.autonomyEngine().TrackSendAnswer(s.canonical(device), sent, res, err == nil, err != nil && (sendNotTaken(err) || refusedForGood(err) || supervisequeue.IsConversationBusy(err)), time.Now())
+	} else if ok && err == nil && (method == DeviceSessionSend || method == DeviceSessionSendOnce) {
+		s.autonomyEngine().TrackInputQueued(s.canonical(device), sent, res, time.Now()) // an input queued ahead (autonomy/taint)
 	}
 	if err != nil || out == nil || len(res) == 0 {
 		return err

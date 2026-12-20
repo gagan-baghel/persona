@@ -28,6 +28,7 @@ var mainRef = assistant.SessionRef{MachineID: "server", SessionID: "main-sess"}
 // relay queue's clock (Options.RelayNow).
 type relayAnswers struct {
 	queued, queuedLine, hold, duplicates bool
+	holdRepeats                          bool // a repeat's answer waits for relayHub.repeatHold
 	fail                                 error
 	clock                                func() time.Time
 }
@@ -39,6 +40,9 @@ func relayService(t *testing.T, a relayAnswers) (*assistant.Service, *autonomyTe
 	var r *relayHub
 	svc, hub, database := seedPGServiceWith(t, settings.OrchestrationAutonomous, nil, func(o *assistant.Options) { o.RelayNow = a.clock }, func(h *autonomyTestHub) assistant.Hub {
 		r = &relayHub{autonomyTestHub: h, sent: make(chan string, 16), queued: a.queued, queuedLine: a.queuedLine, fail: a.fail, duplicates: a.duplicates}
+		if a.holdRepeats {
+			r.repeatHold = make(chan struct{})
+		}
 		if a.hold {
 			r.hold = make(chan struct{})
 		}
