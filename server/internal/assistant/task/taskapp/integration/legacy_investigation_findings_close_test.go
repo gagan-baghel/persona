@@ -136,6 +136,78 @@ func newLegacyFindingsFixture(t *testing.T) (*dispositionFixture, *legacyFinding
 	return fx, store
 }
 
+type legacyDeleteApprovalHub struct {
+	*readonlyFollowupHub
+	cards chan []proto.Interaction
+}
+
+func (h *legacyDeleteApprovalHub) Snapshot(_ context.Context, s assistant.Snapshot) (assistant.SnapshotResult, error) {
+	if len(s.Interactions) > 0 {
+		copied := append([]proto.Interaction(nil), s.Interactions...)
+		select {
+		case h.cards <- copied:
+		default:
+		}
+	}
+	return assistant.SnapshotResult{}, nil
+}
+
+func newLegacyDeleteFixture(t *testing.T) (*dispositionFixture, *legacyDeleteApprovalHub, *legacyFindingsStore) {
+	t.Helper()
+	store := &legacyFindingsStore{dispositionTestStore: newDispositionTestStore()}
+	fx := newDispositionFixture(t)
+	hub := &legacyDeleteApprovalHub{
+		readonlyFollowupHub: fx.hub,
+		cards:               make(chan []proto.Interaction, 16),
+	}
+	fx.s = assistant.New(assistant.Options{
+		Hub:   hub,
+		Store: func() assistant.Store { return store },
+		Logf:  func(string, ...any) {},
+	})
+	if err := store.PutSetting(t.Context(), "assistant", map[string]any{
+		"machine_id":   "server",
+		"main":         "conv1",
+		"tasks_kernel": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return fx, hub, store
+}
+
+func callTodoDeleteApproved(t *testing.T, s *assistant.Service, hub *legacyDeleteApprovalHub, id string) proto.ToolResult {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	args, _ := json.Marshal(map[string]any{"id": id})
+	done := make(chan proto.ToolResult, 1)
+	go func() {
+		done <- s.Tool(ctx, assistant.ToolCall{MachineID: "server", SessionID: "conv1", Name: "todo_delete", Arguments: args})
+	}()
+	answered := map[string]bool{}
+	for {
+		select {
+		case cards := <-hub.cards:
+			for _, card := range cards {
+				if card.Kind != proto.IxPermission || card.ToolName != "todo_delete" || answered[card.ID] {
+					continue
+				}
+				answered[card.ID] = true
+				allow := true
+				raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
+				if _, err := s.Action(ctx, assistant.Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
+					t.Fatalf("approve todo_delete card %s: %v", card.ID, err)
+				}
+			}
+		case res := <-done:
+			return res
+		case <-ctx.Done():
+			t.Fatalf("todo_delete(%s) timed out waiting for confirmation/result", id)
+			return proto.ToolResult{}
+		}
+	}
+}
+
 func seedLegacyInvestigationTodo(t *testing.T, fx *dispositionFixture, store *legacyFindingsStore, id string, round int, rawFindings string) {
 	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
@@ -1046,40 +1118,76 @@ func TestLegacyZeroInvestigationFindingsCloseAndRead(t *testing.T) {
 		})
 	})
 
-	t.Run("corrupt_delete_blocked", func(t *testing.T) {
+	t.Run("delete_guard_matrix", func(t *testing.T) {
 		cases := []struct {
 			name        string
+			supRound    int
 			raw         string
 			wantBlocked bool
 		}{
-			{"v1_partial_items_object", `{"version":1,"confirmed":0,"items":{}}`, true},
-			{"v0_items_object", `{"version":0,"round":0,"items":{}}`, true},
-			{"version_string", `{"version":"1"}`, true},
-			{"json_null_literal", `null`, true},
-			{"malformed_json", `{"version":1`, true},
-			{"legacy_valid_zero", legacyJSON, false},
+			// version=0, stale=false with any initialized or non-zero marker must refuse deletion.
+			{"v0_required_true", 0, `{"version":0,"round":0,"required":true,"items":null}`, true},
+			{"v0_required_true_items_empty", 0, `{"version":0,"round":0,"required":true,"items":[]}`, true},
+			{"v0_items_empty_non_null", 0, `{"version":0,"round":0,"items":[]}`, true},
+			{"v0_items_non_empty", 0, `{"version":0,"round":0,"items":[{"id":"f1","summary":"Gap","next":"Fix gap","source":"a.go:1"}]}`, true},
+			{"v0_confirmed_gt_zero", 0, `{"version":0,"confirmed":1,"round":0,"items":null}`, true},
+			{"v0_round_nonzero", 0, `{"version":0,"round":1,"items":null}`, true},
+			{"v0_round_nonzero_matching_sup", 1, `{"version":0,"round":1,"items":null}`, true},
+			{"v0_reported_at_nonzero", 0, `{"version":0,"round":0,"reported_at":"2026-12-19T10:00:00Z","items":null}`, true},
+			{"v0_worker_machine_nonempty", 0, `{"version":0,"round":0,"worker":{"machine_id":"box"},"items":null}`, true},
+			{"v0_worker_session_nonempty", 0, `{"version":0,"round":0,"worker":{"session_id":"sess-1"},"items":null}`, true},
+			{"v0_worker_both_nonempty", 0, `{"version":0,"round":0,"worker":{"machine_id":"box","session_id":"sess-1"},"items":null}`, true},
+			// Exact legacy all-zero and nil controls remain deletable.
+			{"nil_investigation", 0, "", false},
+			{"legacy_valid_zero", 0, legacyJSON, false},
+			{"legacy_valid_zero_sup_round_1", 1, legacyJSON, false},
+			{"legacy_valid_zero_rejections", 0, withRejectionsJSON, false},
+			// Corrupt decoded rows (marked Stale=true) remain blocked.
+			{"corrupt_v1_partial_items_object", 0, `{"version":1,"confirmed":0,"items":{}}`, true},
+			{"corrupt_v0_items_object", 0, `{"version":0,"round":0,"items":{}}`, true},
+			{"corrupt_version_string", 0, `{"version":"1"}`, true},
+			{"corrupt_json_null_literal", 0, `null`, true},
+			{"corrupt_malformed_json", 0, `{"version":1`, true},
+			// Real version>0 controls.
+			{"v1_unconfirmed_empty", 0, `{"version":1,"confirmed":0,"round":0,"reported_at":"2026-12-19T10:00:00Z","items":[]}`, true},
+			{"v1_confirmed_empty", 0, `{"version":1,"confirmed":1,"round":0,"reported_at":"2026-12-19T10:00:00Z","items":[]}`, false},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				ctx := t.Context()
-				fx, store := newLegacyFindingsFixture(t)
-				id := "todo_delete_" + tc.name
-				seedLegacyInvestigationTodo(t, fx, store, id, 0, tc.raw)
+				fx, hub, store := newLegacyDeleteFixture(t)
+				httpID := "todo_del_http_" + tc.name
+				toolID := "todo_del_tool_" + tc.name
+				seedLegacyInvestigationTodo(t, fx, store, httpID, tc.supRound, tc.raw)
+				seedLegacyInvestigationTodo(t, fx, store, toolID, tc.supRound, tc.raw)
 
-				code, body := deleteTodoHTTP(t, fx.s, id)
+				code, body := deleteTodoHTTP(t, fx.s, httpID)
+				toolRes := callTodoDeleteApproved(t, fx.s, hub, toolID)
 				if tc.wantBlocked {
 					if code != http.StatusConflict || !strings.Contains(body, "Review the current investigation") {
-						t.Fatalf("DELETE corrupt row %s: status=%d body=%s, want 409 investigation refusal", tc.name, code, body)
+						t.Errorf("HTTP DELETE %s: status=%d body=%s, want 409 investigation refusal", tc.name, code, body)
 					}
-					if _, err := store.GetTodo(ctx, id); err != nil {
-						t.Fatalf("corrupt todo was deleted: %v", err)
+					if _, err := store.GetTodo(ctx, httpID); err != nil {
+						t.Errorf("HTTP DELETE %s unexpectedly removed todo: %v", tc.name, err)
+					}
+					if !toolRes.IsError || len(toolRes.Content) == 0 || !strings.Contains(toolRes.Content[0].Text, "Review the current investigation") {
+						t.Errorf("todo_delete %s: result=%+v, want error containing investigation refusal", tc.name, toolRes)
+					}
+					if _, err := store.GetTodo(ctx, toolID); err != nil {
+						t.Errorf("todo_delete %s unexpectedly removed todo: %v", tc.name, err)
 					}
 				} else {
 					if code != http.StatusOK {
-						t.Fatalf("DELETE legacy zero row status=%d body=%s, want 200", code, body)
+						t.Errorf("HTTP DELETE %s: status=%d body=%s, want 200", tc.name, code, body)
 					}
-					if _, err := store.GetTodo(ctx, id); err == nil {
-						t.Fatalf("legacy zero todo still exists after DELETE")
+					if _, err := store.GetTodo(ctx, httpID); err == nil {
+						t.Errorf("HTTP DELETE %s left todo in store", tc.name)
+					}
+					if toolRes.IsError || len(toolRes.Content) == 0 || !strings.Contains(toolRes.Content[0].Text, "Deleted ") {
+						t.Errorf("todo_delete %s: result=%+v, want Deleted reply", tc.name, toolRes)
+					}
+					if _, err := store.GetTodo(ctx, toolID); err == nil {
+						t.Errorf("todo_delete %s left todo in store", tc.name)
 					}
 				}
 			})
@@ -1177,9 +1285,11 @@ func TestLegacyZeroInvestigationFindingsCloseAndRead(t *testing.T) {
 						if !park.IsError || !strings.Contains(park.Content[0].Text, "Review the current investigation") {
 							t.Fatalf("parked before first report = %+v", park)
 						}
-						complete := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID})
-						if !complete.IsError || !strings.Contains(complete.Content[0].Text, "Review the current investigation") {
+						if complete := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); !complete.IsError || !strings.Contains(complete.Content[0].Text, "Review the current investigation") {
 							t.Fatalf("todo_complete before first report = %+v", complete)
+						}
+						if dCode, dBody := deleteTodoHTTP(t, fx.s, todoID); dCode != http.StatusConflict || !strings.Contains(dBody, "Review the current investigation") {
+							t.Fatalf("DELETE before first report status=%d want=409 body=%s", dCode, dBody)
 						}
 						if row, err := store.GetTodo(ctx, todoID); err != nil || row.DoneAt != nil {
 							t.Fatalf("todo closed before first report: row=%+v err=%v", row, err)
@@ -1492,6 +1602,9 @@ func TestLegacyZeroInvestigationFindingsCloseAndRead(t *testing.T) {
 			}
 			if complete := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); !complete.IsError || !strings.Contains(complete.Content[0].Text, "Review the current investigation") {
 				t.Fatalf("rollback todo_complete = %+v", complete)
+			}
+			if dCode, dBody := deleteTodoHTTP(t, fx.s, todoID); dCode != http.StatusConflict || !strings.Contains(dBody, "Review the current investigation") {
+				t.Fatalf("rollback DELETE status=%d want=409 body=%s", dCode, dBody)
 			}
 			if row, err := store.GetTodo(ctx, todoID); err != nil || row.DoneAt != nil {
 				t.Fatalf("rollback row closed without report: row=%+v err=%v", row, err)
