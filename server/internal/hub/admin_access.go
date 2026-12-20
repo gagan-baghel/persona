@@ -18,26 +18,9 @@ type ifacePrefix struct {
 	vpn    bool
 }
 
-func localInterfacePrefixes() []ifacePrefix {
-	in := httpauth.LocalInterfacePrefixes()
-	out := make([]ifacePrefix, len(in))
-	for i, p := range in {
-		out[i] = ifacePrefix{prefix: p.Prefix, vpn: p.VPN}
-	}
-	return out
-}
-
 func inContainer() bool { return httpauth.InContainer() }
 
-func prefixesContain(list []netip.Prefix, ip netip.Addr) bool {
-	return httpauth.PrefixesContain(list, ip)
-}
-
 func forwardedIP(s string) netip.Addr { return httpauth.ForwardedIP(s) }
-
-func requestAddrs(r *http.Request) ([]netip.Addr, bool) {
-	return httpauth.RequestAddrs(r, remoteIP(r))
-}
 
 func narrowerAccess(from, to adminScope) bool {
 	return httpauth.NarrowerAccess(scopeToHTTP(from), scopeToHTTP(to))
