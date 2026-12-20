@@ -1747,6 +1747,12 @@ Nothing may float under a page's header assuming its height: the connection-stat
 - Cap the dock (`[data-chat-dock]`) at `DOCK_MAX` at every width, putting content above the composer in a shrinkable, independently scrolling `[data-chat-dock-above]`. Previously only narrow screens / side panels were capped; in short wide windows, main-chat task questions + cards + composer exceeded available height and squeezed chat to 0. On capped narrow screens, dock contents overflowed upward over chat.
 - Test beyond the cap (20–30 lines), measuring "chat bottom = dock top" and `scrollHeight - scrollTop - clientHeight`. An e2e test typing only 6 lines cannot expose it.
 
+## Composer: one layout per key (#36302)
+
+- The collapse-and-measure above forces four synchronous layouts of the whole page per key (the holder's rect, the box's `scrollTop`, `scrollHeight` at `height: 0`, the `scrollTop` written back) and a style pass for `getComputedStyle`. Each costs what one layout of the page costs, not what the box costs. Production profiles of a heavy page measured 25–60 ms per forced layout, so 40–90 ms of every key went into this effect. In some bursts keys queued for seconds.
+- Words only added (longer, no fewer line breaks, same box and conversation) cannot make the box shorter. While `scrollHeight <= clientHeight` the effect keeps the height and returns after one read. A new line, a deletion, another conversation or a new box still take the full measure. The test fakes `clientHeight` from the set height (jsdom lays nothing out) and counts the writes that leave `height: 0px` behind.
+- When a key feels slow, count the forced layouts per key before shaving render work: CDP `Performance.getMetrics` `LayoutCount` per key went from 5.4 to 1.5 in the mock with this change.
+
 ## A 14 px mark slid ⓘ under Interrupt only in English (2026-11-06, #3428)
 
 - The composer's mode chips sit in a `shrink-0` span, so their labels never truncate: when the row is too wide the next item (the phone-width ⓘ) slides under the red Interrupt button, which is drawn on top, so tapping the visible part of ⓘ can stop the agent. The ultracode mark added 14 px; Chinese at 390 px still fit, English overlapped by 15 px. Letting an agent's chips shrink only at phone width (`max-sm:min-w-0 max-sm:shrink`, where the path beside them is hidden) changes nothing that fits and truncates the labels where it would overlap.

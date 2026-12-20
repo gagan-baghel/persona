@@ -777,8 +777,9 @@ function ComposerBody({
     });
   }, [draftKey, canWriteDraft, editingPrompt, ime.tracker]);
 
-  // the words the box was last measured with: while it only grows past the cap, it is not measured again
-  const sizedFor = useRef({ draft: "", compact, imageExpanded });
+  // the words the box was last sized for, in which box and conversation: while it only grows past the cap, it is not
+  // measured again
+  const sizedFor = useRef({ draft: "", compact, imageExpanded, el: null as HTMLElement | null, key: draftKey });
   useLayoutEffect(() => {
     const el = input.current?.element;
     if (!el) return;
@@ -793,6 +794,13 @@ function ComposerBody({
       if (h > el.clientHeight) el.style.height = `${h}px`;
       return;
     }
+    // Under the cap, words only added to this box's words cannot make it shorter: while they still fit, it keeps its
+    // height unmeasured. The collapse below makes the page lay out four times, and in a heavy page that was most of a
+    // key's time (docs/lessons/web.md "Composer: one layout per key").
+    if (was.el === el && was.key === draftKey && grows && draft.length > was.draft.length && el.scrollHeight <= el.clientHeight) {
+      sizedFor.current = { ...was, draft };
+      return;
+    }
     // Measuring collapses the box to 0 for one layout: its parent holds its height meanwhile. Otherwise the chat above
     // grows by the box's height for that layout, the browser clamps the chat's scroll offset to the taller view, and
     // with the box back the chat sits that much above its newest line (#5375). Under the cap the chat's own
@@ -800,7 +808,7 @@ function ComposerBody({
     const holder = el.parentElement;
     const held = holder?.style.minHeight ?? "";
     if (holder) holder.style.minHeight = `${holder.getBoundingClientRect().height}px`;
-    sizedFor.current = { draft, compact, imageExpanded };
+    sizedFor.current = { draft, compact, imageExpanded, el, key: draftKey };
     // the collapse resets the box's own scroll: put it back, or a long draft jumps to its first line on every key
     const top = el.scrollTop;
     el.style.height = "0px";
