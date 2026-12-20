@@ -4231,12 +4231,19 @@ func TestLegacyZeroInvestigationFindingsRolePipelineMonotonicAndLinkFailure(t *t
 						task["continues_why"] = "Follow-up readonly audit."
 					}
 					res := fx.tool("conv1", "task_plan", map[string]any{"tasks": []map[string]any{task}})
-					if !res.IsError && !strings.Contains(res.Content[0].Text, "new-work boundary") {
-						startPlanIfOpen(t, fx.s, res.Content[0].Text)
+					out := res.Content[0].Text
+					if !res.IsError && strings.Contains(out, "needs the user's Start") {
+						planID := cleanupPlanID.FindString(out)
+						if planID == "" {
+							t.Fatalf("open plan output missing plan id: %s", out)
+						}
+						out = string(requireCleanupHTTP(t, fx.s, http.MethodPost, "/api/v1/task-plans/"+planID+"/start", map[string]any{}))
 					}
-					time.Sleep(50 * time.Millisecond)
+					if !strings.Contains(out, "new-work boundary") {
+						t.Fatalf("task_plan %s did not fail on new-work boundary: isErr=%t out=%s", field, res.IsError, out)
+					}
 					if starts, sends := hub.counts(); starts != 0 || sends != 0 {
-						t.Fatalf("task_plan %s started node despite failed boundary: starts=%d sends=%d res=%+v", field, starts, sends, res)
+						t.Fatalf("task_plan %s started node despite failed boundary: starts=%d sends=%d out=%s", field, starts, sends, out)
 					}
 					store.setPutSupErr(nil)
 				})
