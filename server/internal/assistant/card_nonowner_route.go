@@ -1050,17 +1050,6 @@ func (msg relayMsg) standalonePermission() bool {
 	return msg.Card != "" && cardpolicy.StandalonePermissionTool(msg.Tool)
 }
 
-// liveRouteRung returns the card's current route rung and canonical machine under the fleet lock.
-func (s *Service) liveRouteRung(cardID string) (string, string) {
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	p := s.fleet.interactions[cardID]
-	if p == nil || p.route == nil {
-		return "", ""
-	}
-	return p.route.at(), p.route.machineAt()
-}
-
 // enqueueCardRelayLive enqueues a freshly routed card relay and reconciles it to the route's CURRENT rung in one r.mu
 func (s *Service) enqueueCardRelayLive(to, homeMachine string, msg relayMsg) (rung, machine string, ok bool) {
 	b := &s.relays
