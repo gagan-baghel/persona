@@ -6,16 +6,9 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 )
 
-// Container-gateway parsing now lives in hub/httpauth/admin_gateway.go. The root keeps the lowercase wrappers the
-// ingress/gate call sites and white-box tests use, plus the h.admin.gateways seam binding.
-
-func containerGateway(ip netip.Addr) bool { return httpauth.ContainerGateway(ip, nil) }
-
-func cachedContainerGateways() []netip.Addr { return httpauth.CachedContainerGateways() }
-
-func containerGateways(route, route6 string, prefixes []netip.Prefix) []netip.Addr {
-	return httpauth.ContainerGateways(route, route6, prefixes)
-}
+// Container-gateway parsing lives in hub/httpauth/admin_gateway.go. The root keeps the h.admin.gateways seam
+// binding and the Hub method the ingress/gate call sites use. The old lowercase pure wrappers were zero-call
+// after the fixture-free gateway test converged into httpauth (phase 2a, #34788).
 
 func (h *Hub) adminGateway(ip netip.Addr) bool {
 	if h.admin.gateways != nil {

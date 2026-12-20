@@ -832,3 +832,135 @@ func TestFoldBackgroundIncompleteTaskReviewFailsClosed(t *testing.T) {
 		}
 	})
 }
+
+// TestFoldBackgroundPlanAUnifiedBoundary pins the product decision for #36137: every non-user round without an active
+// owner-action requirement is background activity and collapses into one contiguous group. In particular a routine
+// autonomous task_review accepted closeout (with a Chinese prose conclusion and no background marker) and a settled /
+// auto-dispatched task_plan summary must not split the run. Only a genuinely open Start card, an explicit owner
+// decision/confirm, or a blocking error keeps a round visible.
+func TestFoldBackgroundPlanAUnifiedBoundary(t *testing.T) {
+	// acceptanceCloseout mirrors the production autonomous review: verdict accepted, no user_check, a plain Chinese
+	// receipt and a Chinese closing paragraph. It must fold despite the prose conclusion and missing background flag.
+	acceptanceCloseout := func(base int) []proto.Item {
+		return []proto.Item{
+			bgUser(base, "supervise the finished task", &proto.MessageSource{Kind: proto.SourceSupervision}),
+			bgCall(base+1, "review-close-"+itoaSeq(base), "task_review", `{"verdict":"accepted","summary":"all checks pass"}`),
+			bgResult(base+2, "review-close-"+itoaSeq(base), "验收通过，任务已自主关单。"),
+			bgAssistantText(base+3, "已完成验收并关闭任务，无需你操作。"),
+		}
+	}
+
+	// dispatchedPlanSummary mirrors the settled dispatch strip: the plan was auto-started and all tasks completed, so
+	// its receipt names a plan that is no longer in the active Start set, followed by the "Dispatched N — N completed"
+	// summary prose.
+	dispatchedPlanSummary := func(base int) []proto.Item {
+		return []proto.Item{
+			bgUser(base, "dispatch the plan", &proto.MessageSource{Kind: proto.SourceSupervision}),
+			bgCall(base+1, "plan-dispatch-"+itoaSeq(base), "task_plan", `{"plan_id":"plan-done-1"}`),
+			bgResult(base+2, "plan-dispatch-"+itoaSeq(base), `{"plan_id":"plan-done-1","state":"completed","dispatched":3}`),
+			bgAssistantText(base+3, "Dispatched 3 tasks — 3 completed."),
+		}
+	}
+
+	patrol := func(base int) []proto.Item { return patrolRound(base, base/10) }
+	followup := func(base int) []proto.Item {
+		return []proto.Item{
+			bgUser(base, "scheduled follow-up", &proto.MessageSource{Kind: proto.SourceFollowup, Title: "daily follow-up"}),
+			bgAssistantText(base+1, "follow-up report ready"),
+			bgCall(base+2, "fu-"+itoaSeq(base), "Bash", `{"command":"date"}`),
+			bgResult(base+3, "fu-"+itoaSeq(base), "ok"),
+		}
+	}
+	relay := func(base int) []proto.Item {
+		return []proto.Item{
+			bgUser(base, "relay result", &proto.MessageSource{Kind: proto.SourceConversation}),
+			bgAssistantText(base+1, "the other conversation finished its research"),
+		}
+	}
+
+	build := func() []proto.Item {
+		items := []proto.Item{bgUser(1, "real question", nil), bgAssistantText(2, "real answer")}
+		seq := 10
+		for _, round := range [][]proto.Item{patrol(seq), acceptanceCloseout(seq + 10), dispatchedPlanSummary(seq + 20), followup(seq + 30), relay(seq + 40)} {
+			items = append(items, round...)
+			seq += 50
+		}
+		return append(items, bgUser(seq+1, "next real question", nil), bgAssistantText(seq+2, "next answer"))
+	}
+
+	t.Run("all settled non-user rounds merge into one contiguous background fold", func(t *testing.T) {
+		got := FoldBackground(build(), BackgroundFoldOptions{})
+		if n := countBackgroundFolds(got); n != 1 {
+			t.Fatalf("want exactly one contiguous background fold, got %d: %+v", n, got)
+		}
+		fold := got[2].Fold // real q, real a, then the single fold
+		if fold == nil || fold.Rounds != 5 {
+			t.Fatalf("single fold must span all five background rounds, got %+v", got[2])
+		}
+		// Both real exchanges survive verbatim around the fold.
+		users := 0
+		for _, it := range got {
+			if IsPagePrompt(it) {
+				users++
+			}
+		}
+		if users != 2 {
+			t.Fatalf("both real user turns must survive, got %d", users)
+		}
+	})
+
+	t.Run("an open Start card splits the run and stays raw", func(t *testing.T) {
+		// The dispatched summary's plan id is now active (the card is awaiting Start), so that round is a hard
+		// boundary: patrol + acceptance fold together, the plan round survives raw, then follow-up + relay fold.
+		opts := BackgroundFoldOptions{}.WithActivePlanIDs([]string{"plan-done-1"})
+		got := FoldBackground(build(), opts)
+		if n := countBackgroundFolds(got); n != 2 {
+			t.Fatalf("want two folds separated by the open Start round, got %d: %+v", n, got)
+		}
+		openPlanRaw := false
+		for _, it := range got {
+			if it.Kind == proto.KindToolUse && foldToolBareName(it) == "task_plan" {
+				openPlanRaw = true
+			}
+		}
+		if !openPlanRaw {
+			t.Fatalf("the active task_plan call must survive raw: %+v", got)
+		}
+	})
+
+	t.Run("accepted with user_check stays visible even without an error", func(t *testing.T) {
+		items := []proto.Item{
+			bgUser(10, "supervise", &proto.MessageSource{Kind: proto.SourceSupervision}),
+			bgCall(11, "uc-1", "task_review", `{"verdict":"accepted","user_check":true}`),
+			bgResult(12, "uc-1", `{"background":true}`),
+			bgAssistantText(13, "Please confirm the acceptance."),
+		}
+		assertNoBackgroundFold(t, "accepted user_check", FoldBackground(items, BackgroundFoldOptions{}))
+	})
+
+	t.Run("needs_user review stays visible", func(t *testing.T) {
+		items := acceptanceCloseout(10)
+		// Rewrite the verdict to needs_user by rebuilding the call.
+		items[1] = bgCall(11, "review-close-10", "task_review", `{"verdict":"needs_user"}`)
+		assertNoBackgroundFold(t, "needs_user", FoldBackground(items, BackgroundFoldOptions{}))
+	})
+
+	t.Run("blocking terminal error still splits and protects", func(t *testing.T) {
+		// The terminal error is its own background round (opening + error notice), so it separates the two patrol runs
+		// instead of being absorbed into one contiguous fold.
+		errorRound := []proto.Item{
+			bgUser(30, "supervision tick", &proto.MessageSource{Kind: proto.SourceSupervision}),
+			{ID: "err", Seq: 31, Role: "assistant", Kind: proto.KindNotice, Text: APIErrorPrefix + " boom"},
+		}
+		items := []proto.Item{
+			bgUser(1, "q", nil), bgAssistantText(2, "a"),
+		}
+		items = append(items, patrol(10)...)
+		items = append(items, errorRound...)
+		items = append(items, patrol(40)...)
+		got := FoldBackground(items, BackgroundFoldOptions{})
+		if n := countBackgroundFolds(got); n != 2 {
+			t.Fatalf("terminal error must split patrol runs into two folds, got %d: %+v", n, got)
+		}
+	})
+}

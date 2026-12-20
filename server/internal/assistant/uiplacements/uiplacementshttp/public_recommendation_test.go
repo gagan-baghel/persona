@@ -63,7 +63,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 			core/message.read-side-threads=hidden core/message.send-to-parent=hidden core/message.promote-side-question=hidden
 			core/message.publish-review=hidden core/message.pick-for-forward=hidden`},
 		{"core/message.process-blocks", `
-			core/message.thinking-block=pinned core/message.work-steps=pinned core/message.answer-body=pinned
+			core/message.background-activity=hidden core/message.thinking-block=pinned core/message.work-steps=pinned core/message.answer-body=pinned
 			core/message.turn-sources=pinned core/message.turn-changes=pinned`},
 		{"core/message.selection-toolbar", `
 			core/message.selection-copy=pinned core/message.selection-share=pinned core/message.selection-translate=pinned

@@ -158,24 +158,14 @@ func agyBrainHolders(ctx context.Context) (map[string][]int, bool) {
 	if err != nil {
 		return nil, false
 	}
-	open := map[string][]int{}
+	var terminals []int
 	self := os.Getpid()
 	for pid, p := range procs {
-		if p.cmd != agyAgent || procUnder(procs, pid, self) || agyIsACP(pid) {
-			continue
-		}
-		files, ok := agyProcFiles(ctx, pid)
-		if !ok {
-			if !alive(pid) {
-				continue
-			}
-			return nil, false
-		}
-		for _, conversation := range agyBrainConversations(files) {
-			open[conversation] = append(open[conversation], pid)
+		if p.cmd == agyAgent && !procUnder(procs, pid, self) && !agyIsACP(pid) {
+			terminals = append(terminals, pid)
 		}
 	}
-	return open, ctx.Err() == nil
+	return panebind.ProbeBrainHolders(ctx, terminals, agyProcFiles, alive)
 }
 
 // agyIsACP: pid is an `agy acp`, a companion's agy, under this node or not (including Inbox/Guest workers started
@@ -194,11 +184,6 @@ func procUnder(procs map[int]proc, pid, ancestor int) bool {
 		p, ok := procs[pid]
 		return p.ppid, ok
 	}, pid, ancestor)
-}
-
-// agyBrainConversations are the conversations whose brain/<uuid> directory (or a file in it) is among files.
-func agyBrainConversations(files []string) []string {
-	return panebind.BrainConversations(files)
 }
 
 // agyPresenceNow is the clock for presence transcript-write windows; tests override it to avoid sleeping.
@@ -327,14 +312,6 @@ type lockedFile = panebind.LockFile
 // procLocksHeld is every file a /proc/locks snapshot shows a held FLOCK WRITE lock on.
 func procLocksHeld(data []byte) map[lockedFile]bool {
 	return panebind.LocksHeld(data)
-}
-
-// procLockedFile is the file one /proc/locks line holds a FLOCK WRITE lock on.
-func procLockedFile(raw []byte) (lockedFile, bool) { return panebind.LockedFile(raw) }
-
-// agyTranscriptWrittenAt returns the latest modification time across a conversation's exported transcripts.
-func agyTranscriptWrittenAt(dir, conversation string) time.Time {
-	return panebind.TranscriptWrittenAt(dir, conversation, agyTranscriptPath, agyFullTranscriptPath)
 }
 
 // agyPresenceHeld reports whether an agy in a terminal appears to hold conversation open under dir without flock.

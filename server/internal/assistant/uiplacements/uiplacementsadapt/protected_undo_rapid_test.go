@@ -448,3 +448,274 @@ func puVisibilityPatch(revision string, visibility assistantwire.UIPlacementVisi
 		Operations: []assistantwire.UIPlacementOp{{Op: assistantwire.UIPlacementOpSetVisibility, Visibility: visibility, Target: &assistantwire.UIPlacementTarget{Scope: "global", RegionID: "core/conversation.header", ID: "core/conversation.find"}}},
 	}
 }
+
+// puPresetRecommendation is the canonical recommendation with the compact_focus catalog advertised. The catalog only
+// needs the ID for adapter validation; the batch still carries the leaf writes.
+func puPresetRecommendation(t puTB) assistantwire.UIPlacementRecommendation {
+	t.Helper()
+	rec := puRecommendation(t)
+	rec.Presets = []assistantwire.UIPlacementPreset{{
+		ID: "compact_focus",
+		Overrides: []assistantwire.UIPlacementBucket{{
+			Scope: "global", RegionID: "core/conversation.header",
+			Entries: []assistantwire.UIPlacementEntry{{ID: "core/conversation.find", Visibility: "hidden"}},
+		}},
+	}}
+	return rec
+}
+
+// puPresetPatch is a legal preset-tagged batch: one real visibility write plus the preset marker.
+func puPresetPatch(revision string, presetID assistantwire.UIPlacementPresetID, visibility assistantwire.UIPlacementVisibility) assistantwire.UIPlacementPatch {
+	return assistantwire.UIPlacementPatch{
+		Owner:      arOwnerRef,
+		Revision:   assistantwire.UIPlacementRevision(revision),
+		PresetID:   presetID,
+		Operations: []assistantwire.UIPlacementOp{{Op: assistantwire.UIPlacementOpSetVisibility, Visibility: visibility, Target: &assistantwire.UIPlacementTarget{Scope: "global", RegionID: "core/conversation.header", ID: "core/conversation.find"}}},
+	}
+}
+
+// TestRapidPresetUndoRoundTripBindsPresetAndExactPreImage applies a preset over randomized unknown rows and asserts the
+// single marker carries the preset id, then undo_grouped_adoption restores the exact pre-image including unknown fields.
+func TestRapidPresetUndoRoundTripBindsPresetAndExactPreImage(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		rec := puPresetRecommendation(t)
+		seedMap := puWithUnknown(t, puSeedMap(t))
+		seed := puJSON(t, seedMap)
+
+		applied, err := Patch(Record{Stored: seed}, rec, puPresetPatch("layout-a", "compact_focus", "hidden"), "layout-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if applied.Rejection != nil {
+			t.Fatalf("legal preset rejected: %+v", applied.Rejection)
+		}
+		marker := puMarker(t, applied.Stored)
+		if marker["preset_id"] != "compact_focus" {
+			t.Fatalf("preset marker preset_id = %v, want compact_focus", marker["preset_id"])
+		}
+		if marker["committed_revision"] != "layout-b" {
+			t.Fatalf("committed_revision = %v, want layout-b", marker["committed_revision"])
+		}
+		prev := puDecode(t, puJSON(t, marker["previous"]))
+		if !reflect.DeepEqual(prev, puDecode(t, seed)) {
+			t.Fatal("preset marker previous image is not the exact pre-preset row")
+		}
+		if applied.Receipt.ProtectedUndo == nil || applied.Receipt.ProtectedUndo.PresetID != "compact_focus" {
+			t.Fatalf("receipt projection missing preset id: %+v", applied.Receipt.ProtectedUndo)
+		}
+
+		// The singleton undo must not carry preset_id; it restores the pre-preset image and consumes the marker.
+		undone, err := Patch(applied, rec, puUndoPatch("layout-b"), "layout-c")
+		if err != nil || undone.Rejection != nil {
+			t.Fatalf("preset undo failed: err=%v rejection=%+v", err, undone.Rejection)
+		}
+		if undone.Receipt.ProtectedUndo != nil {
+			t.Fatal("undo receipt must not advertise a consumed marker")
+		}
+		restored := puDecode(t, undone.Stored)
+		if _, present := restored["protected_undo"]; present {
+			t.Fatal("consumed preset marker still present after undo")
+		}
+		want := puDecode(t, seed)
+		want["revision"] = "layout-c"
+		if !reflect.DeepEqual(restored, want) {
+			t.Fatalf("preset undo did not restore the exact pre-image\nrestored=%s\nwant=%s", undone.Stored, puJSON(t, want))
+		}
+		puAssertUnknownSurvives(t, restored, map[string]any{
+			"future_top":     want["future_top"],
+			"future_count":   want["future_count"],
+			"future_bucket":  want["baseline"].([]any)[0].(map[string]any)["future_bucket"],
+			"future_entry":   want["baseline"].([]any)[0].(map[string]any)["entries"].([]any)[0].(map[string]any)["future_entry"],
+			"future_binding": want["baseline"].([]any)[0].(map[string]any)["entries"].([]any)[0].(map[string]any)["binding"].(map[string]any)["future_binding"],
+		})
+	})
+}
+
+// TestRapidPresetUndoConflictAfterConcurrentEdit verifies a concurrent edit after a preset makes the preset undo a
+// fail-closed revision_conflict+reread with no write.
+func TestRapidPresetUndoConflictAfterConcurrentEdit(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		rec := puPresetRecommendation(t)
+		seed := puJSON(t, puSeedMap(t))
+		applied, err := Patch(Record{Stored: seed}, rec, puPresetPatch("layout-a", "compact_focus", "hidden"), "layout-b")
+		if err != nil || applied.Rejection != nil {
+			t.Fatalf("preset apply failed: %v %+v", err, applied.Rejection)
+		}
+		edited, err := Patch(applied, rec, puVisibilityPatch("layout-b", "pinned"), "layout-c")
+		if err != nil || edited.Rejection != nil {
+			t.Fatalf("concurrent edit failed: %v %+v", err, edited.Rejection)
+		}
+		conflict, err := Patch(edited, rec, puUndoPatch("layout-b"), "layout-d")
+		if err != nil {
+			t.Fatal(err)
+		}
+		puAssertConflict(t, conflict, "concurrent edit after preset")
+		if conflict.Stored != nil || conflict.Receipt != nil {
+			t.Fatal("conflict must return no write candidate")
+		}
+	})
+}
+
+// TestPresetWritesNeverNestProtectedUndo checks repeated preset/adoption captures strip the prior marker from the new
+// pre-image, so at most one top-level protected_undo exists and no snapshot is nested inside another.
+func TestPresetWritesNeverNestProtectedUndo(t *testing.T) {
+	rec := puPresetRecommendation(t)
+	seed := puJSON(t, puSeedMap(t))
+
+	first, err := Patch(Record{Stored: seed}, rec, puPresetPatch("layout-a", "compact_focus", "hidden"), "layout-b")
+	if err != nil || first.Rejection != nil {
+		t.Fatalf("first preset failed: %v %+v", err, first.Rejection)
+	}
+	firstRow := puDecode(t, first.Stored)
+	firstMarker := firstRow["protected_undo"].(map[string]any)
+	if _, nested := firstMarker["previous"].(map[string]any)["protected_undo"]; nested {
+		t.Fatal("first preset pre-image must not contain a marker")
+	}
+
+	// A second preset captures the post-first row; its previous image must have the old marker stripped.
+	second, err := Patch(first, rec, puPresetPatch("layout-b", "compact_focus", "pinned"), "layout-c")
+	if err != nil || second.Rejection != nil {
+		t.Fatalf("second preset failed: %v %+v", err, second.Rejection)
+	}
+	secondRow := puDecode(t, second.Stored)
+	if count := puCountTopLevelMarkers(secondRow); count != 1 {
+		t.Fatalf("expected exactly one top-level marker, got %d", count)
+	}
+	secondMarker := secondRow["protected_undo"].(map[string]any)
+	prevAfterSecond := secondMarker["previous"].(map[string]any)
+	if _, nested := prevAfterSecond["protected_undo"]; nested {
+		t.Fatal("second preset nested the previous marker inside its pre-image")
+	}
+	if prevAfterSecond["revision"] != "layout-b" {
+		t.Fatalf("second pre-image revision = %v, want layout-b", prevAfterSecond["revision"])
+	}
+
+	// A grouped adoption following the preset must likewise not nest.
+	adopted, err := Patch(second, rec, puAdoptionPatch("layout-c"), "layout-d")
+	if err != nil || adopted.Rejection != nil {
+		t.Fatalf("adoption after preset failed: %v %+v", err, adopted.Rejection)
+	}
+	adoptedRow := puDecode(t, adopted.Stored)
+	if count := puCountTopLevelMarkers(adoptedRow); count != 1 {
+		t.Fatalf("expected exactly one marker after adoption, got %d", count)
+	}
+	adoptionMarker := adoptedRow["protected_undo"].(map[string]any)
+	if _, nested := adoptionMarker["previous"].(map[string]any)["protected_undo"]; nested {
+		t.Fatal("adoption nested the prior preset marker inside its pre-image")
+	}
+	if adoptionMarker["preset_id"] != nil {
+		// The adoption batch carries no preset tag; its marker must not inherit the preset id.
+		t.Fatalf("adoption marker must not carry a preset id, got %v", adoptionMarker["preset_id"])
+	}
+}
+
+func puCountTopLevelMarkers(row map[string]any) int {
+	// The stored row has one protected_undo member; the count guard mainly documents the single-slot invariant.
+	if _, ok := row["protected_undo"]; ok {
+		return 1
+	}
+	return 0
+}
+
+// TestPresetNoOpWriteProducesNoUndoRecord verifies a preset-tagged batch whose sheets do not change leaves no marker.
+// Re-applying the identical preset after it is already materialized is a sheet no-op and must clear the slot rather
+// than capture a redundant pre-image.
+func TestPresetNoOpWriteProducesNoUndoRecord(t *testing.T) {
+	rec := puPresetRecommendation(t)
+	seed := puJSON(t, puSeedMap(t))
+
+	first, err := Patch(Record{Stored: seed}, rec, puPresetPatch("layout-a", "compact_focus", "hidden"), "layout-b")
+	if err != nil || first.Rejection != nil {
+		t.Fatalf("first preset failed: %v %+v", err, first.Rejection)
+	}
+	if first.Receipt.ProtectedUndo == nil || first.Receipt.ProtectedUndo.PresetID != "compact_focus" {
+		t.Fatalf("first preset should capture a preset undo: %+v", first.Receipt.ProtectedUndo)
+	}
+
+	// The row now carries find=hidden as an override; writing hidden again changes no sheet.
+	again, err := Patch(first, rec, puPresetPatch("layout-b", "compact_focus", "hidden"), "layout-c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Rejection != nil {
+		t.Fatalf("identical preset rejected: %+v", again.Rejection)
+	}
+	if again.Receipt.ProtectedUndo != nil {
+		t.Fatalf("no-op preset must not advertise an undo: %+v", again.Receipt.ProtectedUndo)
+	}
+	if _, ok := puDecode(t, again.Stored)["protected_undo"]; ok {
+		t.Fatal("no-op preset stored a protected undo marker")
+	}
+}
+
+// TestPresetTagFailClosedWithoutWrite covers unknown preset ids, private owners and the mixed undo+preset case.
+func TestPresetTagFailClosedWithoutWrite(t *testing.T) {
+	rec := puPresetRecommendation(t)
+	seed := puJSON(t, puSeedMap(t))
+
+	t.Run("unknown preset id", func(t *testing.T) {
+		result, err := Patch(Record{Stored: seed}, rec, puPresetPatch("layout-a", "not-a-preset", "hidden"), "layout-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Rejection == nil || result.Rejection.Code != assistantwire.UIPlacementRejectCodeInvalidOperation {
+			t.Fatalf("unknown preset rejection = %+v, want invalid_operation", result.Rejection)
+		}
+		if result.Stored != nil || result.Receipt != nil {
+			t.Fatal("refused preset returned a write candidate")
+		}
+	})
+
+	t.Run("mixed singleton undo and preset id", func(t *testing.T) {
+		patch := puUndoPatch("layout-a")
+		patch.PresetID = "compact_focus"
+		result, err := Patch(Record{Stored: seed}, rec, patch, "layout-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Rejection == nil || result.Rejection.Code != assistantwire.UIPlacementRejectCodeInvalidOperation {
+			t.Fatalf("mixed undo+preset rejection = %+v, want invalid_operation", result.Rejection)
+		}
+		if result.Stored != nil {
+			t.Fatal("mixed undo+preset returned a write candidate")
+		}
+	})
+
+	t.Run("private owner kind rejected", func(t *testing.T) {
+		privateMap := puSeedMap(t)
+		privateMap["owner"] = map[string]any{
+			"kind": "assistant_private", "hub_scope": "example-hub", "manager_id": "layout-manager",
+		}
+		privateSeed := puJSON(t, privateMap)
+		privateOwner := assistantwire.UIPlacementOwnerRef{
+			Kind: assistantwire.UIPlacementOwnerKindAssistantPrivate, HubScope: "example-hub", ManagerID: "layout-manager",
+		}
+		patch := puPresetPatch("layout-a", "compact_focus", "hidden")
+		patch.Owner = privateOwner
+		result, err := Patch(Record{Stored: privateSeed}, rec, patch, "layout-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Rejection == nil || result.Rejection.Code != assistantwire.UIPlacementRejectCodeInvalidOperation {
+			t.Fatalf("private owner preset rejection = %+v, want invalid_operation", result.Rejection)
+		}
+		if result.Stored != nil {
+			t.Fatal("private owner preset returned a write candidate")
+		}
+	})
+
+	t.Run("owner mismatch keeps owner_mismatch precedence", func(t *testing.T) {
+		other := puPresetPatch("layout-a", "compact_focus", "hidden")
+		other.Owner.ManagerID = "some-other-manager"
+		result, err := Patch(Record{Stored: seed}, rec, other, "layout-b")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.Rejection == nil || result.Rejection.Code != assistantwire.UIPlacementRejectCodeOwnerMismatch {
+			t.Fatalf("owner mismatch rejection = %+v, want owner_mismatch", result.Rejection)
+		}
+		if result.Stored != nil {
+			t.Fatal("owner mismatch returned a write candidate")
+		}
+	})
+}

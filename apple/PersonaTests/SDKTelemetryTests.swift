@@ -4,6 +4,48 @@ import Testing
 @testable import Persona
 import PersonaWire
 
+/// The address of a local of a function that is never inlined: how far down the stack the caller is (#12624).
+@inline(never) private nonisolated func stackAddress() -> UInt {
+    var mark = 0
+    return withUnsafeMutablePointer(to: &mark) { UInt(bitPattern: $0) }
+}
+
+private nonisolated func currentThreadID() -> UInt64 {
+    var id: UInt64 = 0
+    pthread_threadid_np(nil, &id)
+    return id
+}
+
+/// How far below `depth(_:)` a closure that calls `mark()` runs. Only calls on the measuring thread count: other tests'
+/// requests may call the same closure meanwhile.
+private nonisolated final class StackProbe: Sendable {
+    private struct State: Sendable {
+        var thread: UInt64 = 0
+        var top: UInt = 0
+        var used: UInt?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func mark() {
+        let here = stackAddress(), thread = currentThreadID()
+        state.withLock { s in
+            if s.thread == thread, s.top > here { s.used = s.top - here }
+        }
+    }
+
+    /// The bytes of stack between here and `mark()` while `call` runs, or nil when `call` did not reach `mark()`.
+    func depth(_ call: () -> Void) -> UInt? {
+        let top = stackAddress(), thread = currentThreadID()
+        state.withLock { $0 = State(thread: thread, top: top) }
+        call()
+        return state.withLock { s in
+            defer { s.thread = 0 }
+            return s.used
+        }
+    }
+}
+
 /// The Sentry SDK's way out (#35649, docs/apple/ios.md "Sentry SDK"): what an envelope keeps when it leaves the phone,
 /// what each server answer tells the SDK, the trace header, the options' privacy switches, and the app's own reports
 /// while the SDK has them.
@@ -192,6 +234,26 @@ struct SDKTelemetryTests {
         #expect(SDKTelemetry.traceparent(trace: trace, span: "b7ad", sampled: true) == nil)
     }
 
+    /// Every request to the hub reads `RequestClientMetadata.traceparent` while the SDK runs (#36196). As the bare
+    /// state of a lock it came back from each read wrapped in two more thunks: after a few thousand requests one call
+    /// overflowed a thread's 512 KB stack and the app crashed.
+    @Test func readingTheTraceparentDoesNotDeepenTheNextCall() throws {
+        let previous = RequestClientMetadata.traceparent
+        defer { RequestClientMetadata.traceparent = previous }
+        let probe = StackProbe()
+        RequestClientMetadata.traceparent = { @Sendable in
+            probe.mark()
+            return nil
+        }
+        let first = try #require(probe.depth { _ = RequestClientMetadata.traceparent?() })
+        let metadata = RequestClientMetadata(version: "1.0.0+1")
+        var request = URLRequest(url: URL(string: "https://hub.invalid/api/v1/sessions")!)
+        for _ in 0..<2000 { metadata.apply(to: &request) }
+        let later = try #require(probe.depth { _ = RequestClientMetadata.traceparent?() })
+        // Unchanged it is 0; each read used to add two thunk frames (2000 reads: well over 100 KB).
+        #expect(later <= first + 1024, "one call through the traceparent grew from \(first) to \(later) bytes after 2000 requests")
+    }
+
     // MARK: Options
 
     #if os(iOS)
@@ -216,21 +278,38 @@ struct SDKTelemetryTests {
 
     @Test func whileTheSDKHasTheReportsWhatIsWrittenGoesToItAndNothingIsKept() {
         let taken = OSAllocatedUnfairLock<[String]>(initialState: [])
-        let handOff = ErrorReports.HandOff(initialState: { report in taken.withLock { $0.append(report.kind) } })
+        let handOff = ErrorReports.HandOff { report in taken.withLock { $0.append(report.kind) } }
         let q = queue(handOff: handOff)
         #expect(!q.write(ErrorReports.report(kind: "log", level: "warning", message: "new_chat_check from=main")))
         #expect(!q.write(ErrorReports.report(kind: "crash", level: "fatal", message: "EXC_CRASH")))
         #expect(q.pending().isEmpty && q.handedOff)
         #expect(taken.withLock { $0 } == ["log", "crash"])
-        handOff.withLock { $0 = nil }
+        handOff.take = nil
         #expect(q.write(ErrorReports.report(kind: "log", level: "warning", message: "again")) && q.pending().count == 1)
     }
 
+    /// Every report the app writes and every MetricKit check reads the hand-off (#36196): reading it leaves the next
+    /// call as deep as the first.
+    @Test func readingTheHandOffDoesNotDeepenTheNextReport() throws {
+        let probe = StackProbe()
+        let handOff = ErrorReports.HandOff { @Sendable _ in probe.mark() }
+        let report = ErrorReports.report(kind: "log", level: "warning", message: "probe")
+        let first = try #require(probe.depth { handOff.take?(report) })
+        let q = queue(handOff: handOff)
+        for _ in 0..<2000 {
+            q.write(report)
+            _ = q.sdkMayRun
+        }
+        let later = try #require(probe.depth { handOff.take?(report) })
+        #expect(later <= first + 1024, "one report through the hand-off grew from \(first) to \(later) bytes after 2000 reads")
+        #expect(q.pending().isEmpty)
+    }
+
     @Test func whileTheSDKHasTheReportsTheQueueIsNotSent() async {
-        let handOff = ErrorReports.HandOff(initialState: nil)
+        let handOff = ErrorReports.HandOff()
         let q = queue(handOff: handOff)
         q.write(ErrorReports.report(kind: "exception", level: "error", message: "before"))
-        handOff.withLock { $0 = { _ in } }
+        handOff.take = { _ in }
         let hub = FakeHub()
         hub.on("POST", ErrorReports.path, json: #"{"enabled":true,"accepted":1,"dropped":0}"#)
         let result = await ErrorReportSender(queue: q).flush(features: [ErrorReports.feature], api: hub.client)
@@ -251,7 +330,7 @@ struct SDKTelemetryTests {
 
     @Test func whileTheSDKIsToRunMetricKitKeepsOnlyACrashOfAProcessThatNeverStartedIt() {
         let taken = OSAllocatedUnfairLock<[String]>(initialState: [])
-        let handOff = ErrorReports.HandOff(initialState: { report in taken.withLock { $0.append(report.kind) } })
+        let handOff = ErrorReports.HandOff { report in taken.withLock { $0.append(report.kind) } }
         let expected = OSAllocatedUnfairLock(initialState: true)
         let q = ErrorReportQueue(directory: URL.temporaryDirectory.appending(path: "sdk-mk-" + UUID().uuidString),
                                  handOff: handOff, sdkExpected: expected)
@@ -274,7 +353,7 @@ struct SDKTelemetryTests {
 
     @Test func whatTheAppKeptBeforeTheSDKStartedGoesToItAndLeavesTheQueue() {
         let q = ErrorReportQueue(directory: URL.temporaryDirectory.appending(path: "sdk-kept-" + UUID().uuidString),
-                                 handOff: ErrorReports.HandOff(initialState: nil), sdkExpected: OSAllocatedUnfairLock(initialState: false))
+                                 handOff: ErrorReports.HandOff(), sdkExpected: OSAllocatedUnfairLock(initialState: false))
         q.write(ErrorReports.report(kind: "crash", level: "fatal", message: "NSRangeException"))
         q.write(ErrorReports.report(kind: "log", level: "warning", message: "new_chat_check from=main"))
         #expect(q.pending().count == 2)

@@ -22,10 +22,6 @@ var defaultApprovalMirrorTools = settings.DefaultApprovalMirrorTools()
 // approvaldurable/mirror.go (#34788, Stage 2 APPR-1); the root keeps the Inbox
 // policy catalogues and the *Service settings/extension gathering as the seam.
 
-func approvalMirrorKnownReadTool(name string) bool {
-	return approvaldurable.MirrorKnownReadTool(name, inboxReadOnlyTools, inboxReadOnlyPhoneTools)
-}
-
 func approvalMirrorToolName(name string) string { return settings.ApprovalMirrorToolName(name) }
 
 func cleanApprovalMirrorTools(names []string) []string {

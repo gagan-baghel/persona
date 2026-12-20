@@ -61,8 +61,8 @@ func (h *peer) storedPeer(ctx context.Context, id string) (db.Peer, bool, error)
 	if pg := h.StoreDB(); pg != nil {
 		p := db.Peer{HubID: id}
 		var endpoints []byte
-		err := pg.QueryRow(ctx, `SELECT name, fp, endpoints, token, credential_id FROM peers WHERE hub_id = $1`, id).
-			Scan(&p.Name, &p.FP, &endpoints, &p.Token, &p.CredentialID)
+		err := pg.QueryRow(ctx, `SELECT name, fp, fp_next, endpoints, token, credential_id FROM peers WHERE hub_id = $1`, id).
+			Scan(&p.Name, &p.FP, &p.FPNext, &endpoints, &p.Token, &p.CredentialID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return p, false, nil
 		}
@@ -146,7 +146,7 @@ func (h *peer) startPairedDialer(p db.Peer) {
 	ms := h.Mesh
 	ms.Mu.Lock()
 	current, paired := (*ms.Peers)[hubID]
-	if !(*ms.Running) || (*ms.Ctx) == nil || (*ms.Ctx).Err() != nil || !paired || !samePairing(current, p) {
+	if !(*ms.Running) || h.Host.DRSelfFenced() || (*ms.Ctx) == nil || (*ms.Ctx).Err() != nil || !paired || !samePairing(current, p) {
 		ms.Mu.Unlock()
 		return
 	}
@@ -247,7 +247,7 @@ func (h *peer) dialLoop(ctx context.Context, hubID string, d *peerDialer) {
 			wait(peerRefusedWait)
 			continue
 		}
-		conn, address, err := h.dialPeer(ctx, row.FP, token, h.peerEndpoints(hubID))
+		conn, address, err := h.dialPeerPins(ctx, row.FP, row.FPNext, token, h.peerEndpoints(hubID))
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -352,12 +352,13 @@ func (p peerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // Only the plaintext dialer applies the plaintext address policy.
-func (h *peer) peerClient(fp string) *http.Client {
+func (h *peer) peerClient(fp string, fpNext ...string) *http.Client {
 	d := &net.Dialer{Timeout: peerDialTimeout, KeepAlive: 30 * time.Second}
+	pins := append([]string{fp}, fpNext...)
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"},
 		InsecureSkipVerify: true, // the pinned public key authenticates the peer
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			if fp == "" || len(cs.PeerCertificates) == 0 || link.Pin(cs.PeerCertificates[0]) != fp {
+			if len(cs.PeerCertificates) == 0 || !link.MatchPin(cs.PeerCertificates[0], pins...) {
 				return errPeerPin
 			}
 			return nil
@@ -463,7 +464,11 @@ func peerWSURL(base, path string) string {
 
 // dialPeer opens a link to a peer: the WebSocket only, the hello is runPeerLink's.
 func (h *peer) dialPeer(ctx context.Context, fp, token string, eps []string) (*websocket.Conn, string, error) {
-	client := h.peerClient(fp)
+	return h.dialPeerPins(ctx, fp, "", token, eps)
+}
+
+func (h *peer) dialPeerPins(ctx context.Context, fp, fpNext, token string, eps []string) (*websocket.Conn, string, error) {
+	client := h.peerClient(fp, fpNext)
 	defer client.CloseIdleConnections()
 	return raceEndpoints(ctx, eps, func(ctx context.Context, ep string) (*websocket.Conn, error) {
 		conn, resp, err := websocket.Dial(ctx, peerWSURL(ep, peerPath), &websocket.DialOptions{HTTPClient: client,

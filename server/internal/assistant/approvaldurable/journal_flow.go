@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,8 +47,13 @@ type JournalPort interface {
 	platform.Base
 
 	// DeliverResult hands one finalized entry to its conversation or the durable
-	// relay queue. Returns ErrConversationGone when the destination is deleted.
-	DeliverResult(entry JournalEntry) error
+	// relay queue, within ctx (LeaseContext's). Returns ErrConversationGone when
+	// the destination is deleted.
+	DeliverResult(ctx context.Context, entry JournalEntry) error
+	// LeaseContext ends when the manager can no longer be sure that it alone
+	// holds its writer lease (it stops, or lost the lease): from then on it sends
+	// no result, and the next manager delivers what the journal still holds.
+	LeaseContext() context.Context
 	// FinishRecovered closes one journal occurrence against history/fleet.
 	FinishRecovered(entry JournalEntry) error
 	// RevokeDetachedGrant persists revocation of a one-time continuation grant.
@@ -75,6 +81,7 @@ type journalFlow struct {
 	Detached DetachedGrantBook // the continuation grant book
 	Journal  JournalBook       // the journal entry list and rules
 	Mu       sync.Mutex        // serializes the journal with the flags below
+	Sends    sendGroup         // the delivery passes started in the background; a stopping manager stops and waits for them
 
 	Delivering bool
 	Again      bool
@@ -85,6 +92,62 @@ type journalFlow struct {
 	RecoveryDone  bool
 	RecoveryRetry bool
 	RecoverySeq   uint64
+}
+
+// sendGroup counts the delivery passes started in the background. Unlike a sync.WaitGroup, it may be waited for while
+// a pass starts (Wait waits for the passes started before it ended waiting), and once Stop began it starts no more: what
+// they would deliver stays in the durable journal for the next manager. The zero sendGroup is ready to use.
+type sendGroup struct {
+	mu      sync.Mutex
+	running int
+	idle    chan struct{} // closed when running drops to 0; nil while nobody waits
+	stopped bool
+}
+
+// Go runs pass in the background unless Stop began.
+func (g *sendGroup) Go(pass func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopped {
+		return
+	}
+	g.running++
+	go func() {
+		defer g.finished()
+		pass()
+	}()
+}
+
+func (g *sendGroup) finished() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.running--; g.running == 0 && g.idle != nil {
+		close(g.idle)
+		g.idle = nil
+	}
+}
+
+// Wait returns once no pass runs.
+func (g *sendGroup) Wait() {
+	g.mu.Lock()
+	if g.running == 0 {
+		g.mu.Unlock()
+		return
+	}
+	if g.idle == nil {
+		g.idle = make(chan struct{})
+	}
+	idle := g.idle
+	g.mu.Unlock()
+	<-idle
+}
+
+// Stop starts no more passes and waits for the ones running.
+func (g *sendGroup) Stop() {
+	g.mu.Lock()
+	g.stopped = true
+	g.mu.Unlock()
+	g.Wait()
 }
 
 // JournalFlow is the root package's name for the journal flow state. It is an
@@ -176,7 +239,10 @@ func (f *JournalFlow) Aborted(p JournalPort, ctx context.Context, ix proto.Inter
 }
 
 // Finished records a terminal result and, when recovery is not active, wakes the
-// delivery drain.
+// delivery drain. A result the store refused because the manager lost its
+// writer lease is not delivered: the journal keeps what is durable, which the
+// next manager recovers. Any other failed save leaves the result in the book and
+// delivers it as before; the next save of the journal persists it.
 func (f *JournalFlow) Finished(p JournalPort, ctx context.Context, ix proto.Interaction, status, text string, finalized bool) JournalEntry {
 	createdAt, fingerprint, err := JournalOccurrence(ix)
 	if err != nil {
@@ -192,10 +258,10 @@ func (f *JournalFlow) Finished(p JournalPort, ctx context.Context, ix proto.Inte
 	if saveErr != nil {
 		p.Logf("save approval result %s: %v", ix.ID, saveErr)
 	}
-	deliver := !f.Recovering
+	deliver := !f.Recovering && !errors.Is(saveErr, db.ErrWriterLeaseLost)
 	f.Mu.Unlock()
 	if deliver {
-		go f.DeliverResults(p)
+		f.Sends.Go(func() { f.DeliverResults(p) })
 	}
 	return entry
 }
@@ -244,9 +310,10 @@ func (f *JournalFlow) AdoptRecoveredTerminal(p JournalPort, ctx context.Context,
 // relay queue. There is deliberately no fallback to today's main chat. A single
 // drain prevents concurrent accepts; a result added during a drain triggers one
 // more pass. Transient failures wait for the retry timer; a result handed to the
-// conversation or durable queue is removed. A result is permanently undeliverable
-// only when the deletion ledger names its original conversation; an uncertain
-// execution outcome stays durable even then.
+// conversation or durable queue is removed. A card without an originating
+// conversation needs no relay. An uncertain outcome stays durable if there
+// is no destination or the conversation has been deleted. Each send first
+// checks the writer lease fence (LeaseContext) and runs within it.
 func (f *JournalFlow) DeliverResults(p JournalPort) {
 	f.Mu.Lock()
 	if !f.LoadLocked(p, context.Background()) {
@@ -290,6 +357,12 @@ func (f *JournalFlow) DeliverResults(p JournalPort) {
 		f.Mu.Unlock()
 		failed := false
 		for _, a := range due {
+			lease := p.LeaseContext()
+			if err := context.Cause(lease); err != nil {
+				failed = true
+				p.Logf("approval results not delivered: %v; the journal keeps them for the next manager", err)
+				break
+			}
 			if !a.Finalized {
 				// A live finalizer and startup recovery share this boundary. Do not
 				// hand off or delete a result until its occurrence is durably terminal.
@@ -306,7 +379,14 @@ func (f *JournalFlow) DeliverResults(p JournalPort) {
 				}
 				a = current
 			}
-			err := p.DeliverResult(a)
+			// Web approvals can be answered and polled without a conversation.
+			// Only skip the relay after finalization. A named but offline origin
+			// still needs the normal delivery retry.
+			hasOrigin := strings.TrimSpace(a.MachineID) != "" && strings.TrimSpace(a.SessionID) != ""
+			var err error
+			if hasOrigin {
+				err = p.DeliverResult(lease, a)
+			}
 			gone := errors.Is(err, ErrConversationGone)
 			if err != nil && !gone {
 				failed = true
@@ -325,11 +405,11 @@ func (f *JournalFlow) DeliverResults(p JournalPort) {
 					continue
 				}
 			}
-			if gone && a.Status == "failed" {
-				// A deleted destination cannot receive the warning, but its durable
+			if (!hasOrigin || gone) && a.Status == "failed" {
+				// No conversation can receive the warning, but its durable
 				// record is the last evidence that execution may have happened. The
 				// revocation above has still run; only its failure schedules a retry.
-				p.Logf("retain uncertain approval result %s for recovery: %v", a.ID, err)
+				p.Logf("retain uncertain approval result %s for recovery: no destination", a.ID)
 				continue
 			}
 			f.RetireResult(p, context.Background(), a)
@@ -365,7 +445,7 @@ func (f *JournalFlow) scheduleResultRetryLocked(p JournalPort) {
 			p.Logf("approval results: retry skipped, the manager's run ended; the next run delivers them from the journal")
 			return
 		}
-		f.DeliverResults(p)
+		f.Sends.Go(func() { f.DeliverResults(p) })
 	})
 }
 
@@ -447,7 +527,7 @@ func (f *JournalFlow) RecordRestartInvalidation(p JournalPort, ctx context.Conte
 		p.Logf("save restart invalidation %s: %v", ix.ID, err)
 	}
 	f.Mu.Unlock()
-	go f.DeliverResults(p)
+	f.Sends.Go(func() { f.DeliverResults(p) })
 }
 
 // RetryRecoveryLocked re-arms recovery after a failed read/finalize. The caller holds f.Mu.

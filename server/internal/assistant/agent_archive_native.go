@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistant/nativearchive"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -67,7 +68,7 @@ func (h nativearchiveHost) RecordSessionSeenAt(ctx context.Context, machine, ses
 // PersonaArchives returns Persona's archive snapshot, loading from the store on a cold start; nil when unavailable.
 func (h nativearchiveHost) PersonaArchives() nativearchive.PersonaArchives {
 	if m := h.s.agentArchives.snapshot.Load(); m != nil {
-		return loadedArchiveSnapshot{m: m}
+		return loadedArchiveSnapshot{m: m, pub: &h.s.agentArchives.snapshot}
 	}
 	if h.s.archiveStore() == nil {
 		return nil
@@ -86,17 +87,21 @@ func (h nativearchiveHost) PersonaArchives() nativearchive.PersonaArchives {
 	if m == nil {
 		return nil
 	}
-	return loadedArchiveSnapshot{m: m}
+	return loadedArchiveSnapshot{m: m, pub: &h.s.agentArchives.snapshot}
 }
 
 // loadedArchiveSnapshot is one loaded snapshot of Persona's archive records as the native archive reads them. A nil m
 // (no snapshot published yet) has no record.
-type loadedArchiveSnapshot struct{ m *map[string]agentArchive }
+type loadedArchiveSnapshot struct {
+	m   *map[string]agentArchive
+	pub *archiveread.Publication
+}
 
 func (r loadedArchiveSnapshot) Lookup(key string) (s proto.Session, archived, personaOnly, ok bool) {
 	if r.m == nil {
 		return proto.Session{}, false, false, false
 	}
+	defer r.pub.Read()()
 	p, ok := (*r.m)[key]
 	return p.Session, p.Archived, p.PersonaOnly() || (p.Archived && idleclose.RequiresRetirementToken(p.Session, p.Source)), ok
 }

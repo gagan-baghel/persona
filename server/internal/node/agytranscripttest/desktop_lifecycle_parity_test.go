@@ -29,6 +29,7 @@ type herdrMock struct {
 	spaces        []map[string]any
 	renames       []map[string]any
 	closedPanes   []string
+	closes        []string // every herdr *.close method asked (pane, tab, workspace)
 	sentText      []string
 	startCommands []string
 	nextPane      int
@@ -115,6 +116,9 @@ func newDesktopParityNode(t *testing.T, m *herdrMock, withRuntime bool) (dir, ag
 				var sendHook func(paneID, text string)
 				var sendPane, sendTxt string
 				m.mu.Lock()
+				if strings.HasSuffix(req.Method, ".close") {
+					m.closes = append(m.closes, req.Method)
+				}
 				switch req.Method {
 				case "session.snapshot":
 					result = map[string]any{
@@ -525,6 +529,51 @@ func TestRetireGuardedReversibleRuntimeOnly(t *testing.T) {
 	}
 	if v, ok := sentZero["expected_rev"]; !ok || v != float64(0) {
 		t.Fatalf("zero-rev session.close payload omitted expected_rev=0: %v", sentZero)
+	}
+}
+
+// A runtime_only retirement (the assistant's automatic guarded retirement, #36054) never closes or quits a session's
+// pane, even when its runtime also lists that session as closeable and reversible: the Agent's terminal stays (#4754).
+func TestRetireGuardedRuntimeOnlyKeepsAPane(t *testing.T) {
+	const (
+		conv   = "11111111-2222-4333-8444-5555555555cd"
+		paneID = "w1:p1"
+		sid    = "agy-w1-p1"                                // the session id the node gives the herdr pane
+		marker = "agy-99999999-2222-4333-8444-5555555555ef" // listed with sid: once shown, the runtime owns sid too
+	)
+	m := &herdrMock{}
+	dir, agyDir, call := newDesktopParityNode(t, m, true)
+	m.mu.Lock()
+	m.agents = []map[string]any{{
+		"agent": "agy", "agent_status": proto.StatusIdle, "pane_id": paneID, "tab_id": "w1:t1", "workspace_id": "w1", "cwd": dir, "name": "agy",
+		"agent_session": map[string]any{"kind": "id", "value": conv, "source": "herdr:antigravity_cli", "agent": "agy"},
+	}}
+	m.mu.Unlock()
+	now := time.Now().UTC().Truncate(time.Second).Format(time.RFC3339Nano)
+	row := func(id string) map[string]any {
+		return map[string]any{"session_id": id, "agent": "agy", "cwd": dir, "status": "idle", "rev": 3, "updated_at": now}
+	}
+	rt := dialFakeRuntime(t, filepath.Join(dir, "runtime.sock"), "agy-acp", map[string]any{
+		"runtime": "agy", "agent": "agy", "name": "Antigravity", "version": "test", "data_dir": agyDir,
+		"caps": map[string]any{"send": true, "close": true, "reversible_close": true},
+	}, []any{row(sid), row(marker)}, nil)
+	pollUntil(t, 5*time.Second, "pane row and the runtime's list", func() bool {
+		rows := listedSessions(t, call)
+		return rows[sid].PaneID == paneID && rows[marker].SessionID == marker
+	})
+	for _, closeTerminal := range []bool{false, true} {
+		err := call(nil, "session.retire_guarded", map[string]any{
+			"session_id": sid, "runtime_only": true, "close_terminal": closeTerminal, "stop_cause": proto.StopIdle,
+			"has_expected_rev": true, "expected_rev": 3, "expected_updated_at": now,
+		}, nil)
+		if parityRPCCode(err) != "not_retirable" {
+			t.Fatalf("runtime_only retire_guarded of pane session (close_terminal=%v) err = %v, want not_retirable", closeTerminal, err)
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.closes) != 0 || len(m.sentText) != 0 || len(rt.got("session.close")) != 0 {
+		t.Fatalf("runtime_only retirement touched the pane: herdr closes %v, typed %q, runtime session.close %d", m.closes, m.sentText, len(rt.got("session.close")))
 	}
 }
 

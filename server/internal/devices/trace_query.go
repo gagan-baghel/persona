@@ -230,5 +230,5 @@ func propagateNodeTrace(ctx context.Context) (context.Context, string) {
 	if lin == "" {
 		lin = rpc.LineageID(causaltrace.LineageOf(ctx))
 	}
-	return rpc.WithLineage(rpc.WithTrace(ctx, tp), lin), tp
+	return rpc.WithLineageIfUnset(rpc.WithTrace(ctx, tp), lin), tp
 }

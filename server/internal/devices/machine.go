@@ -92,8 +92,9 @@ type Machine struct {
 	ctx   context.Context
 	stop  context.CancelFunc
 
-	spooled   spoolSeen        // spool_ids of what a resident node replayed (spooldedupe.go)
-	readSched readPriorityGate // per-machine foreground read/watch priority over bulk backfill
+	spooled     spoolSeen        // spool_ids of what a resident node replayed (spooldedupe.go)
+	readSched   readPriorityGate // per-machine foreground read/watch priority over bulk backfill
+	capManifest capManifestState // cached read-only capability manifest (capability_manifest.go)
 
 	mu   sync.Mutex
 	peer *rpc.Peer
@@ -995,6 +996,13 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 			method = nodeproto.SourceSend
 		}
 	}
+	if gate := m.d.opts.SideEffectGate; gate != nil && !isReadOnlyDeviceMethod(method) {
+		releaseGate, gerr := gate.Acquire(ctx, "devices:"+method)
+		if gerr != nil {
+			return rpc.NotSent(gerr)
+		}
+		defer releaseGate()
+	}
 	if dial, ok := params.(devicewire.PortDial); method == devicewire.MethodPortDial && ok && dial.ID != "" {
 		return m.callPortDial(ctx, p, dial, out)
 	}
@@ -1003,6 +1011,30 @@ func (m *Machine) callOnce(ctx context.Context, method string, params any, out a
 		return reconnectingNotSent(err)
 	}
 	return err
+}
+
+func isReadOnlyDeviceMethod(method string) bool {
+	if method == "manager.handover" || strings.HasPrefix(method, "manager.handover.") {
+		return false
+	}
+	if devicewire.IsReadCallMethod(method) {
+		return true
+	}
+	switch method {
+	case "ping", proto.MethodDebugTraceQuery, "telemetry.spans",
+		"sessions.history", "sessions.exists", "session.item", "session.image",
+		"session.skills", "session.echo_status",
+		"herdr.server.status", "herdr.sessions.list",
+		"launchers.list", "launchers.models", "start.status",
+		"machine.diagnose", "machine.storage.usage",
+		"fs.list", "fs.read", "fs.stat", "fs.task.list",
+		"task.workspace.capabilities", "update.inventory", "usage.windows",
+		"agentbot.roster", "agentbot.items", "agentbot.describe", "agentbot.history",
+		"clipboard.get", "preview.servers",
+		"assistant.segment.check", "assistant.segment.receipt":
+		return true
+	}
+	return false
 }
 
 // taskExecutionParams selects the protocol before the first send to the connected node.
@@ -1411,6 +1443,12 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 	case "usage":
 		if !m.stopped() {
 			m.d.onUsage(m.cfg.ID, params, time.Now())
+			m.forgetIfStopped()
+		}
+		return
+	case proto.EventLiveRate:
+		if !m.stopped() {
+			m.d.onLiveRate(m.cfg.ID, params, time.Now())
 			m.forgetIfStopped()
 		}
 		return

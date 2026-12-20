@@ -1,34 +1,14 @@
 /**
  * Shared pure-TypeScript execution permission logic for HarmonyOS.
- * Matches server/internal/assistantwire/plan_permissions.go and TodoViewWire.ets.
+ * Reuses generated wire types from models/PlanPermissionsWire.ts (schema/wire/plan-permissions.schema.json).
  */
+
+import type { PlanPermissionReview, TaskPermissionPreview } from '../models/PlanPermissionsWire';
+export type { PlanPermissionReview, TaskPermissionPreview };
 
 export const TASK_PLAN_PERMISSION_PREVIEW_FEATURE = 'permissions.task-plan-preview';
 export const STANDARD_AGENT_PERMISSION_MODES: string[] = ['default', 'auto', 'bypassPermissions'];
 export const SUPERVISION_SCOPES: string[] = ['main_only', 'supervised', 'all', 'off'];
-
-export interface TaskPermissionPreview {
-  requested: string;
-  effective: string;
-  source: string;
-  reason: string;
-  revision: string;
-  allowedModes: string[];
-  machine: string;
-  roleHandle: string;
-  roleLabel: string;
-  workspace: string;
-  launcher: string;
-  host: string;
-  agent: string;
-  model: string;
-}
-
-export interface PlanPermissionReview {
-  permissions: TaskPermissionPreview[];
-  readyCount: number;
-  blockedCount: number;
-}
 
 export interface ExecutionPermissionOffer {
   revision: string;
@@ -91,22 +71,29 @@ function num(obj: Record<string, Object> | null, key: string): number {
 
 export function parseTaskPermissionPreview(raw: Object | null | undefined): TaskPermissionPreview {
   const obj = asRecord(raw);
-  return {
+  const preview: TaskPermissionPreview = {
     requested: str(obj, 'requested'),
     effective: str(obj, 'effective'),
     source: str(obj, 'source'),
-    reason: str(obj, 'reason'),
     revision: str(obj, 'revision'),
-    allowedModes: strList(obj, 'allowed_modes'),
+    allowed_modes: strList(obj, 'allowed_modes'),
     machine: str(obj, 'machine'),
-    roleHandle: str(obj, 'role_id'),
-    roleLabel: str(obj, 'role'),
     workspace: str(obj, 'workspace'),
     launcher: str(obj, 'launcher'),
-    host: str(obj, 'host'),
-    agent: str(obj, 'agent'),
-    model: str(obj, 'model')
+    agent: str(obj, 'agent')
   };
+  const reason = str(obj, 'reason');
+  if (reason) preview.reason = reason;
+  if (obj && obj['owner_confirmable'] === true) preview.owner_confirmable = true;
+  const roleId = str(obj, 'role_id');
+  if (roleId) preview.role_id = roleId;
+  const role = str(obj, 'role');
+  if (role) preview.role = role;
+  const host = str(obj, 'host');
+  if (host) preview.host = host;
+  const model = str(obj, 'model');
+  if (model) preview.model = model;
+  return preview;
 }
 
 export function parsePlanPermissionReview(raw: Object | null | undefined): PlanPermissionReview {
@@ -120,8 +107,8 @@ export function parsePlanPermissionReview(raw: Object | null | undefined): PlanP
   }
   return {
     permissions,
-    readyCount: num(obj, 'ready_count'),
-    blockedCount: num(obj, 'blocked_count')
+    ready_count: num(obj, 'ready_count'),
+    blocked_count: num(obj, 'blocked_count')
   };
 }
 
@@ -192,16 +179,16 @@ export function resolveExecutionChoice(
 export function previewToOffer(preview: TaskPermissionPreview): ExecutionPermissionOffer {
   return {
     revision: preview.revision,
-    roleHandle: preview.roleHandle,
-    roleLabel: preview.roleLabel,
+    roleHandle: preview.role_id ?? '',
+    roleLabel: preview.role ?? '',
     machine: preview.machine,
     agent: preview.agent,
     launcher: preview.launcher,
-    host: preview.host,
+    host: preview.host ?? '',
     mode: preview.effective,
     source: preview.source,
-    allowedModes: preview.allowedModes,
-    reason: preview.reason,
+    allowedModes: preview.allowed_modes,
+    reason: preview.reason ?? '',
     workspace: preview.workspace
   };
 }
@@ -329,6 +316,7 @@ export function permissionBlockedReasonKey(reason: string): string {
     case 'readonly': return 'perm_reason_readonly';
     case 'unsupported': return 'perm_reason_unsupported';
     case 'blocked_dependency': return 'perm_reason_blocked_dependency';
+    case 'unverified': return 'perm_reason_unverified';
     default: return '';
   }
 }
@@ -367,16 +355,108 @@ export function previewToWireObject(preview: TaskPermissionPreview): Record<stri
     'effective': preview.effective,
     'source': preview.source,
     'revision': preview.revision,
-    'allowed_modes': preview.allowedModes.slice(),
+    'allowed_modes': preview.allowed_modes.slice(),
     'machine': preview.machine,
     'workspace': preview.workspace,
     'launcher': preview.launcher,
     'agent': preview.agent
   };
   if (preview.reason) out['reason'] = preview.reason;
-  if (preview.roleHandle) out['role_id'] = preview.roleHandle;
-  if (preview.roleLabel) out['role'] = preview.roleLabel;
+  if (preview.owner_confirmable === true) out['owner_confirmable'] = true;
+  if (preview.role_id) out['role_id'] = preview.role_id;
+  if (preview.role) out['role'] = preview.role;
   if (preview.host) out['host'] = preview.host;
   if (preview.model) out['model'] = preview.model;
   return out;
+}
+
+export interface PlanStartReadiness {
+  readyCount: number;
+  blockedCount: number;
+  confirmedIndices: number[];
+  allBlocked: boolean;
+}
+
+export function isOwnerConfirmablePreview(preview: TaskPermissionPreview | null | undefined): boolean {
+  if (!preview) return false;
+  if ((preview.reason || '').trim() !== 'unverified') return false;
+  if (preview.owner_confirmable !== true) return false;
+  if (!(preview.revision || '').trim()) return false;
+  const requested = (preview.requested || '').trim();
+  if (!requested || requested === 'plan') return false;
+  return true;
+}
+
+export function ownerConfirmModeForRow(preview: TaskPermissionPreview, overrideMode: string = ''): string {
+  const overrideClean = (overrideMode || '').trim();
+  if (overrideClean) return overrideClean;
+  const requestedClean = (preview.requested || '').trim();
+  if (requestedClean) return requestedClean;
+  const effectiveClean = (preview.effective || '').trim();
+  if (effectiveClean) return effectiveClean;
+  return 'default';
+}
+
+export function normalizeConfirmUnverifiedIndices(indices: number[] | null | undefined): number[] {
+  if (!Array.isArray(indices) || indices.length === 0) return [];
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const raw of indices) {
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || !Number.isSafeInteger(raw) || raw < 0) continue;
+    if (!seen.has(raw)) {
+      seen.add(raw);
+      out.push(raw);
+    }
+  }
+  out.sort((a: number, b: number) => a - b);
+  return out;
+}
+
+export function ownerConfirmedRowIndices(
+  review: PlanPermissionReview | null | undefined,
+  confirmedByIndex: Record<string, string> | null | undefined
+): number[] {
+  if (!review || !confirmedByIndex || !Array.isArray(review.permissions)) return [];
+  const out: number[] = [];
+  for (let i = 0; i < review.permissions.length; i++) {
+    const p = review.permissions[i];
+    if (!isOwnerConfirmablePreview(p)) continue;
+    if (confirmedByIndex[String(i)] === p.revision) {
+      out.push(i);
+    }
+  }
+  return normalizeConfirmUnverifiedIndices(out);
+}
+
+export function computePlanStartReadiness(
+  review: PlanPermissionReview | null | undefined,
+  taskCount: number,
+  confirmedByIndex: Record<string, string> | null | undefined
+): PlanStartReadiness {
+  let readyCount = 0;
+  let blockedCount = 0;
+  const confirmedIndices: number[] = [];
+  if (review && Array.isArray(review.permissions)) {
+    const limit = Math.min(Math.max(0, taskCount), review.permissions.length);
+    for (let i = 0; i < limit; i++) {
+      const p = review.permissions[i];
+      if (!p.revision && !p.reason && !p.effective) continue;
+      if ((p.reason || '').trim()) {
+        if (isOwnerConfirmablePreview(p) && confirmedByIndex && confirmedByIndex[String(i)] === p.revision) {
+          readyCount++;
+          confirmedIndices.push(i);
+        } else {
+          blockedCount++;
+        }
+      } else {
+        readyCount++;
+      }
+    }
+  }
+  return {
+    readyCount,
+    blockedCount,
+    confirmedIndices: normalizeConfirmUnverifiedIndices(confirmedIndices),
+    allBlocked: readyCount === 0 && blockedCount > 0
+  };
 }

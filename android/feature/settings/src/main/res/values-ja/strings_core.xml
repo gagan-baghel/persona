@@ -511,6 +511,11 @@
     <string name="settings_ready_phone_header">このスマホ</string>
     <string name="settings_layout_message_actions">メッセージ操作</string>
     <string name="settings_layout_composer_tools">入力ツール</string>
+    <string name="settings_layout_message_process_blocks">メッセージ処理ブロック</string>
+    <string name="settings_layout_background_activity">バックグラウンド活動</string>
+    <string name="settings_layout_background_activity_hint">完了したバックグラウンドのラウンドやタスク概要を1行にまとめます。質問・承認カード・エラーは常に表示されます。</string>
+    <string name="settings_layout_background_collapsed">折りたたむ</string>
+    <string name="settings_layout_background_expanded">展開する</string>
     <string name="settings_layout_model_full">名前を表示</string>
     <string name="settings_layout_model_compact">コンパクト</string>
     <string name="settings_layout_model_restore">モデルの表示を元に戻す</string>
@@ -518,6 +523,7 @@
     <string name="settings_layout_model_provider_example">Claude</string>
     <string name="settings_layout_toolbar">ツールバーに表示</string>
     <string name="settings_layout_restore_section">このセクションを既定に戻す</string>
+    <string name="settings_layout_undo_last_change">最後のレイアウト変更を元に戻す</string>
     <string name="settings_layout_move_up">上へ移動</string>
     <string name="settings_layout_move_down">下へ移動</string>
 </resources>

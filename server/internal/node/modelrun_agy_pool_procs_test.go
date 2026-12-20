@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -8,40 +10,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The warm agy pool keeps one worker per process key (the launcher and its channel connection), several at once, and
 // never reads or writes agy's machine-wide modelProvider.
-
-// soleWorkerLocked is the worker of the pool's only process key, nil when it has none; the caller holds p.Lock().
-// Tests that run a single launcher use it.
-func (p *agyModelRunPool) soleWorkerLocked() *agyWarmWorker {
-	return agyWarmWorkerFromMP(p.SoleWorkerLocked())
-}
-
-// workerPIDs is the PID of each process key's worker, by launcher key.
-func (p *agyModelRunPool) workerPIDs() map[string]int {
-	out := map[string]int{}
-	for launcherKey, w := range p.WorkersByLauncher() {
-		if aw := agyWarmWorkerFromMP(w); aw != nil {
-			out[launcherKey] = aw.PID()
-		}
-	}
-	return out
-}
-
-func setAgyWarmManaged(n *Node, launchers ...proto.ManagedLauncher) {
-	n.managed.mu.Lock()
-	defer n.managed.mu.Unlock()
-	if n.managed.byID == nil {
-		n.managed.byID = map[string]proto.ManagedLauncher{}
-	}
-	for _, l := range launchers {
-		n.managed.byID[l.Name] = l
-	}
-}
 
 func countAgyStartups(t *testing.T, tracePath string) []fakeAgyTraceEvent {
 	t.Helper()
@@ -52,19 +25,6 @@ func countAgyStartups(t *testing.T, tracePath string) []fakeAgyTraceEvent {
 		}
 	}
 	return out
-}
-
-func mustAgyWarmRun(t *testing.T, n *Node, p proto.ModelRunParams) proto.ModelRunAnswer {
-	t.Helper()
-	got, err := runModelWithNode(t, n, p)
-	a, ok := got.(proto.ModelRunAnswer)
-	if err != nil || !ok {
-		t.Fatalf("model.run %s: %#v %v", p.Launcher, got, err)
-	}
-	if !strings.HasPrefix(a.Text, "warm(") {
-		t.Fatalf("model.run %s went cold: %q", p.Launcher, a.Text)
-	}
-	return a
 }
 
 func TestModelRunAgyWarmProcessKeysCoexist(t *testing.T) {
@@ -142,22 +102,9 @@ func TestModelRunAgyWarmLRUEvictsLeastRecentlyUsedIdle(t *testing.T) {
 	}
 }
 
-func TestModelRunAgyWarmLRUNeverEvictsBusy(t *testing.T) {
-	pool := newAgyModelRunPool()
-	pool.SetMaxWorkers(1)
-	busyKey := modelpool.NewWarmKey(modelpool.NewProcKey("managed:busy", [32]byte{}), "", [32]byte{}, "", "")
-	if _, _, ok := pool.acquire(busyKey, "hello"); !ok {
-		t.Fatal("first acquire failed")
-	}
-	otherKey := modelpool.NewWarmKey(modelpool.NewProcKey("managed:other", [32]byte{}), "", [32]byte{}, "", "")
-	if _, victim, ok := pool.acquire(otherKey, "hello"); ok || victim != nil {
-		t.Fatalf("a full pool of busy workers must send the request cold, got ok=%v victim=%v", ok, victim != nil)
-	}
-	pool.release(busyKey.Proc(), nil, false, false)
-	if _, _, ok := pool.acquire(otherKey, "hello"); !ok {
-		t.Fatal("acquire after the busy slot was freed failed")
-	}
-}
+// TestModelRunAgyWarmLRUNeverEvictsBusy moved to
+// internal/agentexec/modelpool/warm_pool_rules_whitebox_test.go (#33387,
+// W10-1b1): it exercises the exported Pool state machine directly.
 
 func TestModelRunAgyWarmModelChangeReusesWorker(t *testing.T) {
 	fx := setupFakeAgyWarm(t, nil)

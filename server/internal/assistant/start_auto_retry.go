@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	"github.com/nwverse/persona/server/internal/workflowbudget"
 )
 
 type launchAttemptedKey struct{}
@@ -27,7 +28,7 @@ var startAutoRetryBackoff = []time.Duration{15 * time.Second, 45 * time.Second, 
 const startAutoRetryReasonsKept = 5
 
 func autoRetryableStart(err error) bool {
-	if err == nil {
+	if err == nil || workflowbudget.IsPaused(err) {
 		return false
 	}
 	wsCode, wsReason := "", ""

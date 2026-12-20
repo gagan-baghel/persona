@@ -95,6 +95,7 @@ type ExecDecl struct {
 	enforcedReadonlyRuntimes map[string][]string
 	modelAliases             map[execModelScope]execModelAliases
 	agyCatalogs              map[execModelScope][]proto.AgentModel
+	failedModelProbes        map[execModelScope]bool
 	noAliasContextMarker     map[string]bool
 	machineChannels          map[string]map[string]proto.ChannelSupply
 	unhydratedChannels       map[string]proto.ChannelSupply

@@ -74,6 +74,11 @@ type Options struct {
 	// UsageOwners snapshots direction membership once per background write batch.
 	// Managers without the assistant never ask a node for session identities.
 	UsageOwners func(context.Context) (UsageOwnerLookup, error)
+	// OnSessionUsage observes per-session coding-agent usage from live node usage notifications.
+	// byModel maps model name to token counts: when incremental is false, counts are cumulative
+	// across the node's rolling window for (machine, sessionID); when incremental is true, counts
+	// are a single additive delta.
+	OnSessionUsage func(ctx context.Context, machine wireids.MachineID, sessionID wireids.SessionID, agent string, byModel map[string]proto.UsageCounts, incremental bool)
 	// PackageHub supplies the bound address, TLS transport and manager credential for confirmed development packages.
 	PackageHub func() *bus.Client
 	Hub        Host
@@ -166,6 +171,14 @@ type Options struct {
 	// SpendCap overrides the global spending cap limiter used for Agent run
 	// admission and node usage accounting (nil uses spendcap.Default()).
 	SpendCap *spendcap.Limiter
+	// WriterEpoch returns the manager's current writer lease epoch (0 when unleased).
+	// Propagated on node.info handshakes and outbound RPC frames (W5-1 Hook #8).
+	WriterEpoch func() int64
+	// SideEffectGate fences outbound side-effecting node calls/notifications when the
+	// manager's writer lease is fenced, frozen, or in probation. Nil disables gating.
+	SideEffectGate *rpc.SideEffectGate
+	// OnStaleManagerEpoch is called when a node rejects an RPC with CodeStaleManagerEpoch.
+	OnStaleManagerEpoch func()
 }
 
 // Devices is every computer the manager carries.
@@ -244,8 +257,9 @@ type Devices struct {
 	packages nodePackages // the node builds for the machines' platforms (packages.go)
 	switches linkSwitches // the switches of ssh computers to Persona Link (link_switch.go)
 
-	metrics metricsBook // the machines' monitoring (metrics.go)
-	usage   usageBook   // their token usage (metrics.go)
+	metrics  metricsBook  // the machines' monitoring (metrics.go)
+	usage    usageBook    // their token usage (metrics.go)
+	liveRate liveRateBook // their five-second live-rate rings (liverate.go, #36157)
 	// usageWrites: the usage notifications to store, in order (usage.go's usageLoop); usageWait: how long it takes the
 	// ones that come after one to store them together (usageGather as New found it).
 	usageWrites chan usageWrite
@@ -433,7 +447,7 @@ func (d *Devices) Configure(cfg devicewire.Config) {
 // linkSays is what the links are told of the hub in cfg (linkEndpoints): with its heartbeat, which they follow, and
 // what it calls each computer.
 func linkSays(cfg devicewire.Config) string {
-	b, _ := json.Marshal([]any{cfg.HubName, cfg.MeshHubs, cfg.Endpoints, cfg.LinkPingMS, cfg.LinkPingTimeoutMS, cfg.Pending,
+	b, _ := json.Marshal([]any{cfg.HubName, cfg.HubFP, cfg.HubFPNext, cfg.MeshHubs, cfg.Endpoints, cfg.LinkPingMS, cfg.LinkPingTimeoutMS, cfg.Pending,
 		entryNames(cfg), cfg.LinkVia})
 	return string(b)
 }
@@ -862,6 +876,12 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 			ctx = context.WithValue(ctx, ownerControlKey{}, p.Method)
 		}
 	}
+	if carriesContentTaint(p.Method) {
+		var err error
+		if params, err = sanitizeContentTaintParams(p, params); err != nil {
+			return nil, err
+		}
+	}
 	if refusesHandoff(p.Method, params) {
 		return nil, errHandoffRefused
 	}
@@ -880,6 +900,12 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	if prepareErr != nil {
 		d.observeCreationCall(p, nil, nil, preparation, prepareErr)
 		return nil, prepareErr
+	}
+	if carriesContentTaint(p.Method) {
+		var err error
+		if params, err = sanitizeContentTaintParams(p, params); err != nil {
+			return nil, err
+		}
 	}
 	if refusesHandoff(p.Method, params) { // and on what actually goes (prepareShareCall re-marshals it)
 		return nil, errHandoffRefused
@@ -1324,6 +1350,12 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 			ctx = context.WithValue(ctx, ownerControlKey{}, method)
 		}
 	}
+	if carriesContentTaint(method) {
+		var err error
+		if params, err = sanitizeContentTaintParams(devicewire.NodeCall{Method: method, ContentTaintAttested: true}, params); err != nil {
+			return nil, err
+		}
+	}
 	var languageErr error
 	params, languageErr = d.promptLanguageParams(method, params)
 	if languageErr != nil {
@@ -1333,11 +1365,12 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	var sharePrep string
 	if devicewire.IsSessionStart(method) && d.NodeAnnounced(m.cfg.ID, nodeproto.TodoCreationID) {
 		nc := devicewire.NodeCall{
-			MachineID:           m.cfg.ID,
-			Method:              method,
-			Params:              params,
-			Caller:              &devicewire.Caller{Kind: devicewire.CallerKindSystem},
-			AllowTodoCreationID: true,
+			MachineID:            m.cfg.ID,
+			Method:               method,
+			Params:               params,
+			Caller:               &devicewire.Caller{Kind: devicewire.CallerKindSystem},
+			AllowTodoCreationID:  true,
+			ContentTaintAttested: true,
 		}
 		if del, ok := devicewire.ShareDelegationOf(ctx); ok &&
 			d.shareDB() != nil && d.opts.Hub != nil &&

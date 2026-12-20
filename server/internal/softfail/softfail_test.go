@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/breakerreg"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/softfail"
 )
@@ -509,6 +510,45 @@ func TestReviewRegressionsP1AndP2(t *testing.T) {
 		h2 := softfail.CanonicalToolHash("Write", big)
 		if h1 == "" || h1 != h2 {
 			t.Fatalf("large payload hash mismatch: %q vs %q", h1, h2)
+		}
+	})
+
+	// Follow-up B4 & B5: Localized trilingual NoticeText + restart-unique NoticeFeedID across Tracker restarts.
+	t.Run("localized_notice_text_and_restart_unique_feed_id", func(t *testing.T) {
+		tr1 := softfail.New(softfail.WithMode(softfail.ModeEnforce), softfail.WithClock(func() time.Time { return now }))
+		tr2 := softfail.New(softfail.WithMode(softfail.ModeEnforce), softfail.WithClock(func() time.Time { return now }))
+		var r1, r1Same, r2 softfail.Result
+		for range 3 {
+			r1 = tr1.Observe(softfail.NewTurnObservation("m1", "s1", softfail.RoleWorker, false, nil, proto.TurnErrorRuntimeStepDesync, proto.TurnErrorTransient, "desync"))
+			r2 = tr2.Observe(softfail.NewTurnObservation("m1", "s1", softfail.RoleWorker, false, nil, proto.TurnErrorRuntimeStepDesync, proto.TurnErrorTransient, "desync"))
+		}
+		r1Same = tr1.Observe(softfail.NewTurnObservation("m1", "s1", softfail.RoleWorker, false, nil, proto.TurnErrorRuntimeStepDesync, proto.TurnErrorTransient, "desync"))
+		id1 := r1.NoticeFeedID("todo-1")
+		id1Same := r1Same.NoticeFeedID("todo-1")
+		id2 := r2.NoticeFeedID("todo-1")
+		if id1 != id1Same {
+			t.Fatalf("within-episode NoticeFeedID changed: %q vs %q", id1, id1Same)
+		}
+		if id1 == id2 {
+			t.Fatalf("distinct Tracker instances (restart) collided on NoticeFeedID %q", id1)
+		}
+		if !strings.HasPrefix(id1, "softfail:todo-1:s1:protocol_error:1:") {
+			t.Fatalf("unexpected restart-unique NoticeFeedID format: %q", id1)
+		}
+		for _, tc := range []struct {
+			lang i18n.Lang
+			want string
+		}{
+			{i18n.En, "Build task paused automatic retries/rework (repeated protocol or stream errors)."},
+			{i18n.ZhHans, "Build task已暂停自动重试与返工（连续出现协议或流解析错误）。"},
+			{i18n.Ja, "Build taskは自動リトライ・やり直しを一時停止しました（プロトコルまたはストリームエラーの連続発生）。"},
+		} {
+			if got := r1.NoticeText(tc.lang, "Build task"); got != tc.want {
+				t.Fatalf("NoticeText(%s) = %q, want %q", tc.lang, got, tc.want)
+			}
+		}
+		if got := r1.NoticeText(i18n.ZhHans, "  "); !strings.Contains(got, "执行代理") {
+			t.Fatalf("empty title zh-Hans default = %q", got)
 		}
 	})
 }

@@ -9,7 +9,8 @@ import { privatePlacementOwner, publicPlacementOwner, publicPlacementSource } fr
 import { webUIPlacementScope, type UIPlacementFormFactor } from "./ui-placements-projection";
 import {
   uIPlacementManagerID, uIPlacementScope, type UIPlacementBucket, type UIPlacementLayout, type UIPlacementOp, type UIPlacementOwnerRef,
-  type UIPlacementPatch, type UIPlacementProtectedUndo, type UIPlacementReceipt, type UIPlacementRecommendation, type UIPlacementRevision, type UIPlacementScope,
+  type UIPlacementPatch, type UIPlacementPresetID, type UIPlacementProtectedUndo, type UIPlacementReceipt, type UIPlacementRecommendation,
+  type UIPlacementRevision, type UIPlacementScope,
 } from "./ui-placements-wire";
 
 export type PublicPlacements = {
@@ -72,8 +73,16 @@ function patchConflict(error: unknown): Conflict | undefined {
 }
 
 function previewConflict(
-  base: PublicPlacements, current: PublicPlacements, operations: readonly UIPlacementOp[],
+  base: PublicPlacements, current: PublicPlacements, operations: readonly UIPlacementOp[], presetId?: UIPlacementPresetID,
 ): PublicPlacementPatchResult | undefined {
+  if (presetId) {
+    if (base.layout.revision !== current.layout.revision) {
+      return { status: "conflict", reason: "revision_conflict" };
+    }
+    if (base.recommendation.digest !== current.recommendation.digest) {
+      return { status: "conflict", reason: "recommendation_conflict" };
+    }
+  }
   for (const op of operations) {
     if (op.op !== "adopt_recommendation" && op.op !== "undo_grouped_adoption") continue;
     if (op.revision !== base.layout.revision || op.revision !== current.layout.revision) {
@@ -160,7 +169,13 @@ function createPlacementStore(config: PlacementStoreConfig) {
         recommendation: answer.recommendation,
         effective: connection.view ? answer.effective : undefined,
         ...(undo?.revision === answer.layout.revision
-          ? { protected_undo: Array.isArray(undo.scopes) ? { revision: undo.revision, scopes: undo.scopes } : { revision: undo.revision } }
+          ? {
+              protected_undo: {
+                revision: undo.revision,
+                ...(Array.isArray(undo.scopes) ? { scopes: undo.scopes } : {}),
+                ...(typeof undo.preset_id === "string" && undo.preset_id !== "" ? { preset_id: undo.preset_id } : {}),
+              },
+            }
           : {}),
       };
       connection.observation = started;
@@ -217,12 +232,16 @@ function createPlacementStore(config: PlacementStoreConfig) {
     }
   }
 
-  async function patch({ base, formFactor, operations, scope }: {
+  async function patch({ base, formFactor, operations, scope, presetId }: {
     base: PublicPlacements | undefined;
     formFactor: UIPlacementFormFactor;
     operations: readonly UIPlacementEdit[];
     scope?: "global" | UIPlacementFormFactor | UIPlacementScope;
+    presetId?: UIPlacementPresetID;
   }): Promise<PublicPlacementPatchResult> {
+    if (presetId && operations.some((op) => op.op === "undo_grouped_adoption")) {
+      throw new Error("preset_id must not be set on undo_grouped_adoption");
+    }
     const connection = live;
     if (readOnly || !connection || !base || !snapshot) return blocked(readOnly ?? "not_ready");
     const baseOwner = config.parseOwner(base.layout.owner);
@@ -232,13 +251,21 @@ function createPlacementStore(config: PlacementStoreConfig) {
     const target = scope === undefined ? webUIPlacementScope(formFactor) : uIPlacementScope(scope);
     const scoped: UIPlacementOp[] = operations.map((edit) =>
       edit.op === "adopt_recommendation"
-        ? { ...edit, confirmed: edit.confirmed.map((row) => ({ ...row, target: { ...row.target, scope: target } })) }
+        ? {
+            ...edit,
+            confirmed: edit.confirmed.map((row) => ({ ...row, target: { ...row.target, scope: row.target.scope ?? target } })),
+          }
         : edit.op === "undo_grouped_adoption"
           ? edit
-          : { ...edit, target: { ...edit.target, scope: target } },
+          : { ...edit, target: { ...edit.target, scope: edit.target.scope ?? target } },
     );
-    const req = { owner: connection.owner, revision: base.layout.revision, operations: scoped };
-    let result = previewConflict(base, snapshot, scoped) ?? await sendPatch(connection, req);
+    const req: UIPlacementPatch = {
+      owner: connection.owner,
+      revision: base.layout.revision,
+      operations: scoped,
+      ...(presetId ? { preset_id: presetId } : {}),
+    };
+    let result = previewConflict(base, snapshot, scoped, presetId) ?? await sendPatch(connection, req);
     for (let replays = 0; result.status === "conflict"; replays++) {
       let latest: PublicPlacements | undefined;
       try {
@@ -251,7 +278,7 @@ function createPlacementStore(config: PlacementStoreConfig) {
       }
       if (!isCurrent(connection)) return blocked("owner_changed");
       if (readOnly || !latest) return blocked(readOnly ?? "not_ready");
-      if (replays > 0 || result.reason === "outcome_unknown" || result.reason === "recommendation_conflict") {
+      if (replays > 0 || Boolean(presetId) || result.reason === "outcome_unknown" || result.reason === "recommendation_conflict") {
         return { ...result, latest };
       }
       const { canReplayPlacementEdits } = await import("./ui-placements-edits");
@@ -432,6 +459,7 @@ export function patchPublicUIPlacements(options: {
   formFactor: UIPlacementFormFactor;
   operations: readonly UIPlacementEdit[];
   scope?: "global" | UIPlacementFormFactor | UIPlacementScope;
+  presetId?: UIPlacementPresetID;
 }): Promise<PublicPlacementPatchResult> {
   return publicStore.patch(options);
 }

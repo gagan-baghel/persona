@@ -56,22 +56,6 @@ func TestAssistantNewProfileWithoutSourceCreatesNoSettings(t *testing.T) {
 	}
 }
 
-func TestAssistantBypassHookTagMatching(t *testing.T) {
-	for _, tag := range assistantBypassHookTags {
-		if !isAssistantBypassHookCommand("extension hook --config-dir '/tmp/a b' " + tag) {
-			t.Errorf("existing tag not recognized: %s", tag)
-		}
-		if isAssistantBypassHookCommand("extension hook " + tag + ".other") {
-			t.Errorf("a suffix is not the ownership marker: %s.other", tag)
-		}
-	}
-	for _, command := range []string{"", "extension hook", "extension hook --persona-extension=agent-bypass-allow extra"} {
-		if isAssistantBypassHookCommand(command) {
-			t.Errorf("unrelated command accepted: %q", command)
-		}
-	}
-}
-
 func TestTaggedAssistantBypassGroupsIgnoresMalformedSettings(t *testing.T) {
 	for _, settings := range []map[string]any{
 		{},

@@ -137,7 +137,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	if p.Resume == "" && p.Cwd != "" && h.id() == agyRuntimeID && !h.remoteAgent() && !h.isDaemon() {
 		w, err := n.taskDirectory(p.Cwd)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, startDirectoryRefusal(p.Cwd, err)
 		}
 		p.Cwd = w.Cwd
 	}

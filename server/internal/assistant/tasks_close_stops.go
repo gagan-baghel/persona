@@ -44,6 +44,7 @@ func (s *Service) loadTaskCloseStops(ctx context.Context) error {
 }
 
 func (s *Service) archivedStopAfterTaskDone(a doneTaskAgent) bool {
+	defer s.agentArchives.snapshot.Read()()
 	archives := s.agentArchives.snapshot.Load()
 	return archives != nil && (*archives)[runtimeListID(a.machine, a.session)].ClosedAt.After(a.doneAt)
 }

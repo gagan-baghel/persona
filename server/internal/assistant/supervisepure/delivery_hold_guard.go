@@ -48,6 +48,18 @@ func HasStaleHoldEscape(note, reason string) bool {
 // (#32651), mirroring OwnerWaitError (#4144). Closing the task would bury the unreviewed owner hold without opening
 // a needs_user decision, parking the wait, or sending the work on.
 func DeliveryHoldAcceptError(todoID string, held bool, effectiveUnblock, gate string, supervisorTold bool, note, reason string) error {
+	return DeliveryHoldAcceptErrorFor(todoID, held, effectiveUnblock, gate, supervisorTold, false, note, reason)
+}
+
+// LeaderDeliveryHoldAcceptError is DeliveryHoldAcceptError for a task leader reviewing its direct worker, whose
+// supported recovery actions are needs_user, rework, or an explicit stale-marker escape.
+func LeaderDeliveryHoldAcceptError(todoID string, held bool, effectiveUnblock, gate string, supervisorTold bool, note, reason string) error {
+	return DeliveryHoldAcceptErrorFor(todoID, held, effectiveUnblock, gate, supervisorTold, true, note, reason)
+}
+
+// DeliveryHoldAcceptErrorFor evaluates the live supervisor delivery-hold acceptance guard for either a conversation
+// supervisor (leader=false) or a task leader reviewing a direct worker (leader=true).
+func DeliveryHoldAcceptErrorFor(todoID string, held bool, effectiveUnblock, gate string, supervisorTold, leader bool, note, reason string) error {
 	if !held || effectiveUnblock != "supervisor" {
 		return nil
 	}
@@ -61,6 +73,12 @@ func DeliveryHoldAcceptError(todoID string, held bool, effectiveUnblock, gate st
 	why := ""
 	if g := strings.TrimSpace(textfmt.OneLine(gate)); g != "" {
 		why = fmt.Sprintf(" (%q)", textfmt.Clip(g, 200))
+	}
+	if leader {
+		return fmt.Errorf("task %s still carries %s%s: accepting it would close the task and drop that pending decision. "+
+			"Review it needs_user to escalate the decision and exact file path to your supervisor, or send the work back (rework). "+
+			"Only if the hold or file marker is confirmed stale or a false positive, explain why in note with `stale marker: <reason>`",
+			todoID, state, why)
 	}
 	return fmt.Errorf("task %s still carries %s%s: accepting it would close the task and drop that pending decision. "+
 		"Review it needs_user with the decision and exact file path (why_owner, reason, recommend, options, cost_of_waiting), "+

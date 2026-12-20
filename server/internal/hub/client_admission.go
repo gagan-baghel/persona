@@ -99,6 +99,8 @@ func (h *Hub) rejectClientWS(w http.ResponseWriter, r *http.Request, code string
 // rejectClientHello closes a live socket whose client_hello declared a protocol below the floor
 // after the handshake had already passed. The error frame matches the handshake rejection shape.
 func (h *Hub) rejectClientHello(c *client, code string, reason error) {
+	c.frameMu.Lock() // writeWS waits, then finds the socket closed: no queued frame comes between the error and the close
+	defer c.frameMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	_ = wsjson.Write(ctx, c.conn, compat.ProtocolRejectionError(code, i18n.Localize(reason, c.lang())))

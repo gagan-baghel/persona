@@ -21,6 +21,7 @@ func (h *peer) logf(format string, args ...any)           { h.Host.Logf(format, 
 func (h *peer) userLang() i18n.Lang                       { return h.Host.UserLang() }
 func (h *peer) contextLang(ctx context.Context) i18n.Lang { return h.Host.ContextLang(ctx) }
 func (h *peer) tlsPin() (int, string)                     { return h.Host.TLSPin() }
+func (h *peer) tlsPins() (int, string, string)            { return h.Host.TLSPins() }
 func (h *peer) sealKey(p string) (string, error)          { return h.Host.SealKey(p) }
 func (h *peer) openKey(s string) (string, error)          { return h.Host.OpenKey(s) }
 func (h *peer) isCenter() bool                            { return h.Host.IsCenter() }

@@ -19,6 +19,7 @@ import { KeptPanelShownContext } from "../../KeptPanelShown";
 import { PageBoundary } from "../../PageBoundary";
 import { ConversationTasksPanel } from "../../chat/ConversationTasksPanel";
 import { panelLabel, useWorkspaceRow, type WorkspaceView } from "../../WorkspaceTabs";
+import { useWorkspaceLab } from "../../../lib/workspace";
 import "./SidePanel.css";
 
 // Files, Git, the file viewer and a link load when one is first opened (#2673): with their viewers (sheets, Office,
@@ -378,7 +379,7 @@ export function SidePanelView({
   const content = (
     <PageBoundary key={contentKey} page={pageKey ?? JSON.stringify(panel)}>
       <Suspense fallback={loading}>
-        {keptShown ? null : renderPanel ? renderPanel(panel, { onClose, onBack: back }) : body(panel, onClose)}
+        {keptShown ? null : panel.kind === "new-tab" ? workspace?.newTab : renderPanel ? renderPanel(panel, { onClose, onBack: back }) : body(panel, onClose)}
       </Suspense>
     </PageBoundary>
   );
@@ -810,6 +811,12 @@ function SidePanelBody({
 
   // the workspace's tabs (#30419): only for the store's panel (not a controlled one), while the Labs trial is on
   const workspace = useWorkspaceRow(deps?.panel !== undefined ? null : drawn, narrow, !narrow && !maximized && !layout.sidebarCollapsed);
+  const lab = useWorkspaceLab();
+  // a New tab (#35847) is the workspace's: with the trial switched off there is none to draw it, so it closes
+  const orphan = drawn?.kind === "new-tab" && !lab;
+  useEffect(() => {
+    if (orphan) handleClose();
+  });
   const target = drawn?.kind === "extension-conversation" ? drawn.conversation.key : drawn;
   const pageKey = target ? (hasScope ? JSON.stringify([scopeEpoch, target]) : JSON.stringify(target)) : undefined;
   const viewProps: SidePanelViewProps = {

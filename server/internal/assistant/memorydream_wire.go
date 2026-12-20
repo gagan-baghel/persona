@@ -101,10 +101,7 @@ func (h memoryDreamHost) HistorySession(ctx context.Context, machine, sid string
 	return h.s.historySession(ctx, machine, sid)
 }
 
-func (h memoryDreamHost) HoldDeletes() func() {
-	h.s.conversationWrites.RLock()
-	return h.s.conversationWrites.RUnlock
-}
+func (h memoryDreamHost) HoldDeletes() func() { return h.s.conversationGuard.HoldRead() }
 
 func (h memoryDreamHost) InboxConfigFresh(ctx context.Context) (assistantwire.InboxConfig, error) {
 	return h.s.inboxConfigFresh(ctx)

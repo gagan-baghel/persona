@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 )
 
@@ -30,7 +31,7 @@ func TestOtherAgentStartCommand(t *testing.T) {
 func TestOtherAgentStartCommandHasNoControls(t *testing.T) {
 	const prompt = "hi\x15touch pwned\r\x03\x1b[201~\t;touch pwned"
 	cmd := otherAgentCommand("wrapper", "00000000-0000-4000-8000-000000000001", prompt, "/bin/sh")
-	if strings.ContainsFunc(cmd, pasteControl) || strings.Contains(cmd, "\t") {
+	if strings.ContainsFunc(cmd, nodekit.PasteControl) || strings.Contains(cmd, "\t") {
 		t.Fatalf("command %q keeps a control character or a tab", cmd)
 	}
 	out, err := exec.Command("sh", "-c", `wrapper() { printf '%s\n' "$#" "$@"; }; `+cmd).Output()

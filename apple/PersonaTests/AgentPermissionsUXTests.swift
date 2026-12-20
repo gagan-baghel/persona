@@ -155,8 +155,8 @@ import PersonaWire
         #expect(plan.hasDeferredTasks)
         #expect(plan.isPendingStart)
         #expect(plan.pendingTaskCount == 1)
-        #expect(plan.tasks[1].permissionConfirmation?.roleLabel == "Builder")
-        #expect(plan.tasks[1].permissionConfirmation?.roleHandle == "worker")
+        #expect(plan.tasks[1].permissionConfirmation?.role == "Builder")
+        #expect(plan.tasks[1].permissionConfirmation?.roleId == "worker")
 
         let hub = FakeHub()
         var hitPermissionStart = false
@@ -171,6 +171,41 @@ import PersonaWire
                                        startReadyOnly: true, api: hub.client)
         #expect(hitPermissionStart)
         #expect(result == .permissionChanged)
+    }
+
+    /// An unverified row the owner confirms on their own (owner_confirmable): only on the preview revision they saw, and
+    /// the start names it in confirm_unverified; a start with nothing confirmed leaves the key out for older hubs.
+    @Test func ownerConfirmationCountsOnlyItsRevisionAndIsSentWithTheStart() async throws {
+        let row = TaskPermissionPreview(requested: "bypassPermissions", source: "launcher", reason: "unverified",
+                                        ownerConfirmable: true, revision: "rev-1", machine: "m1", workspace: "/a",
+                                        launcher: "cc-wrap", host: "herdr", agent: "claude")
+        let choices = PlanChoices()
+        let review = PlanPermissionReview(permissions: [row], readyCount: 0, blockedCount: 1)
+        choices.ownerConfirmed[0] = "rev-1"
+        #expect(choices.confirmedRows(review) == [0])
+        choices.ownerConfirmed[0] = "rev-0"
+        #expect(choices.confirmedRows(review).isEmpty)
+        var plain = row
+        plain.ownerConfirmable = nil
+        choices.ownerConfirmed[0] = "rev-1"
+        #expect(choices.confirmedRows(PlanPermissionReview(permissions: [plain], readyCount: 0, blockedCount: 1)).isEmpty)
+
+        let plan = try JSON.decoder.decode(TaskPlan.self, from: Data("""
+        {"id":"p1","conversation":"c1","state":"pending",
+         "tasks":[{"title":"Clean up","prompt":"do a","machine":"m1","cwd":"/a","launcher":"cc-wrap"}]}
+        """.utf8))
+        let hub = FakeHub()
+        var bodies: [[String: Any]] = []
+        hub.on("POST", "/api/v1/task-plans/p1/permission-start") { req in
+            bodies.append((try? JSONSerialization.jsonObject(with: req.body ?? Data()) as? [String: Any]) ?? [:])
+            throw APIError(status: 409, message: "changed", fields: ["code": "permission_preview_changed"])
+        }
+        let store = TasksStore()
+        _ = await store.start(plan, permissions: [row], confirmUnverified: [0], api: hub.client)
+        _ = await store.start(plan, permissions: [row], api: hub.client)
+        #expect(bodies.count == 2)
+        #expect(bodies.first?["confirm_unverified"] as? [Int] == [0])
+        #expect(bodies.last?["confirm_unverified"] == nil)
     }
 
     @Test func agentPermissionsModelLoadsAndSavesSettings() async throws {
@@ -311,10 +346,10 @@ import PersonaWire
         planChoices.preview = PlanPermissionReview(
             permissions: [
                 TaskPermissionPreview(requested: "auto", effective: "auto", source: "agent", revision: "rev-1",
-                                      allowedModes: ["default", "auto"], machine: "studio", roleLabel: "Builder",
+                                      allowedModes: ["default", "auto"], machine: "studio", role: "Builder",
                                       workspace: "/Users/me/persona", agent: "claude"),
                 TaskPermissionPreview(requested: "auto", effective: "", source: "agent", reason: "unsupported",
-                                      revision: "", allowedModes: ["default"], machine: "laptop", roleLabel: "Builder",
+                                      revision: "", allowedModes: ["default"], machine: "laptop", role: "Builder",
                                       workspace: "/Users/me/persona", agent: "codex"),
             ],
             readyCount: 1,

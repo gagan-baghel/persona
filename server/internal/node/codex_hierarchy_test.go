@@ -3,64 +3,13 @@ package node
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestCodexProjectRootRealWorktrees(t *testing.T) {
-	base := t.TempDir()
-	repo := filepath.Join(base, "one", "project")
-	if err := os.MkdirAll(repo, 0700); err != nil {
-		t.Fatal(err)
-	}
-	run := func(dir string, args ...string) {
-		t.Helper()
-		if out, err := git(context.Background(), dir, args...); err != nil {
-			t.Fatalf("git %v: %s %v", args, out, err)
-		}
-	}
-	run(repo, "init")
-	run(repo, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "Initial")
-	cache := map[string]string{}
-	for _, name := range []string{"tree-one", "tree-two"} {
-		tree := filepath.Join(base, name)
-		run(repo, "worktree", "add", "--detach", tree)
-		nested := filepath.Join(tree, "src")
-		if err := os.Mkdir(nested, 0700); err != nil {
-			t.Fatal(err)
-		}
-		if got := codexProjectRoot(nested, cache); got != realPath(repo) {
-			t.Fatalf("%s root=%s", tree, got)
-		}
-	}
-	other := filepath.Join(base, "two", "project")
-	if err := os.MkdirAll(other, 0700); err != nil {
-		t.Fatal(err)
-	}
-	run(other, "init")
-	if got := codexProjectRoot(other, cache); got == codexProjectRoot(repo, cache) {
-		t.Fatal("same basename merged independent repositories")
-	}
-	t.Run("symlink", func(t *testing.T) {
-		alias := filepath.Join(base, "alias")
-		if err := os.Symlink(repo, alias); err != nil {
-			if runtime.GOOS == "windows" && errors.Is(err, syscall.Errno(1314)) {
-				t.Skip("Windows symlink creation requires Developer Mode or the symlink privilege")
-			}
-			t.Fatal(err)
-		}
-		if codexProjectRoot(alias, cache) != realPath(repo) {
-			t.Fatal("symlink did not resolve")
-		}
-	})
-}
 
 func TestCodexHistoricalHierarchyWithoutDesktop(t *testing.T) {
 	n := remoteTestNode(t)

@@ -107,6 +107,7 @@ func records(value any, names string) []map[string]any {
 
 var catalogKeys = strings.Fields(`web.fonts.sans web.fonts.mono assistant.memory_dreaming assistant.main_tasks_quiet
 assistant.promise_check assistant.approval_mirror_main assistant.approval_plain_explain assistant.idle_auto_compact
+assistant.idle_auto_compact_main_leads_only
 assistant.idle_auto_compact_minutes assistant.idle_auto_compact_tokens assistant.main_auto_compact_tokens
 assistant.idle_release_minutes assistant.orchestration_policy assistant.max_rework_rounds assistant.task_workspace_preference
 assistant.recording_audio_days assistant.recording_text_days assistant.minutes_days assistant.kb_topics

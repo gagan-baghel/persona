@@ -638,10 +638,13 @@ class SpaceProWave31WorktreeManagerTest {
 
     @Test
     fun auditHardeningCoversOrphanedReconcileApiNullRetryGateFlipsAccessRecoverySlugParityAndSeqFencing() {
-        // P2-5: slugifyBranch matches node WorktreeSlug / web slug rule exactly.
+        // P2-5 + Wave 31 post-merge: slugifyBranch matches node WorktreeSlug / web slug rule without 64-char collisions.
         assertEquals("feat-a-b-c", SpatialWorktreeModel.slugifyBranch("feat/a_b.c"))
         assertEquals("feat-n-code", SpatialWorktreeModel.slugifyBranch("Feat/Ünïcode"))
-        assertEquals("a".repeat(63), SpatialWorktreeModel.slugifyBranch("a".repeat(63) + "/rest"))
+        val longBranchA = "a".repeat(63) + "/feature-one"
+        val longBranchB = "a".repeat(63) + "/feature-two"
+        assertEquals("a".repeat(63) + "-feature-one", SpatialWorktreeModel.slugifyBranch(longBranchA))
+        assertTrue(SpatialWorktreeModel.slugifyBranch(longBranchA) != SpatialWorktreeModel.slugifyBranch(longBranchB))
         assertEquals("hello-world", SpatialWorktreeModel.slugifyBranch("  Hello 🚀 World  "))
 
         val lock = Any()
@@ -661,9 +664,11 @@ class SpaceProWave31WorktreeManagerTest {
 
         val fakeWorktrees = FakeWorktreeManagement().apply {
             onFullAccess = {
-                val n = probeCalls.incrementAndGet()
-                if (n == 1) throw RuntimeException("transient 503")
-                true
+                when (probeCalls.incrementAndGet()) {
+                    1 -> throw RuntimeException("transient 503")
+                    2 -> false // simulates production HttpWorktreeManagement.fullAccess swallowing transport failure
+                    else -> true
+                }
             }
             onCreate = { _, _ -> WorktreeCreateOutcome.Unknown }
             onSources = { query ->
@@ -721,15 +726,17 @@ class SpaceProWave31WorktreeManagerTest {
         )
 
         try {
-            // P2-4: Transient probe failure marks ReadOnly + accessProbeFailed=true; next refresh recovers to Full!
+            // P2-4 + Wave 31 post-merge: both thrown probe failure AND collapsed false return recover on explicit refresh!
             coordinator.refreshMachineWorktrees(machineId, expectedHubGen = 1L)
             awaitCondition {
                 val m = state.value.worktrees.machine(machineId)
                 m.loaded && m.access == SpatialWorktreeAccess.ReadOnly && m.accessProbeFailed
             }
-            // Start slow catalog #2 and supersede immediately with catalog #3 -> catalogSeq drops stale #2!
+            // Start slow catalog #2 (probe #2 returns false = collapsed transport failure); supersede with #3 -> catalogSeq drops stale #2 and probe #3 recovers to Full!
             coordinator.refreshMachineWorktrees(machineId, expectedHubGen = 1L)
             assertTrue(slowCatalogStarted.await(2, TimeUnit.SECONDS))
+            awaitCondition { probeCalls.get() >= 2 && !state.value.worktrees.machine(machineId).accessProbeFailed }
+            assertEquals(SpatialWorktreeAccess.ReadOnly, state.value.worktrees.machine(machineId).access)
             coordinator.refreshMachineWorktrees(machineId, expectedHubGen = 1L)
             awaitCondition {
                 val m = state.value.worktrees.machine(machineId)

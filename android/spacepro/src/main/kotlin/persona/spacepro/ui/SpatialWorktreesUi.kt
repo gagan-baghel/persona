@@ -713,6 +713,15 @@ private fun SpatialWorktreeCreatePanel(
     var presetFormOpen by rememberSaveable(sourceKey) { mutableStateOf(false) }
     var presetName by rememberSaveable(sourceKey) { mutableStateOf("") }
     var presetDirs by rememberSaveable(sourceKey) { mutableStateOf("") }
+    var lastObservedPresetSaveEpoch by rememberSaveable(sourceKey) { mutableStateOf(session.presetSaveEpoch) }
+    LaunchedEffect(session.presetSaveEpoch) {
+        if (session.presetSaveEpoch > lastObservedPresetSaveEpoch) {
+            lastObservedPresetSaveEpoch = session.presetSaveEpoch
+            presetName = ""
+            presetDirs = ""
+            presetFormOpen = false
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -985,14 +994,12 @@ private fun SpatialWorktreeCreatePanel(
                         placeholder = stringResource(R.string.spacepro_worktree_preset_dirs_placeholder),
                         enabled = !session.savingPreset,
                         monospace = true,
+                        multiline = true,
                     )
                     SpatialGitPillButton(
                         label = stringResource(R.string.spacepro_worktree_preset_save),
                         onClick = {
                             callbacks.onSavePreset(sourceKey, presetName, presetDirs)
-                            presetName = ""
-                            presetDirs = ""
-                            presetFormOpen = false
                         },
                         enabled = !session.savingPreset && presetName.trim().isNotEmpty() && presetDirs.trim().isNotEmpty(),
                         tone = SpatialGitButtonTone.Primary,
@@ -1143,6 +1150,7 @@ private fun SpatialWorktreeTextInput(
     placeholder: String,
     enabled: Boolean,
     monospace: Boolean = false,
+    multiline: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpatialPalette.current
@@ -1154,14 +1162,14 @@ private fun SpatialWorktreeTextInput(
             .background(palette.readingInset)
             .border(1.dp, palette.subtleBorder, RoundedCornerShape(SpatialTokens.ControlRadius))
             .padding(horizontal = 14.dp, vertical = 12.dp),
-        contentAlignment = Alignment.CenterStart,
+        contentAlignment = if (multiline) Alignment.TopStart else Alignment.CenterStart,
     ) {
         if (value.isEmpty()) {
             Text(
                 text = placeholder,
                 style = spatialBodyStyle(),
                 color = palette.secondaryInk,
-                maxLines = 1,
+                maxLines = if (multiline) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -1169,13 +1177,15 @@ private fun SpatialWorktreeTextInput(
             value = value,
             onValueChange = onValueChange,
             enabled = enabled,
-            singleLine = true,
+            singleLine = !multiline,
+            minLines = if (multiline) 3 else 1,
+            maxLines = if (multiline) 5 else 1,
             textStyle = spatialBodyStyle().copy(
                 fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
                 color = if (enabled) palette.primaryInk else palette.secondaryInk,
             ),
             cursorBrush = SolidColor(palette.accent),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardOptions = KeyboardOptions(imeAction = if (multiline) ImeAction.Default else ImeAction.Done),
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics { contentDescription = placeholder },
@@ -1199,7 +1209,7 @@ private fun localizedMutationError(session: SpatialWorktreeMutationSession?): St
 }
 
 @Composable
-private fun SpatialWorktreeSwitchPill(
+internal fun SpatialWorktreeSwitchPill(
     label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,

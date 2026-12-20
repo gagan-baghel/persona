@@ -1325,7 +1325,9 @@ function taskWriteTwin<T>(
 export async function updateTodoReply(id: string, patch: TodoPatch, manager?: string): Promise<{ todo: Todo; stillRunning?: TodoStillRunning | null }> {
   const owner = credentialOwner();
   const raw = await taskWriteTwin<unknown>(id, manager, "", "PATCH", { json: patch });
-  const r = normalizeTaskWriteReply(raw, currentTodoForAck(id, manager));
+  // The requested done transition drives invalidation of done_by/done_reason/start_error/cancellation in the narrow
+  // scalar receipt (W2-S5b review P2). Other patches carry no lifecycle transition.
+  const r = normalizeTaskWriteReply(raw, currentTodoForAck(id, manager), patch.done === undefined ? undefined : { done: patch.done });
   // A successful PATCH always commits a row: the scalar receipt folds one and the legacy reply carries `todo`.
   const todo = confirmedTodoWrite(r, owner, manager);
   return { todo: todo as Todo, stillRunning: r?.still_running };

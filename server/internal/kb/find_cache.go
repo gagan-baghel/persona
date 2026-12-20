@@ -186,7 +186,7 @@ func (e *Engine) searchText(p string, gen uint64, recording map[string]map[strin
 	if err == nil {
 		parts := strings.Split(filepath.ToSlash(rel), "/")
 		if len(parts) == 3 && parts[0] == KindRecording && (parts[2] == "meta.json" || parts[2] == "transcript.md") {
-			raw := recording[parts[1]][parts[2]]
+			raw := e.Store.recordingSearchText(recording[parts[1]], parts[2])
 			if raw == nil {
 				return nil, fileStat{}, false
 			}

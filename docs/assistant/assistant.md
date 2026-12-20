@@ -2299,11 +2299,28 @@ explicit user-facing actions still follow the usual visibility rules.
   visible outside folded work and calls for no owner action. A later silent finish is refused for the promoted turn.
   Existing daily-briefing totals keep their meaning; a separate exact silently-handled daily total is out of scope
   because round metrics do not record visibility.
-- **Not folded** (the visibility rule supervision rounds use, `supervisionVisible` / `fold.supervision_user` from
-  `server/internal/transcript/fold_supervision.go`): a round that used `ask_user` or `notify_user` successfully, a pending
-  `ask_user` while it runs, a `task_review` with an unmarked `accepted` or any `needs_user` verdict card, or a `supervision_finish`
-  with user visibility. A completed round with a nonblank final reply also stays open, even if delivery tools were
-  unavailable, unless it settled with silent visibility. The full reply uses the ordinary reply bubble so its
+- **Unified background boundary (Plan A, #36137)**: with folding on, every non-user round without an active
+  owner-action demand is background activity, and consecutive such rounds merge into one fold group
+  (`transcript.FoldBackground` / `roundHasHardBoundary`). A prose conclusion, a substantive acceptance closeout or a
+  dispatch summary no longer splits a run: a routine `task_review` with `verdict:"accepted"` folds even without
+  `user_check`, without a `background:true` marker and with the Chinese closing prose. A dispatched or settled
+  `task_plan` strip stays visible only while its Start approval card is in the active plan set (`activePlanIDs`); once
+  auto-dispatched or settled it joins the adjacent background group. Scheduled follow-ups, cross-conversation relays
+  and patrol inspections follow the same boundary. The fail-visible hard boundaries are only: a real user
+  prompt/text/image or owner-active quote; a live pending interaction, approval, question or Start card; a
+  `task_review` that is `needs_user`, carries `user_check:true`, or was converted by the server into an owner decision;
+  an explicit owner-facing `notify_user` or `ask_escalate` (a P1 background news notice and an internal custody-chain
+  escalation stay foldable); a `supervision_finish` marked user-visible; an unrecovered terminal error, interruption or
+  model refusal; an urgent call; and an unpaired tool call (a live turn). Missing, truncated or non-JSON review
+  arguments fail closed and stay visible. The narrower disposition that retires a round from the timeline entirely
+  (`CompletedSilentSupervisionRound` in `fold_supervision.go`, including its internal-review provenance check) is
+  unchanged; Plan A unifies the fold-group boundary, not that stronger no-row disposition. Client-side live mirrors
+  (`web/src/lib/turns.ts` `supervisionVisible`) align to this boundary in a later phase.
+- **Not folded / supervision visibility** (the rule supervision rounds use, `supervisionVisible` / `fold.supervision_user`
+  from `server/internal/transcript/fold_supervision.go`): a round that used `ask_user` or `notify_user` successfully, a pending
+  `ask_user` while it runs, a `task_review` that needs the owner (`needs_user`, `user_check:true`, or an escalation receipt),
+  or a `supervision_finish` with user visibility. Under the unified Plan A boundary above, an autonomous accepted
+  review with a prose conclusion folds; a failed or interrupted delivery remains a terminal-error hard boundary. The full reply uses the ordinary reply bubble when the round stays open so its
   formatting and links remain available. Its work keeps the usual collapsed summary. Intermediate narration,
   generated quiet-heartbeat acknowledgements and empty turns stay folded. A successful silent finish keeps its round
   folded unless an explicit user-visible action promoted it. The owner can also enable **Fold routine relay replies**
@@ -2321,6 +2338,19 @@ explicit user-facing actions still follow the usual visibility rules.
   Needs you show the expanded view. A hub that omits this field uses the default of on. **Fold routine relay replies**
   (`assistant.fold_routine_relay_replies`) is saved independently and defaults to off, including on older hubs.
   A user who previously enabled background folding sees ordinary relay replies until they explicitly enable the new switch.
+- **Interface Layout bridge (#36137)**: the same switch is registered as `core/message.background-activity` under the
+  `core/message.process-blocks` region, hosted on Web, iOS, macOS, Android and HarmonyOS with the closed visibility set
+  `hidden` / `pinned` and default `hidden`. `hidden` means background activity is folded by default; `pinned` means it is
+  fully expanded. The canonical truth is `assistant.main_background_folded`: the placement bridge
+  (`uiplacementshttp.BackgroundActivityBridge`, wired by `NewStoreBackgroundActivityBridge`) maps the two states and
+  reconciles stored placement leaves and every form-factor override sheet on read. A placement PATCH writes the
+  canonical boolean through the generic settings store as one row-locked JSON merge of only that key (the settings row
+  revision trigger fences it against a concurrent whole-profile save), then runs the assistant settings-changed hook so
+  the profile cache expires and clients broadcast. Changing either side converges to one result: a profile-side edit
+  is projected onto the next placement read, and the settings change broadcast refreshes clients. Older hubs and older
+  clients keep working: the profile field is a `*bool` that defaults to folded when absent, legacy layout JSON without
+  the leaf is untouched on default reads, and the legacy recommendation view keeps its historical `EntryChoices` shape
+  while the HTTP boundary rejects visibility values outside the closed set.
 
 ## Messages from the system wait for the owner (#4925)
 

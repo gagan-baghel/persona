@@ -65,14 +65,19 @@ func (h *Manager) refreshDesktop(ctx context.Context, m *Machine) *proto.Desktop
 	defer cancel()
 	asked := time.Now()
 	var d proto.Desktop
+	oldNode := false
 	if err := m.call(ctx, "desktop.status", map[string]any{}, &d); err != nil {
 		if !strings.Contains(err.Error(), "unknown method") {
 			return h.desktopOf(m)
 		}
+		oldNode = true // a node from before desktop.status has no helper to install either
 		d = proto.Desktop{}
 	}
 	if h.keepDesktop(m, d, asked) {
 		h.broadcastMachines()
+	}
+	if !oldNode {
+		h.maybeInstallScreenHelper(ctx, m)
 	}
 	return h.desktopOf(m)
 }

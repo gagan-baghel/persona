@@ -555,6 +555,9 @@ func (s *Service) tellAnswerDelivery(id string, askedAt time.Time, delivery stri
 // settled within retell are told to the hub again (#25289): one whose write it was still keeping as the delivery
 // settled, or that it missed while away (a reconnect tells the last day's), settles now.
 func (s *Service) replayPendingDecisionAnswers(ctx context.Context, retell time.Duration) {
+	if s.hello(ctx).Assistant.DRQuarantine {
+		return
+	}
 	b := &s.accept
 	b.mu.Lock()
 	if !s.loadAcceptLocked(ctx) {

@@ -162,14 +162,14 @@ interface TasksApi {
     suspend fun previewPlanPermissions(
         id: String,
         tasks: List<persona.core.contracts.PlanTask>? = null,
-    ): persona.core.contracts.PlanPermissionReview =
+    ): persona.core.contracts.generated.PlanPermissionReview =
         throw UnsupportedOperationException("Plan permission preview unavailable")
     /** Starts a plan (or resumes deferred tasks) with a confirmed permission snapshot. */
     suspend fun startPlanWithPermissions(
         id: String,
         remember: Boolean,
         tasks: List<persona.core.contracts.PlanTask>? = null,
-        permissions: List<persona.core.contracts.TaskPermissionPreview> = emptyList(),
+        permissions: List<persona.core.contracts.generated.TaskPermissionPreview> = emptyList(),
         startReadyOnly: Boolean = false,
     ): TaskPlan = if (tasks == null) startPlan(id, remember) else startPlan(id, remember, tasks)
     suspend fun dismissPlan(id: String): TaskPlan

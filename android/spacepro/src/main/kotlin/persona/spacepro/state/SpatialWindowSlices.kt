@@ -227,6 +227,7 @@ internal data class DetachedAgentWindowSlice(
             ),
             agentModes = agentModes,
             swarmBoard = swarmBoard,
+            machineTelemetry = SpatialMachineTelemetryState(hubGeneration = hubGeneration),
             bannerNotice = bannerNotice,
             approvalReceipt = approvalReceipt,
         )

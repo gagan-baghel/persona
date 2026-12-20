@@ -296,7 +296,7 @@ func (l *mgrLink) info() *proto.MachineLink {
 // Link pings as the hub does; whether the computer still waits for the user to confirm it; and what the hub calls it.
 func (d *Devices) linkEndpoints(machine string) link.Message {
 	cfg := d.config()
-	msg := link.Message{Type: "endpoints", HubName: cfg.HubName, MeshHubs: cfg.MeshHubs, Pending: slices.Contains(cfg.Pending, machine),
+	msg := link.Message{Type: "endpoints", FP: cfg.HubFP, FPNext: cfg.HubFPNext, HubName: cfg.HubName, MeshHubs: cfg.MeshHubs, Pending: slices.Contains(cfg.Pending, machine),
 		MachineName: entryNames(cfg)[machine], Via: cfg.LinkVia}
 	for _, e := range cfg.Endpoints {
 		msg.Endpoints = append(msg.Endpoints, link.Endpoint{URL: e.URL, Kind: e.Kind})

@@ -1073,6 +1073,11 @@ type MemorySourceItem struct {
 	ID string `json:"id"`
 	// What settings call the source (My memory). Not only spaces, no control characters.
 	Name string `json:"name"`
+	// Optional memory methods this contribution implements in addition to the always-available memory.entries call.
+	// Known values are tension_brief and ledger_feedback. A missing or empty list means entries only. Unknown
+	// well-formed names are ignored by this hub for forward compatibility, never treated as permission to send data to
+	// an implementation that did not declare the method.
+	Methods []string `json:"methods,omitempty"`
 }
 
 // RepositoryCapability: A repository provider's optional answer: pr_status (repo.pr_status).
@@ -2091,10 +2096,48 @@ const (
 	MethodInitialize = "initialize"
 	MethodPing       = "ping"
 	MethodManifest   = "manifest"
+	MethodDrain      = "drain"
 )
 
 // Methods are the values of Method, in order.
-var Methods = []string{"initialize", "ping", "manifest"}
+var Methods = []string{"initialize", "ping", "manifest", "drain"}
+
+// DrainAction is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type DrainAction string
+
+const (
+	DrainActionDrain  DrainAction = "drain"
+	DrainActionResume DrainAction = "resume"
+	DrainActionStatus DrainAction = "status"
+)
+
+// DrainActions are the values of DrainAction, in order.
+var DrainActions = []DrainAction{DrainActionDrain, DrainActionResume, DrainActionStatus}
+
+// Valid reports whether v is one of DrainActions.
+func (v DrainAction) Valid() bool {
+	switch v {
+	case DrainActionDrain, DrainActionResume, DrainActionStatus:
+		return true
+	}
+	return false
+}
+
+type DrainParams struct {
+	Action    DrainAction `json:"action"`
+	TimeoutMS int         `json:"timeout_ms,omitempty"`
+	Reason    string      `json:"reason,omitempty"`
+}
+
+type DrainResult struct {
+	Drained          bool   `json:"drained"`
+	Resumed          bool   `json:"resumed,omitempty"`
+	SafeToCutover    bool   `json:"safe_to_cutover"`
+	Committing       bool   `json:"committing,omitempty"`
+	EstimatedDrainMS int    `json:"estimated_drain_ms,omitempty"`
+	Detail           string `json:"detail,omitempty"`
+}
 
 // Values of AuthState.
 const (
@@ -2228,10 +2271,11 @@ const (
 	HubCapabilityModelCandidateEffort          = "model_candidate_effort"
 	HubCapabilityAppointmentCalls              = "appointment_calls"
 	HubCapabilityModelCacheSystem              = "model_cache_system"
+	HubCapabilityExtensionDrain                = "extension_drain"
 )
 
 // HubCapabilities are the values of HubCapability, in order.
-var HubCapabilities = []string{"inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system"}
+var HubCapabilities = []string{"inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system", "extension_drain"}
 
 // InitializeParams: what the hub sends first. The extension is under extension; hubs before the rename (#1844) send
 // it as plugin, newer hubs send both.
@@ -8617,9 +8661,9 @@ type KBHandle struct {
 
 // KBListParams: kb.list: one kind's entities, ranked; pages are not a snapshot (deduplicate, read again when needed).
 // With bodyless_only, kind may be empty for docs and meetings or name docs, meetings or events; untitled link-only
-// stubs are included, sensitive entries hidden from the caller are omitted before paging, limit defaults to 500 and
-// may be at most 2000, and observed_since filters on max(at, seen). bodyless_only cannot be combined with body_state,
-// tag or since; exclude_source is valid only with bodyless_only.
+// stubs are included, sensitive entries hidden from the caller are omitted before paging, and limit defaults to 500
+// and may be at most 2000. bodyless_only cannot be combined with body_state, tag or since; exclude_source is valid
+// only with bodyless_only.
 type KBListParams struct {
 	Kind string `json:"kind,omitempty"`
 	// Match any listed body state before pagination. An empty list allows all states.
@@ -8633,7 +8677,10 @@ type KBListParams struct {
 	Since string `json:"since,omitempty"`
 	// Return only URL-bearing items with no stored body content or body hash.
 	BodylessOnly bool `json:"bodyless_only,omitempty"`
-	// An optional RFC 3339 lower bound on max(at, seen), inclusive; empty or omitted disables it.
+	// Both list modes include entries whose updated (event or update time) or seen (first discovery in the KB) is at or
+	// after this RFC 3339 time. Repeated links and edits that leave both times unchanged cannot move an entry past a
+	// newer cutoff. Periodically page through the full list with time filters omitted to reconcile current state. Empty
+	// disables this filter.
 	ObservedSince string `json:"observed_since,omitempty"`
 	// With bodyless_only, an optional connector/source id to skip.
 	ExcludeSource string `json:"exclude_source,omitempty"`
@@ -8661,7 +8708,7 @@ type KBEntry struct {
 	Relevance int       `json:"relevance"`
 	Tags      []string  `json:"tags,omitempty"`
 	Updated   time.Time `json:"updated"`
-	// When the source last observed the item; absent when unknown.
+	// When the KB first stored this item. Later sightings preserve this time. Omitted when unknown.
 	Seen                time.Time `json:"seen,omitzero"`
 	BodyState           string    `json:"body_state,omitempty"`
 	BodyBytes           int       `json:"body_bytes,omitempty"`
@@ -9653,7 +9700,7 @@ type KBRecordingMinutes struct {
 	Where     string            `json:"where,omitempty"`
 	Attendees []string          `json:"attendees,omitempty"`
 	Points    []KBMinutesPoint  `json:"points,omitempty"`
-	Decisions []KBMinutesItem   `json:"decisions,omitempty"`
+	Decisions []KBMinutesPoint  `json:"decisions,omitempty"`
 	Actions   []KBMinutesAction `json:"actions,omitempty"`
 	Open      []KBMinutesItem   `json:"open,omitempty"`
 	// An i18n code: what the minutes are written in.
@@ -9662,7 +9709,7 @@ type KBRecordingMinutes struct {
 	Markdown string `json:"markdown"`
 }
 
-// KBMinutesItem: A decision or an open question of the minutes.
+// KBMinutesItem: an open question of the minutes.
 type KBMinutesItem struct {
 	Text string `json:"text"`
 	// Seconds from the recording's start.
@@ -9672,7 +9719,7 @@ type KBMinutesItem struct {
 	Artifact int `json:"artifact,omitempty"`
 }
 
-// KBMinutesPoint: A point discussed; who only when the source names the person.
+// KBMinutesPoint: A point or decision. Include who only when the source names the person.
 type KBMinutesPoint struct {
 	Text string `json:"text"`
 	// Seconds from the recording's start.
@@ -12938,6 +12985,405 @@ type MemoryWhen struct {
 	End   *MemoryWhenEnd `json:"end,omitempty"`
 }
 
+// MemoryBriefSessionID: an opaque conversation or session coordinate for a brief request; never parsed by the
+// extension protocol.
+type MemoryBriefSessionID string
+
+// String returns the ID as it is on the wire.
+func (v MemoryBriefSessionID) String() string { return string(v) }
+
+// MemoryTraceID: an opaque trace identifier used to correlate a brief response with platform-side diagnostics.
+type MemoryTraceID string
+
+// String returns the ID as it is on the wire.
+func (v MemoryTraceID) String() string { return string(v) }
+
+// MemoryFrameID: an opaque historical frame identifier.
+type MemoryFrameID string
+
+// String returns the ID as it is on the wire.
+func (v MemoryFrameID) String() string { return string(v) }
+
+// MemoryPositionID: an opaque position identifier inside a conflict pair.
+type MemoryPositionID string
+
+// String returns the ID as it is on the wire.
+func (v MemoryPositionID) String() string { return string(v) }
+
+// MemoryRulerID: an opaque paired-ruler identifier.
+type MemoryRulerID string
+
+// String returns the ID as it is on the wire.
+func (v MemoryRulerID) String() string { return string(v) }
+
+// MemoryBatchID: A stable feedback batch identifier. Retries of the same batch reuse it.
+type MemoryBatchID string
+
+// String returns the ID as it is on the wire.
+func (v MemoryBatchID) String() string { return string(v) }
+
+// MemoryLedgerTargetID: an opaque target of an explicit supersede event.
+type MemoryLedgerTargetID string
+
+// String returns the ID as it is on the wire.
+func (v MemoryLedgerTargetID) String() string { return string(v) }
+
+// MemoryTensionTrigger: why the platform asked for a tension brief. The platform's trigger may be approximate.
+// A value this side does not know keeps its raw string and is not Valid.
+type MemoryTensionTrigger string
+
+const (
+	MemoryTensionTriggerTopicOpen  MemoryTensionTrigger = "topic_open"
+	MemoryTensionTriggerTopicShift MemoryTensionTrigger = "topic_shift"
+	MemoryTensionTriggerForkReopen MemoryTensionTrigger = "fork_reopen"
+)
+
+// MemoryTensionTriggers are the values of MemoryTensionTrigger, in order.
+var MemoryTensionTriggers = []MemoryTensionTrigger{MemoryTensionTriggerTopicOpen, MemoryTensionTriggerTopicShift, MemoryTensionTriggerForkReopen}
+
+// Valid reports whether v is one of MemoryTensionTriggers.
+func (v MemoryTensionTrigger) Valid() bool {
+	switch v {
+	case MemoryTensionTriggerTopicOpen, MemoryTensionTriggerTopicShift, MemoryTensionTriggerForkReopen:
+		return true
+	}
+	return false
+}
+
+// MemoryBriefDomain: the domain of the current fork.
+// A value this side does not know keeps its raw string and is not Valid.
+type MemoryBriefDomain string
+
+const (
+	MemoryBriefDomainWork    MemoryBriefDomain = "work"
+	MemoryBriefDomainLife    MemoryBriefDomain = "life"
+	MemoryBriefDomainHealth  MemoryBriefDomain = "health"
+	MemoryBriefDomainGeneral MemoryBriefDomain = "general"
+)
+
+// MemoryBriefDomains are the values of MemoryBriefDomain, in order.
+var MemoryBriefDomains = []MemoryBriefDomain{MemoryBriefDomainWork, MemoryBriefDomainLife, MemoryBriefDomainHealth, MemoryBriefDomainGeneral}
+
+// Valid reports whether v is one of MemoryBriefDomains.
+func (v MemoryBriefDomain) Valid() bool {
+	switch v {
+	case MemoryBriefDomainWork, MemoryBriefDomainLife, MemoryBriefDomainHealth, MemoryBriefDomainGeneral:
+		return true
+	}
+	return false
+}
+
+// MemoryKnownBodyState: A platform-supplied body state for one evidence reference.
+// A value this side does not know keeps its raw string and is not Valid.
+type MemoryKnownBodyState string
+
+const (
+	MemoryKnownBodyStateComplete         MemoryKnownBodyState = "complete"
+	MemoryKnownBodyStatePendingSync      MemoryKnownBodyState = "pending_sync"
+	MemoryKnownBodyStateTruncated        MemoryKnownBodyState = "truncated"
+	MemoryKnownBodyStateDeniedPermission MemoryKnownBodyState = "denied_permission"
+	MemoryKnownBodyStateRestrictedL4     MemoryKnownBodyState = "restricted_l4"
+	MemoryKnownBodyStateUnsupportedType  MemoryKnownBodyState = "unsupported_type"
+	MemoryKnownBodyStateNoMinutes        MemoryKnownBodyState = "no_minutes"
+	MemoryKnownBodyStateNotFound         MemoryKnownBodyState = "not_found"
+	MemoryKnownBodyStateTooLarge         MemoryKnownBodyState = "too_large"
+)
+
+// MemoryKnownBodyStates are the values of MemoryKnownBodyState, in order.
+var MemoryKnownBodyStates = []MemoryKnownBodyState{MemoryKnownBodyStateComplete, MemoryKnownBodyStatePendingSync, MemoryKnownBodyStateTruncated, MemoryKnownBodyStateDeniedPermission, MemoryKnownBodyStateRestrictedL4, MemoryKnownBodyStateUnsupportedType, MemoryKnownBodyStateNoMinutes, MemoryKnownBodyStateNotFound, MemoryKnownBodyStateTooLarge}
+
+// Valid reports whether v is one of MemoryKnownBodyStates.
+func (v MemoryKnownBodyState) Valid() bool {
+	switch v {
+	case MemoryKnownBodyStateComplete, MemoryKnownBodyStatePendingSync, MemoryKnownBodyStateTruncated, MemoryKnownBodyStateDeniedPermission, MemoryKnownBodyStateRestrictedL4, MemoryKnownBodyStateUnsupportedType, MemoryKnownBodyStateNoMinutes, MemoryKnownBodyStateNotFound, MemoryKnownBodyStateTooLarge:
+		return true
+	}
+	return false
+}
+
+// MemoryTensionBriefStatus: the program's brief status. An unknown future value is retained on the wire and treated
+// as unavailable by consumers, not as a valid analogy.
+// A value this side does not know keeps its raw string and is not Valid.
+type MemoryTensionBriefStatus string
+
+const (
+	MemoryTensionBriefStatusOk          MemoryTensionBriefStatus = "ok"
+	MemoryTensionBriefStatusNoAnalogy   MemoryTensionBriefStatus = "no_analogy"
+	MemoryTensionBriefStatusShadowEmpty MemoryTensionBriefStatus = "shadow_empty"
+	MemoryTensionBriefStatusDegraded    MemoryTensionBriefStatus = "degraded"
+)
+
+// MemoryTensionBriefStatuses are the values of MemoryTensionBriefStatus, in order.
+var MemoryTensionBriefStatuses = []MemoryTensionBriefStatus{MemoryTensionBriefStatusOk, MemoryTensionBriefStatusNoAnalogy, MemoryTensionBriefStatusShadowEmpty, MemoryTensionBriefStatusDegraded}
+
+// Valid reports whether v is one of MemoryTensionBriefStatuses.
+func (v MemoryTensionBriefStatus) Valid() bool {
+	switch v {
+	case MemoryTensionBriefStatusOk, MemoryTensionBriefStatusNoAnalogy, MemoryTensionBriefStatusShadowEmpty, MemoryTensionBriefStatusDegraded:
+		return true
+	}
+	return false
+}
+
+// MemoryFeedbackEventType: the kind of one delayed ledger event.
+// A value this side does not know keeps its raw string and is not Valid.
+type MemoryFeedbackEventType string
+
+const (
+	MemoryFeedbackEventTypeConfirmedDecision MemoryFeedbackEventType = "confirmed_decision"
+	MemoryFeedbackEventTypeExplicitSupersede MemoryFeedbackEventType = "explicit_supersede"
+	MemoryFeedbackEventTypeNegativeTransfer  MemoryFeedbackEventType = "negative_transfer"
+)
+
+// MemoryFeedbackEventTypes are the values of MemoryFeedbackEventType, in order.
+var MemoryFeedbackEventTypes = []MemoryFeedbackEventType{MemoryFeedbackEventTypeConfirmedDecision, MemoryFeedbackEventTypeExplicitSupersede, MemoryFeedbackEventTypeNegativeTransfer}
+
+// Valid reports whether v is one of MemoryFeedbackEventTypes.
+func (v MemoryFeedbackEventType) Valid() bool {
+	switch v {
+	case MemoryFeedbackEventTypeConfirmedDecision, MemoryFeedbackEventTypeExplicitSupersede, MemoryFeedbackEventTypeNegativeTransfer:
+		return true
+	}
+	return false
+}
+
+// MemoryFeedbackActorRole: the actor role asserted by the platform. Only internally derived, hub-verified provenance
+// is meaningful.
+// A value this side does not know keeps its raw string and is not Valid.
+type MemoryFeedbackActorRole string
+
+const (
+	MemoryFeedbackActorRoleOwner     MemoryFeedbackActorRole = "owner"
+	MemoryFeedbackActorRoleAssistant MemoryFeedbackActorRole = "assistant"
+	MemoryFeedbackActorRoleSystem    MemoryFeedbackActorRole = "system"
+)
+
+// MemoryFeedbackActorRoles are the values of MemoryFeedbackActorRole, in order.
+var MemoryFeedbackActorRoles = []MemoryFeedbackActorRole{MemoryFeedbackActorRoleOwner, MemoryFeedbackActorRoleAssistant, MemoryFeedbackActorRoleSystem}
+
+// Valid reports whether v is one of MemoryFeedbackActorRoles.
+func (v MemoryFeedbackActorRole) Valid() bool {
+	switch v {
+	case MemoryFeedbackActorRoleOwner, MemoryFeedbackActorRoleAssistant, MemoryFeedbackActorRoleSystem:
+		return true
+	}
+	return false
+}
+
+// MemoryFeedbackOriginType: the turn origin asserted by the platform.
+// A value this side does not know keeps its raw string and is not Valid.
+type MemoryFeedbackOriginType string
+
+const (
+	MemoryFeedbackOriginTypeDirectUserTurn   MemoryFeedbackOriginType = "direct_user_turn"
+	MemoryFeedbackOriginTypeAssistantSummary MemoryFeedbackOriginType = "assistant_summary"
+	MemoryFeedbackOriginTypeAutoCompact      MemoryFeedbackOriginType = "auto_compact"
+)
+
+// MemoryFeedbackOriginTypes are the values of MemoryFeedbackOriginType, in order.
+var MemoryFeedbackOriginTypes = []MemoryFeedbackOriginType{MemoryFeedbackOriginTypeDirectUserTurn, MemoryFeedbackOriginTypeAssistantSummary, MemoryFeedbackOriginTypeAutoCompact}
+
+// Valid reports whether v is one of MemoryFeedbackOriginTypes.
+func (v MemoryFeedbackOriginType) Valid() bool {
+	switch v {
+	case MemoryFeedbackOriginTypeDirectUserTurn, MemoryFeedbackOriginTypeAssistantSummary, MemoryFeedbackOriginTypeAutoCompact:
+		return true
+	}
+	return false
+}
+
+// MemoryFeedbackTrigger: the delayed delivery trigger.
+// A value this side does not know keeps its raw string and is not Valid.
+type MemoryFeedbackTrigger string
+
+const (
+	MemoryFeedbackTriggerTopicClose      MemoryFeedbackTrigger = "topic_close"
+	MemoryFeedbackTriggerPreCompact      MemoryFeedbackTrigger = "pre_compact"
+	MemoryFeedbackTriggerExplicitConfirm MemoryFeedbackTrigger = "explicit_confirm"
+)
+
+// MemoryFeedbackTriggers are the values of MemoryFeedbackTrigger, in order.
+var MemoryFeedbackTriggers = []MemoryFeedbackTrigger{MemoryFeedbackTriggerTopicClose, MemoryFeedbackTriggerPreCompact, MemoryFeedbackTriggerExplicitConfirm}
+
+// Valid reports whether v is one of MemoryFeedbackTriggers.
+func (v MemoryFeedbackTrigger) Valid() bool {
+	switch v {
+	case MemoryFeedbackTriggerTopicClose, MemoryFeedbackTriggerPreCompact, MemoryFeedbackTriggerExplicitConfirm:
+		return true
+	}
+	return false
+}
+
+// MemoryKnownEvidenceState: A body-state snapshot the platform supplies for an evidence reference.
+type MemoryKnownEvidenceState struct {
+	Ref            string               `json:"ref"`
+	BodyState      MemoryKnownBodyState `json:"body_state"`
+	StaleFetchedAt string               `json:"stale_fetched_at,omitempty"`
+}
+
+// MemoryTensionBriefParams: memory.tension_brief: a read-only request for carefully gated historical analogies
+// relevant to one current fork. The contribution id comes from the manifest item, not from caller-selected text.
+// Unknown optional fields are ignored for forward compatibility.
+type MemoryTensionBriefParams struct {
+	// The memory_sources item's id.
+	Contribution        string               `json:"contribution"`
+	SessionID           MemoryBriefSessionID `json:"session_id,omitempty"`
+	Trigger             MemoryTensionTrigger `json:"trigger,omitempty"`
+	Domain              MemoryBriefDomain    `json:"domain"`
+	Space               string               `json:"space,omitempty"`
+	IsOwnerPrivateSpace bool                 `json:"is_owner_private_space,omitempty"`
+	Projects            []string             `json:"projects,omitempty"`
+	// The current question or fork, not an entire conversation transcript.
+	CurrentFork         string                     `json:"current_fork"`
+	TensionPoles        []string                   `json:"tension_poles,omitempty"`
+	HardConstraints     []string                   `json:"hard_constraints,omitempty"`
+	KnownEvidenceStates []MemoryKnownEvidenceState `json:"known_evidence_states,omitempty"`
+	ExcludeFrameIds     []MemoryFrameID            `json:"exclude_frame_ids,omitempty"`
+	// The program's serialized answer budget. The platform checks the final response bytes and does not promise which
+	// fields are trimmed first.
+	MaxBytes int `json:"max_bytes,omitempty"`
+	// The program-side work budget in milliseconds.
+	BudgetMs int `json:"budget_ms,omitempty"`
+}
+
+type MemoryConflictPair struct {
+	PositionAID MemoryPositionID `json:"position_a_id"`
+	PositionBID MemoryPositionID `json:"position_b_id"`
+	ClaimA      string           `json:"claim_a"`
+	ConditionA  string           `json:"condition_a,omitempty"`
+	AtA         string           `json:"at_a,omitempty"`
+	ClaimB      string           `json:"claim_b"`
+	ConditionB  string           `json:"condition_b,omitempty"`
+	AtB         string           `json:"at_b,omitempty"`
+	CanAskUser  bool             `json:"can_ask_user"`
+}
+
+type MemoryEvidenceGap struct {
+	Ref       string               `json:"ref"`
+	BodyState MemoryKnownBodyState `json:"body_state"`
+	Note      string               `json:"note,omitempty"`
+}
+
+// MemoryPairedRuler: A derived ruler that may only be shown together with its gated analogy.
+type MemoryPairedRuler struct {
+	RulerID         MemoryRulerID `json:"ruler_id"`
+	Principle       string        `json:"principle"`
+	FailureBoundary string        `json:"failure_boundary"`
+}
+
+type MemoryTensionBriefAnalogy struct {
+	FrameID          MemoryFrameID `json:"frame_id"`
+	OriginDomain     string        `json:"origin_domain"`
+	LifePersonalOnly bool          `json:"life_personal_only,omitempty"`
+	OriginSpace      string        `json:"origin_space,omitempty"`
+	// Unknown, held or regretted; consumers treat unknown future values conservatively.
+	Outcome         string `json:"outcome"`
+	SharedStructure string `json:"shared_structure"`
+	// Required non-empty warning about how the analogy may misapply.
+	MismatchRisk    string `json:"mismatch_risk"`
+	DoNotTransferIf string `json:"do_not_transfer_if"`
+	// Opaque generic source handles. At most three values, each at most 128 UTF-8 bytes. The platform parses and
+	// rechecks authorization later; no prefix is assumed here.
+	SourceRefs  []string           `json:"source_refs"`
+	PairedRuler *MemoryPairedRuler `json:"paired_ruler,omitempty"`
+}
+
+// MemoryTensionBriefResult: A bounded tension brief. mode includes off and may carry unknown future values; consumers
+// must degrade an unknown mode to no visible analogy. The platform checks the final serialized size against max_bytes
+// rather than relying on a particular trim order.
+type MemoryTensionBriefResult struct {
+	SchemaVersion string `json:"schema_version"`
+	// Known values include off, shadow and on. Unknown values are forward-compatible and produce no visible analogy.
+	Mode            string                      `json:"mode"`
+	Status          MemoryTensionBriefStatus    `json:"status"`
+	NoAnalogyReason string                      `json:"no_analogy_reason,omitempty"`
+	TraceID         MemoryTraceID               `json:"trace_id"`
+	Bytes           int                         `json:"bytes"`
+	Fork            string                      `json:"fork"`
+	ConflictPairs   []MemoryConflictPair        `json:"conflict_pairs,omitempty"`
+	OpenSlots       []string                    `json:"open_slots,omitempty"`
+	EvidenceGaps    []MemoryEvidenceGap         `json:"evidence_gaps,omitempty"`
+	Analogies       []MemoryTensionBriefAnalogy `json:"analogies"`
+	Warnings        []string                    `json:"warnings,omitempty"`
+}
+
+type MemoryFeedbackAuth struct {
+	ActorRole   MemoryFeedbackActorRole  `json:"actor_role"`
+	OriginType  MemoryFeedbackOriginType `json:"origin_type"`
+	HubVerified bool                     `json:"hub_verified"`
+}
+
+type MemoryConfirmedDecision struct {
+	Topic       string `json:"topic"`
+	Proposition string `json:"proposition"`
+	Condition   string `json:"condition,omitempty"`
+	// hard_decision or conditional.
+	Commitment string `json:"commitment"`
+	SpeechAct  string `json:"speech_act,omitempty"`
+}
+
+type MemoryExplicitSupersede struct {
+	TargetID        MemoryLedgerTargetID `json:"target_id"`
+	Basis           string               `json:"basis"`
+	SideBySideShown bool                 `json:"side_by_side_shown,omitempty"`
+	NewProposition  string               `json:"new_proposition"`
+	NewCondition    string               `json:"new_condition,omitempty"`
+}
+
+type MemoryNegativeTransfer struct {
+	FrameID        MemoryFrameID `json:"frame_id"`
+	TargetTension  string        `json:"target_tension"`
+	Reason         string        `json:"reason"`
+	BreakCondition string        `json:"break_condition,omitempty"`
+	TraceID        MemoryTraceID `json:"trace_id,omitempty"`
+}
+
+type MemoryLedgerFeedbackEvent struct {
+	IdempotencyKey string                  `json:"idempotency_key"`
+	EventType      MemoryFeedbackEventType `json:"event_type"`
+	Domain         string                  `json:"domain"`
+	OriginSpace    string                  `json:"origin_space,omitempty"`
+	Projects       []string                `json:"projects,omitempty"`
+	// RFC 3339 timestamp.
+	RecordedAt        string                   `json:"recorded_at"`
+	SourceRef         string                   `json:"source_ref,omitempty"`
+	OwnerQuote        string                   `json:"owner_quote,omitempty"`
+	PrimedByFrameID   MemoryFrameID            `json:"primed_by_frame_id,omitempty"`
+	ConfirmedDecision *MemoryConfirmedDecision `json:"confirmed_decision,omitempty"`
+	ExplicitSupersede *MemoryExplicitSupersede `json:"explicit_supersede,omitempty"`
+	NegativeTransfer  *MemoryNegativeTransfer  `json:"negative_transfer,omitempty"`
+}
+
+// MemoryLedgerFeedbackParams: memory.ledger_feedback: a delayed batch of ledger events. The contribution and session
+// coordinates are filled by the platform. Retries reuse the same batch and idempotency keys.
+type MemoryLedgerFeedbackParams struct {
+	Contribution string                `json:"contribution"`
+	BatchID      MemoryBatchID         `json:"batch_id"`
+	SessionID    MemoryBriefSessionID  `json:"session_id"`
+	Trigger      MemoryFeedbackTrigger `json:"trigger"`
+	// RFC 3339 timestamp.
+	EmittedAt string                      `json:"emitted_at"`
+	Auth      MemoryFeedbackAuth          `json:"auth"`
+	Events    []MemoryLedgerFeedbackEvent `json:"events"`
+}
+
+type MemoryFeedbackRejection struct {
+	IdempotencyKey string `json:"idempotency_key"`
+	Code           string `json:"code"`
+	Detail         string `json:"detail,omitempty"`
+}
+
+// MemoryLedgerFeedbackResult: A deterministic per-batch receipt. mode may be off or a future value; consumers treat
+// unknown modes as not applied. applied_to_live is authoritative for whether live memory changed.
+type MemoryLedgerFeedbackResult struct {
+	BatchID       MemoryBatchID             `json:"batch_id"`
+	Mode          string                    `json:"mode"`
+	AppliedToLive bool                      `json:"applied_to_live"`
+	Accepted      int                       `json:"accepted"`
+	Deduped       int                       `json:"deduped"`
+	Rejected      []MemoryFeedbackRejection `json:"rejected,omitempty"`
+}
+
 // OffloadState: whether the provider can work on this computer: ready; needs_install (its tool is not on the
 // computer: the first offload asks to install it, OffloadTool); needs_setup (the user has to set it up first, in the
 // extension's settings: detail says what); unavailable (detail says why).
@@ -15866,6 +16312,8 @@ var newDef = map[string]func() any{
 	"ActivityMinutes":                     func() any { return new(ActivityMinutes) },
 	"Frame":                               func() any { return new(Frame) },
 	"RPCError":                            func() any { return new(RPCError) },
+	"DrainParams":                         func() any { return new(DrainParams) },
+	"DrainResult":                         func() any { return new(DrainResult) },
 	"AuthStatus":                          func() any { return new(AuthStatus) },
 	"AuthStepParams":                      func() any { return new(AuthStepParams) },
 	"AuthField":                           func() any { return new(AuthField) },
@@ -16495,6 +16943,21 @@ var newDef = map[string]func() any{
 	"MemoryWho":                           func() any { return new(MemoryWho) },
 	"MemoryWhenEnd":                       func() any { return new(MemoryWhenEnd) },
 	"MemoryWhen":                          func() any { return new(MemoryWhen) },
+	"MemoryKnownEvidenceState":            func() any { return new(MemoryKnownEvidenceState) },
+	"MemoryTensionBriefParams":            func() any { return new(MemoryTensionBriefParams) },
+	"MemoryConflictPair":                  func() any { return new(MemoryConflictPair) },
+	"MemoryEvidenceGap":                   func() any { return new(MemoryEvidenceGap) },
+	"MemoryPairedRuler":                   func() any { return new(MemoryPairedRuler) },
+	"MemoryTensionBriefAnalogy":           func() any { return new(MemoryTensionBriefAnalogy) },
+	"MemoryTensionBriefResult":            func() any { return new(MemoryTensionBriefResult) },
+	"MemoryFeedbackAuth":                  func() any { return new(MemoryFeedbackAuth) },
+	"MemoryConfirmedDecision":             func() any { return new(MemoryConfirmedDecision) },
+	"MemoryExplicitSupersede":             func() any { return new(MemoryExplicitSupersede) },
+	"MemoryNegativeTransfer":              func() any { return new(MemoryNegativeTransfer) },
+	"MemoryLedgerFeedbackEvent":           func() any { return new(MemoryLedgerFeedbackEvent) },
+	"MemoryLedgerFeedbackParams":          func() any { return new(MemoryLedgerFeedbackParams) },
+	"MemoryFeedbackRejection":             func() any { return new(MemoryFeedbackRejection) },
+	"MemoryLedgerFeedbackResult":          func() any { return new(MemoryLedgerFeedbackResult) },
 	"OffloadTool":                         func() any { return new(OffloadTool) },
 	"OffloadItem":                         func() any { return new(OffloadItem) },
 	"OffloadMore":                         func() any { return new(OffloadMore) },

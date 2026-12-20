@@ -102,6 +102,8 @@
   "start_not_waiting": "This agent's start isn't waiting on a question any more. Nothing was typed.",
   "choice_not_offered": "That isn't one of the answers this question offers. Nothing was typed.",
   "secret_env_gone": "The secret values approved for this start aren't on the computer any more: a start already took them, or they were approved more than two minutes ago. Nothing ran; start the agent again and approve them again.",
+  "directory_missing": "The selected folder is missing or is no longer a folder. Choose another folder and start again.",
+  "directory_unavailable": "The computer couldn’t access the selected folder. Check its permissions or choose another folder.",
   "directory_untypable": "This directory’s name contains a control character, such as a tab or a line break, so the agent can’t be started in it from here. Rename the directory or choose another one.",
   "codex_not_ready": "Codex on the computer isn’t at its input box yet (still loading, or another screen is open). Nothing was sent; try again in a moment.",
   "codex_first_text": "Codex’s first message can only be text. Remove the photos or files, then send it again.",

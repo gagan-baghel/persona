@@ -71,8 +71,6 @@ func (s *Service) matchPlannedInbox(ctx context.Context, machine, conversation s
 
 func softTaskText(t PlanTask) string { return t.Title + "\n" + t.Prompt + "\n" + t.InboxMatchText }
 
-func softSharedURL(a, b string) bool         { return inboxread.SoftSharedURL(a, b) }
-func softDistinct(text string) bool          { return inboxread.SoftDistinct(text) }
 func softGroupPhrase(text, name string) bool { return inboxread.SoftGroupPhrase(text, name) }
 func softMessages(it *InboxItem) []InboxChainMessage {
 	var out []InboxChainMessage

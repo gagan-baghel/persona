@@ -149,6 +149,17 @@ func (p federationPort) ProposeGroupLocked(cur, g federation.Group, promote bool
 	got, err := p.Hub.proposeGroupLocked(meshGroup{Center: cur.Center, Term: cur.Term}, meshGroup{Center: g.Center, Term: g.Term}, promote)
 	return federation.Group{Center: got.Center, Term: got.Term}, err
 }
+func (p federationPort) DRSelfFenced() bool       { return p.Hub.drSelfFenced() }
+func (p federationPort) DRCenterInstance() string { return p.Hub.drCenterInstance() }
+func (p federationPort) RememberDRCenterInstance(id, inst string) {
+	p.Hub.admin.dr.RememberInstance(id, inst)
+}
+func (p federationPort) CheckDRPeerHello(peerHubID string, hello federation.Hello) error {
+	return p.Hub.checkDRPeerHello(peerHubID, hello)
+}
+func (p federationPort) ApplyDRPeerHello(l *federation.Link) error {
+	return p.Hub.applyDRPeerHello(l)
+}
 func (p federationPort) PersistGroup(ctx context.Context, qr func(context.Context, string, ...any) pgx.Row, self string, g federation.Group, promote bool) (federation.Group, error) {
 	got, err := persistGroup(ctx, qr, self, meshGroup{Center: g.Center, Term: g.Term}, promote)
 	return federation.Group{Center: got.Center, Term: got.Term}, err
@@ -252,6 +263,7 @@ func (p federationPort) SecurityError(w http.ResponseWriter, r *http.Request, st
 func (p federationPort) SealKey(s string) (string, error) { return p.Hub.sealKey(s) }
 func (p federationPort) OpenKey(s string) (string, error) { return p.Hub.openKey(s) }
 func (p federationPort) TLSPin() (int, string)            { return p.Hub.tlsPin() }
+func (p federationPort) TLSPins() (int, string, string)   { return p.Hub.tlsPins() }
 func (p federationPort) UserLang() i18n.Lang              { return p.Hub.userLang() }
 func (p federationPort) Logf(format string, args ...any)  { p.Hub.logf(format, args...) }
 

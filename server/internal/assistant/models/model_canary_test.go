@@ -627,4 +627,103 @@ func TestModelCanaryReviewRegressionsP1AndP2(t *testing.T) {
 			t.Fatal("removing provider must ClearCanary its enforced cooldown")
 		}
 	})
+
+	// Follow-up B3: Messages & Responses APIs resolve tier aliases just like Chat, and skip unresolvable aliases.
+	t.Run("messages_and_responses_resolve_tier_aliases", func(t *testing.T) {
+		var mu sync.Mutex
+		seenModels := map[string]string{}
+		srv := httptest.NewServer(noCatalog(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			model, _ := body["model"].(string)
+			token := ""
+			switch r.URL.Path {
+			case "/v1/messages":
+				mu.Lock()
+				seenModels["messages"] = model
+				mu.Unlock()
+				if msgs, ok := body["messages"].([]any); ok && len(msgs) > 0 {
+					if m0, ok := msgs[0].(map[string]any); ok {
+						if txt, ok := m0["content"].(string); ok {
+							if _, rest, ok := strings.Cut(txt, canaryUserPrefix); ok {
+								token, _, _ = strings.Cut(rest, canaryUserSuffix)
+							}
+						}
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"content": []map[string]any{{"type": "text", "text": fmt.Sprintf(`{"canary":%q,"ok":true}`, token)}},
+				})
+			case "/v1/responses":
+				mu.Lock()
+				seenModels["responses"] = model
+				mu.Unlock()
+				if inp, ok := body["input"].(string); ok {
+					if _, rest, ok := strings.Cut(inp, canaryUserPrefix); ok {
+						token, _, _ = strings.Cut(rest, canaryUserSuffix)
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"output": []map[string]any{{
+						"type":    "message",
+						"content": []map[string]any{{"type": "output_text", "text": fmt.Sprintf(`{"canary":%q,"ok":true}`, token)}},
+					}},
+				})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		s, _ := launcherTestService(t)
+		sealed, err := s.SealKey(fakeKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		putLaunchers(t, s,
+			StoredLauncher{
+				ManagedLauncher: proto.ManagedLauncher{
+					Name: "msg-alias", Kind: "api", API: "messages", BaseURL: srv.URL,
+					Model: "sonnet", SonnetModel: "real-msg-sonnet",
+				},
+				KeySealed: sealed,
+			},
+			StoredLauncher{
+				ManagedLauncher: proto.ManagedLauncher{
+					Name: "msg-bad-alias", Kind: "api", API: "messages", BaseURL: srv.URL,
+					Model: "opus",
+				},
+				KeySealed: sealed,
+			},
+			StoredLauncher{
+				ManagedLauncher: proto.ManagedLauncher{
+					Name: "resp-alias", Kind: "api", API: "responses", BaseURL: srv.URL,
+					Model: "haiku", HaikuModel: "real-resp-haiku",
+				},
+				KeySealed: sealed,
+			},
+			StoredLauncher{
+				ManagedLauncher: proto.ManagedLauncher{
+					Name: "resp-bad-alias", Kind: "api", API: "responses", BaseURL: srv.URL,
+					Model: "best",
+				},
+				KeySealed: sealed,
+			},
+		)
+		s.canary.modeFn = func() CanaryMode { return CanaryModeEnforce }
+		s.canary.intervalFn = func() time.Duration { return MinCanaryInterval }
+		s.canary.spendCap = spendcap.New()
+		s.canary.logger = slog.New(slog.DiscardHandler)
+		if n := s.RunCanaryRound(t.Context()); n != 2 {
+			t.Fatalf("messages+responses alias round probed %d, want 2 (unresolvable aliases skipped)", n)
+		}
+		mu.Lock()
+		gotMsg, gotResp := seenModels["messages"], seenModels["responses"]
+		mu.Unlock()
+		if gotMsg != "real-msg-sonnet" || gotResp != "real-resp-haiku" {
+			t.Fatalf("resolved canary models = (messages=%q, responses=%q), want (real-msg-sonnet, real-resp-haiku)", gotMsg, gotResp)
+		}
+	})
 }

@@ -21,10 +21,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import persona.core.contracts.Endpoint
 import persona.core.contracts.HubScope
+import persona.core.contracts.InboxFolderBy
+import persona.core.contracts.InboxSuggestion
 import persona.core.contracts.Interaction
 import persona.core.contracts.Item
 import persona.core.contracts.ItemsResponse
@@ -47,12 +50,15 @@ import persona.core.demo.DemoHub
 import persona.core.demo.fromAssets
 import persona.core.hub.HttpChatComposerService
 import persona.core.hub.HttpExtensionManagement
+import persona.core.hub.HttpInboxActionsTransport
 import persona.core.hub.HttpInboxAssistantTransport
 import persona.core.hub.HttpMessageTransport
 import persona.core.hub.HttpReviewApi
 import persona.core.hub.HttpTasksApi
 import persona.core.hub.HubChatTransport
 import persona.core.hub.HubConnectionConfig
+import persona.core.hub.HubError
+import persona.core.hub.HubFailure
 import persona.core.hub.HubNetwork
 import persona.core.hub.HubPairingClient
 import persona.core.hub.HubTerminalTransport
@@ -95,7 +101,13 @@ internal class SpatialConnectionCoordinator(
     private val terminalCoordinator: SpatialTerminalCoordinator,
     private val parityCoordinator: SpatialParityCoordinator,
     private val knowledgeAndFilesCoordinator: SpatialKnowledgeAndFilesCoordinator,
+    private val knowledgeCoordinator: SpatialKnowledgeCoordinator? = null,
+    private val extensionsCoordinator: SpatialExtensionsCoordinator? = null,
+    private val extensionMarketsCoordinator: SpatialExtensionMarketsCoordinator? = null,
+    private val todosCoordinator: SpatialTodosCoordinator? = null,
+    private val inboxCoordinator: SpatialInboxCoordinator? = null,
     private val sessionGitWriteCoordinator: SpatialSessionGitWriteCoordinator? = null,
+    private val transcriptMutationsCoordinator: SpatialTranscriptMutationsCoordinator? = null,
     private val savedPromptsCoordinator: SpatialSavedPromptsCoordinator,
     private val starredMessagesCoordinator: SpatialStarredMessagesCoordinator,
     private val agentLifecycleCoordinator: SpatialAgentLifecycleCoordinator,
@@ -473,6 +485,7 @@ internal class SpatialConnectionCoordinator(
                 delegate = demo,
                 hubStorageLock = runtime.hubStorageLock,
                 syntheticItems = runtime.demoSyntheticItems,
+                demoSessionOverrides = runtime.demoSessionOverrides,
                 state = state,
                 replyText = demoReplyText,
             )
@@ -501,29 +514,135 @@ internal class SpatialConnectionCoordinator(
             val assistantInfo = runCatching { demo.assistant() }.getOrNull()
             val mainId = (assistantInfo?.get("main") as? JsonPrimitive)?.contentOrNull
             val machines = runCatching { demo.machines() }.getOrDefault(emptyList())
-            val sessions = runCatching { demo.sessions() }.getOrDefault(emptyList())
-            val interactions = runCatching { demo.interactions() }.getOrDefault(emptyList())
-            val demoInbox = runCatching { SpatialParityCodecs.parseInboxItems(demo.inbox()) }.getOrDefault(emptyList())
+            val rawSessions = runCatching { demo.sessions() }.getOrDefault(emptyList())
             val demoNow = Instant.now()
+            val demoEnrichedOverrides = LinkedHashMap<SessionKey, Session>()
+            val sessions = rawSessions.map { s ->
+                val baseCaps = s.capabilities ?: persona.core.contracts.SessionCapabilities(
+                    read = true,
+                    send = true,
+                    interrupt = true,
+                    approve = true,
+                    terminal = true,
+                    attach = true,
+                )
+                when {
+                    !s.assistant && s.sessionId == "a1f3c2d4-0000-4000-8000-000000000002" -> {
+                        val enriched = s.copy(
+                            capabilities = baseCaps.copy(queueEdit = true, queueSendNow = true),
+                            queued = listOf(localizedContext.getString(R.string.spacepro_demo_queued_prompt)),
+                            undelivered = listOf(
+                                persona.core.contracts.HeldAgentMessage(
+                                    id = "demo-kept-1",
+                                    text = localizedContext.getString(R.string.spacepro_demo_undelivered_prompt),
+                                    state = "failed",
+                                    error = localizedContext.getString(R.string.spacepro_demo_undelivered_error),
+                                    at = demoNow.minusSeconds(240L).toString(),
+                                ),
+                            ),
+                        )
+                        demoEnrichedOverrides[enriched.key] = enriched
+                        enriched
+                    }
+                    !s.assistant && (
+                        s.sessionId == "a1f3c2d4-0000-4000-8000-000000000006" ||
+                            s.sessionId == "a1f3c2d4-0000-4000-8000-00000000000a"
+                        ) -> {
+                        val enriched = s.copy(
+                            capabilities = baseCaps.copy(
+                                rewind = true,
+                                rewindCode = true,
+                                editInPlace = true,
+                            ),
+                        )
+                        demoEnrichedOverrides[enriched.key] = enriched
+                        enriched
+                    }
+                    else -> s
+                }
+            }
+            val interactions = runCatching { demo.interactions() }.getOrDefault(emptyList())
+            val rawDemoInbox = runCatching { SpatialParityCodecs.parseInboxItems(demo.inbox()) }.getOrDefault(emptyList())
+            val demoInbox = enrichDemoInboxItems(rawDemoInbox, localizedContext, demoNow)
             val demoZone = ZoneId.systemDefault()
             val demoToday = demoNow.atZone(demoZone).toLocalDate()
             val demoTodos = listOf(
                 Todo(
                     id = "demo-todo-1",
                     title = localizedContext.getString(R.string.spacepro_demo_todo_review_pr),
+                    notes = localizedContext.getString(R.string.spacepro_demo_todo_review_pr_notes),
                     dueDate = demoToday.toString(),
                     priority = "high",
                     stage = "review",
+                    ask = persona.core.contracts.TodoAsk(
+                        outcome = "decide",
+                        askedAt = demoNow.minusSeconds(1_800L).toString(),
+                        question = localizedContext.getString(R.string.spacepro_demo_todo_review_pr_ask),
+                        options = listOf(
+                            persona.core.contracts.generated.TodoDecisionOption(
+                                label = localizedContext.getString(R.string.spacepro_demo_todo_opt_approve_merge),
+                            ),
+                            persona.core.contracts.generated.TodoDecisionOption(
+                                label = localizedContext.getString(R.string.spacepro_demo_todo_opt_request_bench),
+                            ),
+                        ),
+                    ),
                     createdAt = demoNow.minusSeconds(3_600L).toString(),
                     updatedAt = demoNow.minusSeconds(1_200L).toString(),
                 ),
                 Todo(
                     id = "demo-todo-2",
                     title = localizedContext.getString(R.string.spacepro_demo_todo_verify_build),
+                    notes = localizedContext.getString(R.string.spacepro_demo_todo_verify_build_notes),
                     dueDate = demoToday.plusDays(1).toString(),
                     stage = "verify",
+                    ask = persona.core.contracts.TodoAsk(
+                        outcome = "decide",
+                        askedAt = demoNow.minusSeconds(2_400L).toString(),
+                        question = localizedContext.getString(R.string.spacepro_demo_todo_verify_build_ask),
+                        options = listOf(
+                            persona.core.contracts.generated.TodoDecisionOption(
+                                label = localizedContext.getString(R.string.spacepro_demo_todo_opt_ship_beta),
+                            ),
+                            persona.core.contracts.generated.TodoDecisionOption(
+                                label = localizedContext.getString(R.string.spacepro_demo_todo_opt_hold_ci),
+                            ),
+                        ),
+                    ),
                     createdAt = demoNow.minusSeconds(7_200L).toString(),
                     updatedAt = demoNow.minusSeconds(3_600L).toString(),
+                ),
+                Todo(
+                    id = "demo-todo-4",
+                    title = localizedContext.getString(R.string.spacepro_demo_todo_watch_release),
+                    notes = localizedContext.getString(R.string.spacepro_demo_todo_watch_release_notes),
+                    dueDate = demoToday.plusDays(2).toString(),
+                    priority = "low",
+                    wait = persona.core.contracts.generated.TodoWait(
+                        kind = persona.core.contracts.generated.TodoWaitKind.ExternalEvent,
+                        waitingOn = "release-ci",
+                        reason = localizedContext.getString(R.string.spacepro_demo_todo_watch_release_reason),
+                        watch = persona.core.contracts.generated.TodoWaitWatch(
+                            parkAt = demoNow.minusSeconds(900L).toString(),
+                            machine = "mac-studio",
+                            command = "gh run watch --exit-status",
+                            intervalS = 300,
+                            timeoutS = 60,
+                            trigger = persona.core.contracts.generated.TodoWaitWatchTrigger.ExitCode,
+                            exitCode = 0,
+                            risk = persona.core.contracts.generated.TodoWaitWatchRisk.Low,
+                            observation = persona.core.contracts.generated.TodoWaitWatchObservation(
+                                checkedAt = demoNow.minusSeconds(300L).toString(),
+                                result = persona.core.contracts.generated.TodoWaitWatchResult(
+                                    exitCode = 1,
+                                    summary = "2/3 workflows green",
+                                ),
+                                hit = false,
+                            ),
+                        ),
+                    ),
+                    createdAt = demoNow.minusSeconds(5_400L).toString(),
+                    updatedAt = demoNow.minusSeconds(600L).toString(),
                 ),
                 Todo(
                     id = "demo-todo-3",
@@ -540,6 +659,39 @@ internal class SpatialConnectionCoordinator(
             val demoAssistantItems = initialAssistant?.key?.let { key ->
                 runCatching { demo.items(key, persona.core.contracts.api.ItemsQuery()).items }.getOrNull()
             }.orEmpty()
+            initialAssistant?.key?.let { key ->
+                val minSeq = demoAssistantItems.minOfOrNull { it.seq } ?: 0
+                if (minSeq >= 3) {
+                    val olderTs = demoNow.minusSeconds(21_600L).toString()
+                    val fullReportText = localizedContext.getString(R.string.spacepro_demo_older_report_full)
+                    val previewReportText = localizedContext.getString(R.string.spacepro_demo_older_report_preview)
+                    val reportId = "demo-older-report-1"
+                    val fullBytes = fullReportText.toByteArray(Charsets.UTF_8).size.coerceAtLeast(previewReportText.length + 512)
+                    val olderUser = Item(
+                        id = "demo-older-user-1",
+                        seq = minSeq - 2,
+                        ts = olderTs,
+                        role = "user",
+                        kind = "text",
+                        text = localizedContext.getString(R.string.spacepro_demo_older_user_prompt),
+                    )
+                    val truncatedReport = Item(
+                        id = reportId,
+                        seq = minSeq - 1,
+                        ts = demoNow.minusSeconds(21_540L).toString(),
+                        role = "assistant",
+                        kind = "text",
+                        text = previewReportText,
+                        fullSize = fullBytes,
+                    )
+                    val fullReport = truncatedReport.copy(text = fullReportText, fullSize = null)
+                    demoTransport.registerOlderOverlay(
+                        sessionKey = key,
+                        olderItems = listOf(olderUser, truncatedReport),
+                        fullItemsById = mapOf(reportId to fullReport),
+                    )
+                }
+            }
             val demoStarred = SpatialStarredMessagesModel.seedDemoState(
                 session = initialAssistant,
                 items = demoAssistantItems,
@@ -566,6 +718,8 @@ internal class SpatialConnectionCoordinator(
             }.orEmpty()
             synchronized(runtime.hubStorageLock) {
                 if (runtime.lifecycleGen != demoGen || runtime.activeDemoHub !== demo) return@launch
+                runtime.demoSessionOverrides.clear()
+                runtime.demoSessionOverrides.putAll(demoEnrichedOverrides)
                 val survivingKeys = sessions.mapTo(HashSet()) { it.key }
                 val pendingDemoDrafts = runtime.pendingRelocalizedDemoDrafts
                 val restoredDemoPreset = runtime.pendingRelocalizedDemoPreset
@@ -614,17 +768,34 @@ internal class SpatialConnectionCoordinator(
                         hubParity = HubParitySnapshot(
                             inboxItems = demoInbox,
                             todos = demoTodos,
+                            todoClosedCursors = listOf(
+                                persona.core.contracts.api.TodoHistoryCursor(manager = null, cursor = "demo-page-1"),
+                            ),
                             tokenUsage = SpatialParityCodecs.demoTokenUsage(demoToday),
                             extensions = SpatialParityCodecs.demoExtensions(localizedContext),
+                            extensionsCanInstall = true,
+                            extensionsMarketsEnabled = true,
                             subscriptions = SpatialParityCodecs.demoSubscriptions(),
                             machineLoads = demoLoads,
                             machineMetrics = demoMachineMetrics,
                         ),
-                        machineTelemetry = SpatialMachineTelemetryState(hubGeneration = demoGen),
-                        knowledge = SpatialKnowledgeState(
-                            selectedKind = KnowledgeKind.Projects,
-                            entries = SpatialKnowledgeFilesModel.demoEntries(KnowledgeKind.Projects),
+                        inboxWorkbench = SpatialInboxWorkbenchState(
+                            foldersEnabled = true,
+                            folders = SpatialInboxModel.mergedFolders(emptyList(), demoInbox),
+                            mutes = SpatialInboxModel.demoInitialMutes(demoNow),
+                            personalTodoSections = SpatialInboxModel.demoPersonalTodoSections,
+                            personalTodoSectionsLoaded = true,
+                            personalTodoSectionsByManager = mapOf("" to SpatialInboxModel.demoPersonalTodoSections),
+                            personalTodoSectionsLoadedManagers = setOf(""),
                         ),
+                        machineTelemetry = SpatialMachineTelemetryState(hubGeneration = demoGen),
+                        knowledge = SpatialKnowledgeWriteModel.demoEntries(KnowledgeKind.Projects).let { demoProjects ->
+                            SpatialKnowledgeState(
+                                selectedKind = KnowledgeKind.Projects,
+                                entries = demoProjects,
+                                availableTags = SpatialKnowledgeWriteModel.demoTags(demoProjects),
+                            )
+                        },
                         savedPrompts = SpatialSavedPromptsState(
                             prompts = SpatialSavedPromptsModel.demoPrompts(localizedContext),
                             supported = true,
@@ -650,7 +821,7 @@ internal class SpatialConnectionCoordinator(
                     connection = demo,
                     hubGen = demoGen,
                     activeScope = childScope,
-                    chatTransport = demo,
+                    chatTransport = demoTransport,
                     hubScope = demo.hubScope,
                 )
                 noticeCollectorJob?.cancel()
@@ -665,10 +836,10 @@ internal class SpatialConnectionCoordinator(
             }
 
             initialAssistant?.key?.let { key ->
-                sessionStreamCoordinator.loadSessionItemsFor(key, demoGen, demo, demo.hubScope, childScope)
+                sessionStreamCoordinator.loadSessionItemsFor(key, demoGen, demoTransport, demo.hubScope, childScope)
             }
             initialAgent?.key?.let { key ->
-                sessionStreamCoordinator.loadSessionItemsFor(key, demoGen, demo, demo.hubScope, childScope)
+                sessionStreamCoordinator.loadSessionItemsFor(key, demoGen, demoTransport, demo.hubScope, childScope)
                 onEnsureTerminalPreview(key, demoGen, false)
             }
 
@@ -1038,6 +1209,12 @@ internal class SpatialConnectionCoordinator(
         messageTransport = HttpMessageTransport(hubScope, connection, childScope)
         terminalTransport = HubTerminalTransport(connection)
         inboxTransport = HttpInboxAssistantTransport(hubId, connection) { runtime.isCurrentLiveConnection(hubGen, connection) }
+        val inboxActionsTransport = HttpInboxActionsTransport(
+            client = connection.http.client,
+            endpoint = { (connection.route.value?.endpoint?.url ?: throw HubFailure(HubError.NoNetwork)).toHttpUrl() },
+            token = token,
+            isCurrent = { runtime.isCurrentLiveConnection(hubGen, connection) },
+        )
         val tasksApi = HttpTasksApi(connection)
         val extensionMgmt = HttpExtensionManagement(connection, flowOf(true))
         val composerService = HttpChatComposerService(
@@ -1059,6 +1236,7 @@ internal class SpatialConnectionCoordinator(
         runtime.activeImageLimits = { connection.imageLimits.value }
         runtime.activeTerminalTransport = terminalTransport
         runtime.activeInboxTransport = inboxTransport
+        runtime.activeInboxActionsTransport = inboxActionsTransport
         runtime.activeTasksApi = tasksApi
         runtime.activeReviewApi = HttpReviewApi(connection) { runtime.isCurrentLiveConnection(hubGen, connection) }
         runtime.activeExtensionManagement = extensionMgmt
@@ -1497,7 +1675,13 @@ internal class SpatialConnectionCoordinator(
         val previousResources = runtime.clearHandlesForTeardownLocked(preserveFocusEpochs = preserveFocusEpochs)
         approvalCoordinator.clearForTeardownLocked()
         knowledgeAndFilesCoordinator.clearLocked()
+        knowledgeCoordinator?.clearLocked()
+        extensionsCoordinator?.clearLocked()
+        extensionMarketsCoordinator?.clearLocked()
+        todosCoordinator?.clearLocked()
+        inboxCoordinator?.clearLocked()
         sessionGitWriteCoordinator?.clearLocked()
+        transcriptMutationsCoordinator?.clearLocked()
         savedPromptsCoordinator.clearLocked()
         starredMessagesCoordinator.clearLocked()
         agentLifecycleCoordinator.clearLocked()
@@ -1549,8 +1733,13 @@ internal class SpatialConnectionCoordinator(
                 inboxThreads = emptyMap(),
                 inboxDoneHistory = emptyList(),
                 inboxDoneHistoryLoading = false,
+                inboxWorkbench = SpatialInboxWorkbenchState(),
                 knowledge = SpatialKnowledgeState(),
+                extensions = SpatialExtensionsState(),
+                extensionMarkets = SpatialExtensionMarketsState(),
+                todosWorkbench = SpatialTodosWorkbenchState(),
                 sessionFilesBySession = emptyMap(),
+                transcriptMutationsBySession = emptyMap(),
                 resolvingInteractionIds = emptySet(),
                 interactionAckResetGenerations = emptyMap(),
             )
@@ -1565,6 +1754,56 @@ internal class SpatialConnectionCoordinator(
             liveConnection = previousResources.second,
             voiceCutoffToken = voiceCutoffToken,
         )
+    }
+
+    private fun enrichDemoInboxItems(
+        items: List<InboxItemSummary>,
+        localizedContext: Context,
+        now: Instant,
+    ): List<InboxItemSummary> {
+        var openIdx = 0
+        return items.map { item ->
+            if (item.done) return@map item
+            val idx = openIdx++
+            val senderLabel = item.sender?.takeIf(String::isNotBlank) ?: item.source
+            when (idx) {
+                0 -> item.copy(
+                    version = item.version ?: "demo-v1",
+                    folder = item.folder ?: "engineering/reviews",
+                    folderBy = item.folderBy ?: InboxFolderBy.MODEL,
+                    suggestion = item.suggestion ?: InboxSuggestion(
+                        version = 1L,
+                        kind = "reply",
+                        text = localizedContext.getString(R.string.spacepro_demo_inbox_suggestion_text),
+                        note = localizedContext.getString(R.string.spacepro_demo_inbox_suggestion_note),
+                        at = now.minusSeconds(300L).toString(),
+                    ),
+                    muteOptions = item.muteOptions.ifEmpty {
+                        listOf(
+                            SpatialInboxMuteOption(tag = "repo", value = "nwverse/persona", name = "nwverse/persona"),
+                            SpatialInboxMuteOption(tag = "sender", value = senderLabel, name = senderLabel),
+                        )
+                    },
+                )
+                1 -> item.copy(
+                    version = item.version ?: "demo-v1",
+                    folder = item.folder ?: "ops/releases",
+                    folderBy = item.folderBy ?: InboxFolderBy.USER,
+                    muteOptions = item.muteOptions.ifEmpty {
+                        listOf(
+                            SpatialInboxMuteOption(tag = "chat", value = item.title, name = item.title),
+                            SpatialInboxMuteOption(tag = "sender", value = senderLabel, name = senderLabel),
+                        )
+                    },
+                )
+                else -> item.copy(
+                    version = item.version ?: "demo-v1",
+                    muteOptions = item.muteOptions.ifEmpty {
+                        listOf(SpatialInboxMuteOption(tag = "sender", value = senderLabel, name = senderLabel))
+                    },
+                )
+            }
+        }
     }
 
     private fun persistPairedHub(
@@ -1642,21 +1881,83 @@ internal class SpaceProDemoTransport(
     private val delegate: DemoHub,
     private val hubStorageLock: Any,
     private val syntheticItems: MutableMap<SessionKey, MutableList<Item>>,
+    private val demoSessionOverrides: MutableMap<SessionKey, Session> = HashMap(),
     private val state: MutableStateFlow<SpatialUiState>,
     private val replyText: String,
 ) : ChatTransport by delegate, MessageTransport by delegate {
+    private data class DemoOlderOverlay(
+        val olderItems: List<Item>,
+        val fullItemsById: Map<String, Item>,
+    )
+
     private val seenClientMessageIds = HashMap<String, Unit>()
+    private val olderOverlays = HashMap<SessionKey, DemoOlderOverlay>()
+
+    override suspend fun sessions(): List<Session> {
+        val base = delegate.sessions()
+        return synchronized(hubStorageLock) {
+            if (demoSessionOverrides.isEmpty()) return@synchronized base
+            val byKey = LinkedHashMap<SessionKey, Session>(base.size + demoSessionOverrides.size)
+            for (row in base) byKey[row.key] = row
+            for ((key, row) in demoSessionOverrides) byKey[key] = row
+            byKey.values.toList()
+        }
+    }
+
+    fun registerOlderOverlay(
+        sessionKey: SessionKey,
+        olderItems: List<Item>,
+        fullItemsById: Map<String, Item>,
+    ) {
+        synchronized(hubStorageLock) {
+            olderOverlays[sessionKey] = DemoOlderOverlay(
+                olderItems = olderItems.sortedBy { it.seq },
+                fullItemsById = fullItemsById,
+            )
+        }
+    }
 
     override suspend fun items(session: SessionKey, query: ItemsQuery): ItemsResponse {
-        val local = synchronized(hubStorageLock) { syntheticItems[session]?.toList() }
-        if (local == null) return delegate.items(session, query)
+        val (local, overlay) = synchronized(hubStorageLock) {
+            syntheticItems[session]?.toList() to olderOverlays[session]
+        }
+        if (local == null) {
+            if (overlay == null) return delegate.items(session, query)
+            val before = query.beforeSeq
+            if (before != null) {
+                val matchedOlder = overlay.olderItems.filter { it.seq < before }
+                val delegateResp = delegate.items(session, query)
+                val combined = SpatialParityCodecs.mergeSessionItems(matchedOlder, delegateResp.items)
+                return ItemsResponse(
+                    items = combined,
+                    history = delegateResp.history,
+                    fromSeq = combined.firstOrNull()?.seq ?: delegateResp.fromSeq,
+                    toSeq = combined.lastOrNull()?.seq ?: delegateResp.toSeq,
+                    hasMore = delegateResp.hasMore,
+                    moreAfter = delegateResp.moreAfter,
+                )
+            }
+            val resp = delegate.items(session, query)
+            val tailQuery = query.afterSeq == null && query.fromSeq == null
+            if (tailQuery && overlay.olderItems.isNotEmpty()) {
+                val minTailSeq = resp.fromSeq ?: resp.items.minOfOrNull { it.seq }
+                if (minTailSeq != null && overlay.olderItems.any { it.seq < minTailSeq }) {
+                    return resp.copy(
+                        hasMore = true,
+                        fromSeq = minTailSeq,
+                    )
+                }
+            }
+            return resp
+        }
         val before = query.beforeSeq
         val after = query.afterSeq
         val from = query.fromSeq
+        val through = query.throughSeq
         val matches = local.filter {
             (before == null || it.seq < before) &&
                 (after == null || it.seq > after) &&
-                (from == null || it.seq in from..query.throughSeq!!)
+                (from == null || (through != null && it.seq in from..through))
         }
         val forward = query.afterSeq != null || query.fromSeq != null
         val selected = if (forward) matches.take(50) else matches.takeLast(50)
@@ -1671,8 +1972,10 @@ internal class SpaceProDemoTransport(
     }
 
     override suspend fun fullItem(session: SessionKey, itemId: String): Item {
-        val local = synchronized(hubStorageLock) { syntheticItems[session]?.firstOrNull { it.id == itemId } }
-        return local ?: delegate.fullItem(session, itemId)
+        val (local, overlayFull) = synchronized(hubStorageLock) {
+            syntheticItems[session]?.firstOrNull { it.id == itemId } to olderOverlays[session]?.fullItemsById?.get(itemId)
+        }
+        return local ?: overlayFull ?: delegate.fullItem(session, itemId)
     }
 
     override suspend fun send(request: MessageRequest): MessageTransportResult {

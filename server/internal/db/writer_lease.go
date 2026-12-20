@@ -428,7 +428,8 @@ func (d *DB) ReleaseManagerWriterLease(ctx context.Context, l *ManagerWriterLeas
 	})
 }
 
-// checkWriterLeaseTx atomically verifies inside tx that l is still the live, active writer epoch.
+// checkWriterLeaseTx atomically verifies inside tx that l is still the live, active writer epoch
+// and stamps the transaction-local persona.writer_epoch GUC in a single roundtrip.
 // Locking the lease row FOR KEY SHARE allows concurrent writes and non-key expiry renewals (FOR NO KEY UPDATE)
 // from the same holder while still serializing against Acquire, Takeover, and Release (which modify
 // unique-indexed epoch/released columns and therefore take FOR UPDATE), closing any window between lease
@@ -437,8 +438,12 @@ func (d *DB) checkWriterLeaseTx(ctx context.Context, tx pgx.Tx, l *ManagerWriter
 	if l == nil || d.sets == HubSet {
 		return nil
 	}
-	var one int
-	err := tx.QueryRow(ctx, `SELECT 1 FROM `+managerWriterLeasesTable+`
+	if w, ok := tx.(*writerTx); ok && w.checked {
+		return nil
+	}
+	var epochStr string
+	err := tx.QueryRow(ctx, `SELECT set_config('persona.writer_epoch', epoch::text, true)
+		FROM `+managerWriterLeasesTable+`
 		WHERE lease_key = $1
 		  AND holder = $2
 		  AND token = $3
@@ -446,21 +451,45 @@ func (d *DB) checkWriterLeaseTx(ctx context.Context, tx pgx.Tx, l *ManagerWriter
 		  AND released = false
 		  AND expires_at > clock_timestamp()
 		FOR KEY SHARE`,
-		ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch).Scan(&one)
+		ManagerWriterLeaseKey, l.Holder, l.Token, l.Epoch).Scan(&epochStr)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrWriterLeaseLost
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if w, ok := tx.(*writerTx); ok {
+		w.checked = true // FOR KEY SHARE holds the lease row through commit.
+	}
+	return nil
 }
 
 // writerTx carries the epoch captured before acquiring a connection. This lets
-// a task projection fence a caller-owned transaction (split, inbox import,
-// delegation) without a second pool acquire or locking unrelated reads.
+// a task projection or core-table write fence a caller-owned transaction (split,
+// inbox import, delegation) without a second pool acquire or locking unrelated reads.
 type writerTx struct {
 	pgx.Tx
-	db      *DB
-	lease   *ManagerWriterLease
-	checked bool
+	db            *DB
+	lease         *ManagerWriterLease
+	checked       bool
+	observedStale bool
+}
+
+// Begin creates a savepoint child wrapped in its own *writerTx so checked/observedStale state
+// established by the outer transaction propagates down while savepoint-local checks cannot leak
+// back into the parent on savepoint rollback.
+func (w *writerTx) Begin(ctx context.Context) (pgx.Tx, error) {
+	sub, err := w.Tx.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &writerTx{
+		Tx:            sub,
+		db:            w.db,
+		lease:         w.lease,
+		checked:       w.checked,
+		observedStale: w.observedStale,
+	}, nil
 }
 
 func checkProjectionWriter(ctx context.Context, tx pgx.Tx) error {
@@ -468,9 +497,5 @@ func checkProjectionWriter(ctx context.Context, tx pgx.Tx) error {
 	if !ok || w.checked {
 		return nil
 	}
-	if err := w.db.checkWriterLeaseTx(ctx, w.Tx, w.lease); err != nil {
-		return err
-	}
-	w.checked = true // FOR KEY SHARE holds the lease row through commit.
-	return nil
+	return w.db.checkWriterLeaseTx(ctx, w, w.lease)
 }

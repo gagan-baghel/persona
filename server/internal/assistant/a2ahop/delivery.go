@@ -533,6 +533,9 @@ func (s *Engine) A2ADeliver(ctx context.Context, st a2aStore, cfg assistantwire.
 			return deferOrExpire()
 		}
 		_, params := relaypriority.A2AParams(to.Session, text, id, t.MessageSource(from), true, true)
+		if t.ContentTaint.Active() {
+			params[proto.ParamContentTaint] = t.ContentTaint.Clone()
+		}
 		s.putConversationCategories(ctx, to.Machine, to.Session, params)
 		if err := s.A2AAssistantWakeModel(ctx, to.Machine, to.Session, params); err != nil {
 			s.a2aWakes.finish(to, senderKey, now, true, a2aWakeModelWaitingReason)
@@ -586,6 +589,9 @@ func (s *Engine) A2ADeliver(ctx context.Context, st a2aStore, cfg assistantwire.
 		return false, err
 	}
 	method, params := relaypriority.A2AParams(to.Session, text, id, t.MessageSource(from), resume, sess.Capabilities != nil && sess.Capabilities.A2AWakeOnSend)
+	if t.ContentTaint.Active() {
+		params[proto.ParamContentTaint] = t.ContentTaint.Clone()
+	}
 	if e.Kind == "message" && urgent && (cfg.PriorityQueueEnabled() || cfg.UrgentInterruptEnabled()) {
 		params["a2a_priority"] = cmp.Or(t.Priority, relaypriority.Urgent)
 	}
@@ -796,6 +802,11 @@ func (s *Engine) A2ALaunch(ctx context.Context, st a2aStore, t *a2aTask) error {
 	request := map[string]any{"cwd": launchCopy.CWD, "session_id": sid,
 		"client_msg_id":  DeliveryID(taskID, 1),
 		"message_source": MessageSource(from)}
+	taintCopy := t.ContentTaint.Clone()
+	if taintCopy.Active() {
+		taintCopy.SessionScoped = true
+		request[proto.ParamContentTaint] = taintCopy
+	}
 	go func() {
 		ctx, cancel := context.WithTimeout(s.runCtx(), agentStartTimeout)
 		defer cancel()
@@ -827,6 +838,11 @@ func (s *Engine) A2ALaunch(ctx context.Context, st a2aStore, t *a2aTask) error {
 			started, err = s.startResolved(assistantwire.WithPlacementTask(ctx, taskID), resolved, request, launchCustodyMeta{
 				ParentMachine: from.Machine, ParentSession: from.Session, Origin: proto.SubagentOriginA2A, A2ATaskID: taskID,
 			})
+			if err == nil && started.SessionID != "" && taintCopy.Active() {
+				if tp, ok := s.d.(contentTaintPropagator); ok {
+					tp.RecordSessionContentTaint(cmp.Or(started.MachineID, mid), started.SessionID, taintCopy)
+				}
+			}
 			definite = err != nil && !s.startResultUnknown(err) && !s.sendUnknown(err)
 		}
 		keep, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

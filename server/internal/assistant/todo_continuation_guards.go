@@ -267,6 +267,7 @@ func (s *Service) checkContinuationPermission(ctx context.Context, todo Todo, pr
 	if permconfirm.ContinuationPermissionAllowed(pred.permission(), permission, pred.planReadonly, readonly, ownerWritableApproval, pred.agent.MachineID, machine, grantOK, grant) {
 		return nil
 	}
+	s.autopull.ObserveGuard(todo.ID, supervisorOf(todo), true)
 	return handoffBlockerError{
 		code: "permission_escalation",
 		msg: fmt.Sprintf("permission_escalation: provider switch cannot raise permissions on to-do %s from %q to %q",

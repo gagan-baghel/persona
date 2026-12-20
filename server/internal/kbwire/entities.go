@@ -233,7 +233,7 @@ type Entry struct {
 	Relevance           int               `json:"relevance"`
 	Tags                []string          `json:"tags,omitempty"`
 	Updated             time.Time         `json:"updated"`
-	Seen                time.Time         `json:"seen,omitzero"`
+	Seen                time.Time         `json:"seen,omitzero"` // first discovery of the stored item
 	BodyState           string            `json:"body_state,omitempty"`
 	BodyBytes           int               `json:"body_bytes,omitempty"`
 	BodyFetchedAt       time.Time         `json:"body_fetched_at,omitzero"`
@@ -253,6 +253,8 @@ type Entry struct {
 	// RecordingKind is a recording's kind: meeting, note or day (#8731), so a list can mark notes and all-day
 	// recordings among meetings. Absent on other kinds, and from a hub before it.
 	RecordingKind string `json:"recording_kind,omitempty"`
+	// RecordingDate is a civil date for internal range selection. Updated retains its wire representation.
+	RecordingDate string `json:"-"`
 	// MeetingID is a recording's imported meeting (#8872): the id of the meetings item it overlaps, as the meetings list
 	// has it, so a Meetings list shows the two as one row. Absent on other kinds, before a match, and from a hub before it.
 	MeetingID string `json:"meeting_id,omitempty"`

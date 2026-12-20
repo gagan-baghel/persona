@@ -723,3 +723,165 @@ func TestSpendCapLazyLocationInConfigureAndNilStoreHydrate(t *testing.T) {
 		}
 	})
 }
+
+// taggedWindowStore is a comparable type whose interface field holds a func, so == on two of them panics (#36112).
+type taggedWindowStore struct {
+	spendcap.WindowStore
+	tag any
+}
+
+func TestSpendCapWindowStoreSwapUncomparableValue(t *testing.T) {
+	t.Parallel()
+	ws := &memWindowStore{}
+	st := taggedWindowStore{WindowStore: ws, tag: func() {}}
+	lim := spendcap.New()
+	lim.Configure(spendcap.WithWindowStore(st))
+	lim.Configure(spendcap.WithWindowStore(st))
+	lim.RecordModelCall(context.Background(), "m1", "api", aiwire.Usage{InputTokens: 10}, false)
+	if err := lim.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if ws.upserts.Load() == 0 {
+		t.Fatal("the swapped-in store received no writes")
+	}
+}
+
+func TestSpendCapTrailingDebounceAndShutdownFlush(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	dayStart := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	pricer := func(string) *proto.ModelPrice { return &proto.ModelPrice{Input: 10.0} }
+
+	t.Run("trailing debounce timer persists final update without another call", func(t *testing.T) {
+		flushed := make(chan assistantwire.SpendingCapWindowUsage, 4)
+		ws := &memWindowStore{
+			onUpsert: func(u assistantwire.SpendingCapWindowUsage) {
+				if u.Window == assistantwire.SpendingCapWindowDaily && u.Calls == 2 && u.EstimatedCostUSD >= 2.99 {
+					select {
+					case flushed <- u:
+					default:
+					}
+				}
+			},
+		}
+		lim := spendcap.New(
+			spendcap.WithClock(func() time.Time { return now }),
+			spendcap.WithPricer(pricer),
+			spendcap.WithWindowStore(ws),
+			spendcap.WithPersistInterval(60*time.Millisecond),
+		)
+		t.Cleanup(func() { _ = lim.Shutdown(ctx) })
+		if err := lim.HydrateWindows(ctx); err != nil {
+			t.Fatal(err)
+		}
+		// 1st call flushes immediately (lastPersistAt was zero).
+		lim.RecordModelCall(ctx, "m1", "api", aiwire.Usage{InputTokens: 100_000}, false) // $1
+		if ws.upserts.Load() == 0 {
+			t.Fatal("expected initial upsert on 1st call")
+		}
+		// 2nd call arrives inside the 60ms debounce window; no 3rd call ever arrives.
+		lim.RecordModelCall(ctx, "m1", "api", aiwire.Usage{InputTokens: 200_000}, false) // total $3
+		select {
+		case <-flushed:
+		case <-time.After(1 * time.Second):
+			got, _, ok, _ := ws.LoadSpendCapWindow(ctx, assistantwire.SpendingCapWindowDaily, dayStart)
+			t.Fatalf("trailing debounce timer did not persist final debounced update: ok=%v got=%+v", ok, got)
+		}
+	})
+
+	t.Run("Shutdown flushes final debounced update before exit across restart", func(t *testing.T) {
+		ws := &memWindowStore{}
+		l1 := spendcap.New(
+			spendcap.WithClock(func() time.Time { return now }),
+			spendcap.WithPricer(pricer),
+			spendcap.WithWindowStore(ws),
+			spendcap.WithPersistInterval(time.Hour),
+		)
+		if err := l1.HydrateWindows(ctx); err != nil {
+			t.Fatal(err)
+		}
+		l1.RecordModelCall(ctx, "m1", "api", aiwire.Usage{InputTokens: 100_000}, false) // immediate
+		l1.RecordModelCall(ctx, "m1", "api", aiwire.Usage{InputTokens: 400_000}, false) // debounced
+		if err := l1.Shutdown(ctx); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+		// Restarted limiter hydrates exact total ($5, 2 calls) from WindowStore.
+		l2 := spendcap.New(
+			spendcap.WithClock(func() time.Time { return now }),
+			spendcap.WithPricer(pricer),
+			spendcap.WithWindowStore(ws),
+		)
+		t.Cleanup(func() { _ = l2.Shutdown(ctx) })
+		if err := l2.HydrateWindows(ctx); err != nil {
+			t.Fatalf("restarted HydrateWindows: %v", err)
+		}
+		snap := l2.Snapshot()
+		if snap.Daily.Calls != 2 || snap.Daily.TotalTokens != 500_000 || snap.Daily.EstimatedCostUSD < 4.99 {
+			t.Fatalf("restarted snapshot lost debounced update: %+v", snap.Daily)
+		}
+
+		// Late writes after Shutdown must NOT touch WindowStore or spawn timers.
+		upsertsBefore := ws.upserts.Load()
+		l1.RecordModelCall(ctx, "m1", "api", aiwire.Usage{InputTokens: 100_000}, false)
+		if ws.upserts.Load() != upsertsBefore {
+			t.Fatalf("post-Shutdown write leaked to WindowStore: before=%d after=%d", upsertsBefore, ws.upserts.Load())
+		}
+		// Re-configuring a fresh WindowStore resets persistClosed and resumes persistence.
+		ws2 := &memWindowStore{}
+		l1.Configure(spendcap.WithWindowStore(ws2))
+		if err := l1.FlushWithTimeout(-1); err != nil {
+			t.Fatalf("FlushWithTimeout(-1) after re-configure: %v", err)
+		}
+		if ws2.upserts.Load() == 0 {
+			t.Fatal("expected WithWindowStore(nonNil) to re-enable persistence after Shutdown")
+		}
+		if err := l1.ShutdownWithTimeout(0); err != nil {
+			t.Fatalf("ShutdownWithTimeout(0): %v", err)
+		}
+	})
+
+	t.Run("transient DB error during trailing persist re-arms retry and succeeds on recovery", func(t *testing.T) {
+		var attempts atomic.Int32
+		recovered := make(chan assistantwire.SpendingCapWindowUsage, 4)
+		ws := &memWindowStore{}
+		ws.onUpsert = func(u assistantwire.SpendingCapWindowUsage) {
+			if u.Window == assistantwire.SpendingCapWindowDaily && u.Calls == 2 {
+				if attempts.Add(1) == 1 {
+					// Attempt 1 sees the pre-armed upsertErr (captured before onUpsert) and fails;
+					// clear upsertErr now so the re-armed trailing retry succeeds.
+					ws.mu.Lock()
+					ws.upsertErr = nil
+					ws.mu.Unlock()
+					return
+				}
+				select {
+				case recovered <- u:
+				default:
+				}
+			}
+		}
+		lim := spendcap.New(
+			spendcap.WithClock(func() time.Time { return now }),
+			spendcap.WithPricer(pricer),
+			spendcap.WithWindowStore(ws),
+			spendcap.WithPersistInterval(25*time.Millisecond),
+		)
+		t.Cleanup(func() { _ = lim.Shutdown(ctx) })
+		if err := lim.HydrateWindows(ctx); err != nil {
+			t.Fatal(err)
+		}
+		lim.RecordModelCall(ctx, "m1", "api", aiwire.Usage{InputTokens: 100_000}, false) // immediate
+		ws.mu.Lock()
+		ws.upsertErr = errors.New("transient pg connection reset")
+		ws.mu.Unlock()
+		lim.RecordModelCall(ctx, "m1", "api", aiwire.Usage{InputTokens: 200_000}, false) // debounced -> fails once, then retries!
+		select {
+		case <-recovered:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("trailing retry did not recover after transient DB error (attempts=%d)", attempts.Load())
+		}
+		if got := attempts.Load(); got < 2 {
+			t.Fatalf("expected >= 2 upsert attempts across retry, got %d", got)
+		}
+	})
+}

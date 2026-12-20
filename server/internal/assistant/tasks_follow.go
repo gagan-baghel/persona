@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -976,8 +977,8 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		if res := s.unheardPeersSettled(ctx, agents, provenStopped, last); res != settleTaken {
 			return res
 		}
-		if !heard && taskapp.TurnEndInterrupted(items) && (taskapp.IsLateNativeAbortAfterTurnEnd(items) || s.taskHasNoOpenRound(t.ID)) {
-			return settleRefused // a late native abort after a round already closed or was judged never reopens the task
+		if taskapp.TurnEndInterrupted(items) && (taskapp.IsLateNativeAbortAfterTurnEnd(items) || !heard && s.taskHasNoOpenRound(t.ID)) {
+			return settleRefused // a late native abort never reopens the task, nor ends a heard start whose prompt is not in yet
 		}
 		if !heard {
 			s.logf("task %s: its agent %s/%s ended a turn with no start heard: taken up", t.ID, last.MachineID, short(last.SessionID))
@@ -1072,6 +1073,11 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	if read {
 		quiet = quietTurnKind(items, stopped)
 	}
+	reconcileBudget := func() {
+		if read {
+			budgetRuntime(s).ReconcileTranscript(cctx, t.ID, t.Origin, last.MachineID, last.SessionID, items)
+		}
+	}
 	if cut.SessionID != "" {
 		s.forgetStop(last.MachineID, last.SessionID, stop)
 		if _, again := s.takeTurn(cctx, t, last, items, end, named, since, turnInterrupted); again {
@@ -1080,9 +1086,9 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 			}
 			return settleTaken // this very turn was taken up before: no second receipt
 		}
+		reconcileBudget()
 		// A turn cut off by the model service is no end of the work: an interrupted receipt (with "Continue" on the card),
 		// and nothing to judge or close (#1516).
-		s.observeTaskSoftFail(cctx, t, cut, taskapp.SameSessionItems(s.canonical(cut.MachineID), cut.SessionID, s.canonical(last.MachineID), last.SessionID, items), true, true)
 		s.logf("task %s: interrupted: %s", t.ID, clip(oneLine(cut.TurnError), 200))
 		where := [2]string{cut.MachineID, cut.SessionID}
 		body := receiptBody{Title: t.Title, State: "interrupted", Summary: i18n.T(s.lang(cctx), "assistant-tasks.interrupted"), Machine: name,
@@ -1103,6 +1109,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		if s.closedWhileRead(t.ID) {
 			return settleTaken
 		}
+		s.observeTaskSoftFail(cctx, t, cut, taskapp.SameSessionItems(s.canonical(cut.MachineID), cut.SessionID, s.canonical(last.MachineID), last.SessionID, items), true, true)
 		if read && turnread.Silent(items) && s.taskInboxTurnEnded(cctx, t, last, items, true) {
 			return settleTaken
 		}
@@ -1129,6 +1136,9 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 				s.taskInboxTurnEnded(cctx, t, last, items, true)
 			}
 			return settleTaken
+		}
+		if !again {
+			reconcileBudget()
 		}
 		s.emitNativeInterruptedTurn(cctx, t, last, name, items, read)
 		return settleTaken
@@ -1183,6 +1193,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 			}
 			return settleTaken
 		}
+		reconcileBudget()
 		// The Agent's row says so too, not "done" (#10187).
 		s.markQuietTurn(last, quiet)
 		l := s.lang(cctx)
@@ -1234,7 +1245,9 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	}
 	fire := nativeLoopStart(items)
 	if evidence := nativeLoopNoopEvidence(current, fire, text); current.DoneAt == nil && named && !stopped && evidence != "" {
-		s.takeTurnAs(cctx, t, last, items, end, true, since, turnLoopNoop, "", evidence)
+		if _, again := s.takeTurnAs(cctx, t, last, items, end, true, since, turnLoopNoop, "", evidence); !again {
+			reconcileBudget()
+		}
 		s.signalNativeLoopNoop(cctx, t)
 		return settleTaken
 	}
@@ -1276,6 +1289,9 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	turn, again := s.takeTurn(cctx, t, last, items, end, named, since, turnDone)
 	if again && turn.State != turnDone {
 		return settleTaken // it had an interrupted receipt
+	}
+	if !again {
+		reconcileBudget()
 	}
 	handledDecision := read && !stopped && answer != "" && s.decisionReplyTurnEnded(cctx, t, last, items, text)
 	switch id := receiptID(t.ID, turn); {
@@ -1350,7 +1366,7 @@ func (s *Service) observeTaskSoftFail(ctx context.Context, t Todo, sess proto.Se
 	}
 	res := s.softFailTracker().Observe(obs)
 	if res.EmitNotice() && t.Origin != "" {
-		_, _ = s.appendFeedOnce(ctx, res.NoticeFeedID(t.ID), t.Origin, feedNotice, t.ID, noticeBody{Text: res.NoticeText(t.Title)})
+		_, _ = s.appendFeedOnce(ctx, res.NoticeFeedID(t.ID), t.Origin, feedNotice, t.ID, noticeBody{Text: res.NoticeText(s.lang(ctx), t.Title)})
 	}
 	return res
 }
@@ -1792,6 +1808,14 @@ func (s *Service) sendToTaskAgent(ctx context.Context, conversation, todoID stri
 	if askedAt, ok := taskDecisionSend(ctx); ok {
 		clientMsgID = decisionSendClientMsgID(todoID, askedAt, c.SessionID, text)
 		params["client_msg_id"] = clientMsgID
+	}
+	_, ownerAns := ownerAnswerContext(ctx)
+	if (ownerAns || devicewire.IsOwnerAnswer(ctx)) && s.autonomyEngine().DetectExternalDataTurn(text, nil, false) == "" {
+		s.autonomyEngine().ClearSessionContentTaint(s.canonical(c.MachineID), c.SessionID, time.Now())
+		s.autonomyEngine().AttachOwnerClearParam(params, text)
+	} else {
+		todo, _ := s.todoNow(todoID)
+		s.autonomyEngine().PutContentTaint(params, s.autonomyEngine().PropagateTaskTaint(ctx, "", conversation, todo.InboxItem, "", text, time.Now()))
 	}
 	err = s.call(sctx, c.MachineID, DeviceSessionSend, params, nil)
 	reconciled := false

@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	larkgate "github.com/nwverse/persona/server/internal/larkgate"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 // spaceMain is PERSONA_SPACE outside any space: the assistant's main conversations and the ones beside them.
@@ -128,7 +129,7 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 			for _, s := range g.Secret {
 				held[s] = true
 			}
-			for _, m := range gateAuthRef.FindAllStringSubmatch(g.Auth.Value, -1) {
+			for _, m := range nodekit.GateAuthRef.FindAllStringSubmatch(g.Auth.Value, -1) {
 				held[m[1]] = true
 			}
 			if g.Relay && g.SocketEnv != "" {

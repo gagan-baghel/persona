@@ -23,8 +23,6 @@ import (
 // Native agy transcripts emit model, input_tokens (exclusive of cache_read_tokens), output_tokens,
 // and cache_read_tokens on PLANNER_RESPONSE steps, and compact context on CHECKPOINT steps.
 
-const agyMinCatalogWindow = 1024
-
 // agyMetaCacheMax bounds agyMetas. Every list rebuild (once a second) looks up the metadata of every Antigravity row:
 // the Desktop companion lists up to 256 conversations and the CLI companion up to 80, from two data directories,
 // plus the parents of sub-agents. The cache must hold a whole rebuild's worth: an LRU swept in order by more keys

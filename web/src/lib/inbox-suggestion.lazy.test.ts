@@ -5,6 +5,7 @@
 // line helpers) and all of its words on every first screen.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import early from "../i18n/early-namespaces.json";
 import startup from "../i18n/startup-namespaces.json";
 import * as events from "./inbox-events";
 import { statusOf } from "./inbox-suggestion";
@@ -22,9 +23,11 @@ describe("inbox-suggestion", () => {
     for (const first of ["./inbox.ts", "./inbox-list.ts", "./inbox-writes.ts"]) {
       expect(read(first)).not.toMatch(runtimeImport("\\./inbox-suggestion-acts"));
     }
-    // their words stay in the startup catalog: the main conversation's early entries read them before the rest of it
-    const eventKeys = startup.filter((key) => key === "lib-inbox-events" || key.startsWith("lib-inbox-events."));
-    expect(eventKeys.sort()).toEqual([
+    // their words are in the early catalog, not the first screen's: the main conversation's early entries read them
+    // before the rest of it, and no first-screen code does (#36209)
+    const eventWords = (list: string[]) => list.filter((key) => key === "lib-inbox-events" || key.startsWith("lib-inbox-events."));
+    expect(eventWords(startup)).toEqual([]);
+    expect(eventWords(early)).toEqual(expect.arrayContaining([
       "lib-inbox-events.agent_continued",
       "lib-inbox-events.agent_started",
       "lib-inbox-events.filed",
@@ -35,7 +38,7 @@ describe("inbox-suggestion", () => {
       "lib-inbox-events.sent",
       "lib-inbox-events.stale",
       "lib-inbox-events.todo_added",
-    ]);
+    ]));
   });
 
   it("is what inbox-events.ts offers the Inbox page", () => {

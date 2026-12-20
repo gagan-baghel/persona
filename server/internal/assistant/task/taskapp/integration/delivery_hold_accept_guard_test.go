@@ -270,3 +270,142 @@ func TestCloseoutCheckNamesPendingApprovalFiles(t *testing.T) {
 		t.Fatalf("PendingApprovalPaths(declared) = (%v, %v, %v), want empty missing", worked, hasCO, missing)
 	}
 }
+
+func seedLeaderDeliveryHoldTasks(t *testing.T, workerID string, told bool) (*dispositionTestStore, *assistant.Service) {
+	t.Helper()
+	ctx := t.Context()
+	hub := newWaitUntilIntegrationHub()
+	st := newDispositionTestStore()
+	now := time.Now().UTC().Truncate(time.Second)
+	if err := st.PutSetting(ctx, "assistant", map[string]any{
+		"machine_id":   "server",
+		"main":         "owner",
+		"tasks_kernel": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hub.setSessions("server", proto.Session{
+		SessionID: "owner", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Cwd: "/home/u/.persona/assistant",
+	})
+	hub.setSessions("box", proto.Session{
+		SessionID: "lead_sess", MachineID: "box", Assistant: false, Status: proto.StatusIdle, Cwd: "/code/app",
+	})
+	if err := st.CreateTodo(ctx, db.TodoRow{
+		ID:        "todo_leader",
+		Title:     "Coordinate rollout",
+		Origin:    "owner",
+		ItemType:  db.ItemTypeTask,
+		CreatedAt: now.Add(-2 * time.Hour),
+		UpdatedAt: now.Add(-2 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutTodoSupervision(ctx, db.TodoSupervisionRow{
+		TodoID:           "todo_leader",
+		Supervisor:       "owner",
+		SupervisorSource: "manual",
+		Reviews:          json.RawMessage(`[]`),
+		UpdatedAt:        now.Add(-2 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st.agents = append(st.agents, db.TodoAgentRow{
+		TodoID:    "todo_leader",
+		MachineID: "box",
+		SessionID: "lead_sess",
+		Source:    "leader",
+		LinkedAt:  now.Add(-2 * time.Hour),
+	})
+	if err := st.CreateTodo(ctx, db.TodoRow{
+		ID:        workerID,
+		Title:     "Draft worker plan",
+		Origin:    "box/lead_sess",
+		ItemType:  db.ItemTypeTask,
+		CreatedAt: now.Add(-time.Hour),
+		UpdatedAt: now.Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutTodoSupervision(ctx, db.TodoSupervisionRow{
+		TodoID:           workerID,
+		Supervisor:       "box/lead_sess",
+		SupervisorSource: "manual",
+		State:            "pending_review",
+		Reviews:          json.RawMessage(`[]`),
+		UpdatedAt:        now.Add(-30 * time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	delivery := map[string]any{
+		"state":   "pr",
+		"gate":    "Approve worker plan in docs/worker-plan.md",
+		"unblock": "user",
+		"at":      now.Add(-20 * time.Minute),
+	}
+	if told {
+		delivery["supervisor_told"] = now.Add(-5 * time.Minute)
+	}
+	if err := st.PutSetting(ctx, "assistant.todo_stages", map[string]any{
+		workerID: map[string]any{"delivery": delivery},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	service := assistant.New(assistant.Options{
+		Hub:     hub,
+		Devices: newWaitUntilDevices(hub),
+		Store:   func() assistant.Store { return st },
+		Logf:    func(string, ...any) {},
+	})
+	return st, service
+}
+
+// TestLeaderReviewAcceptedRefusedOverLiveDeliveryHold verifies the P1 finding on #35740:
+// leaderReview must also refuse bare accepted over a live supervisor-level delivery hold,
+// with leader-supported verdicts (needs_user / rework / stale marker escape) and no parked/user_check hints.
+func TestLeaderReviewAcceptedRefusedOverLiveDeliveryHold(t *testing.T) {
+	t.Run("bare_accepted_refused", func(t *testing.T) {
+		ctx := t.Context()
+		st, service := seedLeaderDeliveryHoldTasks(t, "todo_worker_hold", true)
+		res := callAgentTool(t, service, "box", "lead_sess", "task_review",
+			json.RawMessage(`{"todo_id":"todo_worker_hold","verdict":"accepted","note":"Worker plan looks done"}`))
+		if !res.IsError || len(res.Content) != 1 {
+			t.Fatalf("expected leader accepted refusal over live delivery_hold, got %+v", res)
+		}
+		msg := res.Content[0].Text
+		for _, want := range []string{"delivery hold", "needs_user", "rework", "stale marker:", "Approve worker plan in docs/worker-plan.md"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("leader refusal %q missing %q", msg, want)
+			}
+		}
+		for _, bad := range []string{"parked", "user_check"} {
+			if strings.Contains(msg, bad) {
+				t.Errorf("leader refusal %q should not suggest unsupported option %q", msg, bad)
+			}
+		}
+		if row, err := st.GetTodo(ctx, "todo_worker_hold"); err != nil || row.DoneAt != nil {
+			t.Fatalf("refused leader accept closed worker task: row=%+v err=%v", row, err)
+		}
+	})
+
+	t.Run("stale_marker_escape_allows_leader_accept", func(t *testing.T) {
+		ctx := t.Context()
+		st, service := seedLeaderDeliveryHoldTasks(t, "todo_worker_escape", true)
+		res := callAgentTool(t, service, "box", "lead_sess", "task_review",
+			json.RawMessage(`{"todo_id":"todo_worker_escape","verdict":"accepted","note":"stale marker: owner already approved worker plan"}`))
+		if res.IsError {
+			t.Fatalf("expected leader stale-marker escape to succeed, got %+v", res)
+		}
+		if row, err := st.GetTodo(ctx, "todo_worker_escape"); err != nil || row.DoneAt == nil {
+			t.Fatalf("expected worker closed after stale-marker escape: row=%+v err=%v", row, err)
+		}
+	})
+
+	t.Run("needs_user_allowed_for_leader", func(t *testing.T) {
+		_, service := seedLeaderDeliveryHoldTasks(t, "todo_worker_needs_user", true)
+		res := callAgentTool(t, service, "box", "lead_sess", "task_review",
+			json.RawMessage(`{"todo_id":"todo_worker_needs_user","verdict":"needs_user","reason":"Approve docs/worker-plan.md","recommend":"Approve rollout"}`))
+		if res.IsError {
+			t.Fatalf("expected leader needs_user over delivery_hold to succeed, got %+v", res)
+		}
+	})
+}

@@ -282,7 +282,6 @@ func strictProtectedExecution(m modelExecution) bool {
 var (
 	modelCommand  = modelswitch.ModelCommand
 	modelOutcome  = modelswitch.ModelOutcome
-	modelPicker   = modelswitch.ModelPicker
 	modelRecorded = modelswitch.ModelRecorded
 	modelRecordIn = modelswitch.ModelRecordIn
 )

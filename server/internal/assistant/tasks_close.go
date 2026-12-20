@@ -315,6 +315,7 @@ func (s *Service) stopTaskStartup(ctx context.Context, refused taskCloseRefused,
 	}
 	delete(refused, [2]string{a.machine, a.session})
 	s.tasks.softFail.Load().Reset(s.canonical(a.machine), a.session)
+	s.autonomyEngine().ClearSessionPivotBreaker(s.canonical(a.machine), a.session)
 	s.endSessionCards(a.machine, a.session, cards...)
 	s.logf("task %s: stopped agent %s/%s at its startup screen", a.todo, a.machine, a.session)
 	return true
@@ -392,6 +393,7 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 		}
 		delete(refused, key)
 		s.tasks.softFail.Load().Reset(s.canonical(machine), c.SessionID)
+		s.autonomyEngine().ClearSessionPivotBreaker(s.canonical(machine), c.SessionID)
 		s.logf("%s: closed reversible runtime agent %s/%s via session.retire_guarded", who, machine, c.SessionID)
 		return true
 	}
@@ -405,6 +407,7 @@ func (s *Service) retireAgent(ctx context.Context, refused taskCloseRefused, who
 	}
 	delete(refused, key)
 	s.tasks.softFail.Load().Reset(s.canonical(machine), c.SessionID)
+	s.autonomyEngine().ClearSessionPivotBreaker(s.canonical(machine), c.SessionID)
 	if msg := taskapp.RetireOutcomeLog(who, machine, c.SessionID, res.Stopped, res.Closed); msg != "" {
 		s.logf("%s", msg)
 	}

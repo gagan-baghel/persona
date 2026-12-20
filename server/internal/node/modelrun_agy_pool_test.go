@@ -1,3 +1,4 @@
+// Universal re-exec child entry for -test.run=^TestAgyWarmFakeACPHelper$; keep this file out of node_shard tags (Refs #33387).
 package node
 
 import (
@@ -21,13 +22,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // TestAgyWarmFakeACPHelper is re-executed as a subprocess by the warm-pool tests to emulate both
@@ -38,6 +37,34 @@ func TestAgyWarmFakeACPHelper(t *testing.T) {
 		return
 	}
 	os.Exit(runFakeAgyHelper(os.Args[1:]))
+}
+
+// soleWorkerLocked is the worker of the pool's only process key, nil when it has none; the caller holds p.Lock().
+// Tests that run a single launcher use it.
+func (p *agyModelRunPool) soleWorkerLocked() *agyWarmWorker {
+	return agyWarmWorkerFromMP(p.SoleWorkerLocked())
+}
+
+func setAgyWarmManaged(n *Node, launchers ...proto.ManagedLauncher) {
+	n.managed.mu.Lock()
+	defer n.managed.mu.Unlock()
+	if n.managed.byID == nil {
+		n.managed.byID = map[string]proto.ManagedLauncher{}
+	}
+	for _, l := range launchers {
+		n.managed.byID[l.Name] = l
+	}
+}
+
+func warmWorkerPID(t *testing.T, fx *fakeAgyWarmFixture) int {
+	t.Helper()
+	pool := fx.node.agyPool()
+	pool.Lock()
+	defer pool.Unlock()
+	if pool.soleWorkerLocked() == nil {
+		return 0
+	}
+	return pool.soleWorkerLocked().PID()
 }
 
 type fakeAgyTraceEvent struct {
@@ -795,88 +822,6 @@ func bytesTrimSpace(b []byte) []byte {
 	return []byte(strings.TrimSpace(string(b)))
 }
 
-type fakeAgyWarmFixture struct {
-	home      string
-	realAgy   string
-	tracePath string
-	node      *Node
-	exePath   string
-}
-
-func setupFakeAgyWarm(t *testing.T, extraEnv map[string]string) *fakeAgyWarmFixture {
-	t.Helper()
-	sh := loginShellProgram()
-	if sh == "" {
-		t.Skip("no supported login shell")
-	}
-	if _, err := exec.LookPath(sh); err != nil {
-		t.Skipf("login shell %q unavailable: %v", sh, err)
-	}
-	testBin, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	tracePath := filepath.Join(t.TempDir(), "trace.ndjson")
-	var envLines strings.Builder
-	envLines.WriteString("export PERSONA_FAKE_ACP_HELPER=1\n")
-	envLines.WriteString("export FAKE_ACP_TRACE=" + shellQuote(tracePath) + "\n")
-	for k, v := range extraEnv {
-		envLines.WriteString("export " + k + "=" + shellQuote(v) + "\n")
-	}
-	script := "#!/bin/sh\n" + envLines.String() + `exec ` + shellQuote(testBin) + ` -test.run=^TestAgyWarmFakeACPHelper$ -- "$@"` + "\n"
-	home := t.TempDir()
-	binDir := filepath.Join(home, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	exe := fakeexe.Write(t, filepath.Join(binDir, "agy"), script) // agy.exe on Windows (#32726)
-	rcLine := "export PATH=" + scriptPath(binDir) + ":$PATH\n"
-	for _, rc := range []string{".zshrc", ".bashrc", ".bash_profile"} {
-		if err := os.WriteFile(filepath.Join(home, rc), []byte(rcLine), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("HOME", home)
-	clearPersonaHome(t)
-	t.Setenv("SHELL", sh)
-	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	agygeminidir.ForgetAll() // fixtures reuse launcher names
-	t.Cleanup(agygeminidir.ForgetAll)
-	withShellLaunchers(t)
-	launcherCache.Lock()
-	launcherCache.list = []proto.Launcher{{Name: "agy", Source: "zshrc", Agent: "agy"}}
-	launcherCache.Unlock()
-	probeCache.Lock()
-	oldAt, oldGot := probeCache.at, probeCache.got
-	probeCache.at = map[string]time.Time{"agy": time.Now()}
-	probeCache.got = map[string]proto.LauncherDetail{"agy": {Agent: "agy"}}
-	probeCache.Unlock()
-	t.Cleanup(func() {
-		probeCache.Lock()
-		probeCache.at, probeCache.got = oldAt, oldGot
-		probeCache.Unlock()
-	})
-	realAgy := filepath.Join(home, ".gemini", "antigravity-cli")
-	if err := os.MkdirAll(realAgy, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(realAgy, "antigravity-oauth-token"), []byte("tok-v1"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(realAgy, "settings.json"), []byte(`{"modelProvider":"oauth"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	n := &Node{home: home, dir: filepath.Join(home, ".persona"), logger: log.New(io.Discard, "", 0)}
-	t.Cleanup(n.closeAgyModelRunPool)
-	return &fakeAgyWarmFixture{
-		home:      home,
-		realAgy:   realAgy,
-		tracePath: tracePath,
-		node:      n,
-		exePath:   exe,
-	}
-}
-
 func readFakeTrace(t *testing.T, path string) []fakeAgyTraceEvent {
 	t.Helper()
 	b, err := os.ReadFile(path)
@@ -922,45 +867,9 @@ func waitAgyWarmUntil(t *testing.T, timeout time.Duration, cond func() bool, des
 	}
 }
 
-func TestPromptMatchesSlashCommandBoundaries(t *testing.T) {
-	cmds := map[string]struct{}{
-		"plan":     {},
-		"grill-me": {},
-		"learn":    {},
-		"custom":   {},
-	}
-	shouldMatch := []string{
-		"/plan",
-		"/PLAN",
-		"please check /plan now",
-		"try (/grill-me) before coding",
-		"run /learn.",
-		"line1\n/custom\nline2",
-		"帮我 /plan 一下",
-	}
-	for _, s := range shouldMatch {
-		if !modelpool.PromptMatchesSlashCommand(s, cmds) {
-			t.Errorf("expected slash command match for %q", s)
-		}
-	}
-	shouldNotMatch := []string{
-		"/plan/file.txt",
-		"/etc/plan/file.txt",
-		"./plan",
-		"foo/plan",
-		"https://example.com/plan",
-		"/plan.md",
-		"/planning",
-		"/plan-v2",
-		"/plan_1",
-		"plain prompt without slash",
-	}
-	for _, s := range shouldNotMatch {
-		if modelpool.PromptMatchesSlashCommand(s, cmds) {
-			t.Errorf("unexpected slash command match for path/text %q", s)
-		}
-	}
-}
+// TestPromptMatchesSlashCommandBoundaries moved to
+// internal/agentexec/modelpool/warm_pool_rules_whitebox_test.go (#33387,
+// W10-1b1).
 
 // Scenario 1: Warm reuse hit (same PID, exact Text ignoring thought chunks, Model, Usage,
 // isolated HOME/env/settings/empty agent.md, per-session brain/conversations/annotations cleanup,
@@ -2647,66 +2556,10 @@ func TestModelRunAgyWarmPoisonedEmptyAndCLIErrorsEvictWorker(t *testing.T) {
 	}
 }
 
-func TestAgyACPRPCErrorPreservesDataDetail(t *testing.T) {
-	sanitize := checkOutput
-	t.Run("replaces generic internal error with string data", func(t *testing.T) {
-		err := modelpool.ACPRPCError("agy", modelpool.NewRPCError(
-			-32603,
-			"Internal error",
-			json.RawMessage(`"RESOURCE_EXHAUSTED (code 429): Individual quota reached"`),
-		), sanitize)
-		if err == nil || !strings.Contains(err.Error(), "RESOURCE_EXHAUSTED (code 429): Individual quota reached") {
-			t.Fatalf("err = %v, want quota detail from error.data", err)
-		}
-		if strings.Contains(err.Error(), "Internal error") {
-			t.Fatalf("err = %v, should replace generic Internal error", err)
-		}
-	})
-
-	t.Run("appends structured details field", func(t *testing.T) {
-		err := modelpool.ACPRPCError("agy", modelpool.NewRPCError(
-			-32603,
-			"Request failed",
-			json.RawMessage(`{"details":"model gemini-foo unavailable"}`),
-		), sanitize)
-		if err == nil || !strings.Contains(err.Error(), "Request failed: model gemini-foo unavailable") {
-			t.Fatalf("err = %v, want structured details appended", err)
-		}
-	})
-
-	t.Run("extracts nested error.message", func(t *testing.T) {
-		err := modelpool.ACPRPCError("agy", modelpool.NewRPCError(
-			-32603,
-			"Internal error",
-			json.RawMessage(`{"error":{"message":"upstream overloaded"}}`),
-		), sanitize)
-		if err == nil || !strings.Contains(err.Error(), "upstream overloaded") {
-			t.Fatalf("err = %v, want nested error.message", err)
-		}
-	})
-
-	t.Run("avoids duplicating identical detail", func(t *testing.T) {
-		err := modelpool.ACPRPCError("agy", modelpool.NewRPCError(
-			-32602,
-			"invalid model",
-			json.RawMessage(`"invalid model"`),
-		), sanitize)
-		if err == nil || err.Error() != "model.run: invalid model" {
-			t.Fatalf("err = %v, want %q", err, "model.run: invalid model")
-		}
-	})
-
-	t.Run("keeps auth errors mapped to CodeModelRunLoggedOut", func(t *testing.T) {
-		err := modelpool.ACPRPCError("agy", modelpool.NewRPCError(
-			-32000,
-			"Internal error",
-			json.RawMessage(`{"details":"Authentication required"}`),
-		), sanitize)
-		if runCode(err) != proto.CodeModelRunLoggedOut {
-			t.Fatalf("err = %v, want CodeModelRunLoggedOut", err)
-		}
-	})
-}
+// TestAgyACPRPCErrorPreservesDataDetail moved to
+// internal/agentexec/modelpool/warm_pool_rules_whitebox_test.go (#33387,
+// W10-1b1): the node checkOutput policy is reproduced with the textfmt
+// pipeline, which is identical for these fixtures.
 
 // An agy listing --gemini-dir gets its folder by flag through the shell launcher (a wrapper passing "$@" on), warm and
 // cold, with the user's HOME; the folder is gone afterwards. One without the flag, or refusing the cached answer

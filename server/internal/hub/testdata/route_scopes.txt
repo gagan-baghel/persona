@@ -186,6 +186,8 @@ todos.write          DELETE /api/v1/todos/{id}/spaces/{mid}/{space...}
 -                    GET /api/v1/admin/artifacts
 -                    GET /api/v1/admin/devices
 -                    GET /api/v1/admin/devices/{credential_id}/owner
+-                    GET /api/v1/admin/dr/status
+-                    GET /api/v1/admin/dr/uncertain
 -                    GET /api/v1/admin/extensions
 -                    GET /api/v1/admin/extensions/-/metrics
 -                    GET /api/v1/admin/extensions/{id}
@@ -205,6 +207,7 @@ todos.write          DELETE /api/v1/todos/{id}/spaces/{mid}/{space...}
 -                    GET /api/v1/admin/routes
 -                    GET /api/v1/admin/sessions
 -                    GET /api/v1/admin/state
+-                    GET /api/v1/admin/tls/status
 -                    GET /api/v1/admin/usage-sources
 -                    GET /api/v1/agent-shares
 -                    GET /api/v1/agent-shares/{share_id}
@@ -247,6 +250,8 @@ assistant.ask        GET /api/v1/assistant
 -                    GET /api/v1/assistant/attention
 -                    GET /api/v1/assistant/autonomy/audit
 -                    GET /api/v1/assistant/availability
+-                    GET /api/v1/assistant/budgets
+-                    GET /api/v1/assistant/budgets/{workflow_id}
 -                    GET /api/v1/assistant/calls
 -                    GET /api/v1/assistant/calls/{id}
 assistant.ask        GET /api/v1/assistant/capabilities
@@ -304,6 +309,7 @@ health.archive.read  GET /api/v1/assistant/health/archive/status
 -                    GET /api/v1/assistant/integrations/{kind}/{id}
 leaders.read         GET /api/v1/assistant/leaders
 -                    GET /api/v1/assistant/live-calls
+machines.read        GET /api/v1/assistant/machine-capabilities
 machines.read        GET /api/v1/assistant/machine-resources
 -                    GET /api/v1/assistant/memory
 -                    GET /api/v1/assistant/memory/dreams
@@ -489,6 +495,7 @@ launchers.read       GET /api/v1/launchers
 -                    GET /api/v1/launchers/{name}/uses
 -                    GET /api/v1/looks
 machines.read        GET /api/v1/machines
+-                    GET /api/v1/machines/live-rate
 -                    GET /api/v1/machines/persona-session-filter
 machines.read        GET /api/v1/machines/{id}/metrics
 machines.read        GET /api/v1/machines/{id}/usage
@@ -515,6 +522,7 @@ machines.read        GET /api/v1/machines/{id}/usage
 -                    GET /api/v1/machines/{mid}/computer/apps
 -                    GET /api/v1/machines/{mid}/computer/clipboard
 -                    GET /api/v1/machines/{mid}/desktop
+-                    GET /api/v1/machines/{mid}/desktop/helper
 -                    GET /api/v1/machines/{mid}/diagnosis
 -                    GET /api/v1/machines/{mid}/dirs
 -                    GET /api/v1/machines/{mid}/doctor
@@ -678,6 +686,7 @@ agents.read          GET /api/v1/sessions/{mid}/{sid}/swarm
 -                    GET /api/v1/settings/inbox-twin
 -                    GET /api/v1/settings/spending-cap
 -                    GET /api/v1/settings/web-fonts
+-                    GET /api/v1/settings/workflow-budget
 -                    GET /api/v1/sharing/site
 -                    GET /api/v1/skills
 style.read           GET /api/v1/style/resolve
@@ -796,6 +805,8 @@ todos.write          PATCH /api/v1/todos/{id}
 -                    POST /api/v1/admin/cli/bus-token
 -                    POST /api/v1/admin/devices/pair
 -                    POST /api/v1/admin/doctor
+-                    POST /api/v1/admin/dr/uncertain/{seq}/resolve
+-                    POST /api/v1/admin/dr/unquarantine
 -                    POST /api/v1/admin/extensions/install
 -                    POST /api/v1/admin/extensions/preview
 -                    POST /api/v1/admin/extensions/{id}/egress/allow
@@ -822,6 +833,7 @@ todos.write          PATCH /api/v1/todos/{id}
 -                    POST /api/v1/admin/restart
 -                    POST /api/v1/admin/setup
 -                    POST /api/v1/admin/setup-code
+-                    POST /api/v1/admin/tls/rotate
 -                    POST /api/v1/admin/usage-sources
 -                    POST /api/v1/admin/usage-sources/test
 -                    POST /api/v1/agent-shares
@@ -846,6 +858,7 @@ agents.control       POST /api/v1/agents/sessions/{id}/read
 -                    POST /api/v1/assistant/ai-search
 -                    POST /api/v1/assistant/approvals/{id}/explanation
 -                    POST /api/v1/assistant/autonomy/audit/{id}/rollback
+-                    POST /api/v1/assistant/budgets/{workflow_id}/resume
 -                    POST /api/v1/assistant/calls/{id}/feedback
 -                    POST /api/v1/assistant/calls/{id}/state
 -                    POST /api/v1/assistant/captures
@@ -1105,6 +1118,7 @@ agents.control       POST /api/v1/interactions/{id}/resolve
 -                    POST /api/v1/machines/{mid}/computer/phone-screen
 -                    POST /api/v1/machines/{mid}/computer/{action}
 -                    POST /api/v1/machines/{mid}/deploy
+-                    POST /api/v1/machines/{mid}/desktop/helper
 -                    POST /api/v1/machines/{mid}/doctor/fix
 -                    POST /api/v1/machines/{mid}/files
 -                    POST /api/v1/machines/{mid}/files/chmod
@@ -1542,6 +1556,7 @@ push.grading         PUT /api/v1/push/grading/layer
 -                    PUT /api/v1/settings/inbox-twin
 -                    PUT /api/v1/settings/spending-cap
 -                    PUT /api/v1/settings/web-fonts
+-                    PUT /api/v1/settings/workflow-budget
 -                    PUT /api/v1/sharing/site
 -                    PUT /api/v1/subscriptions/{id}
 todos.write          PUT /api/v1/tasks/{id}/agents/{mid}/{sid}

@@ -38,6 +38,24 @@ func ShellStartupNoise(line string) bool {
 		strings.HasPrefix(msg, "cannot set terminal process group (") && strings.HasSuffix(msg, "): Inappropriate ioctl for device")
 }
 
+// DropShellStartupNoise removes the two warnings an interactive bash prints when it has no terminal (a node run as a
+// daemon, CI), Ubuntu's hint on how to use sudo, and the "exit" it echoes last when the script runs the exit builtin:
+// they are not a command's output and would crowd the last lines the user sees.
+func DropShellStartupNoise(out string) string {
+	lines := strings.Split(strings.TrimRight(out, "\r\n"), "\n")
+	kept := lines[:0]
+	for _, line := range lines {
+		if !ShellStartupNoise(strings.TrimRight(line, "\r")) {
+			kept = append(kept, line)
+		}
+	}
+	// Only a script ending in the exit builtin makes bash echo this; "claude update" itself never does.
+	if last := len(kept) - 1; last >= 0 && strings.TrimRight(kept[last], "\r") == "exit" {
+		kept = kept[:last]
+	}
+	return strings.Join(kept, "\n")
+}
+
 // CodexExecOut is the classified result of `codex exec --json` JSONL events.
 type CodexExecOut struct {
 	text      string

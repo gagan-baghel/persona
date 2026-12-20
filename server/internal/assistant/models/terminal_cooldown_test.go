@@ -206,3 +206,75 @@ func TestLauncherHealthSnapshotNonBlockingWhileLocked(t *testing.T) {
 		t.Fatalf("non-blocking snapshot=%+v ok=%t", recs, ok)
 	}
 }
+
+// A production half-open probe acquiring or reopening a canary-tripped cooldown clears canaryOnly ownership
+// so subsequent ClearCanary / TripCanary calls cannot wipe or overwrite the production cooldown.
+func TestTerminalCooldownProductionProbeClearsCanaryOwnership(t *testing.T) {
+	now := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	c := &Component{}
+	c.terminalCooldown.Now = func() time.Time { return now }
+	c.terminalCooldown.Cooldown = 10 * time.Minute
+	key := terminalCooldownKey{Provider: "launcher.gw", Model: "m1"}
+
+	if !c.terminalCooldown.TripCanary(key, "empty_response") {
+		t.Fatal("TripCanary should open canary-owned cooldown")
+	}
+	if c.terminalCooldown.CoolingDownNonCanary(key) {
+		t.Fatal("canary-owned entry must not report CoolingDownNonCanary")
+	}
+
+	// Expire term -> production Acquire takes ownership (canaryOnly becomes false).
+	now = now.Add(11 * time.Minute)
+	route, tok := c.terminalCooldown.Acquire(key)
+	if route != PurposeRouteProbe || tok == 0 {
+		t.Fatalf("Acquire after canary expiry = (%v, %d), want probe", route, tok)
+	}
+	if !c.terminalCooldown.CoolingDownNonCanary(key) {
+		t.Fatal("in-flight production probe must clear canaryOnly ownership")
+	}
+	// ClearCanary must NOT drop an entry owned by an in-flight production probe.
+	c.terminalCooldown.ClearCanary(key)
+	if !c.terminalCooldown.CoolingDown(key) {
+		t.Fatal("ClearCanary wiped an in-flight production probe")
+	}
+
+	// Failed production probe reopens as production-owned with non-canary reason; ClearCanary still cannot clear it.
+	c.terminalCooldown.RecordProbe(key, tok, false)
+	if !c.terminalCooldown.CoolingDownNonCanary(key) {
+		t.Fatal("reopened failed production probe must remain non-canary owned")
+	}
+	c.terminalCooldown.ClearCanary(key)
+	if !c.terminalCooldown.CoolingDown(key) {
+		t.Fatal("ClearCanary wiped a reopened production cooldown")
+	}
+	snaps := c.TerminalCooldownSnapshots(now.Add(time.Minute))
+	if len(snaps) != 1 || snaps[0].Reason() != "probe_failed" {
+		t.Fatalf("reopened production cooldown snapshot = %+v, want reason probe_failed", snaps)
+	}
+
+	// When production cooldown is disabled, canary ownership stays preserved during half-open probes.
+	dis := terminalCooldownBook{Now: func() time.Time { return now }, Cooldown: 10 * time.Minute}
+	dis.SetEnabled(false)
+	dis.TripCanary(key, "empty_response")
+	now = now.Add(11 * time.Minute)
+	if r, _ := dis.Acquire(key); r != PurposeRouteProbe {
+		t.Fatalf("disabled book canary probe acquire = %v, want probe", r)
+	}
+	if r2, _ := dis.Acquire(key); r2 != purposeRouteFallback {
+		t.Fatalf("disabled book concurrent acquire during canary probe = %v, want fallback", r2)
+	}
+
+	// If a production probe aborts locally (ReleaseProbe) before reaching upstream, canaryOnly ownership must be restored.
+	rel := terminalCooldownBook{Now: func() time.Time { return now }, Cooldown: 10 * time.Minute}
+	rel.TripCanary(key, "empty_response")
+	now = now.Add(11 * time.Minute)
+	routeRel, tokRel := rel.Acquire(key)
+	if routeRel != PurposeRouteProbe || tokRel == 0 {
+		t.Fatalf("Acquire for ReleaseProbe test = (%v, %d), want probe", routeRel, tokRel)
+	}
+	rel.ReleaseProbe(key, tokRel)
+	rel.ClearCanary(key)
+	if rel.CoolingDown(key) {
+		t.Fatal("ClearCanary should clear cooldown after aborted production probe restored canaryOnly ownership")
+	}
+}

@@ -182,8 +182,8 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 	// looked up (a re-read of the transcript's tail) and its claude is watched (#2474). Never take this fast path
 	// before hub state finishes loading or for any guest/revoked-guest session.
 	isGuestEarly, _, _, _, _ := n.guestSessionInfoFast(sid, in.Cwd)
-	if in.HookEventName == "PreToolUse" && in.ToolName == "Bash" && !bashNamesCua(toolInput) && !bashNamesOp(toolInput) && n.recordsLoaded() && !isGuestEarly && !n.isAssistantSession(sid) && !req.WriteBoundary {
-		return nil, nil // not a conversation started with the write boundary either: that one is checked below
+	if in.HookEventName == "PreToolUse" && in.ToolName == "Bash" && !bashNamesCua(toolInput) && !bashNamesOp(toolInput) && n.recordsLoaded() && !isGuestEarly && !n.isAssistantSession(sid) && !req.WriteBoundary && !n.hasSessionContentTaint(sid) {
+		return nil, nil // not a conversation started with the write boundary or content taint either: checked below
 	}
 	createdAt := time.Now().UTC() // legacy client without occurrence transport
 	if req.CreatedAt != nil && !req.CreatedAt.IsZero() {
@@ -293,6 +293,17 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 			return preToolDecision("deny", "Bash is not available in guest sessions."), nil
 		}
 		if !n.isAssistantSession(sid) {
+			if out, handled, err := n.taintPivotOutcome(ctx, sid, in.Cwd, c.Command, in.PermissionMode, ix); handled || err != nil {
+				if err != nil {
+					return nil, err
+				}
+				if out.decision == "deny" || (out.decision != "" && !req.WriteBoundary) {
+					return preToolDecision(out.decision, out.reason), nil
+				}
+				if out.decision == "" {
+					return nil, nil
+				}
+			}
 			if !req.WriteBoundary {
 				return nil, nil
 			}
@@ -455,7 +466,7 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 		// Inbox handling conversations process untrusted external input, so never offer a whole-tool
 		// Bash session grant that would auto-approve arbitrary later shell mutations (#15267).
 		// Guests never receive hub-remembered Always allow grants.
-		if assistant && !isGuest && !(in.ToolName == "Bash" && n.assistantOrigin(sid) == originInbox) {
+		if assistant && !isGuest && !n.taintEnforcesSession(sid) && !(in.ToolName == "Bash" && n.assistantOrigin(sid) == originInbox) {
 			alwaysKey := "tool:" + in.ToolName
 			if scope := fileRuleScope(in.ToolName, toolInput); scope != "" {
 				// Claude Code matches path rules on Read and Edit only; Edit(path) covers every file-editing tool,
@@ -508,11 +519,11 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 			// A malformed envelope (foldOK=false) grants nothing; the MCP server
 			// rejects the call anyway, and the one-shot allow still lets the chain
 			// return its validation error.
-			if res.Always && foldOK {
+			if res.Always && foldOK && !n.taintEnforcesSession(sid) {
 				n.foldGrants.Grant(sid, foldInner)
 				n.logf("fold always-grant %s for session %s", foldInner, short(sid))
 			}
-		case res.Always && !assistant && !isGuest:
+		case res.Always && !assistant && !isGuest && !n.taintEnforcesSession(sid):
 			d["updatedPermissions"] = []any{map[string]any{
 				"type": "addRules", "rules": []any{rule},
 				"behavior": "allow", "destination": "session",

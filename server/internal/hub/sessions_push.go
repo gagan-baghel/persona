@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The session lists the apps get (docs/protocol/protocol.md "Session deltas", docs/server/server.md "Traffic pushed to the app"). An app that asks for
@@ -54,10 +55,6 @@ func encodeStamped(list []proto.Session, manager string) []sentSession {
 
 func encodeRows(list []proto.Session, stamp bool, manager string, size int) []sentSession {
 	return sessioncache.EncodeRows(list, stamp, manager, size)
-}
-
-func listRow(s *proto.Session, stamp bool, manager string) []byte {
-	return sessioncache.ListRow(s, stamp, manager)
 }
 
 func sessionsMessage(machine string, list []sentSession) []byte {
@@ -226,13 +223,22 @@ func (h *Hub) broadcastSessions(m *Machine, list []proto.Session) {
 	}
 }
 
-// snapshotSessions sends a delta app that just connected a machine's whole list (without the Codex history), what
-// later deltas build on. Under sessionsMu, so no delta for the machine can come between the list and the record.
+// snapshotSessions orders the initial list with broadcasts. Only delta clients need a baseline.
 func (h *Hub) snapshotSessions(c *client, m *Machine) {
 	h.sessionsMu.Lock()
 	defer h.sessionsMu.Unlock()
 	kept := m.keptSessions()
-	shown := sessioncache.ForDelta(m.kept.Encode(h.shown(m.cfg.ID, kept), h.machineOwner(m.cfg.ID), m.rawsFor(kept)), nil)
+	visible := h.shown(m.cfg.ID, kept)
+	rows := m.kept.Encode(visible, h.machineOwner(m.cfg.ID), m.rawsFor(kept))
+	if !c.delta {
+		if visible == nil {
+			c.sendJSON(proto.NewSessionsEvent(wireids.MachineID(m.cfg.ID), nil))
+		} else if len(rows) == len(visible) { // sendJSON dropped the frame on any bad row
+			c.queue(sessioncache.SessionsMessage(m.cfg.ID, rows))
+		}
+		return
+	}
+	shown := sessioncache.ForDelta(rows, nil)
 	have := make(map[string][]byte, len(shown))
 	for _, s := range shown {
 		have[s.ID] = s.Listed()

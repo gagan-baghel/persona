@@ -909,13 +909,17 @@ var movedClusters = []struct {
 	// that left without one.
 	{"assistant", "assistant/cardanswer", nil, []string{"answeredItems", "questionAnswers", "countAnswered", "fitAnswered",
 		"answeredTextMax", "answeredTotalMax", "answeredItemsMax"}},
-	// Quick capture (#7891, #13502): taking a capture in and the list, the loop that sorts, tags and files the
-	// captures, its push and the briefing's lines, a component whose accessor, Host adapter and forwarders are in the
-	// root's capture_sort.go, which stays as its side. So the prefixes are the two files that left whole, by their full
-	// names, which neither capture_sort.go nor the root's captures_test.go matches (the check does not read tests). The
-	// row lists the top-level names that left the root, all three files' (the package keeps them unexported); the root
-	// keeps captureWork as an alias of the package's Work, and the rest were Service methods, which the check does not
-	// read.
+	// Quick capture (#7891, #13502), moved in two steps under tracking #35361. It first left the root whole for
+	// assistant/captures, then PR-C3 split that package: the Core READ plane (the GET list projection and
+	// BriefLines) stays in assistant/captures, while the WRITE route and the sort/tag/file/push loop moved on into
+	// the optional built-in module modules/captures behind internal/captureshost. The root's capture_sort.go stays as
+	// the thin seam wiring and the captureSeam adapter and declares none of the locked names. The prefixes are the
+	// two files that first left the root whole, by their full names, which capture_sort.go and the root's
+	// captures_test.go do not match (the check does not read tests). The row lists the top-level names that left the
+	// root across the move (the read names stay unexported in assistant/captures, the write-engine names now live in
+	// modules/captures); the rest were Service methods, which the check does not read. No second row locks the
+	// assistant/captures -> modules/captures hop: the two packages share the Host/Track/New names across import paths,
+	// and that split is held by the layer/import and module-classification guards instead.
 	{"assistant", "assistant/captures", []string{"captures.go", "capture_brief.go"}, []string{"captureStore",
 		"captureTextMax", "captureURLMax", "captureBodyMax", "captureListMax", "captureClientID", "captureSources",
 		"captureKinds", "captureStatuses", "captureStrings", "captureCats", "wireCapture", "captureNoteMax",
@@ -1157,18 +1161,22 @@ var movedClusters = []struct {
 		"lookUploadMaxImage", "lookUploadMaxTotalImages", "lookUploadMinSide", "lookUploadMaxName",
 		"lookUploadMaxSub", "lookUploadMaxPixels",
 	}},
-	// The isolated preview-origin pure rules (#34788, Lane H2): target-path validation,
+	// The isolated preview-origin pure rules (#34788, Lane H2/H2b): target-path validation,
 	// frame-ancestors CSP build/strip, outbound credential/cookie stripping, response framing,
-	// WebSocket/HTML predicates, the master-token hash and the AES-GCM session envelope moved to
+	// WebSocket/HTML predicates, the master-token hash, the AES-GCM session envelope, the
+	// Host/Origin/DNS canonicalizers and the session-cookie constructor moved to
 	// hub/previeworigin, a library with no Host. preview_origin.go stays in the root for the HTTP
-	// handlers, key derivation, code/device state, routing and the shared Host/Origin canonicalizers,
-	// and calls the package through its exported CleanPath/CSPFrameAncestors/Strip* /SealToken/
-	// OpenToken entry points. The wire path and cookie name remain as root aliases, so they are not
-	// in the locked name list. The row lists the top-level names that left under their old names.
+	// handlers, key derivation, code/device state and routing. config_preview.go keeps one-line
+	// forwarders for the canonicalizers still called by the public/sandbox/artifact/pairing config
+	// surfaces (those lowercase names therefore stay declared and are not locked); the
+	// preview-only previewHostLabel and setPreviewSessionCookie have no root caller left and are
+	// locked out. The wire path and cookie name remain as root aliases, so they are not in the
+	// locked name list. The row lists the top-level names that left under their old names.
 	{"hub", "hub/previeworigin", nil, []string{
 		"previewMasterHash", "previewCSPFrameAncestors", "cleanPreviewPath", "isWebSocketUpgrade",
 		"previewStrippedCookies", "stripPreviewOutboundCredentials", "applyPreviewResponseHeaders",
 		"stripCSPFrameAncestors", "wantsPreviewHTML",
+		"previewHostLabel", "setPreviewSessionCookie",
 	}},
 	// The relay quote text rules (#34788, Lane C1): the whitespace-folded byte-preserving excerpt matcher and the
 	// quote-carried send-result wording moved from relay_quote.go to relayfold/quote.go, beside the quiet-relay fold
@@ -1270,6 +1278,13 @@ var movedClusters = []struct {
 		"artifactStateMaxActive", "artifactStateBucketsLimit",
 		"artifactRateAnonIP", "artifactRateAnonPage", "artifactRateOwner", "artifactRateAuthIP",
 		"artifactRatePreview", "artifactRateGuestAppend",
+		// Phase 2a (#34788) sank the zero-fixture state rules and projections: the JSON item/list projections,
+		// the banner injection, the loopback-origin predicate and the exact wire/error mappings now live in
+		// the package (StateItemOf/StateListOf/InjectBanner/IsLoopbackHost/StateBusError/...). The root keeps
+		// one-line forwarders for the handler call sites, so only the symbols with no root declaration left
+		// are locked here; the moved standalone TestIsPublicArtifactStateRoute moved to state_route_test.go.
+		"artifactStateItemOf", "artifactStateListOf", "injectArtifactBanner", "artifactBannerHTML",
+		"isLoopbackArtifactHost",
 	}},
 	// The Feishu/Lark liaison's stateless rules (#34788, Lane M2 Wave 1) moved from the three
 	// collab_lark*.go manager files into the existing collabport neutral port as Lark* rules
@@ -1315,6 +1330,18 @@ var movedClusters = []struct {
 	// every pushburst export (GradingConfig/GradingEffective/Option/TodoPushBook/...) from being
 	// redeclared as an exported root symbol.
 	{"hub", "hub/pushburst", nil, nil},
+	// Phase 1a of the terminal architecture blueprint (#34788): the read-only
+	// effective push-grading sample split into a pure per-manager resolution
+	// library (hub/push/rules: NormalizeManager/Snapshot.ResolveForManager and
+	// the Layer/Snapshot aliases) and the concurrent TTL cache engine
+	// (hub/push/app: Cache single-flight/generation/fallback state machine over a
+	// narrow ReadFunc port). The hub root keeps the Store-backed
+	// readPushGradingSnapshot adapter, the historical lowercase aliases
+	// (pushGradingLayer/pushGradingSnapshot), the Pusher wiring and the
+	// pushGradingEffectiveCache facade; the root declares none of the new
+	// exported names (New is the shared component-name allowance).
+	{"hub", "hub/push/rules", nil, nil},
+	{"hub", "hub/push/app", nil, nil},
 	// Hub Stage 2 U1 (#34788): the self-update service discovery, systemd/launchd and process topology, update
 	// admission/Edge fences, development-backup browse shapes, database generation inspection, standalone upgrade
 	// check, status projection and candidate preflight converged from the eight flat selfupdate_*.go files into the

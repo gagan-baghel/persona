@@ -415,6 +415,8 @@
   "change_task_trust_remove_edit": "在「{machine}」的 {directory} 里改文件的任务，恢复为先出计划卡、等你点开始",
   "change_task_trust_remove_read": "不再记住「{machine}」的 {directory} 里的只读任务（只读任务本来就直接开始）",
   "title_idle_auto_compact": "空闲时压缩对话",
+  "title_idle_auto_compact_main_leads_only": "只自动压缩主对话和方向对话",
+  "change_idle_auto_compact_main_leads_only": "空闲压缩仅限主对话和方向对话：{before} → {after}",
   "title_idle_auto_compact_minutes": "整理前的空闲时间",
   "title_idle_auto_compact_tokens": "整理前的上下文大小",
   "change_idle_auto_compact": "空闲时压缩对话：{before} → {after}",

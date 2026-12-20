@@ -80,14 +80,6 @@ func (n *Node) agyDesktopParentCwd(parentID string, runtimeRows []proto.Session)
 	return ""
 }
 
-func agyDesktopFallbackTitle(s *proto.Session, meta agySessionMeta, hasMeta bool) string {
-	var first, sysPrompt string
-	if hasMeta {
-		first, sysPrompt = meta.First(), meta.SystemPrompt()
-	}
-	return runtimeextras.AgyDesktopFallbackTitle(s.LastText, first, sysPrompt, hasMeta, promptTitle)
-}
-
 func (n *Node) resolveAgyDesktopContext(s *proto.Session, meta agySessionMeta, hasMeta bool) {
 	runtimeextras.ApplyAgyDesktopContext(s, hasMeta, meta.ModTime(), meta.ContextTokens(), meta.OutputTokens(),
 		func() int { return n.agyContextWindowFor(s, s.Model, 0, int(s.ContextTokens)) },

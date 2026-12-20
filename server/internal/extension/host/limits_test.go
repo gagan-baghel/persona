@@ -14,7 +14,7 @@ func TestDefaultRPCLimits(t *testing.T) {
 	if lim.FrameBytes != 32<<20 || lim.ConcurrentRequests != 32 || lim.PendingCalls != 64 || lim.ControlReserve != 8 || lim.Mode != rpc.LimitsObserve {
 		t.Fatalf("unexpected default extension limits: %+v", lim)
 	}
-	for _, m := range []string{extension.MPing, extension.MInitialize, extension.MManifest} {
+	for _, m := range []string{extension.MPing, extension.MDrain, extension.MInitialize, extension.MManifest} {
 		if !slices.Contains(lim.ControlMethods, m) {
 			t.Fatalf("missing control method %q", m)
 		}

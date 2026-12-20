@@ -340,11 +340,22 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 
 	ictx, icancel := context.WithTimeout(cctx, wait)
 	if err = m.useEngine(ictx, peer); !handshakeInterrupted(err) {
+		peer.CallEpoch = m.d.opts.WriterEpoch
+		var mgrEpoch int64
+		var mgrScope string
+		if m.d.opts.WriterEpoch != nil {
+			mgrEpoch = m.d.opts.WriterEpoch()
+			if mgrEpoch > 0 {
+				mgrScope = cmp.Or(m.d.opts.ManagerID, assistantwire.AssistantID)
+			}
+		}
 		replay := m.d.takeReplay(ictx, m.cfg.ID)
 		c.info, err = buswire.Call(ictx, peer, devicewire.NodeInfoMethod, nodeproto.NodeInfoQuery{
 			ManagerFeatures:  []string{nodeproto.SourcePermissions, nodeproto.ToolVisibility, nodeproto.NetTunnel, nodeproto.SessionRouteLeases, nodeproto.SessionRouteFencing, nodeproto.SessionListPatch, assistantwire.NodeGoalWait, assistantwire.ManagerFeatureGoalSync},
 			RouteEpochPrefix: m.d.routeEpochs.prefixID(),
 			Replay:           replay,
+			ManagerEpoch:     mgrEpoch,
+			ManagerScope:     mgrScope,
 		})
 		if err != nil {
 			m.d.putBackReplay(m.cfg.ID, replay) // the node may never have seen it: the next connection asks again
@@ -456,6 +467,7 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 	}
 	m.mu.Unlock()
 	c.routeMu.Unlock()
+	m.fenceCapabilityManifest(!nodeHas(c.info, nodeproto.MachineCapabilityManifest))
 	if via == "ssh" && p.src != nil && p.src != m {
 		p.src.mu.Lock()
 		p.src.directFailed = time.Time{}
@@ -531,6 +543,9 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 	finishResync()
 	close(listed)
 	m.firstTried()
+	if compat.Incompatible == "" && nodeHas(info, nodeproto.MachineCapabilityManifest) {
+		m.triggerCapabilityManifestRefresh(sctx, c.peer, true)
+	}
 	if updates {
 		go func() { m.nodeUpdateConnected(ctx, c.peer, info); m.updateOnConnect(ctx) }()
 	}
@@ -814,6 +829,7 @@ func (m *Machine) detach(err error, planned bool) {
 	m.forgetNetExposedLocked()
 	if quiet {
 		m.mu.Unlock()
+		m.fenceCapabilityManifest(false)
 		if stopping && m.d.machineByID(m.cfg.ID) == m {
 			m.d.noteReplay(m.cfg.ID, peer)
 		}
@@ -840,6 +856,7 @@ func (m *Machine) detach(err error, planned bool) {
 		}
 	}
 	m.mu.Unlock()
+	m.fenceCapabilityManifest(false)
 	if warm {
 		m.slog().Info("disconnected; holding warm grace", slog.String("event", "warm_disconnect"), slog.String("machine_id", m.cfg.ID), slog.Duration("grace", m.reconnectGrace), slog.Any("reason", err))
 		time.AfterFunc(m.reconnectGrace, func() { m.warmExpired(ch) })

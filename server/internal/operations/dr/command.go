@@ -24,10 +24,18 @@ const Usage = `  personad dr keygen --output <file> [--force] [--json]
                            take an online encrypted PSDR0001 backup using PostgreSQL exported snapshots
   personad dr verify --archive <file> (--key-file <file> | --passphrase-env <VAR>) [--record-drill] [options]
                            decrypt and restore an archive into isolated temporary databases and verify watermarks
+  personad dr promote --archive <file> (--key-file <file> | --passphrase-env <VAR>) [options]
+                           restore an encrypted DR archive, bump epochs/terms, and activate quarantine safe mode
+  personad dr uncertain list [--state <state>] [--promote-ref <ref>] [--limit N] [--json] [database options]
+                           list uncertain side effects quarantined by DR promotion
+  personad dr uncertain resolve --seq <N> --state confirmed_sent|discarded|reconciled [--note <text>] [options]
+                           resolve one quarantined uncertain side effect after verification
+  personad dr unquarantine --confirm [--force-unresolved] [--force-self-fenced] [options]
+                           lift DR quarantine safe mode and notify the running hub to hot-resume
   personad dr status [--limit N] [--json] [database options]
                            read-only DR quarantine state, unresolved uncertain side effects, and recent DR events`
 
-// Run executes `personad dr <keygen|backup|verify|status> ...`.
+// Run executes `personad dr <keygen|backup|verify|promote|uncertain|unquarantine|status> ...`.
 func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
 		return clitext.UsageError("usage:\n" + Usage)
@@ -46,6 +54,12 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runBackup(ctx, args[1:], stdout, stderr)
 	case "verify":
 		return runVerify(ctx, args[1:], stdout, stderr)
+	case "promote":
+		return runPromote(ctx, args[1:], stdout, stderr)
+	case "uncertain":
+		return runUncertain(ctx, args[1:], stdout, stderr)
+	case "unquarantine":
+		return runUnquarantine(ctx, args[1:], stdout, stderr)
 	case "status":
 		return runStatus(ctx, args[1:], stdout, stderr)
 	default:
@@ -59,6 +73,14 @@ func bindTargetFlags(fs *flag.FlagSet, opts *targetOpts) {
 	fs.StringVar(&opts.managerDatabaseURL, "manager-database-url", "", "override the built-in manager database URL (never printed)")
 	fs.StringVar(&opts.hubContainer, "hub-docker-container", "", "Docker container supplying hub pg_dump/pg_restore")
 	fs.StringVar(&opts.managerContainer, "manager-docker-container", "", "Docker container supplying manager pg_dump/pg_restore")
+}
+
+func finalizeTargetFlags(fs *flag.FlagSet, opts *targetOpts) {
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "home" {
+			opts.homeExplicit = true
+		}
+	})
 }
 
 func runKeygen(args []string, stdout, stderr io.Writer) error {
@@ -150,6 +172,176 @@ func runVerify(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	return nil
 }
 
+func runPromote(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("personad dr promote", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var opts promoteOpts
+	var asJSON bool
+	bindTargetFlags(fs, &opts.targetOpts)
+	fs.StringVar(&opts.archive, "archive", "", "encrypted PSDR0001 DR archive path")
+	fs.StringVar(&opts.key.keyFile, "key-file", "", "path to 32-byte DR decryption key file")
+	fs.StringVar(&opts.key.passphraseEnv, "passphrase-env", "", "environment variable holding DR decryption passphrase")
+	fs.StringVar(&opts.selfHubID, "self-hub-id", "", "hub_id to seed/bump in mesh_group if not already present")
+	fs.StringVar(&opts.promoteRef, "promote-ref", "", "explicit DR promotion reference identifier")
+	fs.StringVar(&opts.operator, "operator", "", "operator label recorded in DR quarantine and events")
+	fs.StringVar(&opts.reason, "reason", "", "reason recorded in DR quarantine")
+	fs.StringVar(&opts.tlsCert, "tls-cert", "", "replacement TLS certificate PEM path")
+	fs.StringVar(&opts.tlsKey, "tls-key", "", "replacement TLS private key PEM path")
+	fs.BoolVar(&opts.promoteNextTLS, "promote-next-tls", false, "promote tls/hub.next.{crt,key} to tls/hub.{crt,key}")
+	fs.DurationVar(&opts.timeout, "timeout", defaultDRTimeout, "overall promotion timeout")
+	fs.BoolVar(&asJSON, "json", false, "emit JSON summary")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	finalizeTargetFlags(fs, &opts.targetOpts)
+	if fs.NArg() != 0 {
+		return clitext.UsageError("usage: personad dr promote --archive <file> (--key-file <file> | --passphrase-env <VAR>) [options]")
+	}
+	if opts.databaseURL != "" && !opts.homeExplicit {
+		opts.home = ""
+	}
+	res, err := promoteArchive(ctx, opts)
+	if err != nil {
+		return redactCommandError(err, opts.targetOpts, opts.key)
+	}
+	if asJSON {
+		return writeJSONOut(stdout, res)
+	}
+	fmt.Fprintf(stdout, "promoted DR archive %s (promote_ref=%s, databases=%s, mesh_term=%d, bus_epoch=%d, unresolved_uncertain=%d, quarantine=active)\n",
+		res.Archive, res.PromoteRef, strings.Join(res.Databases, ","), res.Hub.MeshTerm, res.Hub.MaxBusEpoch, res.UnresolvedUncertain)
+	return nil
+}
+
+func runUncertain(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return clitext.UsageError("usage: personad dr uncertain <list|resolve> [options]")
+	}
+	if a := args[0]; a == "-h" || a == "--help" || a == "-help" || a == "help" {
+		if len(args) > 1 {
+			return clitext.UsageError("usage: personad dr uncertain <list|resolve> [options]")
+		}
+		fmt.Fprintln(stdout, "usage:\n  personad dr uncertain list [--state <state>] [--promote-ref <ref>] [--limit N] [--json] [database options]\n  personad dr uncertain resolve --seq <N> --state confirmed_sent|discarded|reconciled [--note <text>] [options]")
+		return nil
+	}
+	switch args[0] {
+	case "list":
+		return runUncertainList(ctx, args[1:], stdout, stderr)
+	case "resolve":
+		return runUncertainResolve(ctx, args[1:], stdout, stderr)
+	default:
+		return clitext.UsageError(fmt.Sprintf("unknown dr uncertain subcommand %q (expected list or resolve)", args[0]))
+	}
+}
+
+func runUncertainList(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("personad dr uncertain list", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var opts uncertainListOpts
+	var asJSON bool
+	bindTargetFlags(fs, &opts.targetOpts)
+	fs.StringVar(&opts.state, "state", "", "filter by state (uncertain|confirmed_sent|discarded|reconciled)")
+	fs.StringVar(&opts.promoteRef, "promote-ref", "", "filter by promote_ref")
+	fs.IntVar(&opts.limit, "limit", 100, "maximum rows to return")
+	fs.BoolVar(&asJSON, "json", false, "emit JSON summary")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return clitext.UsageError("usage: personad dr uncertain list [--state <state>] [--promote-ref <ref>] [--limit N] [--json]")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	res, err := listUncertainSideEffects(ctx, opts)
+	if err != nil {
+		return redactCommandError(err, opts.targetOpts, keySpec{})
+	}
+	if asJSON {
+		return writeJSONOut(stdout, res)
+	}
+	fmt.Fprintf(stdout, "uncertain side effects (%s): total=%d unresolved=%d\n", res.Database, len(res.Items), res.Unresolved)
+	for _, it := range res.Items {
+		fmt.Fprintf(stdout, "  #%d [%s] %s %s.%s ref=%s %s\n", it.Seq, it.Resolution, it.Category, it.SourceTable, it.RowKey, it.PromoteRef, it.Summary)
+	}
+	return nil
+}
+
+func runUncertainResolve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("personad dr uncertain resolve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var opts uncertainResolveOpts
+	var asJSON bool
+	bindTargetFlags(fs, &opts.targetOpts)
+	fs.Int64Var(&opts.seq, "seq", 0, "sequence number of the uncertain side effect to resolve")
+	fs.StringVar(&opts.state, "state", "", "resolution state: confirmed_sent, discarded, or reconciled")
+	fs.StringVar(&opts.operator, "operator", "", "operator label recorded in resolution note")
+	fs.StringVar(&opts.note, "note", "", "verification note explaining the resolution")
+	fs.BoolVar(&asJSON, "json", false, "emit JSON summary")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return clitext.UsageError("usage: personad dr uncertain resolve --seq <N> --state confirmed_sent|discarded|reconciled [--note <text>] [--json]")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	res, err := resolveUncertainSideEffect(ctx, opts)
+	if err != nil {
+		return redactCommandError(err, opts.targetOpts, keySpec{})
+	}
+	if asJSON {
+		return writeJSONOut(stdout, res)
+	}
+	fmt.Fprintf(stdout, "resolved uncertain side effect #%d -> %s (remaining unresolved=%d)\n", res.Seq, res.State, res.Unresolved)
+	return nil
+}
+
+func runUnquarantine(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("personad dr unquarantine", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	var opts unquarantineOpts
+	var asJSON bool
+	bindTargetFlags(fs, &opts.targetOpts)
+	fs.BoolVar(&opts.confirm, "confirm", false, "explicitly confirm lifting DR quarantine safe mode")
+	fs.StringVar(&opts.operator, "operator", "", "operator label recorded in DR events")
+	fs.BoolVar(&opts.forceUnresolved, "force-unresolved", false, "allow lifting quarantine while unresolved uncertain side effects remain")
+	fs.BoolVar(&opts.forceSelfFenced, "force-self-fenced", false, "allow lifting self_fenced quarantine after verifying stale primary isolation")
+	fs.StringVar(&opts.hubURL, "hub-url", "", "running hub base URL to notify for hot recovery")
+	fs.StringVar(&opts.token, "token", "", "hub master token for --hub-url notification (never printed)")
+	fs.BoolVar(&asJSON, "json", false, "emit JSON summary")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	finalizeTargetFlags(fs, &opts.targetOpts)
+	if fs.NArg() != 0 {
+		return clitext.UsageError("usage: personad dr unquarantine --confirm [--operator <name>] [--force-unresolved] [--force-self-fenced] [--hub-url <url> --token <tok>] [--json]")
+	}
+	if (opts.databaseURL != "" || opts.managerDatabaseURL != "") && !opts.homeExplicit {
+		opts.home = ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	res, err := runUnquarantineOp(ctx, opts)
+	if err != nil {
+		redacted := redactCommandError(err, opts.targetOpts, keySpec{})
+		extra := []string{}
+		for _, secret := range []string{opts.token, strings.TrimSpace(opts.token), opts.hubURL, strings.TrimSpace(opts.hubURL)} {
+			if secret != "" {
+				extra = append(extra, secret)
+			}
+		}
+		if len(extra) > 0 {
+			redacted = errors.New(backup.RedactTarget(redacted.Error(), nil, extra...))
+		}
+		return redacted
+	}
+	if asJSON {
+		return writeJSONOut(stdout, res)
+	}
+	fmt.Fprintf(stdout, "DR quarantine lifted (hub_cleared=%t manager_cleared=%t unresolved=%d hub_notified=%t)\n",
+		res.HubCleared, res.ManagerCleared, res.UnresolvedUncertain, res.HubNotified)
+	return nil
+}
+
 type drPartStatus struct {
 	Database            string          `json:"database"`
 	SchemaReady         bool            `json:"schema_ready"`
@@ -193,6 +385,14 @@ func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer) err
 	}
 	if hasMgr {
 		mgrSt, mErr := readDRPartStatus(ctx, mgrTarget, true, limit)
+		if mErr != nil {
+			return redactCommandError(mErr, tOpts, keySpec{})
+		}
+		report.Manager = &mgrSt
+	} else if combined, cErr := hasManagerDRTables(ctx, hubTarget, hubTarget.Database); cErr == nil && combined {
+		combinedTarget := hubTarget
+		combinedTarget.Part = "manager"
+		mgrSt, mErr := readDRPartStatus(ctx, combinedTarget, true, limit)
 		if mErr != nil {
 			return redactCommandError(mErr, tOpts, keySpec{})
 		}

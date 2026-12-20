@@ -47,7 +47,7 @@ func sameWindowStore(a, b WindowStore) bool {
 		return a == nil && b == nil
 	}
 	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
-	return ta == tb && ta.Comparable() && a == b
+	return ta == tb && reflect.ValueOf(a).Comparable() && a == b
 }
 
 func (w windowState) hasUsage() bool {
@@ -70,9 +70,11 @@ func WithWindowStore(st WindowStore) Option {
 		l.windowStore = st
 		l.storeGen++
 		l.lastPersistAt = time.Time{}
+		l.stopPersistTimerLocked()
 		l.daily.hydratedGen, l.daily.hydratedStart = 0, time.Time{}
 		l.monthly.hydratedGen, l.monthly.hydratedStart = 0, time.Time{}
 		if st != nil {
+			l.persistClosed = false
 			if l.daily.hasUsage() {
 				l.daily.dirtyGen++
 			}
@@ -263,9 +265,46 @@ func (l *Limiter) hydrateLocked(ctx context.Context) error {
 }
 
 func (l *Limiter) Flush(ctx context.Context) error {
+	if l == nil {
+		return nil
+	}
 	l.persistMu.Lock()
 	defer l.persistMu.Unlock()
 	return l.flushLocked(ctx)
+}
+
+// FlushWithTimeout synchronously flushes dirty spendcap windows with a detached timeout context.
+func (l *Limiter) FlushWithTimeout(timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return l.Flush(ctx)
+}
+
+// Shutdown stops any pending trailing debounce timer and synchronously flushes
+// remaining dirty spendcap windows to the configured WindowStore so final usage
+// updates are never lost on process exit.
+func (l *Limiter) Shutdown(ctx context.Context) error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	l.persistClosed = true
+	l.stopPersistTimerLocked()
+	l.mu.Unlock()
+	return l.Flush(ctx)
+}
+
+// ShutdownWithTimeout stops any pending trailing debounce timer and flushes with a bounded timeout.
+func (l *Limiter) ShutdownWithTimeout(timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 3 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return l.Shutdown(ctx)
 }
 
 type pendingWindowSnap struct {
@@ -280,6 +319,7 @@ type pendingWindowSnap struct {
 func (l *Limiter) flushLocked(ctx context.Context) error {
 	for attempt := 0; attempt < 2; attempt++ {
 		l.mu.Lock()
+		l.stopPersistTimerLocked()
 		st, storeGen := l.windowStore, l.storeGen
 		if st == nil {
 			l.mu.Unlock()
@@ -324,6 +364,9 @@ func (l *Limiter) flushLocked(ctx context.Context) error {
 		l.mu.Lock()
 		if l.storeGen == storeGen {
 			l.lastPersistAt = l.now()
+			if l.hasDirtyLocked() && !l.persistClosed {
+				l.scheduleTrailingPersistLocked(l.lastPersistAt, false)
+			}
 		}
 		l.mu.Unlock()
 		return nil
@@ -335,17 +378,80 @@ func (l *Limiter) hasDirtyLocked() bool {
 	return l.daily.isDirty() || l.monthly.isDirty()
 }
 
-func (l *Limiter) persistDueLocked(now time.Time) bool {
-	interval := defaultPersistInterval
+func (l *Limiter) persistIntervalLocked() time.Duration {
 	if l.persistIntervalSet {
-		interval = l.persistInterval
+		return l.persistInterval
 	}
+	return defaultPersistInterval
+}
+
+func (l *Limiter) stopPersistTimerLocked() {
+	l.persistTimerGen++
+	if l.persistTimer != nil {
+		l.persistTimer.Stop()
+		l.persistTimer = nil
+	}
+}
+
+func (l *Limiter) scheduleTrailingPersistLocked(now time.Time, retryAfterErr bool) {
+	if l.windowStore == nil || l.persistClosed || !l.hasDirtyLocked() || l.persistTimer != nil {
+		return
+	}
+	interval := l.persistIntervalLocked()
+	delay := interval
+	if retryAfterErr {
+		if delay <= 0 {
+			delay = 100 * time.Millisecond
+		}
+	} else if interval <= 0 {
+		delay = 10 * time.Millisecond
+	} else if !l.lastPersistAt.IsZero() {
+		rem := interval - now.Sub(l.lastPersistAt)
+		if rem <= 0 {
+			delay = min(interval, 50*time.Millisecond)
+		} else {
+			delay = rem
+		}
+	}
+	if delay < time.Millisecond {
+		delay = time.Millisecond
+	}
+	l.persistTimerGen++
+	gen := l.persistTimerGen
+	l.persistTimer = time.AfterFunc(delay, func() {
+		l.runTrailingPersist(gen)
+	})
+}
+
+func (l *Limiter) runTrailingPersist(gen uint64) {
+	l.mu.Lock()
+	if l.persistTimerGen != gen {
+		l.mu.Unlock()
+		return
+	}
+	l.persistTimer = nil
+	if l.persistClosed || l.windowStore == nil || !l.hasDirtyLocked() {
+		l.mu.Unlock()
+		return
+	}
+	l.mu.Unlock()
+	l.maybePersist(context.Background(), true)
+}
+
+func (l *Limiter) persistDueLocked(now time.Time) bool {
+	interval := l.persistIntervalLocked()
 	return interval <= 0 || l.lastPersistAt.IsZero() || now.Sub(l.lastPersistAt) >= interval
 }
 
 func (l *Limiter) maybePersist(ctx context.Context, force bool) {
 	l.mu.Lock()
-	if l.windowStore == nil || !l.hasDirtyLocked() || (!force && !l.persistDueLocked(l.now())) {
+	now := l.now()
+	if l.persistClosed || l.windowStore == nil || !l.hasDirtyLocked() {
+		l.mu.Unlock()
+		return
+	}
+	if !force && !l.persistDueLocked(now) {
+		l.scheduleTrailingPersistLocked(now, false)
 		l.mu.Unlock()
 		return
 	}
@@ -354,12 +460,23 @@ func (l *Limiter) maybePersist(ctx context.Context, force bool) {
 	if force {
 		l.persistMu.Lock()
 	} else if !l.persistMu.TryLock() {
+		l.mu.Lock()
+		if !l.persistClosed && l.windowStore != nil && l.hasDirtyLocked() {
+			l.scheduleTrailingPersistLocked(l.now(), false)
+		}
+		l.mu.Unlock()
 		return
 	}
 	defer l.persistMu.Unlock()
 
 	l.mu.Lock()
-	if l.windowStore == nil || !l.hasDirtyLocked() || (!force && !l.persistDueLocked(l.now())) {
+	now = l.now()
+	if l.persistClosed || l.windowStore == nil || !l.hasDirtyLocked() {
+		l.mu.Unlock()
+		return
+	}
+	if !force && !l.persistDueLocked(now) {
+		l.scheduleTrailingPersistLocked(now, false)
 		l.mu.Unlock()
 		return
 	}
@@ -368,8 +485,15 @@ func (l *Limiter) maybePersist(ctx context.Context, force bool) {
 
 	pCtx, cancel := context.WithTimeout(context.WithoutCancel(cmp.Or(ctx, context.Background())), 5*time.Second)
 	defer cancel()
-	if err := l.flushLocked(pCtx); err != nil && logf != nil {
-		logf("spendcap: persist windows: %v", err)
+	if err := l.flushLocked(pCtx); err != nil {
+		if logf != nil {
+			logf("spendcap: persist windows: %v", err)
+		}
+		l.mu.Lock()
+		if !l.persistClosed && l.windowStore != nil && l.hasDirtyLocked() {
+			l.scheduleTrailingPersistLocked(l.now(), true)
+		}
+		l.mu.Unlock()
 	}
 }
 

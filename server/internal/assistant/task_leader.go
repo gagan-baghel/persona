@@ -838,15 +838,18 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 		return "", fmt.Errorf("task %s is done already (%s): hand out a new worker for what is left", t.ID, cmp.Or(t.DoneReason, "closed"))
 	}
 	reviewFallback := codereview.BudgetLimits(s.reviewConfig(ctx)).MaxDuration
-	if a.Verdict == reviewAccepted && t.Supervision != nil && t.Supervision.AutoReview != nil {
-		if err := codereview.RunningAcceptRefusal(t.Supervision.AutoReview.viewInput(t.ID, time.Now().UTC()), reviewFallback); err != nil {
+	if a.Verdict == reviewAccepted {
+		if t.Supervision != nil && t.Supervision.AutoReview != nil {
+			if err := codereview.RunningAcceptRefusal(t.Supervision.AutoReview.viewInput(t.ID, time.Now().UTC()), reviewFallback); err != nil {
+				return "", err
+			}
+		}
+		if err := checkStaleAccept(ctx, s, &t, a.Verdict, true); err != nil {
 			return "", err
 		}
-	}
-	if err := checkStaleAccept(ctx, s, &t, a.Verdict, true); err != nil {
-		return "", err
-	}
-	if a.Verdict == reviewAccepted {
+		if err := deliveryHoldAcceptError(t, "", false, false, true, a.Note, a.Reason); err != nil {
+			return "", err
+		}
 		if err := s.todoCloseDeclineError(ctx, t); err != nil {
 			return "", err
 		}
@@ -906,12 +909,14 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	var guard func(Todo) bool
 	if verdict == reviewAccepted || verdict == reviewCancelled {
 		guard = func(cur Todo) bool {
-			curOpen = cur.DoneAt == nil
-			if curOpen && verdict == reviewAccepted {
-				if findingErr = cur.requireMatterReport(readonly); findingErr != nil {
-					return false
+			if curOpen = cur.DoneAt == nil; curOpen && verdict == reviewAccepted {
+				if findingErr = cur.requireMatterReport(readonly); findingErr == nil {
+					findingErr = deliveryHoldAcceptError(cur, "", false, false, true, note, a.Reason)
 				}
-				if findingErr = s.acceptMatterStep(ctx, cur, acceptanceGapDisposition{}, false, true); findingErr != nil {
+				if findingErr == nil {
+					findingErr = s.acceptMatterStep(ctx, cur, acceptanceGapDisposition{}, false, true)
+				}
+				if findingErr != nil {
 					return false
 				}
 			}

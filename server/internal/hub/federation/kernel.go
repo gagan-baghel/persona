@@ -23,11 +23,14 @@ type record struct {
 	Rev                    int64           `json:"rev"`
 	TLSPort                int             `json:"tls_port,omitempty"`
 	FP                     string          `json:"fp,omitempty"`
+	FPNext                 string          `json:"fp_next,omitempty"`
 	Endpoints              []string        `json:"endpoints,omitempty"`
 	PlainEndpoints         []string        `json:"plain_endpoints,omitempty"`
 	Neighbors              []neighbor      `json:"neighbors,omitempty"`
 	Center                 string          `json:"center,omitempty"`
 	Term                   int64           `json:"term,omitempty"`
+	Instance               string          `json:"instance,omitempty"`
+	CenterInstance         string          `json:"center_instance,omitempty"`
 	Machines               []recMachine    `json:"machines,omitempty"`
 	AppOrigins             []string        `json:"app_origins,omitempty"`
 	ShareOrigins           []string        `json:"share_origins,omitempty"`

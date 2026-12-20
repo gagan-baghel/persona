@@ -37,6 +37,11 @@ type BriefHistory[T any] struct {
 	reader  briefReader
 	decode  func(db.TaskBriefRow) *T
 
+	historyCache[T]
+}
+
+// historyCache holds immutable read-through values. Large scans bypass admission.
+type historyCache[T any] struct {
 	mu    sync.Mutex
 	cache map[string]*T
 	fifo  []string
@@ -50,7 +55,7 @@ func LoadBriefs[T any](ctx context.Context, store BriefStore, decode func(db.Tas
 	var err error
 	var h *BriefHistory[T]
 	if reader, ok := store.(briefReader); ok {
-		h = &BriefHistory[T]{reader: reader, decode: decode, cache: make(map[string]*T)}
+		h = &BriefHistory[T]{reader: reader, decode: decode}
 		rows, h.headers, links, err = reader.TaskBriefWindow(ctx, time.Now().Add(-7*24*time.Hour))
 	} else {
 		rows, links, err = store.ListTaskBriefs(ctx)
@@ -143,6 +148,21 @@ func (h *BriefHistory[T]) Batch(ctx context.Context, mu *sync.Mutex, hot map[str
 }
 
 func (h *BriefHistory[T]) read(ctx context.Context, ids []string) (map[string]*T, error) {
+	return h.fetch(ctx, ids, func(ctx context.Context, missing []string, out map[string]*T) error {
+		rows, err := h.reader.TaskBriefsByID(ctx, missing)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			if v := h.decode(r); v != nil {
+				out[r.ID] = v
+			}
+		}
+		return nil
+	})
+}
+
+func (h *historyCache[T]) fetch(ctx context.Context, ids []string, load func(context.Context, []string, map[string]*T) error) (map[string]*T, error) {
 	out := make(map[string]*T, len(ids))
 	h.mu.Lock()
 	var missing []string
@@ -159,14 +179,8 @@ func (h *BriefHistory[T]) read(ctx context.Context, ids []string) (map[string]*T
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	rows, err := h.reader.TaskBriefsByID(ctx, missing)
-	if err != nil {
+	if err := load(ctx, missing, out); err != nil {
 		return nil, err
-	}
-	for _, r := range rows {
-		if v := h.decode(r); v != nil {
-			out[r.ID] = v
-		}
 	}
 	// A scan larger than the entire FIFO would evict every entry on each pass.
 	if len(ids) > historyLimit {
@@ -174,6 +188,9 @@ func (h *BriefHistory[T]) read(ctx context.Context, ids []string) (map[string]*T
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.cache == nil {
+		h.cache = make(map[string]*T)
+	}
 	for _, id := range missing {
 		if v := h.cache[id]; v != nil {
 			out[id] = v

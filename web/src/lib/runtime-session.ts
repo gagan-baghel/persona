@@ -7,7 +7,7 @@ import { MANAGER_HEADER } from "./manager-choice";
 import { navigate } from "./router";
 import { SESSIONS_LOOKUP_FEATURE } from "./runtime-list";
 import { MIN_PREFIX } from "./session-link";
-import type { ListPage } from "./session-list";
+import { AWAY_HINT_MS, pageAway, type ListPage } from "./session-list";
 import type { Session } from "./types";
 import { t } from "../i18n";
 
@@ -222,11 +222,19 @@ export class SessionDetailLoader {
       this.hintedAt = Date.now();
       void this.load();
     };
-    const wait = this.hintedAt + DETAIL_HINT_MS - Date.now();
+    // nobody looking at the page (pageAway): AWAY_HINT_MS, until it is looked at again (back)
+    const wait = this.hintedAt + (pageAway() ? AWAY_HINT_MS : DETAIL_HINT_MS) - Date.now();
     if (wait > 0) this.paced = setTimeout(read, wait);
     else read();
   }
   /** The person's Retry: read now, and give a chat that is still missing its few quiet retries again. */
+  /** The page is looked at again: a hint's read waiting out the away wait goes at the shown pace. */
+  back() {
+    if (!this.paced) return;
+    clearTimeout(this.paced);
+    this.paced = undefined;
+    this.hint();
+  }
   retry() {
     if (this.stopped) return Promise.resolve();
     clearTimeout(this.retryTimer);
@@ -288,7 +296,9 @@ export function useRuntimeSession(mid: string, sid: string, enabled = true) {
     }
     const visible = () => { if (document.visibilityState === "visible") read(); };
     document.addEventListener("visibilitychange", visible);
-    return () => { live = false; loader.stop(); offHello(); offList(); offRow(); document.removeEventListener("visibilitychange", visible); };
+    const back = () => loader.back();
+    window.addEventListener("focus", back);
+    return () => { live = false; loader.stop(); offHello(); offList(); offRow(); document.removeEventListener("visibilitychange", visible); window.removeEventListener("focus", back); };
   }, [mid, sid, lookup, online, enabled]);
   const unavailable = detail.missing ? { ...session, machine_id: mid, session_id: sid, title: session?.title ?? sid, cwd: session?.cwd ?? "", status: "idle", state: "unknown", agent: session?.agent ?? "Agent", read_only_reason: detail.error } as Session : session;
   // `known`: this browser had a row for it, so a chat the hub no longer has still has something of it to show

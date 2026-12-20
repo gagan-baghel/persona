@@ -245,22 +245,12 @@ func (c *Component) kbListRPC(ctx context.Context, list assistantwire.KBListPara
 		_, _, next := kb.Page(total, list.Offset, list.Limit)
 		return &assistantwire.KBListResult{Items: page, Tags: []string{}, Total: total, NextOffset: next, BodylessOnly: true}, nil
 	}
-	all, err := e.ListByBodyStateContext(ctx, list.Kind.String(), "", list.IncludeUntitled, list.BodyState)
+	page, tags, total, err := e.ListPage(ctx, list.Kind.String(), list.Tag, list.IncludeUntitled, list.BodyState, since, observedSince, list.Offset, list.Limit, hider.entryHidden)
 	if err != nil {
 		return nil, kbRPCError(err)
 	}
-	all = kb.FilterVisibleSensitive(all, hider.entryHidden)
-	items := kb.Tagged(all, list.Tag)
-	if list.Since != "" {
-		items = slices.DeleteFunc(slices.Clone(items), func(en kb.Entry) bool { return en.Updated.Before(since) })
-	}
-	items = kb.FilterObservedSince(items, observedSince)
-	items = append([]kb.Entry{}, items...)
-	total := len(items)
-	start, end, next := kb.Page(total, list.Offset, list.Limit)
-	page := kb.ScrubEntryEvidence(items[start:end], hider.hidden)
-	tags := append([]string{}, kb.KindTags(all, 30)...)
-	return &assistantwire.KBListResult{Items: page, Tags: tags, Total: total, NextOffset: next}, nil
+	_, _, next := kb.Page(total, list.Offset, list.Limit)
+	return &assistantwire.KBListResult{Items: kb.ScrubEntryEvidence(page, hider.hidden), Tags: tags, Total: total, NextOffset: next}, nil
 }
 
 func (c *Component) kbBodylessItemsRPC(ctx context.Context, p assistantwire.KBBodylessItemsParams) (*assistantwire.KBBodylessItemsResult, error) {
@@ -364,8 +354,7 @@ func (s *Component) kbRecentRPC(ctx context.Context, recent assistantwire.KBRece
 			return nil, kbRPCError(listErr)
 		}
 		for _, en := range kb.FilterVisibleSensitive(entries, hider.entryHidden) {
-			ts := kb.EntryTime(en, recent.ByModified)
-			if !ts.Before(since) && (until.IsZero() || ts.Before(until)) {
+			if e.EntryInRange(en, recent.ByModified, since, until) {
 				items = append(items, en)
 			}
 		}

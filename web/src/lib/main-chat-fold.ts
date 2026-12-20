@@ -85,8 +85,8 @@ function strictQuietReceipt(res: Item): boolean {
 }
 
 const isPlainObj = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === "object" && !Array.isArray(v));
-const isClippedObj = (v: unknown): boolean => isPlainObj(v) && "zz_persona_clipped" in v;
-const isIncompleteTool = (it: Item) => it.stored?.complete === false || Boolean(it.full_size);
+export const isClippedObj = (v: unknown): boolean => isPlainObj(v) && "zz_persona_clipped" in v;
+export const isIncompleteTool = (it: Item) => it.stored?.complete === false || Boolean(it.full_size);
 const isDispatcherName = (name?: string) => name === "persona_call" || name === "persona_tool_call";
 export const isOwnerInjected = (inj: ReturnType<typeof injectedOf>): boolean =>
   inj?.level === "user" || inj?.state === "limit_continue" || inj?.state === "limit_fallback" || inj?.state === "wake";
@@ -323,6 +323,11 @@ function roundSignal(items: readonly Item[], results?: ReadonlyMap<string, Item>
       if (!result?.is_error) settled = true;
       continue;
     }
+    if (!strictDetach && name === "task_review" && isIncompleteTool(it)) return "owner";
+    // A task_review without a complete paired receipt is still live or has an unknowable verdict. The server treats
+    // every unpaired tool_use as a hard fold boundary (fold_background.go pairedToolUseIDs), so fail closed in both
+    // fold modes. This runs before the error-result skip so a truncated error receipt fails visible too (#36137).
+    if (name === "task_review" && (!result || isIncompleteTool(result))) return "owner";
     if (!strictDetach && result?.is_error) continue;
     if (name === "task_plan") {
       if (!result) return "owner";
@@ -338,10 +343,17 @@ function roundSignal(items: readonly Item[], results?: ReadonlyMap<string, Item>
     if (name === "supervision_finish") {
       if (input?.visibility === "user" || !result?.is_error && receiptOf(result ?? it)?.visibility === "user") return "owner";
     } else if (name === "task_review") {
-      if (strictDetach && (!input || isClippedObj(input) || taskReviewEscalatedToOwner(result))) return "owner";
-      if (input?.verdict === "needs_user") return "owner";
-      if (input?.verdict === "accepted" && (input?.user_check === true || (strictDetach ? !strictInternalReview(result) : receiptOf(result ?? it)?.background !== true))) return "owner";
-      if (strictDetach && (input?.verdict === "parked" || input?.verdict === "rework") && (!result || result.is_error || isIncompleteTool(result))) return "owner";
+      if (!input || isClippedObj(input)) return "owner";
+      if (input.verdict === "needs_user") return "owner";
+      if (input.verdict === "accepted") {
+        if (input.user_check === true) return "owner";
+        if (strictDetach && !strictInternalReview(result)) return "owner";
+      } else if (input.verdict === "parked" || input.verdict === "rework") {
+        if (taskReviewEscalatedToOwner(result)) return "owner";
+        if (strictDetach && result?.is_error) return "owner";
+      } else if (strictDetach && taskReviewEscalatedToOwner(result)) {
+        return "owner";
+      }
     } else if (name === "ask_escalate" && (strictDetach ? !strictInternalEscalate(result) : receiptOf(result ?? it)?.background !== true)) {
       return "owner";
     }
@@ -491,10 +503,13 @@ export function backgroundFoldCategory(round: BackgroundRound, opts?: { leaderFo
   let cat: BackgroundFoldCategory | undefined;
   if (source?.kind === "supervision" || !source && injected?.state === "supervise") cat = "supervision";
   else if (source?.kind === "conversation") cat = "conversation";
-  else if (source?.kind === "patrol" || source?.kind === "followup") {
+  else if (source?.kind === "patrol") {
+    if (injected?.state !== "limit_continue" && injected?.state !== "limit_fallback" && injected?.state !== "wake") {
+      cat = "patrol";
+    }
+  } else if (source?.kind === "followup") {
     if (injected?.state !== "limit_continue" && injected?.state !== "limit_fallback" && injected?.state !== "wake"
-      && !(opts?.leaderFocused && source.kind === "followup" && !source.title?.trim())
-      && (opts?.leaderFocused || source.push === "asked" || quietScheduledRun(items, results))) {
+      && (Boolean(source.title?.trim()) || (Boolean(injected) && !opts?.leaderFocused))) {
       cat = "patrol";
     }
   } else if (source?.kind === "scheduled_task") cat = "scheduled_task";

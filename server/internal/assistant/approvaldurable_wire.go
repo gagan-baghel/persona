@@ -580,9 +580,11 @@ func journalPort(s *Service) approvaldurable.JournalPort {
 	return journalFlowPort{Base: s, s: s}
 }
 
-func (p journalFlowPort) DeliverResult(entry approvaldurable.JournalEntry) error {
-	return p.s.deliverApprovalResult(entry)
+func (p journalFlowPort) DeliverResult(ctx context.Context, entry approvaldurable.JournalEntry) error {
+	return p.s.deliverApprovalResult(ctx, entry)
 }
+
+func (p journalFlowPort) LeaseContext() context.Context { return p.s.writerLease.Held() }
 
 func (p journalFlowPort) FinishRecovered(entry approvaldurable.JournalEntry) error {
 	return p.s.finishRecoveredApproval(entry)

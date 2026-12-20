@@ -392,6 +392,10 @@ const (
 	// CodeBodyIncomplete: MethodHTTPStreamed's body did not arrive whole (the relay was not there, broke or carried
 	// another size). Nothing ran: the hub sends the request again as MethodHTTP.
 	CodeBodyIncomplete = "body_incomplete"
+	// CodeDRQuarantined: the hub or manager is in disaster-recovery quarantine safe mode and refuses outbound side effects.
+	CodeDRQuarantined = "dr_quarantined"
+	// CodeDRSelfFenced: a stale primary detected a newer incarnation of the same hub identity and self-fenced.
+	CodeDRSelfFenced = "dr_self_fenced"
 )
 
 // HTTPRequest is http.request's params: an app's request on one of Routes, with an escaped URL path (header without

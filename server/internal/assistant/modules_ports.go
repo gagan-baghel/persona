@@ -217,10 +217,7 @@ func (p briefTodoPort) WorkspaceConfig() modapi.WorkspaceConfigPort {
 func (p briefTodoPort) OpenProgressTodos(ctx context.Context) []modapi.BriefTodoProgress {
 	var out []modapi.BriefTodoProgress
 	lists := machineSessions{}
-	for _, t := range p.s.todosOf(ctx, "*") {
-		if t.DoneAt != nil {
-			continue
-		}
+	for _, t := range p.s.todosWhere(ctx, "*", func(t *Todo) bool { return t.DoneAt == nil }) {
 		st := taskState(t, p.s.taskAgentsIn(ctx, t, lists))
 		out = append(out, modapi.BriefTodoProgress{
 			ID: t.ID, Title: t.Title, Stage: t.Stage, StageKind: t.StageKind,

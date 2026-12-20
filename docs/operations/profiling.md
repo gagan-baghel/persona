@@ -86,7 +86,7 @@ The manager (`persona-manager assistant`, `personad assistant`) also guards its 
 and it killed every extension first: they carry a 512 MiB `GOMEMLIMIT` and a higher OOM priority
 (`server/internal/extmgr/extension_resources.go`), the manager had neither.
 
-- **Soft memory limit.** At start, when `GOMEMLIMIT` is not set, the manager sets Go's soft memory limit to 60% of its
+- **Soft memory limit.** At start, when `GOMEMLIMIT` is not set, the manager defaults to a soft memory limit of 60% of its
   cgroup's memory limit (cgroup v2 `memory.max`, v1 `memory.limit_in_bytes`, the tightest on the way up from its own
   cgroup), never below 256 MiB unless that is over 90% of the cgroup's limit. Without a cgroup limit (a Mac, a host
   without one) it sets none. One log line says what it set and why (`memguard: soft memory limit …`). A soft limit turns
@@ -105,4 +105,5 @@ tunes it, each value a non-negative integer where 0 turns that part off:
 | `GOMEMLIMIT` | unset | Go's own; when set, the manager keeps it and sets no limit of its own |
 | `PERSONA_MANAGER_MEMORY_MB` | unset | the soft limit in MiB instead of a share of the cgroup's limit |
 | `PERSONA_MANAGER_MEMORY_PERCENT` | `60` | the share of the cgroup's limit (at most 95) |
+| `PERSONA_MANAGER_SHARED_EXTENSIONS` | `0` | For two or more extension processes sharing the cgroup, the default manager percentage is `floor(200 / (extension count + 2))` (minimum 1%, subject to the heap floor). This default also sets a GC target of 50 unless `GOGC` is set. Explicit memory limits or percentages bypass both defaults. |
 | `PERSONA_MANAGER_SNAPSHOT_MB` | 75% of the soft limit | the memory in use, in MiB, past which a snapshot is written |

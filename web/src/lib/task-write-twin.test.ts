@@ -133,6 +133,29 @@ describe("PATCH /tasks/{id} write twin", () => {
     await expect(updateTodoReply("t1", { title: "x" })).rejects.toThrow("timeout");
     expect(apiMock).toHaveBeenCalledTimes(1);
   });
+
+  it("clears stale done provenance and cancellation on a reopen scalar receipt (W2-S5b P2)", async () => {
+    seedTodo({
+      done_at: "2026-02-02T00:00:00Z",
+      done_by: "review",
+      done_reason: "reviewed",
+      start_error: "did not start",
+      cancelled_at: "2026-02-03T00:00:00Z",
+      cancelled_reason: "cancelled",
+    });
+    // The narrow TaskWritten omits done_by/done_reason/start_error and cancelled_at is zero/absent.
+    apiMock.mockResolvedValue({ task: { id: "t1", reopened_at: "2026-03-01T00:00:00Z" } });
+
+    const result = await updateTodoReply("t1", { done: false });
+
+    expect(result.todo.done_at).toBeNull();
+    expect(result.todo.done_by).toBeUndefined();
+    expect(result.todo.done_reason).toBeUndefined();
+    expect(result.todo.start_error).toBeUndefined();
+    expect(result.todo.cancelled_at).toBeNull();
+    expect(result.todo.cancelled_reason).toBeUndefined();
+    expect(result.todo.reopened_at).toBe("2026-03-01T00:00:00Z");
+  });
 });
 
 describe("DELETE /tasks/{id} write twin", () => {

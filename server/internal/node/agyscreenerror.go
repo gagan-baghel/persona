@@ -80,10 +80,6 @@ func (n *Node) agyScreenErrorSteps(conversation string) ([]agyStep, int) {
 	return n.agyScreenErrs.Steps(conversation)
 }
 
-func withAgyScreenErrors(steps, errs []agyStep) []agyStep {
-	return transcriptindex.WithAgyScreenErrors(steps, errs)
-}
-
 func (n *Node) agyTurnScreenError(conversation string, turn agyTurnEvidence) (agyTurnEvidence, int64) {
 	errs, version := n.agyScreenErrorSteps(conversation)
 	for _, e := range errs {

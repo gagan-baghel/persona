@@ -47,6 +47,7 @@ type turnMark struct {
 
 // StatusSnapshot is a point-in-time read-only copy of Book fields for self-check.
 type StatusSnapshot struct {
+	recovery             assistantwire.SelfCheckStallRecovery
 	idle                 assistantwire.SelfCheckIdleCapacity
 	firstSweepAt         time.Time
 	lastSweepAt          time.Time
@@ -124,6 +125,9 @@ func NewDeletedTodoEvent(id, notes, directionID, supervisor, origin string, land
 // replenish state cache, sweep outcomes, and fair round-robin cursor.
 // Book.mu is a strict leaf lock: never held across store, RPC, or logging I/O.
 type Book struct {
+	recovery             assistantwire.SelfCheckStallRecovery
+	incidents            map[string]incident
+	recoveryDirty        bool
 	mu                   sync.Mutex
 	persistMu            sync.Mutex
 	lastWake             map[string]time.Time
@@ -711,6 +715,7 @@ func (b *Book) StatusSnapshot() StatusSnapshot {
 	}
 	return StatusSnapshot{
 		idle:                 b.idle,
+		recovery:             b.recovery,
 		firstSweepAt:         b.firstSweepAt,
 		lastSweepAt:          b.lastSweepAt,
 		lastSweepOutcome:     b.lastSweepOutcome,

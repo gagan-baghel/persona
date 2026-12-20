@@ -156,6 +156,7 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
 	startCtx = context.WithValue(startCtx, taskSpawnLaunchKey{}, caller)
+	startCtx = budgetRuntime(s).WithChildTodoScope(startCtx, t.ID, t.Origin)
 	mid, sid, err := s.startTaskAgent(startCtx, &child, false)
 	// This path is not wrapped by runPlanTaskStart, so release the gate's claim itself once the child is linked or the
 	// start has failed for good (by then the ledger carries the linked agent, or nothing runs).

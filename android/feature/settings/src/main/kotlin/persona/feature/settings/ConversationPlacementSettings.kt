@@ -33,6 +33,7 @@ import persona.core.contracts.UIPlacementEdit
 import persona.core.contracts.UIPlacementEditResult
 import persona.core.contracts.UIPlacementEditor
 import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.UIPlacementGroupedUndoEdit
 import persona.core.contracts.api.SidebarNavigationStore
 import persona.core.contracts.generated.UIPlacementID
 import persona.core.contracts.generated.UIPlacementVisibility
@@ -68,6 +69,8 @@ interface ConversationPlacements {
     @Composable fun header(state: UIPlacementEditorState, form: UIPlacementFormFactor): PlacementSection
     @Composable fun composer(state: UIPlacementEditorState, form: UIPlacementFormFactor): PlacementSection
     @Composable fun messages(state: UIPlacementEditorState, form: UIPlacementFormFactor): PlacementSection
+    /** Message process-block controls, e.g. the two-state background-activity fold switch (#36137). */
+    @Composable fun processBlocks(state: UIPlacementEditorState, form: UIPlacementFormFactor): PlacementSection? = null
     @Composable fun hasPrompts(): Boolean
     @Composable fun prompts(form: UIPlacementFormFactor): PromptSection?
 }
@@ -107,9 +110,11 @@ internal fun InterfaceLayoutSettingsPage(
             if (editor != null || hasPrompts) {
                 item("chat") { LayoutSectionHeading(R.string.settings_layout_chat) }
                 if (editor != null) {
+                    item("protected-undo-placement") { ProtectedUndoPlacementItem(editor) }
                     item("composer-tools-placement") { ComposerPlacementSettings(editor) }
                     item("conversation-header-placement") { ConversationHeaderPlacementSettings(editor, collapsible = true) }
                     item("message-footer-placement") { MessagePlacementSettings(editor) }
+                    item("message-process-block-placement") { MessageProcessBlockPlacementSettings(editor) }
                 }
                 if (hasPrompts) item("saved-prompt-placement") { SavedPromptPlacementSettings(assistantName, collapsible = true) }
             }
@@ -157,6 +162,58 @@ private fun windowScope(form: UIPlacementFormFactor) = stringResource(
 )
 
 @Composable
+fun ProtectedUndoPlacementItem(editor: UIPlacementEditor) {
+    val state = key(editor) { editor.state.collectAsStateWithLifecycle().value }
+    val scope = rememberCoroutineScope()
+    var saving by remember(editor) { mutableStateOf(false) }
+    var note by remember(editor) { mutableStateOf<Int?>(null) }
+    val snapshot = state.snapshot
+    val undo = snapshot?.protectedUndo
+    if (undo == null && note == null) return
+    Column {
+        if (undo != null) {
+            JGroupItem(GroupPosition.Single) {
+                JRow(
+                    stringResource(R.string.settings_layout_undo_last_change),
+                    titleLines = 2,
+                    leadingIcon = PersonaIcons.undo,
+                    enabled = state.access == UIPlacementAccess.Ready && !saving,
+                    value = if (saving || state.access == UIPlacementAccess.Saving) {
+                        stringResource(R.string.settings_layout_saving)
+                    } else null,
+                    onClick = {
+                        val current = editor.state.value.snapshot
+                        val marker = current?.protectedUndo
+                        if (current == null || marker == null || saving) return@JRow
+                        saving = true
+                        note = null
+                        scope.launch {
+                            try {
+                                val outcome = editor.edit(current, UIPlacementGroupedUndoEdit(marker.revision))
+                                note = when (outcome) {
+                                    UIPlacementEditResult.Saved -> null
+                                    UIPlacementEditResult.Conflict -> R.string.settings_layout_conflict
+                                    UIPlacementEditResult.Unavailable -> R.string.settings_layout_unavailable
+                                    UIPlacementEditResult.Failed -> R.string.settings_layout_failed
+                                }
+                            } finally {
+                                saving = false
+                            }
+                        }
+                    },
+                )
+            }
+        }
+        note?.let { noteRes ->
+            Spacer(Modifier.height(Tokens.Space.s))
+            Text(stringResource(noteRes),
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = PersonaTheme.type.callout, color = PersonaTheme.palette.ink2)
+        }
+    }
+}
+
+@Composable
 fun ConversationHeaderPlacementSettings(editor: UIPlacementEditor, collapsible: Boolean = false) {
     val state = key(editor) { editor.state.collectAsStateWithLifecycle().value }
     val form = placementForm()
@@ -187,6 +244,24 @@ fun SavedPromptPlacementSettings(assistantName: String, collapsible: Boolean = f
 fun MessagePlacementSettings(editor: UIPlacementEditor, collapsible: Boolean = true) {
     ChatToolPlacementSettings(editor, stringResource(R.string.settings_layout_message_actions), collapsible) { state, form ->
         LocalConversationPlacements.current?.messages(state, form)
+    }
+}
+
+/**
+ * Message process-block controls (#36137): the background-activity fold is a two-state switch (Collapsed / Expanded),
+ * not the three-state Pin/More/Hide menu the action surfaces use. The app supplies the native row and its labels.
+ */
+@Composable
+fun MessageProcessBlockPlacementSettings(editor: UIPlacementEditor, collapsible: Boolean = true) {
+    val state = key(editor) { editor.state.collectAsStateWithLifecycle().value }
+    val form = placementForm()
+    val section = LocalConversationPlacements.current?.processBlocks(state, form) ?: return
+    key(form) {
+        PlacementSettingsSection(
+            editor, state, stringResource(R.string.settings_layout_message_process_blocks),
+            stringResource(R.string.settings_layout_background_activity_hint), section.rows,
+            collapsible = collapsible, restore = section.restore,
+        )
     }
 }
 
@@ -262,6 +337,10 @@ data class PlacementRow(
     val choice: UIPlacementVisibility,
     val target: UIPlacementVisibilityTarget? = null,
     val modelDisplay: (@Composable (Boolean, (UIPlacementEdit?) -> Unit) -> Unit)? = null,
+    /** The visibility choices the editor sheet offers; null offers the full three-state set. */
+    val choices: List<UIPlacementVisibility>? = null,
+    /** Per-choice display labels for rows whose vocabulary is not Pin/More/Hide (e.g. Collapsed/Expanded). */
+    val choiceLabels: Map<UIPlacementVisibility, String>? = null,
 )
 
 private data class PlacementMoves(val up: (() -> Unit)?, val down: (() -> Unit)?)
@@ -360,7 +439,7 @@ private fun PlacementSettingsSection(
         rows.forEachIndexed { index, row ->
             key(row.id) {
                 JGroupItem(GroupPosition.of(index, groupSize)) {
-                    val value = labels.getValue(row.choice)
+                    val value = row.choiceLabels?.get(row.choice) ?: labels.getValue(row.choice)
                     val actions = moves(row)
                     val useSubtitle = stacked || actions != null
                     JRow(row.title, value = value.takeUnless { useSubtitle }, subtitle = value.takeIf { useSubtitle },
@@ -384,11 +463,12 @@ private fun PlacementSettingsSection(
             onDismiss = { editing = null },
             multilineActions = true,
             actions = buildList {
-                val choices = if (picked.id == SecondaryAction.ConversationDirectionMark.id) {
+                val choices = picked.choices ?: if (picked.id == SecondaryAction.ConversationDirectionMark.id) {
                     listOf(UIPlacementVisibility.Pinned, UIPlacementVisibility.Hidden)
                 } else UIPlacementVisibility.ALL
+                val choiceLabels = picked.choiceLabels ?: labels
                 choices.forEach { choice ->
-                    add(JAction(labels.getValue(choice), checked = picked.choice == choice,
+                    add(JAction(choiceLabels[choice] ?: labels.getValue(choice), checked = picked.choice == choice,
                         enabled = picked.choice != choice || !target.hasOverride, onClick = { save(target.change(choice)) }))
                 }
                 actions?.up?.let {

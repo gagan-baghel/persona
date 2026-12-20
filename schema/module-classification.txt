@@ -53,6 +53,7 @@ module openai-speech
 module deepseek-speech
 module outbound-style
 module proposal-brief
+module captures
 # Module roots, standard extensions and portable driver clients.
 go server/extensions/briefing briefing
 go server/extensions/cache-monitor cache-monitor
@@ -81,6 +82,7 @@ web web/src/modules/*/... *
 gradle :module:* *
 # --- Go (server/, sdk/go/) ----------------------------------------------------------------------------------------
 go sdk/go core
+go sdk/go/bundle core
 go sdk/go/ext core
 go sdk/go/exttest core
 go sdk/go/history core
@@ -438,6 +440,7 @@ go server/internal/assistant/modeleval core
 go server/internal/assistant/models core
 go server/internal/assistant/models/fallback core
 go server/internal/assistant/models/headroom core
+go server/internal/assistant/models/pace core
 go server/internal/assistant/models/probeutil core
 go server/internal/assistant/models/staleread core
 go server/internal/assistant/modruntime core
@@ -550,6 +553,7 @@ go server/internal/assistant/sessionspatch core
 go server/internal/assistant/settingcard core
 go server/internal/assistant/settings core
 go server/internal/assistant/settings/doneclose core
+go server/internal/assistant/settings/idlecompact core
 go server/internal/assistant/settings/integration core
 go server/internal/assistant/settings/modelprose core
 go server/internal/assistant/settingsmeta core
@@ -696,7 +700,10 @@ go server/internal/builtinext core
 go server/internal/bus core
 go server/internal/buswire core
 go server/internal/cachewarm core
+go server/internal/captureshost core
+go server/internal/captureshost/adapt core
 go server/internal/captureswire core
+go server/internal/capturetext core
 go server/internal/carrier core
 go server/internal/causaltrace core
 go server/internal/changelogwire core
@@ -801,6 +808,7 @@ go server/internal/hub/extterminal core
 go server/internal/hub/extterminal/extsocket core
 go server/internal/hub/extterminal/extsocket/extsockettest core
 go server/internal/hub/federation core
+go server/internal/hub/federation/integration core
 go server/internal/hub/httpauth core
 go server/internal/hub/hubttft core
 go server/internal/hub/inboxdelta core
@@ -813,6 +821,8 @@ go server/internal/hub/machineremove core
 go server/internal/hub/peercount core
 go server/internal/hub/previeworigin core
 go server/internal/hub/publicshare core
+go server/internal/hub/push/app core
+go server/internal/hub/push/rules core
 go server/internal/hub/pushburst core
 go server/internal/hub/reviewshares core
 go server/internal/hub/reviewshares/reviewtest core
@@ -822,6 +832,7 @@ go server/internal/hub/routeowner/routeownertest core
 go server/internal/hub/sessioncache core
 go server/internal/hub/setuproutestest core
 go server/internal/hub/startplan core
+go server/internal/hub/startplan/startplantest core
 go server/internal/hub/storeguard core
 go server/internal/hub/swarmhttp core
 go server/internal/hub/swarmhttptest core
@@ -1095,6 +1106,7 @@ go server/internal/webpush/webpushtest core
 go server/internal/wireids core
 go server/internal/workflowbudget core
 go server/internal/workspaceboard core
+go server/internal/workspaceboard/integration core
 go server/internal/workspacenaming core
 go server/internal/workspacenaming/workspacenamingtest core
 go server/internal/writeboundary core

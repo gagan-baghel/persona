@@ -22,7 +22,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
-	"github.com/nwverse/persona/server/internal/assistant/turnresume"
 	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -91,9 +90,9 @@ func (s *Service) checkLogicalTarget(ctx context.Context, machine, launcher, res
 	return target, nil
 }
 
-// sessionEngineAgent is the agent a session row runs; the rule lives with the
-// turnresume component that shares it.
-func sessionEngineAgent(row proto.Session) string { return turnresume.SessionEngineAgent(row) }
+// sessionEngineAgent is the agent a session row runs; the row-default rule
+// lives in proto so the models base and turnresume share one interpretation.
+func sessionEngineAgent(row proto.Session) string { return proto.SessionEngineAgent(row) }
 
 func (s *Service) segmentsEnabled(ctx context.Context) bool {
 	return s.convswitch().SegmentsEnabled(ctx)

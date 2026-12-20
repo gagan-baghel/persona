@@ -186,7 +186,7 @@ func toHopConv(m relayMsg) a2ahop.Conv {
 		LookByTold:           m.LookByTold,
 		Priority:             m.Priority,
 		QueueAlerted:         m.QueueAlerted,
-		FoldCount:            m.FoldCount,
+		FoldCount:            m.FoldCount, ContentTaint: m.ContentTaint,
 	}
 }
 
@@ -254,7 +254,7 @@ func fromHopConv(c a2ahop.Conv) relayMsg {
 		LookByTold:           c.LookByTold,
 		Priority:             c.Priority,
 		QueueAlerted:         c.QueueAlerted,
-		FoldCount:            c.FoldCount,
+		FoldCount:            c.FoldCount, ContentTaint: c.ContentTaint,
 	}
 }
 
@@ -528,6 +528,15 @@ func (d *a2aHopDeps) CallerCapabilityCeiling(ctx context.Context, machine, sessi
 func (d *a2aHopDeps) CheckDispatchCapacity(ctx context.Context, from a2ahop.Ref, now time.Time, surface string) error {
 	return d.s.checkDispatchCapacity(ctx, from, now, surface)
 }
+func (d *a2aHopDeps) AdmitA2ALaunchBudget(ctx context.Context, from a2ahop.Ref, taskID string) error {
+	return budgetRuntime(d.s).ReserveDispatch(ctx, from.Machine, from.Session, taskID)
+}
+func (d *a2aHopDeps) PropagateA2ATaint(ctx context.Context, from a2ahop.Ref, extra *proto.ContentTaint, text string, sessionScoped bool) *proto.ContentTaint {
+	return d.s.autonomyEngine().PropagateTaint(ctx, d.s.canonical(from.Machine), from.Session, extra, text, nil, "", sessionScoped, time.Now())
+}
+func (d *a2aHopDeps) RecordSessionContentTaint(machine, session string, ct *proto.ContentTaint) {
+	d.s.autonomyEngine().SetSessionContentTaint(d.s.canonical(machine), session, ct, time.Now())
+}
 
 func (d *a2aHopDeps) DispatchAdmitLock()   { d.s.dispatch.admit.Lock() }
 func (d *a2aHopDeps) DispatchAdmitUnlock() { d.s.dispatch.admit.Unlock() }
@@ -789,8 +798,6 @@ func a2aEventIndex(t *a2aTask, seq int) int { return a2ahop.EventIndex(t, seq) }
 func a2aResumeAllowed(sess proto.Session, allowSubagent bool) bool {
 	return a2ahop.ResumeAllowed(sess, allowSubagent)
 }
-
-func a2aPermissionRank(mode string) (int, bool) { return a2ahop.PermissionRank(mode) }
 
 func a2aCheckRetry(t *a2aTask, err error, to a2aRef, contextID, text string, wake bool, launch *a2aLaunch, sendOpts ...a2aSendOpts) (*a2aTask, error) {
 	return a2ahop.CheckRetry(t, err, to, contextID, text, wake, launch, sendOpts...)

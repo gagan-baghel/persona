@@ -17,7 +17,11 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+// ErrDRQuarantined is returned when approval execution is refused because the manager is in DR quarantine safe mode.
+var ErrDRQuarantined = &rpc.Error{Code: assistantwire.CodeDRQuarantined, Message: "approval execution refused: manager is in DR quarantine safe mode"}
 
 // ErrExecutionUncertain distinguishes a durable interrupted/unknown apply from an operation that is known not to have
 // started: a claim wraps it when the card's row says an earlier execution began. A restored owner claim must never
@@ -197,6 +201,9 @@ func (c *Component) SaveExpiry(ctx context.Context, ix proto.Interaction, d appr
 // Claim claims card ix's durable row for the one execution of the owner's answer. It wraps approvalops.ErrNotApplied
 // when the row cannot be claimed, and ErrExecutionUncertain when an earlier execution began.
 func (c *Component) Claim(ctx context.Context, ix proto.Interaction, d *approvalops.Durable) error {
+	if c.host != nil && c.host.Hello(ctx).Assistant.DRQuarantine {
+		return ErrDRQuarantined
+	}
 	if d == nil {
 		return nil
 	}

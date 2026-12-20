@@ -67,12 +67,7 @@ type retireActivityGuard struct {
 	HasLease            bool
 }
 
-func (n *Node) retire(ctx context.Context, id string, closeTerminal, afterExit bool, cause proto.StopCause, guards ...retireActivityGuard) (done bool, err error) {
-	done, _, err = n.retireWithToken(ctx, id, closeTerminal, afterExit, cause, guards...)
-	return done, err
-}
-
-func (n *Node) retireWithToken(ctx context.Context, id string, closeTerminal, afterExit bool, cause proto.StopCause, guards ...retireActivityGuard) (done bool, token string, err error) {
+func (n *Node) retire(ctx context.Context, id string, closeTerminal, afterExit bool, cause proto.StopCause, guards ...retireActivityGuard) (done bool, token string, err error) {
 	var guard retireActivityGuard
 	if len(guards) > 0 {
 		guard = guards[0]

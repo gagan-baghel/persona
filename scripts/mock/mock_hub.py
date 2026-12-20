@@ -15392,7 +15392,7 @@ def model_configuration(include_uses=False):
             purpose = dict(id=pid, category_id=category, name=name, group=group, kind=kind,
                            override=binding if pid == category else {}, effective=effective,
                            revision=stored["revision"], inherited_from="现有默认" if pid == category else group,
-                           fields=(["provider", "model"] if kind == "api" else ["provider", "model", "effort"]) if pid == category else [],
+                           fields=(["provider", "model"] if kind == "api" else ["provider", "model", "effort", "permission_mode"]) if pid == category else [],
                            provider_ids=[p["id"] for p in providers if p["kind"] == kind], status="未验证")
             if pid in MODEL_SCOPES:
                 purpose["uses"] = [{"name": use} for use in MODEL_SCOPES[pid] + (MEETING_USES.get(pid, []) if MEETING_MODELS else [])]
@@ -18792,25 +18792,6 @@ def mock_chat_read():
 
 if os.environ.get("MOCK_CHAT_READ") == "1":
     mock_chat_read()
-
-# MOCK_MATH_INLINE=1: formulas inside lines of text, for where they sit on the line (InlineMathBaselineTests): one letter,
-# subscripts, a sub- and superscript, a sum, a fraction, in Chinese and English lines, list items, bold and inline code.
-MATH_INLINE = "a1f3c2d4-0000-4000-8000-0000000ba5e1"
-MATH_INLINE_REPLY = (
-    "预报按格点算，每个格点的降雨量记作 $L_i$，整片区域的预算是 $B_{kv}$。\n\n"
-    "- 每小时汇总一次 $\\sum L_i$，超过预算 $K$ 就提醒。\n"
-    "- 方差按 $x_i^2$ 累加，占比写成 $\\frac{a}{b}$，**粗体里的 $L_i$** 和 `rain_mm` 并排也对齐。\n"
-    "- 求和带上下限：$\\sum_{i=1}^{n} x_i$，括号写法 \\(e^{-z}\\) 也一样。\n\n"
-    "In English: the total $\\sum L_i$ stays under $B_{kv}$, with $K$ grid cells and a share of $\\frac{a}{b}$ each.")
-
-
-def mock_math_inline():
-    SESSIONS.append(sess("macbook", MATH_INLINE, "行内公式", "/Users/me/code/weather", "done", "read", "weather", 1, "read", 9, 3, "公式都在行里。"))
-    ITEMS[MATH_INLINE] = [it("user", "text", 2, text="用公式讲讲降雨预算怎么算"), it("assistant", "text", 1, text=MATH_INLINE_REPLY)]
-
-
-if os.environ.get("MOCK_MATH_INLINE") == "1":
-    mock_math_inline()
 
 # MOCK_SELECT_TEXT=1: "Select text" (#3189, SelectTextTests). Your message is plain text with Markdown-looking marks that must
 # stay; the reply has a fence inside a longer fence, a formula with `*`, indented code, a rule and a tab-indented item.

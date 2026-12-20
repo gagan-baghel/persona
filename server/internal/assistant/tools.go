@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -20,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/assistant/askvalidation"
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/checkpointfork"
@@ -67,7 +67,6 @@ import (
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/toolfold"
 	"github.com/nwverse/persona/server/internal/toolschema"
-	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Tools only the assistant (the "Chat" tab's headless Claude) gets: asking on the phone (headless claude has no
@@ -152,7 +151,7 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 	}
 	ctx, record := s.fleet.telemetry.BeginTool(ctx, scene, call.Name)
 	defer func() { record(ret) }()
-	call.Name, call.Arguments, err = toolfold.AdaptSOTACall(call.Name, call.Arguments)
+	call.Name, call.Arguments, err = toolfold.AdaptSOTACallWithRoles(call.Name, call.Arguments, s.collaborationRolesEnabled(ctx))
 	if err != nil {
 		return proto.TextResult(err.Error(), true)
 	}
@@ -1096,7 +1095,13 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		sending, _ := params["text"].(string)
 		sentAt := time.Now()
+		sendOrigin := ""
+		if s.isInboxOrigin(ctx, machine, self, false) {
+			sendOrigin = OriginInbox
+		}
+		sendTaint := s.autonomyEngine().PropagateAndAttachTaskTaint(ctx, s.canonical(machine), []string{self}, source.InboxItem, sendOrigin, sending, params, sentAt)
 		finish := func(sendCtx context.Context, receipt string) (string, error) {
+			s.autonomyEngine().SetSessionContentTaint(s.canonical(am.ID), c.SessionID, sendTaint, time.Now())
 			receipt += effortNote
 			s.clearSpawnedDone(am.ID, c.SessionID)
 			receipt, err := persistInbox(sendCtx, receipt)
@@ -1613,6 +1618,10 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				s.logf("task %s: pre-start failure: %v", task.ID, ferr)
 			}
 		}
+		if sctx, err = budgetRuntime(s).ReserveAgentStart(sctx, machine, self, task.ID); err != nil {
+			failBeforeStart(err.Error())
+			return "", err
+		}
 		if !reusingTodo {
 			startRun, err = s.queueTodoRun(sctx, task.ID, false, nil)
 			if err != nil {
@@ -1673,6 +1682,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			inputID = "wait_" + randomHex(16)
 			params["client_msg_id"] = inputID
 		}
+		startOrigin := ""
+		if s.isInboxOrigin(ctx, machine, self, false) {
+			startOrigin = OriginInbox
+		}
+		startTaint := s.autonomyEngine().PropagateAndAttachTaskTaint(ctx, s.canonical(machine), []string{self}, task.InboxItem, startOrigin, a.Prompt, params, time.Now())
 		sctx = context.WithValue(sctx, placementBindKey{}, decision)
 		start := func() error {
 			return s.startWithCodexRouteNotice(sctx, task.ID, fit.Agent, params, func() error { return s.call(sctx, am.ID, DeviceSessionStart, params, &res) })
@@ -1705,7 +1719,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			if startResultUnknown(err) {
 				// The node may already have the session and a running agent although the answer never came back:
 				// do not report failure (the model would start it again, duplicating the run).
-				return s.startedWithoutAnswer(ctx, decision, am, picked, fit.Snapshot, a.Cwd, note, expectID, knownIDs, task, told, params["tab_name"].(string), a.Prompt, startRun) + dups, nil
+				return s.startedWithoutAnswer(autonomy.WithContentTaintContext(ctx, startTaint), decision, am, picked, fit.Snapshot, a.Cwd, note, expectID, knownIDs, task, told, params["tab_name"].(string), a.Prompt, startRun) + dups, nil
 			}
 			if !reusingTodo {
 				if ferr := s.failAgentStartTodo(ctx, task.ID, clip(oneLine(err.Error()), 200), startRun); ferr != nil {
@@ -1714,6 +1728,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 			return "", err
 		}
+		s.autonomyEngine().SetSessionContentTaint(s.canonical(am.ID), res.Session.SessionID, startTaint, time.Now())
 		s.nameStartedAgent(sctx, am.ID, res.Session, title)
 		s.nameAgentTabLater(agentTabNameStart(am.ID, res.Session, title, a.Prompt))
 		s.models().RecordStartSuccess(ctx, am.ID, models.RanLauncher(launcher, res.Instead, res.Session))
@@ -1948,6 +1963,7 @@ var liveSendWait = 90 * time.Second
 func (s *Service) startedWithoutAnswer(ctx context.Context, decision *placement, m Device, launcher, launcherKind, cwd, note, expectID string, knownIDs map[string]bool, task Todo, told, requestedName, nameFrom string, run *db.TodoRun) string {
 	confirmed := func(sess proto.Session, source string) string {
 		// The machine confirmed this identity even if linking its task fails.
+		s.autonomyEngine().SetSessionContentTaint(s.canonical(m.ID), sess.SessionID, autonomy.ContentTaintFromContext(ctx), time.Now())
 		decision.markChosen(m.ID, sess.SessionID)
 		s.savePlacement(ctx, decision)
 		s.nameAgentTabLater(agentTabNameStart(m.ID, sess, requestedName, nameFrom))
@@ -2036,99 +2052,81 @@ var errUserSpoke = errors.New("the user wrote in the conversation")
 type questions struct {
 	mu       sync.Mutex
 	m        map[string]*question
-	terminal map[string]endedAskQuestion
-	order    []string
+	terminal decisionbrief.Terminal
+	cards    decisionbrief.Book
+}
+
+func (s *Service) reserveDecision(ctx context.Context, id, todo string, i *decisionbrief.Intent) (func(), error) {
+	s.loadAskLater(ctx)
+	t, _ := s.todoNow(todo)
+	v := cmp.Or(t.Supervision, &Supervision{})
+	*i = i.In(ctx, v.Round)
+	s.questions.mu.Lock()
+	err := s.questions.cards.Reserve(id, *i, time.Now())
+	s.questions.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	release := func() {
+		s.questions.mu.Lock()
+		if s.questions.m[id] == nil {
+			s.questions.cards.End(id, true, time.Now())
+		}
+		s.questions.mu.Unlock()
+	}
+	err = i.History(len(v.Reviews), v.State == reviewNeedsUser, time.Now(), func(j int) decisionbrief.Round {
+		r := v.Reviews[j]
+		return decisionbrief.ReviewRound(r.DecisionKey, r.At, r.OwnerResponseAt, r.RecheckAt, r.RestateAt,
+			r.OwnerResponse, r.Verdict == reviewNeedsUser, r.WithdrewNeedsUser)
+	})
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
 
 func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, args json.RawMessage) (string, error) {
 	now := time.Now()
 	a, da, deadline, report := parseAskUserArgsReport(args, now)
-	// When argument parsing already rejects the call, merge the independent decision-brief findings into the same
-	// report so the model gets every missing/conflicting item in one retry. A single finding stays its original error.
-	if report.Len() > 0 {
-		return "", askvalidation.Combine(report, decisionbrief.ForAsk(ctx).CheckAskUserFindings(args, a.DecisionScope, a.OwnerAction))
-	}
-	// A syntactically complete call keeps the #30819 order: the task-acceptance redirect runs before the brief gate,
-	// so an acceptance ask is redirected to task_review with its skeleton instead of being told to add brief fields.
-	if err := s.maybeRedirectTaskAcceptanceAsk(ctx, sessionID, args); err != nil {
+	if err := askvalidation.Check(ctx, args, a, report, func() error {
+		return s.maybeRedirectTaskAcceptanceAsk(ctx, sessionID, args)
+	}); err != nil {
 		return "", err
-	}
-	briefErrs := decisionbrief.ForAsk(ctx).CheckAskUserFindings(args, a.DecisionScope, a.OwnerAction)
-	if len(briefErrs) > 0 {
-		// The brief gate is the only failure left: attach the mode's required-combination list so one retry is enough,
-		// while preserving every brief leaf for stale-schema classification.
-		return "", askvalidation.CombineBrief(askvalidation.ModeHint(a), briefErrs)
 	}
 	if a.DecisionScope == "internal" && s.justMeNow(machine, sessionID) {
 		return "", errors.New("cannot route an internal ask_user during a private (Just me) turn: decide execution details yourself or supply why_owner/owner_action for an owner decision")
 	}
-	expires := now.Add(askUserWait)
-	if len(a.ContextView) > 0 || a.HasPreview || !deadline.At.IsZero() {
-		var m map[string]json.RawMessage
-		if err := json.Unmarshal(args, &m); err != nil {
-			return "", fmt.Errorf("arguments: %v", err)
-		}
-		maps.DeleteFunc(m, func(key string, _ json.RawMessage) bool {
-			return strings.EqualFold(key, "context_view") || a.HasPreview && strings.EqualFold(key, "questions")
-		})
-		if a.HasPreview {
-			// The display preview lives in ix.Questions. Keep the rest of the arguments, including recommendations.
-			var raw struct {
-				Questions []map[string]json.RawMessage `json:"questions"`
-			}
-			if err := json.Unmarshal(args, &raw); err != nil {
-				return "", fmt.Errorf("arguments: %w", err)
-			}
-			for _, q := range raw.Questions {
-				maps.DeleteFunc(q, func(key string, _ json.RawMessage) bool {
-					return strings.EqualFold(key, "body") || strings.EqualFold(key, "body_format")
-				})
-			}
-			m["questions"], _ = json.Marshal(raw.Questions)
-		}
-		if !deadline.At.IsZero() { // askDeadlineOf recovers the absolute deadline at expiry.
-			m["deadline"], _ = json.Marshal(deadline.At.Format(time.RFC3339Nano))
-			if deadline.At.Before(expires) {
-				expires = deadline.At
-			}
-		}
-		if out, err := json.Marshal(m); err != nil {
-			return "", err
-		} else {
-			args = out
-		}
+	args, expires, err := askvalidation.StoredInput(args, a, deadline, now, askUserWait)
+	if err != nil {
+		return "", err
 	}
 	ix := proto.Interaction{
 		ID: "ix_" + randomHex(6), MachineID: machine, SessionID: sessionID, SessionTitle: "Persona", Kind: proto.IxQuestion, CanCancel: true,
 		ToolName: "ask_user", ToolInput: args, ContextView: a.ContextView, DecisionClass: askUserDecisionClass(a.WhyOwner, a.OwnerAction),
 		CreatedAt: now.UTC(), ExpiresAt: expires.UTC(),
 	}
-	// An explicit todo_id is validated, not silently dropped: it must name an open task this session may act on.
-	// When omitted, askround falls back to the session's active task. A rejected id errors before any card is sent.
-	if explicit := strings.TrimSpace(string(a.TodoID)); explicit != "" {
-		todoID, ok := s.bindExplicitAskTodo(ctx, machine, sessionID, explicit)
-		if !ok {
-			return "", fmt.Errorf("ask_user todo_id %q does not name an open task this session can bind to", explicit)
-		}
-		ix.TodoID = wireids.TodoID(todoID)
-	}
-	if len(a.Questions) > 0 {
-		a.Questions[0].Body = decisionbrief.WithAskUserContext(s.lang(ctx), a.Questions[0].Body, args)
+	if err := askvalidation.Populate(ctx, &ix, a, da, deadline, s.lang(ctx), s.location(ctx), s.bindExplicitAskTodo); err != nil {
+		return "", err
 	}
 	sessionRow, hasSessionRow := s.session(ctx, machine, sessionID)
 	if hasSessionRow {
 		ix.Cwd = sessionRow.Cwd
 	}
 	ix = s.resolveAskUserSessionTitle(ctx, ix, sessionRow, hasSessionRow)
-	for i, q := range a.Questions {
-		ix.Questions = append(ix.Questions, proto.Question{Question: q.Question, Header: q.Header, MultiSelect: q.MultiSelect, Options: q.Options,
-			Body: q.Body, BodyFormat: q.BodyFormat,
-			Recommend: askRecommend(da, i, q.Options)})
+	if decisionbrief.AskUserRequired(a.DecisionScope, a.OwnerAction) {
+		if ix.TodoID == "" {
+			ix = s.bindInteractionTodo(ctx, ix)
+		}
+		intent := decisionbrief.AskIntent(ix)
+		release, err := s.reserveDecision(ctx, ix.ID, string(ix.TodoID), &intent)
+		if err != nil {
+			return "", err
+		}
+		defer release()
 	}
-	keepAskDecision(&ix, da, deadline)
-	markRecommended(s.lang(ctx), s.location(ctx), ix.Questions, deadline)
 	// An owner-facing linked card is the task's owner wait; internal execution questions are the supervisor's own.
-	if ix.TodoID != "" && a.DecisionScope != "internal" && len(a.Questions) > 0 {
+	if a.TodoID != "" && ix.TodoID != "" && a.DecisionScope != "internal" && len(a.Questions) > 0 {
 		s.registerAskUserOwnerWait(ctx, string(ix.TodoID), ix.ID, a.Questions[0].Question)
 	}
 	if questionOwnerSource(ix) != "" {

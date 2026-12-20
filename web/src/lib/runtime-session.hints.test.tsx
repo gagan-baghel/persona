@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useCodexThread } from "./codex-waiting";
 import { DETAIL_HINT_MS, useRuntimeSession } from "./runtime-session";
+import { AWAY_HINT_MS } from "./session-list";
 import { applyCompleteSessions, connect, getState, reset } from "./store";
 import type { Session } from "./types";
 
@@ -159,6 +160,36 @@ describe("an open chat and sessions_list hints", () => {
       await act(() => vi.advanceTimersByTimeAsync(0));
       expect(lookups).toBe(4);
     } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("waits AWAY_HINT_MS for its row's read while the window has no focus, and reads it at the shown pace when it has it again (#36064)", async () => {
+    connect();
+    Socket.last.push({ type: "hello", features: ["sessions_list", "sessions_lookup"] });
+    await settle();
+    const Probe = () => { useRuntimeSession("demo", "open"); return null; };
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () => root.render(createElement(Probe)));
+      await settle();
+      expect(lookups).toBe(1);
+      window.dispatchEvent(new Event("blur")); // jsdom's document.hasFocus() is false: nothing has the focus
+      indexAt = "r2";
+      Socket.last.push({ type: "sessions_list", revision: "r2", since: "r1", changed: [["demo", "open"]] });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(lookups).toBe(2); // the first after a quiet window reads at once
+      indexAt = "r3";
+      Socket.last.push({ type: "sessions_list", revision: "r3", since: "r2", changed: [["demo", "open"]] });
+      await act(() => vi.advanceTimersByTimeAsync(DETAIL_HINT_MS + 1_000));
+      expect(lookups).toBe(2); // past the shown pace, inside the away one
+      act(() => { window.dispatchEvent(new Event("focus")); });
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(lookups).toBe(3);
+      await act(() => vi.advanceTimersByTimeAsync(AWAY_HINT_MS));
+      expect(lookups).toBe(3);
+    } finally {
+      window.dispatchEvent(new Event("focus"));
       act(() => root.unmount());
     }
   });

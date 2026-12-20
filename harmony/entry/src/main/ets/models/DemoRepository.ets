@@ -708,7 +708,7 @@ export class DemoRepository extends HubRepository {
       launcher: string, model: string, lastText: string): DemoRecord => demoRecord(
       ['id', 'session_id', 'machine_id', 'manager', 'title', 'state', 'status', 'cwd', 'repo_root', 'worktree', 'branch', 'git_branch', 'space_name',
         'source_kind', 'capabilities', 'pane_id', 'slot_name', 'launcher', 'model', 'last_text', 'assistant', 'archived', 'read_only', 'can_fork', 'updated_at'],
-      [id, id, DEMO_MACHINE, DEMO_MANAGER, title, state, status, cwd, '/demo/ReleaseDesk', cwd, branch, branch, 'ReleaseDesk', 'live',
+      [id, id, DEMO_MACHINE, DEMO_MANAGER, title, state, status, cwd, (cwd === '/demo/Notes' ? '/demo/Notes' : '/demo/ReleaseDesk'), cwd, branch, branch, (cwd === '/demo/Notes' ? 'Notes' : 'ReleaseDesk'), 'live',
         cloneRecord(capabilities), 'demo:pane-' + id, title, launcher, model, lastText, false, false, false, true, '2026-11-27T09:00:00Z']);
     const changelog = session('demo-agent-changelog', 'Prepare the changelog', 'working', 'working', '/demo/ReleaseDesk', 'docs', 'codex', 'gpt-5.3-codex', 'Drafting v2.4 changelog & verifying diffs...');
     const coverageId = 'demo-agent-changelog@coverage';
@@ -774,8 +774,9 @@ export class DemoRepository extends HubRepository {
       demoRecord(['session_id', 'agent', 'until'], ['demo-agent-notes-prior', 'codex', '2026-11-27T08:40:00Z'])
     ];
     notesAgent['work'] = demoRecord(
-      ['kind', 'closeout', 'artifacts'],
+      ['phase', 'kind', 'closeout', 'artifacts'],
       [
+        'done',
         'work',
         demoRecord(
           ['status', 'delivery', 'unblock', 'did', 'merged', 'deployed', 'verified', 'next', 'missing', 'checked'],
@@ -794,8 +795,8 @@ export class DemoRepository extends HubRepository {
         ),
         [
           demoRecord(['kind', 'ref'], ['pr', 'https://github.com/nwverse/persona/pull/22043']),
-          demoRecord(['kind', 'commit'], ['9faede56d']),
-          demoRecord(['kind', 'branch'], ['feat/harmony-wave27c-code-diagrams-closeout'])
+          demoRecord(['kind', 'ref'], ['commit', '9faede56d']),
+          demoRecord(['kind', 'ref'], ['branch', 'feat/harmony-wave27c-code-diagrams-closeout'])
         ]
       ]
     );
@@ -4544,12 +4545,16 @@ export class DemoRepository extends HubRepository {
   private workspacesRoute(parts: string[], method: string): DemoRecord {
     if (parts.length !== 1 || method !== 'GET') throw new HttpFailure(404, 'demo_unsupported');
     const rows: DemoRecord[] = [
-      demoRecord(['id', 'title', 'machine_id', 'cwd', 'branch', 'available'],
-        ['demo-ws-releasedesk', 'ReleaseDesk', DEMO_MACHINE, '/demo/ReleaseDesk', 'main', true]),
-      demoRecord(['id', 'title', 'machine_id', 'cwd', 'branch', 'available'],
-        ['demo-ws-notes', 'Notes', DEMO_MACHINE, '/demo/Notes', 'main', true])
+      demoRecord(
+        ['id', 'source', 'source_id', 'title', 'machine_id', 'cwd', 'branch', 'project_path', 'project_name', 'is_main', 'online', 'available'],
+        ['demo-ws-releasedesk', 'session-directory', 'demo-ws-releasedesk', 'ReleaseDesk', DEMO_MACHINE, '/demo/ReleaseDesk', 'main', '/demo/ReleaseDesk', 'ReleaseDesk', true, true, true]
+      ),
+      demoRecord(
+        ['id', 'source', 'source_id', 'title', 'machine_id', 'cwd', 'branch', 'project_path', 'project_name', 'is_main', 'online', 'available'],
+        ['demo-ws-notes', 'session-directory', 'demo-ws-notes', 'Notes', DEMO_MACHINE, '/demo/Notes', 'main', '/demo/Notes', 'Notes', true, true, true]
+      )
     ];
-    return demoRecord(['workspaces'], [rows]);
+    return demoRecord(['workspaces', 'errors', 'stale'], [rows, [], false]);
   }
 
   managerRecord(name: string): DemoRecord {

@@ -12,11 +12,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.FeedItem
 import persona.core.contracts.FeedResponse
-import persona.core.contracts.PlanPermissionReview
+import persona.core.contracts.generated.PlanPermissionReview
 import persona.core.contracts.PlanTask
 import persona.core.contracts.ServerEvent
 import persona.core.contracts.TASK_PLAN_PERMISSION_PREVIEW_FEATURE
-import persona.core.contracts.TaskPermissionPreview
+import persona.core.contracts.generated.TaskPermissionPreview
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAsk

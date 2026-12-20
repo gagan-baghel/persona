@@ -65,6 +65,7 @@ type DB struct {
 	pids *pidSet
 	// writerLease, when set on a manager pool, fences all setting writes against the active epoch (writer_lease.go).
 	writerLease atomic.Pointer[ManagerWriterLease]
+	writerFence writerFenceState
 	// modelUsage batches concurrent finished calls into one upsert (model_usage_batcher.go).
 	modelUsageMu       sync.Mutex
 	modelUsagePending  []modelUsageQueueBatch

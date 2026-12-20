@@ -34,6 +34,7 @@ type wireMessage[P any] struct {
 	Event   string    `json:"event,omitempty"`
 	Trace   string    `json:"trace,omitempty"`      // a request's traceparent, before params (trace.go)
 	Lineage LineageID `json:"lineage_id,omitempty"` // causal workflow lineage, before params (trace.go)
+	Epoch   int64     `json:"epoch,omitempty"`      // caller's monotonic manager writer epoch, before params (epoch.go)
 	Params  P         `json:"params,omitempty"`
 	Result  P         `json:"result,omitempty"`
 	Error   *Error    `json:"error,omitempty"`
@@ -161,6 +162,11 @@ type Peer struct {
 	// AcceptTrace hands the trace a request carries to its handler (CallerTrace, trace.go). Set it before Serve, and
 	// only on the connection to the program whose trace this one continues; any other peer's trace is ignored.
 	AcceptTrace bool
+
+	// CallEpoch returns the monotonic manager writer epoch (>0) attached to outbound requests and events (epoch.go).
+	CallEpoch func() int64
+	// AcceptEpoch hands an incoming frame's epoch to its handler via CallerEpoch (epoch.go).
+	AcceptEpoch bool
 
 	// ObserveFrame receives metadata for decoded input and successfully written output.
 	// Set it before use. It can run concurrently and must return promptly.
@@ -324,7 +330,7 @@ func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
 				if connection == nil {
 					connection = context.WithValue(ctx, connKey{}, ctx)
 				}
-				p.OnEventContext(p.withCallerTrace(connection, m), m.Event, json.RawMessage(m.Params))
+				p.OnEventContext(p.withCallerEpoch(p.withCallerTrace(connection, m), m), m.Event, json.RawMessage(m.Params))
 			} else if p.OnEvent != nil {
 				p.OnEvent(m.Event, json.RawMessage(m.Params))
 			}
@@ -433,7 +439,7 @@ func (p *Peer) handle(ctx context.Context, m message) {
 	if req != nil {
 		defer p.finishRequest(string(m.ID), req)
 	}
-	ctx = p.withCallerTrace(ctx, m)
+	ctx = p.withCallerEpoch(p.withCallerTrace(ctx, m), m)
 	var res any
 	var err error
 	if p.OnRequest == nil {
@@ -807,7 +813,7 @@ func (p *Peer) call(ctx context.Context, method string, params, out any, grace t
 	defer func() { p.retireAfter(id, writing, nil) }()
 	label := (message{ID: MessageID(id), Method: method}).writeLabel(detail)
 	obs, writeErr := p.sendPrepared(ctx, p.lanes.request(method), label, true, func() ([]byte, error) {
-		return p.prepareCallWithLineage(id, method, traceOf(ctx), lineageOf(ctx), params)
+		return p.prepareCallWithHeader(id, method, traceOf(ctx), lineageOf(ctx), p.outboundEpoch(ctx), params)
 	})
 	writing = obs.completion
 	if writeErr != nil {
@@ -1136,6 +1142,19 @@ func (p *Peer) Pending() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return len(p.pending)
+}
+
+// PendingMethods returns the sorted methods of this peer's calls still waiting for their reply.
+// It is a diagnostic snapshot: a drain barrier that cannot finish can name what is holding it.
+func (p *Peer) PendingMethods() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	methods := make([]string, 0, len(p.pending))
+	for _, call := range p.pending {
+		methods = append(methods, call.method)
+	}
+	sort.Strings(methods)
+	return methods
 }
 
 // WaitPending drains registered calls, including physical writes their callers left. The read loop must continue.

@@ -36,6 +36,10 @@ type Tracker struct {
 	extDataRan       map[ranKey]externalDataMark          // the marks ended turns took, by message, dated by the end
 	extDataSeq       uint64                               // orders the tries sent and the turn starts
 	handledHumanMsgs map[handledHumanMsgKey]handledHumanMsgEntry
+	sessionTaints    map[externalDataKey]sessionTaintEntry
+	clearedAt        map[externalDataKey]time.Time
+	pivotBreakers    map[externalDataKey]taintPivotRecord
+	pivotSnap        atomic.Pointer[taintPivotCache]
 	now              atomic.Pointer[func() time.Time] // nil: the wall clock
 }
 
@@ -216,18 +220,33 @@ func lineIndex(line []externalDataMark, machine, id string) int {
 }
 
 // TrackTurnSource inspects a dispatched turn payload and gives a third-party message (a meeting's batch too) a message
-// mark under its client_msg_id or once_id.
+// mark under its client_msg_id or once_id, and attaches transitive ContentTaint onto p when tainted.
 func (e *Tracker) TrackTurnSource(machine string, p map[string]any, source *proto.MessageSource, isMeeting bool, now time.Time) {
 	if e == nil || p == nil {
 		return
 	}
 	id, _ := p["session_id"].(string)
-	if id == "" {
-		return
-	}
 	text, _ := p["text"].(string)
+	now = e.at(now)
+	incoming := contentTaintFromParam(p[proto.ParamContentTaint])
+	var detected *proto.ContentTaint
 	if reason := DetectExternalDataTurn(text, source, isMeeting); reason != "" {
-		e.markMessage(machine, id, turnMessageID(p), reason, false, now)
+		if id != "" {
+			e.markMessage(machine, id, turnMessageID(p), reason, false, now)
+		}
+		origin := reason
+		if source != nil && strings.TrimSpace(source.Title) != "" {
+			origin = strings.TrimSpace(source.Title)
+		}
+		detected = proto.NewContentTaint(proto.TaintSourceClassFromReason(reason), origin, "", 1, false, now)
+	} else if originStr, _ := p["origin"].(string); strings.EqualFold(strings.TrimSpace(originStr), "inbox") {
+		detected = proto.NewContentTaint(proto.TaintSourceInbox, "inbox", "", 1, false, now)
+	}
+	if merged := proto.MergeContentTaint(incoming, detected); merged.Active() {
+		if id != "" {
+			e.SetSessionContentTaint(machine, id, merged, now)
+		}
+		PutContentTaint(p, merged)
 	}
 }
 
@@ -267,6 +286,9 @@ func (e *Tracker) TrackSendAnswer(machine string, p map[string]any, res json.Raw
 	now = e.at(now)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if reason != "" {
+		e.mergeSessionTaintLocked(externalDataKey{machine: machine, session: session}, proto.NewContentTaint(proto.TaintSourceClassFromReason(reason), reason, "", 1, false, now), now)
+	}
 	line := e.extDataLines[session]
 	i := lineIndex(line, machine, id)
 	_, running := e.extDataRunning[session]
@@ -361,6 +383,7 @@ func (e *Tracker) RestoreRelayMark(session, id, text string, source *proto.Messa
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.mergeSessionTaintLocked(externalDataKey{session: session}, proto.NewContentTaint(proto.TaintSourceClassFromReason(reason), reason, "", 1, false, at.UTC()), now)
 	line := e.extDataLines[session]
 	if lineIndex(line, "", id) >= 0 {
 		return
@@ -431,6 +454,9 @@ func (e *Tracker) markTurn(machine, session, reason string, now time.Time) {
 	m := externalDataMark{reason: reason, machine: key.machine, at: now}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if reason != "" {
+		e.mergeSessionTaintLocked(key, proto.NewContentTaint(proto.TaintSourceClassFromReason(reason), reason, "", 1, false, now), now)
+	}
 	if reason == reasonShareVia {
 		e.extDataShares = putTurnMark(e.extDataShares, key, m, now)
 		return
@@ -470,6 +496,9 @@ func (e *Tracker) markMessage(machine, session, id, reason string, first bool, n
 	machine, id, reason = strings.TrimSpace(machine), strings.TrimSpace(id), strings.TrimSpace(reason)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if reason != "" {
+		e.mergeSessionTaintLocked(externalDataKey{machine: machine, session: session}, proto.NewContentTaint(proto.TaintSourceClassFromReason(reason), reason, "", 1, false, now), now)
+	}
 	line := e.extDataLines[session]
 	e.extDataSeq++
 	if id != "" {
@@ -609,6 +638,7 @@ func (e *Tracker) ClearExternalDataTurn(machine, session string) {
 	for _, marks := range []map[externalDataKey]externalDataMark{e.extDataTurns, e.extDataShares} {
 		forTurnKeys(marks, machine, session, func(k externalDataKey, _ externalDataMark) { delete(marks, k) })
 	}
+	e.clearSessionContentTaintLocked(machine, session, e.nowUTC())
 }
 
 func handledHumanToken(clientMsgID, text string) string {
@@ -658,6 +688,9 @@ func (e *Tracker) ClearExternalDataTurnForHumanSend(machine, session, clientMsgI
 	token := handledHumanToken(clientMsgID, text)
 	e.mu.Lock()
 	e.ownerSpokeLocked(machine, session, "")
+	if DetectExternalDataTurn(text, nil, false) == "" {
+		e.clearSessionContentTaintLocked(machine, session, now)
+	}
 	if token != "" {
 		if e.handledHumanMsgs == nil {
 			e.handledHumanMsgs = map[handledHumanMsgKey]handledHumanMsgEntry{}
@@ -714,6 +747,9 @@ func (e *Tracker) ClearExternalDataTurnForUserSpoke(ctx context.Context, machine
 		return
 	}
 	e.ownerSpokeLocked(machine, session, strings.TrimSpace(clientMsgID))
+	if DetectExternalDataTurn(text, nil, false) == "" {
+		e.clearSessionContentTaintLocked(machine, session, now)
+	}
 }
 
 func (e *Tracker) isHandledHumanMsgLocked(machine, session, token string, consume bool, now time.Time) bool {
@@ -891,6 +927,9 @@ func DetectExternalDataTurn(text string, source *proto.MessageSource, isMeeting 
 	}
 	if strings.Contains(text, untrustedQuoteTag) {
 		return reasonUntrustedQuote
+	}
+	if containsFoldASCII(text, untrustedExternalContentTag) {
+		return reasonUntrustedExternalContent
 	}
 	return ""
 }

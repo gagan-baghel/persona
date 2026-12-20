@@ -668,9 +668,10 @@ func TestPostgresConcurrentWakeCoalescingCASConflicts(t *testing.T) {
 	})
 
 	t.Run("d_concurrent_supervise_signal_coalescing_preserves_both_signals_and_exact_count", func(t *testing.T) {
-		sig0 := persistedSignal{Todo: "todo-0", Kind: "matter_escalated", Key: "s0"}
-		sig1 := persistedSignal{Todo: "todo-1", Kind: "matter_escalated", Key: "s1"}
-		sig2 := persistedSignal{Todo: "todo-2", Kind: "matter_escalated", Key: "s2"}
+		// Informational signals: a digest that waits on a decision keeps its own QueuedAt and is never coalesced.
+		sig0 := persistedSignal{Todo: "todo-0", Kind: "review", Key: "s0"}
+		sig1 := persistedSignal{Todo: "todo-1", Kind: "review", Key: "s1"}
+		sig2 := persistedSignal{Todo: "todo-2", Kind: "review", Key: "s2"}
 		if err := database.PutSetting(ctx, "assistant.relay", persistedRelayDoc{
 			Queue: map[string][]persistedRelayItem{
 				"conv-d": {{
@@ -686,8 +687,8 @@ func TestPostgresConcurrentWakeCoalescingCASConflicts(t *testing.T) {
 				}},
 			},
 			SupervisePending: map[string]persistedSignal{
-				"matter_escalated@s1": sig1,
-				"matter_escalated@s2": sig2,
+				"todo-1|review": sig1,
+				"todo-2|review": sig2,
 			},
 		}); err != nil {
 			t.Fatal(err)

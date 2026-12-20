@@ -49,6 +49,8 @@ const usage = `usage:
                            pairing codes for phones, a computer's persona-link, another hub
   persona-hub peer add|list|remove|center …    linked hubs (docs/server/mesh.md)
   persona-hub doctor        check the hub's configuration, network and certificates (read only)
+  persona-hub tls status [--json] | rotate --prepare [--cert <path> --key <path>] | --commit | --abort [--json]
+                           inspect or smoothly rotate the hub's pinned TLS SPKI key pair (fp_next dual-key flow)
   persona-hub trace [<id> | --recent] [--nodes] [--limit N] [--json]
                            inspect causal trace spans across the hub, connected managers, and optionally nodes (read only)
   persona-hub admin …       the admin UI on this machine (docs/operations/admin.md)

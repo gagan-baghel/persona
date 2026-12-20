@@ -941,16 +941,11 @@ type continuationRollback struct {
 // reconstructed brief first, so the source and take-over remain traceable in both directions (#5732). The rollback
 // owns only its marked event and a terminal review state that event reset; concurrent events and reviews stay intact.
 func (s *Service) continueBriefFor(ctx context.Context, self, supervisor string, previous, todo Todo, reason string, doneWhen []string, expect int) (Supervision, *continuationRollback, error) {
-	if _, ok := s.briefOfTodo(previous.ID); !ok {
-		var criteria []string
-		minutes := 0
-		if previous.Supervision != nil {
-			criteria, minutes = previous.Supervision.DoneWhen, previous.Supervision.ExpectMinutes
-		}
-		s.briefFor(ctx, s.callerOrigin(ctx, previous.Origin), previous, criteria, minutes)
+	brief, err := s.ensureTaskBrief(ctx, previous)
+	if err != nil {
+		return Supervision{}, nil, err
 	}
-	brief, ok := s.briefOfTodo(previous.ID)
-	if !ok {
+	if brief.ID == "" {
 		return Supervision{}, nil, fmt.Errorf("previous task %s has no brief", previous.ID)
 	}
 	snapshots := func() (map[string]*Supervision, map[string]uint64) {
@@ -960,7 +955,7 @@ func (s *Service) continueBriefFor(ctx context.Context, self, supervisor string,
 		out := map[string]*Supervision{}
 		epochs := map[string]uint64{}
 		for _, id := range s.briefTodos(brief.ID) {
-			if t, ok := s.todoNow(id); ok && t.Supervision != nil {
+			if t, ok := s.todoNow(id); ok && t.DoneAt == nil && t.Supervision != nil {
 				out[id] = t.Supervision.clone()
 				epochs[id] = b.roundEpochs[id]
 			}
@@ -1172,6 +1167,20 @@ func (s *Service) ensureTaskBrief(ctx context.Context, t Todo) (TaskBrief, error
 	b.mu.Unlock()
 	if linked {
 		return TaskBrief{}, fmt.Errorf("cannot read linked brief for %q", t.ID)
+	}
+	// A closed predecessor can be a header from the agent index.
+	s.todos.mu.RLock()
+	cold := s.todos.history.Cold(t.ID)
+	s.todos.mu.RUnlock()
+	if cold {
+		full, ok, err := s.todo(ctx, t.ID)
+		if err != nil {
+			return TaskBrief{}, err
+		}
+		if !ok {
+			return TaskBrief{}, db.ErrTodoNotFound
+		}
+		t = full
 	}
 	rec := briefRecord{CreatedAt: t.CreatedAt, StartedBy: briefByUnknown, Conversation: t.Origin, Goal: t.Title,
 		Reconstructed: true, Handover: clipMiddle(strings.TrimSpace(t.Notes), briefHandoverMax/2)}

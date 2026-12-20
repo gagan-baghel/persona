@@ -122,6 +122,7 @@ func fleetSetting(key string) bool {
 	case "assistant.machine_fallbacks",
 		"assistant.machine_fallback_minutes",
 		"assistant.idle_auto_compact",
+		"assistant.idle_auto_compact_main_leads_only",
 		"assistant.idle_auto_compact_minutes",
 		"assistant.idle_auto_compact_tokens",
 		"assistant.main_auto_compact_tokens",

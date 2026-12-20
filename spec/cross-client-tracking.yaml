@@ -2799,7 +2799,7 @@ items:
     priority: P2
     kind: feature
     client_changes:
-      - Cut a picture whose long side is more than twice its short side, and still past max_side at its own width, into ordered slices that keep the short side, are max_side long and overlap by 48 px.
+      - "Cut a picture only when all three readability gates hold (#36170): an orientation-aware ratio past 2.5:1 tall or 3:1 wide, a whole-picture max_side scaling that leaves the short side under 600 px, and a slice short side whose scaled long side reaches at least 1.5 × max_side; the slices keep the short side, are max_side long and overlap by 48 px. Moderate diagrams and barely-over-max_side images stay whole."
       - Fit the slices to per_message and request_bytes by lowering JPEG quality, then the short side (never under 720), then sending only the first slices with a notice.
       - Show the long picture as one thumbnail with a slice-count badge and add a short note for the Agent after the words.
     impact: A scrolling screenshot reaches the Agent with readable text instead of a strip about 205 px wide.
@@ -2867,3 +2867,37 @@ items:
         - web/src/lib/background-seen.ts
         - web/src/views/chat/BackgroundActivity.tsx
         - web/src/views/assistant/RoutinesAttentionSection.tsx
+  - id: plan-owner-confirm-unverified
+    title: The owner's own confirmation of an unverified plan task
+    priority: P1
+    kind: feature
+    client_changes:
+      - On a plan task previewed as `unverified` with `owner_confirmable`, offer "I confirm — start with {mode}"; a plan of one task starts at once, a plan of several marks the row for Start with Undo.
+      - Send the confirmed rows as `confirm_unverified` with the reviewed permissions to `permission-start`.
+    impact: Plan tasks on launchers whose agent the hub cannot prove (Claude Code wrappers since #35900) can start at their requested permission when the owner says so.
+    rollout: On wherever the hub marks a row `owner_confirmable`. Without the owner's press the row stays blocked, as before.
+    clients:
+      server:
+        status: shipped
+        note: '`owner_confirmable` in the permission preview; `permission-start` accepts `confirm_unverified` on the same revision and records source `owner_confirmed` (#36342).'
+      web:
+        status: shipped
+        note: Plan card confirm button, confirmed state and Undo (#36342).
+      ios:
+        status: shipped
+        note: Plan card confirm button, confirmed state and Undo (#36342).
+      android:
+        status: gap
+        note: Only the generated wire type has `ownerConfirmable`; the plan card still shows the row as blocked (#36342).
+      harmony:
+        status: gap
+        note: Only the generated wire type has `ownerConfirmable`; the plan card still shows the row as blocked (#36342).
+    exit_bar: Every client that shows plan cards offers the confirmation on an `owner_confirmable` row and sends `confirm_unverified`.
+    evidence:
+      issues: [36342]
+      paths:
+        - server/internal/assistant/task/permconfirm/owner_confirm.go
+        - schema/wire/plan-permissions.schema.json
+        - web/src/views/assistant/PlanPermissionPreview.tsx
+        - web/src/views/assistant/AssistantPlanCard.tsx
+        - apple/Persona/Views/Assistant/Tasks/TaskViews.swift

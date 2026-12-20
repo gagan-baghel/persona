@@ -426,8 +426,8 @@ func pairedToolUseIDs(items []proto.Item) map[string]bool {
 
 // roundHasHardBoundary implements the fail-visible hard boundaries that never fold: terminal errors/interrupts/
 // refusals, urgent calls, owner-quoted pushes, user-visible tool outcomes (notify_user/task_review/ask_escalate),
-// user-visible supervision finishes, a substantive final answer, active pending cards and open task plans, and an
-// unpaired tool call (a live turn).
+// user-visible supervision finishes, active pending cards and open task plans, and an unpaired tool call (a live
+// turn). A prose conclusion or an autonomous acceptance closeout is deliberately not a boundary under Plan A (#36137).
 func roundHasHardBoundary(group []proto.Item, pending, plans, paired map[string]bool) bool {
 	seenCall := map[string]bool{}
 	for _, it := range group {
@@ -485,9 +485,10 @@ func roundHasHardBoundary(group []proto.Item, pending, plans, paired map[string]
 			}
 		}
 	}
-	if roundHasSubstantiveFinalReply(group) {
-		return true
-	}
+	// Plan A (#36137): every non-user round without an active owner-action requirement is background activity,
+	// including a substantive acceptance closeout or dispatch summary. A prose conclusion therefore never splits a
+	// fold run; the genuine hard boundaries above (owner signals, live cards/plans, owner-facing tools, terminal
+	// errors) are the only things that keep a round visible.
 	return false
 }
 
@@ -529,10 +530,11 @@ func backgroundNewsNotice(input json.RawMessage) bool {
 	return args.PushLevel == "P1" && strings.TrimSpace(args.OwnerQuote) == ""
 }
 
-// taskReviewIsOwnerFacing mirrors the client task_review rule: needs_user, an accepted verdict with user_check, or an
-// accepted receipt that is not explicitly marked background=true keeps the round visible. A parked/rework verdict
-// stays visible when the receipt shows the server converted it into an owner decision. Missing, truncated or
-// non-JSON inputs fail closed.
+// taskReviewIsOwnerFacing mirrors the client task_review rule under Plan A (#36137): only a verdict that genuinely
+// asks the owner to decide or confirm stays visible — needs_user, an accepted verdict carrying user_check, or a
+// parked/rework receipt the server converted into an owner decision. An autonomous accepted closeout (even with a
+// prose conclusion and no background:true marker) is background activity and folds. Missing/truncated/non-JSON
+// arguments leave the verdict unknown, so they fail closed rather than risk hiding an owner request.
 func taskReviewIsOwnerFacing(input json.RawMessage, result *proto.Item) bool {
 	var review struct {
 		Verdict   string `json:"verdict"`
@@ -546,16 +548,10 @@ func taskReviewIsOwnerFacing(input json.RawMessage, result *proto.Item) bool {
 	case "needs_user":
 		return true
 	case "accepted":
-		if review.UserCheck {
-			return true
-		}
-		var receipt struct {
-			Background bool `json:"background"`
-		}
-		if json.Unmarshal(receiptObjectBytes(result.Text), &receipt) != nil || !receipt.Background {
-			return true
-		}
-		return false
+		// Autonomous acceptance (the routine Chinese closeout included) folds unless the call explicitly asks the
+		// owner to confirm. The receipt's background marker is deliberately not required here: Plan A treats every
+		// settled non-user round as foldable by default.
+		return review.UserCheck
 	case "parked", "rework":
 		// The server may have converted a postponement/rework into an owner decision (a postponement consent ask,
 		// a user-waiting receipt, or an owner_action JSON receipt). Those signals keep the round visible.
@@ -624,75 +620,6 @@ func receiptObjectBytes(text string) []byte {
 func foldToolBareName(use proto.Item) string {
 	name, _ := PersonaToolCall(use)
 	return name
-}
-
-// roundHasSubstantiveFinalReply mirrors web hasBackgroundReply: the round's last relevant item must be a genuine,
-// non-narration, non-heartbeat assistant answer. A silent supervision finish quiets the reply because the round
-// settled with visibility=silent. Intermediate narration and quiet acknowledgements do not count.
-func roundHasSubstantiveFinalReply(group []proto.Item) bool {
-	var last *proto.Item
-	for i := range group {
-		it := &group[i]
-		if itemIsReplyRelevant(it) {
-			last = it
-		}
-	}
-	if last == nil || last.Role != "assistant" || last.Kind != proto.KindText {
-		return false
-	}
-	if strings.TrimSpace(last.Text) == "" || last.Narration || last.CodexHeartbeatQuiet {
-		return false
-	}
-	if roundSettledSilent(group) {
-		return false
-	}
-	return true
-}
-
-// itemIsReplyRelevant mirrors the client relevance set for locating the round's final reply.
-func itemIsReplyRelevant(it *proto.Item) bool {
-	if it.Role == "assistant" && it.Kind == proto.KindText && strings.TrimSpace(it.Text) != "" {
-		return true
-	}
-	switch it.Kind {
-	case proto.KindToolUse, proto.KindThinking, proto.KindFold:
-		return true
-	}
-	if it.Wake || it.ModelRefusal != nil {
-		return true
-	}
-	if it.Kind == proto.KindNotice && it.Text == InterruptedNotice {
-		return true
-	}
-	return false
-}
-
-// roundSettledSilent reports a successful paired supervision_finish receipt with visibility=silent.
-func roundSettledSilent(group []proto.Item) bool {
-	for i := range group {
-		result := &group[i]
-		if result.Kind != proto.KindToolResult || result.IsError || result.ToolUseID == "" {
-			continue
-		}
-		use := findToolUse(group, result.ToolUseID)
-		if use == nil {
-			continue
-		}
-		name, _ := supervisionToolCall(*use)
-		if silentSupervisionFinish(name, *result) {
-			return true
-		}
-	}
-	return false
-}
-
-func findToolUse(group []proto.Item, toolUseID string) *proto.Item {
-	for i := range group {
-		if group[i].Kind == proto.KindToolUse && group[i].ToolUseID == toolUseID {
-			return &group[i]
-		}
-	}
-	return nil
 }
 
 func pairedResult(group []proto.Item, toolUseID string) *proto.Item {

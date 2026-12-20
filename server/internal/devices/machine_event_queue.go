@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -126,7 +127,7 @@ func isUsageReportEvent(event string) bool {
 // isDroppableTelemetryEvent marks high-frequency replaceable session telemetry events that may be
 // evicted first if a severely stalled consumer fills the bounded session event queue.
 func isDroppableTelemetryEvent(event string) bool {
-	return event == "sessions.revs"
+	return event == "sessions.revs" || event == proto.EventLiveRate
 }
 
 // isSessionListEvent: the node's session-list events, each read against the one before it (sessions.patch, #18637).

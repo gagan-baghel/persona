@@ -3,8 +3,12 @@ package kb
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
 func TestBodylessItemsFilterUsesMetadataAndMemo(t *testing.T) {
@@ -90,5 +94,130 @@ func TestBodylessEntriesPageFallsBackToDirectoryKind(t *testing.T) {
 	page, total, err := e.BodylessEntriesPage(context.Background(), []string{KindDoc}, "", time.Time{}, nil, 0, 10)
 	if err != nil || total != 1 || len(page) != 1 || page[0].Kind != KindDoc {
 		t.Fatalf("page = %+v, total %d, err %v; want directory kind %q", page, total, err, KindDoc)
+	}
+}
+
+func TestObservedSinceRepeatedLinkAndBatch(t *testing.T) {
+	ctx := context.Background()
+	st := metaCacheTestStore(t)
+	e := &Engine{Store: st}
+	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	cut := first.Add(time.Nanosecond)
+	chat := &Chat{ID: "thread", Connector: "example"}
+	doc := kbwire.Item{Kind: KindDoc, ID: "link", URL: "https://example.com/link", At: first.Add(-time.Hour), Where: chat.ID, Seen: first}
+	stub := ItemFromWire(doc)
+	stub.Source = chat.Connector
+	if err := st.PutItem(&stub); err != nil {
+		t.Fatal(err)
+	}
+	stat := func() os.FileInfo {
+		t.Helper()
+		info, err := os.Stat(st.entityPath(KindDoc, doc.ID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info
+	}
+	check := func(since, updated time.Time, want int) {
+		t.Helper()
+		st.itemFullReads.Store(0)
+		page, total, err := e.BodylessEntriesPage(ctx, []string{KindDoc}, "", since, nil, 0, 1)
+		ordinary := FilterObservedSince(e.List(KindDoc, "", true), since)
+		if err != nil || total != want || len(page) != want || len(ordinary) != want {
+			t.Fatalf("since %s: page %d, total %d, ordinary %d, error %v, want %d", since, len(page), total, len(ordinary), err, want)
+		}
+		for _, en := range append(page, ordinary...) {
+			if en.ID != doc.ID || !en.Seen.Equal(first) || !en.Updated.Equal(updated) {
+				t.Fatalf("unexpected entry %+v", en)
+			}
+		}
+		if n := st.itemFullReads.Load(); n != 0 {
+			t.Fatalf("list made %d full reads", n)
+		}
+	}
+	before := stat()
+	e.noteDoc(doc.URL, chat, cut.Add(time.Hour))
+	check(cut, doc.At, 0)
+	check(first, doc.At, 1)
+	check(time.Time{}, doc.At, 1)
+
+	doc.Seen = cut.Add(time.Hour) // a connector cannot advance the stored discovery time
+	ingest := func(want ingestItemsResult) {
+		t.Helper()
+		got, err := e.IngestItems(ctx, chat.Connector, []kbwire.Item{doc})
+		if err != nil || got != want {
+			t.Fatalf("ingest = %+v, %v, want %+v", got, err, want)
+		}
+	}
+	ingest(ingestItemsResult{Skipped: 1})
+	if !os.SameFile(before, stat()) {
+		t.Fatal("repeated link or unchanged batch replaced the file")
+	}
+	doc.Title = "New title"
+	ingest(ingestItemsResult{Updated: 1})
+	check(cut, doc.At, 0)
+	check(time.Time{}, doc.At, 1)
+	doc.At = cut
+	ingest(ingestItemsResult{Updated: 1})
+	check(cut, doc.At, 1)
+	check(cut.Add(time.Nanosecond), doc.At, 0)
+}
+
+func TestObservedSinceMetadataReads(t *testing.T) {
+	st := metaCacheTestStore(t)
+	e := &Engine{Store: st}
+	chat := &Chat{ID: "thread", Connector: "example"}
+	if err := st.PutChat(chat); err != nil {
+		t.Fatal(err)
+	}
+	const count = 256
+	since := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for i := range count {
+		id := fmt.Sprintf("link-%d", i)
+		if err := st.PutItem(&Item{Kind: KindDoc, ID: id, Where: chat.ID, URL: "https://example.com/" + id, Seen: since}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := st.path(KindChat, chat.ID, "meta.json")
+	st.meta.drop(path)
+	st.meta.misses.Store(0)
+	st.itemFullReads.Store(0)
+	st.itemMeta.reads.Store(0)
+	// Evict the shared chat after each visibility decision to expose repeated owner lookups.
+	hide := func(bool, string) bool { st.meta.drop(path); return false }
+	check := func(exclude string, want int, misses int64) {
+		t.Helper()
+		page, total, err := e.BodylessEntriesPage(context.Background(), []string{KindDoc}, exclude, since, hide, 0, 3)
+		if err != nil || total != want || len(page) != min(3, want) {
+			t.Fatalf("exclude %q: page %d, total %d, error %v", exclude, len(page), total, err)
+		}
+		if n := st.meta.misses.Swap(0); n != misses {
+			t.Fatalf("chat reads = %d, want %d", n, misses)
+		}
+		if n := st.itemFullReads.Load(); n != 0 {
+			t.Fatalf("full reads = %d", n)
+		}
+	}
+	check("", count, 0)
+	if n := st.itemMeta.reads.Load(); n > count {
+		t.Fatalf("metadata reads = %d, want at most %d", n, count)
+	}
+	check("other", count, 1)
+	sel := Defaults()
+	sel.SetItem(SelectionItem{Source: chat.Connector, Kind: ItemDoc, ID: "link-0", Read: false})
+	e.Selection = func() *Selection { return &sel }
+	check("", count-1, 1)
+	check(chat.Connector, 0, 1)
+}
+
+func TestObservedSinceMissingTimes(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	rows := []Entry{{ID: "unknown"}, {ID: "event", Updated: at}, {ID: "discovery", Seen: at}}
+	got := FilterObservedSince(rows, at)
+	if len(got) != 2 || got[0].ID != "event" || got[1].ID != "discovery" || rows[0].ID != "unknown" {
+		t.Fatalf("filtered %v, original %v", got, rows)
+	}
+	if len(FilterObservedSince(rows, time.Time{})) != 3 {
+		t.Fatal("zero cutoff removed unknown times")
 	}
 }

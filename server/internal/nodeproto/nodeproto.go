@@ -11,8 +11,9 @@ package nodeproto
 // EventRestarting announces a planned resident exec; CodeRestarting refuses a request before it starts.
 // Both are optional: older managers ignore the event and newer managers never replay an ambiguous dropped call.
 const (
-	EventRestarting = "node.restarting"
-	CodeRestarting  = "node_restarting"
+	EventRestarting       = "node.restarting"
+	CodeRestarting        = "node_restarting"
+	CodeStaleManagerEpoch = "stale_manager_epoch"
 )
 
 // MethodConfigure hands startup settings or a partial update to the node.
@@ -552,6 +553,10 @@ type NodeInfoQuery struct {
 	// (devices/replay.go). A node that still has that connection writes again, before its answer, the events it wrote
 	// on it after that point (rpc.Unread); an older node ignores it.
 	Replay *ReplayPoint `json:"replay,omitempty"`
+	// ManagerEpoch is the manager's monotonic writer lease epoch (>0 when leased; 0 on N-1/unleased).
+	ManagerEpoch int64 `json:"manager_epoch,omitempty"`
+	// ManagerScope isolates manager epochs per logical manager scope (empty defaults to "assistant").
+	ManagerScope string `json:"manager_scope,omitempty"`
 }
 
 // ReplayPoint is a connection's resume token (rpc.Peer.ResumePoint) and the last frame the manager read on it. The

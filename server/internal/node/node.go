@@ -34,7 +34,6 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/machineops"
 	filelocal "github.com/nwverse/persona/server/internal/machineops/local"
@@ -489,6 +488,7 @@ type Node struct {
 	autoCompanions bool
 	// resident is the process-long L1 kernel shared by every Node generation (nil on standalone/test Nodes).
 	resident *resident.Resident
+	mgrEpoch resident.ConnEpoch
 	// keeperState is the compat view of the process-long conversation state; read via keeper() (W6-2 moves it).
 	keeperState *assistantKeeper
 	// Resuming (attach_resume.go): a resident node keeps a connection whose transport ended resumeWindow for the
@@ -858,6 +858,7 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	n.peer = rpc.New("n", w)
 	runtimeextras.ApplyNodeLimits(n.peer, n.logger.Printf)
 	n.peer.AcceptTrace = true // the hub's trace, passed on by the manager: a send's span starts under it (assistantSend)
+	n.peer.AcceptEpoch = true
 	// Every outbound line hides values handed to Agent starts (secretenv.go).
 	// Terminal frames have already been scrubbed for both output paths.
 	n.peer.LineFilter = n.scrubRPCLine
@@ -905,8 +906,9 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	defer n.archiveStreams.closeAll()
 	defer n.closeFulls()           // none of the web's full herdr clients outlives this hub connection (fullclient.go)
 	defer n.closeAgyModelRunPool() // tear down any warm agy acp model.run worker before Serve exits (modelrun_agy_pool.go)
-	n.peer.OnEvent = func(event string, params json.RawMessage) {
-		if !n.receipts.Signal(event, params) && !n.onMCPWait(event, params) && !n.streams.Event(event, params) && !n.onFullEvent(event, params) && !n.onRouteFenceEvent(event, params) &&
+	n.peer.OnEventContext = func(ctx context.Context, event string, params json.RawMessage) {
+		if n.resident.ManagerEpochs().CheckRPC(ctx, &n.mgrEpoch, event) == nil &&
+			!n.receipts.Signal(event, params) && !n.onMCPWait(event, params) && !n.streams.Event(event, params) && !n.onFullEvent(event, params) && !n.onRouteFenceEvent(event, params) &&
 			!n.onSessionsResync(event) {
 			n.onTerminalEvent(event, params)
 		}
@@ -1177,8 +1179,11 @@ func (n *Node) recoveryExecution(ctx context.Context, id string) (string, modelE
 func (n *Node) handle(ctx context.Context, method string, params json.RawMessage) (result any, resultErr error) {
 	ctx, endSpan := runtimeextras.StartNodeSpan(ctx, method)
 	defer func() { endSpan(resultErr) }()
+	if err := n.resident.ManagerEpochs().CheckRPC(ctx, &n.mgrEpoch, method); err != nil {
+		return nil, err
+	}
 	if n.reload != nil {
-		if method == "assistant.send" || method == "assistant.segment.prepare" || method == "assistant.warm" || method == assistantwire.DeviceChannelStart {
+		if resident.IsHeadlessReloadMethod(method) {
 			if err := n.reload.enterHeadless(); err != nil {
 				return nil, err
 			}
@@ -1393,6 +1398,8 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		CreateDirectory         bool                           `json:"create_directory"`
 		IdempotencyKey          string                         `json:"idempotency_key"`
 		BoundDirectories        []string                       `json:"bound_directories"`
+		ContentTaint            *proto.ContentTaint            `json:"content_taint,omitzero"`
+		ClearContentTaint       bool                           `json:"clear_content_taint,omitempty"`
 		// HTTP is a quota plugin's request to send to a launcher's gateway (launchers.http); nil asks for the gateway.
 		HTTP             *quota.Request                `json:"http,omitempty"`
 		Async            bool                          `json:"async"`
@@ -1514,6 +1521,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			return nil, err
 		}
 		ctx = promptLanguageContext(ctx, params)
+		p.ClearContentTaint = false
 		method = "session.send"
 	case "session.a2a.wake":
 		if route, routePresent, routeValid := parseRouteParamStrict(params); routePresent {
@@ -1539,6 +1547,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			ModelSource: p.ModelSource, Origin: p.Origin, OriginKnown: p.OriginKnown,
 			InboxPermissionMode: p.InboxPermissionMode, DefaultPermissionMode: p.DefaultPermissionMode,
 			IsMain: p.IsMain, MainCompact: p.MainCompact, Interactive: p.Interactive,
+			ContentTaint: p.ContentTaint,
 		}
 		method, params = "session.start", nil
 	}
@@ -1803,7 +1812,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			StopCause     proto.StopCause `json:"stop_cause"`
 		}
 		_ = json.Unmarshal(params, &a)
-		done, err := n.retire(ctx, p.SessionID, a.CloseTerminal, a.AfterExit, a.StopCause)
+		done, _, err := n.retire(ctx, p.SessionID, a.CloseTerminal, a.AfterExit, a.StopCause)
 		return map[string]any{"closed": done}, err
 	}
 	if method == "session.retire_guarded" {
@@ -1838,7 +1847,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				return nil, routeUnavailable(route)
 			}
 		}
-		done, token, err := n.retireWithToken(ctx, p.SessionID, a.CloseTerminal, false, a.StopCause, guard)
+		done, token, err := n.retire(ctx, p.SessionID, a.CloseTerminal, false, a.StopCause, guard)
 		if err != nil {
 			return nil, err
 		}
@@ -1993,15 +2002,8 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			// Source evidence is opt-in on the very first handshake. An empty
 			// feature list cannot be upgraded by a subsequent info probe.
 			n.sourceSend.CompareAndSwap(nil, new(slices.Contains(q.ManagerFeatures, nodeproto.SourcePermissions)))
-			if len(q.ManagerFeatures) > 0 {
-				n.managerInfoOnce.Do(func() {
-					n.managerToolVisibility.Store(slices.Contains(q.ManagerFeatures, nodeproto.ToolVisibility))
-					n.managerNetTunnel.Store(slices.Contains(q.ManagerFeatures, nodeproto.NetTunnel))
-					n.managerRouteLeases.Store(slices.Contains(q.ManagerFeatures, nodeproto.SessionRouteLeases))
-					n.managerListPatch.Store(slices.Contains(q.ManagerFeatures, nodeproto.SessionListPatch))
-					n.managerGoalWait.Store(slices.Contains(q.ManagerFeatures, assistantwire.NodeGoalWait))
-				})
-			}
+			resident.ApplyManagerFeatures(q.ManagerFeatures, &n.managerInfoOnce, &n.managerToolVisibility, &n.managerNetTunnel, &n.managerRouteLeases, &n.managerListPatch, &n.managerGoalWait)
+			n.resident.ManagerEpochs().NoteHandshake(&n.mgrEpoch, q.ManagerScope, q.ManagerEpoch, rpc.CallerEpoch(ctx))
 			if q.RouteEpochPrefix != "" {
 				n.execution().Routes().NotePrefix(q.RouteEpochPrefix)
 			}
@@ -2559,6 +2561,21 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				}
 			}
 		}
+		if p.ContentTaint.Active() || p.ClearContentTaint {
+			ct, clr := p.ContentTaint.Clone(), p.ClearContentTaint && nodekit.ClearContentTaintExact(params)
+			if pre := cmp.Or(p.SessionID, p.ResumeSessionID); pre != "" {
+				n.applySessionContentTaint(pre, ct, clr)
+			}
+			defer func() {
+				if resultErr == nil {
+					if out, ok := result.(map[string]any); ok {
+						if sess, ok := out["session"].(*proto.Session); ok && sess != nil {
+							n.applySessionContentTaint(sess.SessionID, ct, clr)
+						}
+					}
+				}
+			}()
+		}
 		if subagentStart {
 			parentSID := strings.TrimSpace(p.ParentSessionID)
 			parentMID := strings.TrimSpace(p.ParentMachineID)
@@ -2961,6 +2978,19 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		sctx = runtimeextras.WithOnceID(sctx, opts.OnceID)
 		sctx = withSupervisionDelivery(sctx, p.MessageSource)
+		if p.ContentTaint.Active() || p.ClearContentTaint {
+			ct, clr := p.ContentTaint.Clone(), p.ClearContentTaint && nodekit.ClearContentTaintExact(params)
+			if pre := cmp.Or(p.SessionID, p.NewSessionID); pre != "" {
+				n.applySessionContentTaint(pre, ct, clr)
+			}
+			defer func() {
+				if resultErr == nil {
+					if sid := nodekit.AssistantResultSessionID(result); sid != "" {
+						n.applySessionContentTaint(sid, ct, clr)
+					}
+				}
+			}()
+		}
 		n.setSessionCategories(p.SessionID, p.Categories, p.CategoriesUnknown)
 		sctx, queued := sessionexec.WithQueueReceipt(sctx)
 		if p.SessionID == "" && p.NewSessionID == "" && p.OpID != "" {
@@ -3139,6 +3169,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if opts.OwnerInput && ownerInputExact(params) {
 			ctx, owner = withOwnerDelivery(ctx) // ccplugin.go: which way the owner's message went in
 		}
+		if p.ContentTaint.Active() {
+			n.applySessionContentTaint(p.SessionID, p.ContentTaint, false)
+		}
+		clearTaint := !p.ContentTaint.Active() && ((p.ClearContentTaint && nodekit.ClearContentTaintExact(params)) || (owner != nil && nodekit.IsCleanOwnerText(p.Text)))
 		interject := opts.Steer || p.Interject || a2aPriorityFrom(ctx).Interrupt
 		if p.Steer != nil {
 			ctx = withRuntimeInterject(ctx, interject)
@@ -3146,6 +3180,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		syntheticSegment := isSyntheticSegmentMsgID(opts.ClientMsgID)
 		err := n.execution().Deliveries().OnceReplacing(opts.ClientMsgID, previous, func() error {
 			if retry != nil {
+				if clearTaint && n.awaitStateLoaded(ctx) == nil {
+					n.applySessionContentTaint(p.SessionID, nil, true)
+				}
 				return telemetry.NodeSendOf(ctx).Handed(n.sendUnseen(ctx, p.SessionID, p.Text, p.Images, opts, *retry))
 			}
 			sendFn := func() error {
@@ -3156,6 +3193,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 					isAssistant, assistantCwd = n.assistantSessionRoute(p.SessionID, nil)
 				}
 				if isAssistant {
+					if clearTaint {
+						n.applySessionContentTaint(p.SessionID, nil, true)
+					}
 					n.setSessionCategories(p.SessionID, p.Categories, p.CategoriesUnknown)
 					msgCtx := ctx
 					if !syntheticSegment {
@@ -3171,6 +3211,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 						return errRoomRecord
 					}
 					return errGuestAgent
+				}
+				if clearTaint {
+					n.applySessionContentTaint(p.SessionID, nil, true)
 				}
 				callOpts := opts
 				if syntheticSegment {
@@ -3899,10 +3942,8 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		return fc, readMissing(err)
 	case "port.dial":
 		return n.portDial(ctx, params)
-	case "screen.dial": // live-screen video channel (#3954): start the capture helper for a signed-in pair (screen.go)
-		return n.screenDial(ctx, params)
-	case "screen.phone": // Phone Screen (#9314): the virtual display and its window, for a signed-in pair (phonescreen.go)
-		return n.screenPhone(ctx, params)
+	case "screen.dial", "screen.phone": // the screen-share module's per-node methods (screenport.ScreenMethod)
+		return n.screenMethod(ctx, method, params)
 	case "port.probe":
 		return n.portProbeRPC(ctx, params)
 	case methodPreviewServers: // a session folder's dev servers, from its .claude/launch.json (preview_launch.go)
@@ -4478,36 +4519,69 @@ func claudeProbe(ctx context.Context) (version string, missing bool) {
 	return claudeProbeResult(out, err, ctx.Err() != nil)
 }
 
-// claudeProbeResult reads claudeProbe's run: its stdout, its error, and whether its time ran out.
-func claudeProbeResult(out []byte, err error, timedOut bool) (version string, missing bool) {
-	if err == nil {
-		return parseClaudeVersion(string(out)), false
-	}
-	var ee *exec.ExitError
-	if timedOut || !errors.As(err, &ee) {
-		return "", false // killed, or the shell did not start: nothing said about claude
-	}
-	lines := strings.Split(string(out)+"\n"+string(ee.Stderr), "\n")
-	return "", missingFrom("claude", lines, ee.ExitCode() == 127) == proto.CodeClaudeMissing
+func claudeProbeResult(out []byte, err error, timedOut bool) (string, bool) {
+	return nodekit.ClaudeProbeResult(out, err, timedOut, func(lines []string, exit127 bool) string { return missingFrom("claude", lines, exit127) })
 }
+func parseClaudeVersion(out string) string { return nodekit.ParseClaudeVersion(out) }
 
-// parseClaudeVersion takes the version out of `claude --version` run in an interactive shell, whose ~/.zshrc may
-// print first (oh-my-zsh warnings, a machine's welcome banner, a terminal's shell-integration escapes on the same
-// line): the last line that is one once escape sequences are removed.
-func parseClaudeVersion(out string) string {
-	lines := strings.Split(strings.TrimSpace(terminalEscapes.ReplaceAllString(out, "")), "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		if m := claudeVersionLine.FindStringSubmatch(lines[i]); m != nil {
-			return m[1]
+func (n *Node) sessionContentTaint(id string) *proto.ContentTaint {
+	if n == nil || n.state == nil {
+		return nil
+	}
+	return n.state.contentTaint(n.canonicalAssistantSession(id))
+}
+func (n *Node) hasSessionContentTaint(id string) bool { return n.sessionContentTaint(id).Active() }
+func (n *Node) taintEnforcesSession(id string) bool {
+	return n.hasSessionContentTaint(id) && n.policy.TaintPivot().Mode() == proto.TaintExecPolicyEnforce
+}
+func (n *Node) applySessionContentTaint(id string, ct *proto.ContentTaint, clear bool) {
+	if n == nil || n.state == nil {
+		return
+	}
+	sid := n.canonicalAssistantSession(id)
+	if sid == "" {
+		return
+	}
+	n.state.setContentTaint(sid, ct, clear && !ct.Active())
+	if clear && !ct.Active() {
+		if ev, ok := n.policy.TaintPivot().ClearSession(sid); ok && n.peer != nil {
+			_ = n.peer.Notify(proto.EventTaintPivot, ev)
 		}
 	}
-	return ""
 }
-
-// terminalEscapes are OSC (ESC ] … BEL or ESC \\, e.g. iTerm2's shell integration) and CSI (colors) sequences.
-var terminalEscapes = lazyre.New(`\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]`)
-
-var claudeVersionLine = lazyre.New(`^\s*v?(\d+\.\d+\.\d+\S*)\s*(\(Claude Code\))?\s*$`)
+func (n *Node) taintPivotOutcome(ctx context.Context, sid, cwd, command, permMode string, ix proto.Interaction) (larkCheckOutcome, bool, error) {
+	taint := n.sessionContentTaint(sid)
+	if !taint.Active() {
+		return larkCheckOutcome{}, false, nil
+	}
+	dec := n.policy.TaintPivot().EvaluateBash(n.canonicalAssistantSession(sid), cwd, command, taint)
+	if !dec.Observed() {
+		return larkCheckOutcome{}, false, nil
+	}
+	if n.peer != nil {
+		_ = n.peer.Notify(proto.EventTaintPivot, dec.Event())
+	}
+	if !dec.ShouldConfirm() {
+		return larkCheckOutcome{}, false, nil
+	}
+	pm := strings.TrimSpace(permMode)
+	if strings.EqualFold(pm, proto.ModePlan) || strings.EqualFold(pm, "dontAsk") || n.peer == nil {
+		return larkCheckOutcome{decision: "deny", reason: actionbatchgate.TaintPivotDenyReason(dec, "")}, true, nil
+	}
+	if ix.ID == "" {
+		ix.ID = "ix_" + randHex(6)
+	}
+	ix.ExecutionCwd = cmp.Or(ix.ExecutionCwd, cwd)
+	ix.Detachable = n.state != nil && n.isAssistantSession(sid)
+	res, ok, err := n.ask(ctx, actionbatchgate.BuildTaintPivotCard(ix, command, dec, taint))
+	if err != nil {
+		return larkCheckOutcome{}, true, err
+	}
+	if !ok || res.Allow == nil || !*res.Allow {
+		return larkCheckOutcome{decision: "deny", reason: actionbatchgate.TaintPivotDenyReason(dec, res.Message), pending: res.Pending}, true, nil
+	}
+	return larkCheckOutcome{decision: "allow", card: proto.LarkLetThrough{Kind: proto.LarkThroughCard, InteractionID: cmp.Or(res.ApprovalID, ix.ID), AnsweredBy: res.AnsweredBy}}, true, nil
+}
 
 // interactiveShell selects the local launcher shell, including PowerShell 7 on Windows.
 func interactiveShell() (string, error) {

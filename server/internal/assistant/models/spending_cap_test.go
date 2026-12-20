@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,10 +16,12 @@ import (
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/spendcap"
+	"github.com/nwverse/persona/server/internal/workflowbudget"
 )
 
 func TestModelsSpendingCapRoutesPushAndCircuitIsolation(t *testing.T) {
@@ -240,5 +243,102 @@ func TestModelsSpendingCapWiresWindowStoreAndHydrates(t *testing.T) {
 	lim.Reset(assistantwire.SpendingCapWindowDaily)
 	if st.loads.Load() != 0 || st.upserts.Load() != 0 {
 		t.Fatalf("nil-host loadSpendingCapPolicy leaked old WindowStore: loads=%d upserts=%d", st.loads.Load(), st.upserts.Load())
+	}
+}
+
+type workflowBudgetMemStore struct {
+	*memStoreL3
+	mu          sync.Mutex
+	modelTokens int64
+	resumed     assistantwire.WorkflowID
+}
+
+func (w *workflowBudgetMemStore) ReserveWorkflowBudget(context.Context, db.WorkflowBudgetReserveParams) (db.WorkflowBudgetResult, error) {
+	return db.WorkflowBudgetResult{Allowed: true}, nil
+}
+func (w *workflowBudgetMemStore) RecordWorkflowUsage(_ context.Context, p db.WorkflowUsageParams) (db.WorkflowBudgetResult, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.modelTokens += p.InputTokens + p.OutputTokens + p.CacheReadTokens + p.CacheWriteTokens
+	return db.WorkflowBudgetResult{Allowed: true, Snapshot: assistantwire.WorkflowBudgetSnapshot{WorkflowID: p.Scope.WorkflowID, TotalTokens: w.modelTokens}}, nil
+}
+func (w *workflowBudgetMemStore) ReconcileWorkflowSessionUsage(_ context.Context, p db.WorkflowUsageParams) (db.WorkflowBudgetResult, error) {
+	return w.RecordWorkflowUsage(context.Background(), p)
+}
+func (w *workflowBudgetMemStore) ReleaseWorkflowReservation(context.Context, assistantwire.WorkflowID, int64) (assistantwire.WorkflowBudgetSnapshot, bool, error) {
+	return assistantwire.WorkflowBudgetSnapshot{}, false, nil
+}
+func (w *workflowBudgetMemStore) LoadWorkflowBudget(_ context.Context, wf assistantwire.WorkflowID) (assistantwire.WorkflowBudgetSnapshot, bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return assistantwire.WorkflowBudgetSnapshot{WorkflowID: wf, State: assistantwire.BudgetStateActive, TotalTokens: w.modelTokens}, true, nil
+}
+func (w *workflowBudgetMemStore) ListWorkflowBudgets(context.Context, assistantwire.BudgetState, int) ([]assistantwire.WorkflowBudgetSnapshot, error) {
+	return nil, nil
+}
+func (w *workflowBudgetMemStore) ResumeWorkflowBudget(_ context.Context, wf assistantwire.WorkflowID, _ assistantwire.WorkflowBudgetResumeRequest) (assistantwire.WorkflowBudgetSnapshot, bool, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.resumed = wf
+	return assistantwire.WorkflowBudgetSnapshot{WorkflowID: wf, State: assistantwire.BudgetStateActive}, true, nil
+}
+
+func TestModelsWorkflowBudgetRoutesAndSpendCapUsageObserver(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	lim := spendcap.New(spendcap.WithClock(func() time.Time { return now }))
+	spendcap.SwapDefaultForTest(t, lim)
+
+	f := newFakeHub().withMachine()
+	f.ownModels = true
+	st := &workflowBudgetMemStore{memStoreL3: newMemStoreL3()}
+	s := newServiceOn(t, f, st)
+
+	// GET/PUT /api/v1/settings/workflow-budget mounted alongside spending-cap routes.
+	getRec := httptest.NewRecorder()
+	s.host.(*serviceHost).ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/api/v1/settings/workflow-budget", nil))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/settings/workflow-budget status=%d body=%s", getRec.Code, getRec.Body.String())
+	}
+	putRec := httptest.NewRecorder()
+	s.host.(*serviceHost).ServeHTTP(putRec, httptest.NewRequest(http.MethodPut, "/api/v1/settings/workflow-budget",
+		strings.NewReader(`{"mode":"enforce","max_tokens":50000}`)))
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/settings/workflow-budget status=%d body=%s", putRec.Code, putRec.Body.String())
+	}
+	var saved assistantwire.WorkflowBudgetPolicy
+	if ok, err := st.Setting(ctx, assistantwire.WorkflowBudgetPolicySettingKey, &saved); err != nil || !ok || saved.Mode != assistantwire.BudgetModeEnforce || saved.MaxTokens != 50000 {
+		t.Fatalf("persisted workflow budget policy ok=%v err=%v saved=%+v", ok, err, saved)
+	}
+
+	// Verify ambient Hub HTTP trace lineage (Main Chat / Leader / Inbox / KB without explicit WithScope)
+	// does NOT pollute workflow_budgets!
+	ambientHTTP := rpc.WithLineage(ctx, rpc.LineageID("lin_0123456789abcdef"))
+	lim.RecordModelCall(ambientHTTP, "claude-sonnet-4-6", "api", aiwire.Usage{InputTokens: 9000, OutputTokens: 1000}, false)
+	st.mu.Lock()
+	ambientTokens := st.modelTokens
+	st.mu.Unlock()
+	if ambientTokens != 0 {
+		t.Fatalf("ambient HTTP lineage polluted workflowbudget with %d tokens, want 0", ambientTokens)
+	}
+
+	// Verify spendcap UsageObserver attributes Manager LLM call tokens ONLY when ctx carries explicit WithScope.
+	sc := workflowbudget.TodoScope("todo-obs", "conv-1", "", 0)
+	lim.RecordModelCall(workflowbudget.WithScope(ctx, sc), "claude-sonnet-4-6", "api", aiwire.Usage{InputTokens: 1200, OutputTokens: 300}, false)
+	if snap := lim.Snapshot(); snap.Daily.TotalTokens != 11500 {
+		t.Fatalf("spendcap snapshot TotalTokens=%d, want 11500", snap.Daily.TotalTokens)
+	}
+	st.mu.Lock()
+	gotTokens := st.modelTokens
+	st.mu.Unlock()
+	if gotTokens != 1500 {
+		t.Fatalf("spendcap UsageObserver attributed %d workflow tokens, want 1500", gotTokens)
+	}
+
+	// Verify POST /api/v1/assistant/budgets/{workflow_id}/resume reaches workflowbudget.Store.
+	resRec := httptest.NewRecorder()
+	s.host.(*serviceHost).ServeHTTP(resRec, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/budgets/todo:todo-obs/resume", strings.NewReader(`{}`)))
+	if resRec.Code != http.StatusOK || st.resumed != "todo:todo-obs" {
+		t.Fatalf("POST resume status=%d resumed=%q body=%s", resRec.Code, st.resumed, resRec.Body.String())
 	}
 }

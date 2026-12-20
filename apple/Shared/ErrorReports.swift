@@ -297,12 +297,33 @@ nonisolated enum ErrorReports {
     /// through this (a `log` line as a message, a crash it could not catch itself as an event), while the uncaught-exception
     /// handler and MetricKit leave out what the SDK records itself, so nothing goes twice. nil: the reports go to the
     /// queue, as before.
-    static let handOff = HandOff(initialState: nil)
+    static let handOff = HandOff()
 
-    typealias HandOff = OSAllocatedUnfairLock<(@Sendable (ExtensionErrorReport) -> Void)?>
+    /// Who takes the reports instead of the queue: nil, the queue keeps them.
+    nonisolated final class HandOff: Sendable {
+        /// The closure lives in a struct and is never the lock's whole state (#36196, as `HubRedirects.Observer`,
+        /// #12624): a bare function type there came back from every `withLock`, reads included, wrapped in two more
+        /// thunks, so each report made the next call deeper until it overflowed a thread's stack.
+        nonisolated private struct State: Sendable {
+            var take: (@Sendable (ExtensionErrorReport) -> Void)?
+        }
+
+        private let state: OSAllocatedUnfairLock<State>
+
+        init(_ take: (@Sendable (ExtensionErrorReport) -> Void)? = nil) {
+            state = OSAllocatedUnfairLock(initialState: State(take: take))
+        }
+
+        var take: (@Sendable (ExtensionErrorReport) -> Void)? {
+            get { state.withLock { $0.take } }
+            set { state.withLock { $0.take = newValue } }
+        }
+
+        var taken: Bool { state.withLock { $0.take != nil } }
+    }
 
     /// Whether the Sentry SDK has taken the reports.
-    static var handedOff: Bool { handOff.withLock { $0 != nil } }
+    static var handedOff: Bool { handOff.taken }
 
     /// The Sentry SDK is to run in this process (the last hello offered it), though it starts only after the first frame:
     /// MetricKit's reports already keep to what the SDK will not report itself (`MetricKitReporter.keep`).
@@ -393,7 +414,7 @@ nonisolated final class ErrorReportQueue: @unchecked Sendable {
     }
 
     /// Whether the Sentry SDK has the reports: nothing is written or sent.
-    var handedOff: Bool { handOff.withLock { $0 != nil } }
+    var handedOff: Bool { handOff.taken }
 
     /// Whether the Sentry SDK runs or is to run in this process (it starts after the first frame).
     var sdkMayRun: Bool { sdkExpected.withLock { $0 } || handedOff }
@@ -404,7 +425,7 @@ nonisolated final class ErrorReportQueue: @unchecked Sendable {
     @discardableResult
     func write(_ report: ExtensionErrorReport) -> Bool {
         DevProbe.error(report) // kept on the device too while Developing Persona is on (#9460)
-        if let sdk = handOff.withLock({ $0 }) {
+        if let sdk = handOff.take {
             sdk(report)
             return false
         }

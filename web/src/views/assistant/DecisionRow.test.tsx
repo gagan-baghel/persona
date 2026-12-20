@@ -780,7 +780,7 @@ describe("a decision in the Needs you tray", () => {
     expect(optionButtons()).toEqual([]);
     { const press = aside(1); expect(press.textContent).toContain(t("assistant-task-actions.dismiss_blocked_detail", { option: decision.options![1].label })); await act(async () => press.click()); }
     await flush();
-    expect(posts).toEqual([{ path: expect.stringContaining(`/todos/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining(`/tasks/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
   });
 
   it("renders an inline Dismiss button beside Send again on a blocked round and clears Needs you on decline (#34424)", async () => {
@@ -794,7 +794,7 @@ describe("a decision in the Needs you tray", () => {
     const dismiss = buttons.find((b) => b.textContent === t("tasks-core.ask_dismiss"))!;
     await act(async () => dismiss.click());
     await flush();
-    expect(posts).toEqual([{ path: expect.stringContaining(`/todos/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining(`/tasks/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
     expect(row()).toBeNull();
     expect(host.querySelector('[data-tray-entry="needs"]')?.textContent).toBe(t("lib-state-labels.needs_you"));
     expect(toast).toHaveBeenCalledWith(t("assistant-brief.recorded_not_delivered"), "ok");
@@ -818,7 +818,7 @@ describe("a decision in the Needs you tray", () => {
     await act(async () => dismiss.click());
     await flush();
     expect(posts).toHaveLength(2);
-    expect(posts[1]).toEqual({ path: expect.stringContaining(`/todos/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } });
+    expect(posts[1]).toEqual({ path: expect.stringContaining(`/tasks/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } });
     expect(row()).toBeNull();
   });
 
@@ -853,7 +853,7 @@ describe("a decision in the Needs you tray", () => {
     expect(directDismiss.disabled).toBe(true);
     expect(directDismiss.getAttribute("aria-busy")).toBe("true");
     expect(directResend.disabled).toBe(true);
-    expect(posts).toEqual([{ path: expect.stringContaining(`/todos/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining(`/tasks/decision-task/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`), body: { outcome: "decline" } }]);
     await act(async () => releaseDismiss());
     await flush();
     expect(host.querySelector("[data-decision-kept]")).toBeNull();
@@ -974,7 +974,7 @@ describe("a decision in the Needs you tray", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => row().querySelector<HTMLButtonElement>('[data-decision-reply] button[type="submit"]')!.click());
-    expect(posts).toEqual([{ path: `/api/v1/todos/${todo.id}/asks/${encodeURIComponent(own.id)}/answer`, body: { text: "Try again tomorrow." } }]);
+    expect(posts).toEqual([{ path: `/api/v1/tasks/${todo.id}/asks/${encodeURIComponent(own.id)}/answer`, body: { text: "Try again tomorrow." } }]);
     expect(row().querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-brief.recorded_not_delivered"));
     expect(optionButtons()).toEqual([]);
     expect(getPanel()).toBeNull();
@@ -1106,7 +1106,7 @@ describe("a decision in the Needs you tray", () => {
     });
     await act(async () => row().querySelector<HTMLButtonElement>('[data-decision-reply] button[type="submit"]')!.click());
     expect(posts).toEqual([{
-      path: `/api/v1/todos/${todo.id}/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`,
+      path: `/api/v1/tasks/${todo.id}/asks/${encodeURIComponent(`todo:decision@${at}`)}/answer`,
       body: { text: "Use the fallback route." },
     }]);
     expect(row().querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-decisionrow.answer_recorded"));
@@ -1167,7 +1167,7 @@ describe("a decision in the Needs you tray", () => {
     const dismissRow = aside(1);
     const laterRow = aside(0);
     await act(async () => { dismissRow.click(); firstOption.click(); laterRow.click(); });
-    expect(posts).toEqual([{ path: expect.stringContaining("/todos/decision-task/decision-dismiss"), body: { review_at: at } }]);
+    expect(posts).toEqual([{ path: expect.stringContaining("/tasks/decision-task/decision-dismiss"), body: { review_at: at } }]);
     expect(row()).toBeNull();
     expect(todo.done_at).toBeUndefined();
     expect(todo.ask).toEqual(decision);

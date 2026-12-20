@@ -1,6 +1,7 @@
 package codexmodel_test
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
@@ -90,6 +91,66 @@ func TestRapidTomlScalarFidelity(t *testing.T) {
 		triple := "'''hello'''"
 		if _, ok := codexmodel.TomlScalar(triple); ok {
 			rt.Fatalf("triple literal accepted as scalar")
+		}
+	})
+}
+
+// TestRapidTomlDottedKeyMultilineSurvival puts a top-level dotted key whose
+// multi-line value contains lookalike `key = value` and `[table]` lines, then
+// edits the real bare model key. The result must stay valid TOML, the dotted
+// value must survive semantically unchanged, and the real top-level model must
+// carry the generated value. Covers basic strings, literal strings and arrays.
+func TestRapidTomlDottedKeyMultilineSurvival(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		form := rapid.IntRange(0, 2).Draw(rt, "form")
+		token := rapid.StringMatching(`[A-Za-z0-9_-]{1,16}`).Draw(rt, "token")
+		newModel := rapid.StringMatching(`[a-z0-9_.-]{1,24}`).Draw(rt, "newModel")
+
+		var dottedBlock string
+		switch form {
+		case 0: // multi-line basic string
+			dottedBlock = "dotted.meta = \"\"\"\n" +
+				"model = \"inside-" + token + "\"\n" +
+				"[fake-" + token + "]\n" +
+				"\"\"\"\n"
+		case 1: // multi-line literal string
+			dottedBlock = "dotted.meta = '''\n" +
+				"model = \"inside-" + token + "\"\n" +
+				"[fake-" + token + "]\n" +
+				"'''\n"
+		default: // multi-line array with the same lookalikes, kept valid TOML
+			dottedBlock = "dotted.meta = [\n" +
+				"  'model = \"inside-" + token + "\"',\n" +
+				"  [\"fake-" + token + "\"],\n" +
+				"  'keep',\n" +
+				"]\n"
+		}
+		base := dottedBlock + "model = \"old-model\"\n\n[real_table]\nmodel = \"table-model\"\n"
+
+		var wantDoc map[string]any
+		if err := toml.Unmarshal([]byte(base), &wantDoc); err != nil {
+			rt.Fatalf("base fixture is not valid TOML: %v\n%s", err, base)
+		}
+		wantDotted := wantDoc["dotted"]
+
+		if vals := tomlMap(codexmodel.TomlTopLevel(base)); vals["model"] != "old-model" {
+			rt.Fatalf("top-level model misread across dotted multiline value: %v", vals)
+		}
+
+		got := codexmodel.TomlSet(base, "model", newModel)
+		var gotDoc map[string]any
+		if err := toml.Unmarshal([]byte(got), &gotDoc); err != nil {
+			rt.Fatalf("TomlSet produced invalid TOML: %v\n%s", err, got)
+		}
+		if gotDoc["model"] != newModel {
+			rt.Fatalf("real model = %v, want %q\n%s", gotDoc["model"], newModel, got)
+		}
+		if !reflect.DeepEqual(gotDoc["dotted"], wantDotted) {
+			rt.Fatalf("dotted multiline value changed:\nwant=%#v\ngot=%#v\noutput:\n%s", wantDotted, gotDoc["dotted"], got)
+		}
+		realTable, ok := gotDoc["real_table"].(map[string]any)
+		if !ok || realTable["model"] != "table-model" {
+			rt.Fatalf("real table lost or changed: %#v", gotDoc["real_table"])
 		}
 	})
 }

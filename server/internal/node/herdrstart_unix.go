@@ -28,13 +28,6 @@ func launchHerdrServerWith(ctx context.Context, bin, sock string, ops herdrLaunc
 
 func lockHerdrDir(dir string) (func(), error) { return herdr.LockDir(dir) }
 
-// Historical test names for the moved log opener and systemd unit helper.
-var openHerdrLog = herdr.OpenLog
-var herdrUnitOf = herdr.UnitOf
-
-const herdrUnit = herdr.Unit
-const herdrServiceUnit = herdr.ServiceUnit
-
 // systemdUserManagerAvailable is also used by the agent-scope probe outside the
 // Herdr cluster, so the node keeps its name as a delegate.
 func systemdUserManagerAvailable() bool { return herdr.SystemdUserManagerAvailable() }

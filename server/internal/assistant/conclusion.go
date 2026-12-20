@@ -849,6 +849,9 @@ func (s *Service) userDecided(ctx context.Context, id string, askedAt time.Time)
 		if v.State != reviewNeedsUser {
 			return false
 		}
+		if n := len(v.Reviews); n > 0 && v.Reviews[n-1].DecisionKey != "" {
+			v.Reviews[n-1].OwnerResponseAt = time.Now().UTC()
+		}
 		v.State = ""
 		if v.Round > 0 {
 			v.State = reviewRework

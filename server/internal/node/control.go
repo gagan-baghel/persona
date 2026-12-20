@@ -832,9 +832,18 @@ func (n *Node) checkStart(cwd, launcher, resume, mode, effort, agentType string)
 		cwd = n.home
 	}
 	if st, err := os.Stat(cwd); err != nil || !st.IsDir() {
-		return "", "", fmt.Errorf("directory %s does not exist", cwd)
+		return "", "", startDirectoryRefusal(cwd, err)
 	}
 	return cwd, launcher, nil
+}
+
+// A nil stat error here means the path exists but is not a directory.
+func startDirectoryRefusal(cwd string, err error) error {
+	data := map[string]any{"directory": cwd, "retryable": false}
+	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errWorkspaceNotDirectory) {
+		return refusal(proto.CodeDirectoryUnavailable, "cannot access start directory", data)
+	}
+	return refusal(proto.CodeDirectoryMissing, fmt.Sprintf("directory %s does not exist", cwd), data)
 }
 
 // tabLabels are the names of the workspace's tabs.

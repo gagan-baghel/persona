@@ -111,6 +111,9 @@ type Limiter struct {
 	persistInterval    time.Duration
 	persistIntervalSet bool
 	lastPersistAt      time.Time
+	persistTimer       *time.Timer
+	persistTimerGen    uint64
+	persistClosed      bool
 	usageObserver      UsageObserver
 	safetyMode         assistantwire.BudgetMode
 	safetyDailyUSD     float64

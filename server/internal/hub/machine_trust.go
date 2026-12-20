@@ -7,13 +7,12 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/machinecards"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -417,41 +416,10 @@ func (h *Hub) machineTrustRoutes(api *http.ServeMux) {
 
 // ---- what the apps see of a machine ----
 
-// Machine error codes (docs/assistant/onboarding.md 5.3): what the error is about, for a client's own words.
-const (
-	errCodeNodeServiceDown = "node_service_down" // the computer's link is up, its resident node is not
-	errCodeLinkOffline     = "link_offline"      // it was connected and is not now
-	errCodeNeverConnected  = "never_connected"   // a computer that connects to the hub never has
-	errCodeNodeOutdated    = "node_outdated"     // its node is another build and too old to be updated from here
-)
-
-// machineErrorCode is the code for what s shows (kind is its hub.json entry's): "" when none fits.
-func machineErrorCode(s proto.Machine, kind string) string {
-	if s.Online {
-		// A compatible node that could take an update but for which the hub has no build now is not outdated:
-		// deploy_reason says what to supply (#10566). One this hub cannot drive still needs its own upgrade.
-		if s.NodeMismatch && kind != "local" && s.CanDeploy != nil && !*s.CanDeploy && (!s.DeployNoPackage || s.NodeIncompatible != "") {
-			return errCodeNodeOutdated
-		}
-		return ""
-	}
-	e := s.Error
-	if strings.Contains(e, "node-attach") || strings.Contains(e, link.NodeDownMarker) {
-		return errCodeNodeServiceDown
-	}
-	if kind != kindLink && kind != kindService {
-		return ""
-	}
-	if s.LastSeen.IsZero() && s.Link == nil {
-		return errCodeNeverConnected
-	}
-	return errCodeLinkOffline
-}
-
 // withTrust fills in s's trust and error_code; a pending one's error says to confirm it (an app from before trust
 // shows only error), its own error after it.
 func (h *Hub) withTrust(s *proto.Machine, kind string) {
-	s.ErrorCode = machineErrorCode(*s, kind)
+	s.ErrorCode = machinecards.ErrorCode(*s, kind)
 	if !h.machinePending(s.ID) {
 		return
 	}

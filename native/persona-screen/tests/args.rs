@@ -111,3 +111,8 @@ fn errors() {
     assert_eq!(parse(&argv(&["--token", "t"])), Err(ParseError::NoMode));
     assert_eq!(parse(&argv(&["--connect", "a:1"])), Err(ParseError::NoMode));
 }
+
+#[test]
+fn version_is_a_mode_of_its_own() {
+    assert_eq!(parse(&argv(&["version"])).unwrap().mode, Mode::Version);
+}

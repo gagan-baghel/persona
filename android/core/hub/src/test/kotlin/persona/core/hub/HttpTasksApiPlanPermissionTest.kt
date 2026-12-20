@@ -11,7 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.PlanTask
-import persona.core.contracts.TaskPermissionPreview
+import persona.core.contracts.generated.TaskPermissionPreview
 import persona.core.contracts.api.AskAnswer
 import persona.core.hub.ProtocolCompatibilityMockServer as MockWebServer
 

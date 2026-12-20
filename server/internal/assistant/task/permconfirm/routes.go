@@ -20,6 +20,7 @@ type planStartInput[T any] struct {
 	ScheduleGrant       bool                                  `json:"schedule_grant"`
 	Permissions         []assistantwire.TaskPermissionPreview `json:"permissions"`
 	StartReadyOnly      bool                                  `json:"start_ready_only"`
+	ConfirmUnverified   []int                                 `json:"confirm_unverified"` // rows the owner starts although unverified (OwnerConfirmedSource)
 }
 
 type planPermissionErrorBody struct {
@@ -100,7 +101,7 @@ func HandleStart[T any](
 	if in.ScheduleGrant {
 		ctx = schedule.ScheduleGranting(ctx)
 	}
-	out, err := run(ctx, r.PathValue("id"), in.Tasks, in.Remember, in.SkipIndices, in.AllowOverlapIndices, in.Permissions, in.StartReadyOnly)
+	out, err := run(ctx, r.PathValue("id"), in.Tasks, in.Remember, in.SkipIndices, in.AllowOverlapIndices, MarkOwnerConfirmed(in.Permissions, in.ConfirmUnverified), in.StartReadyOnly)
 	if err != nil {
 		if review, conflict := ConflictReview(err); conflict {
 			writeConflictBody(w, planPermissionErrorBody{

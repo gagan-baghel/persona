@@ -18,22 +18,56 @@ n=0 failed=""; for f in $(find scripts -name 'test_*.py' -not -path '*/node_modu
 
 ## Hosted CI
 
-**PR Fast Guards** gives contributors and coding Agents early feedback on the synthetic merge. It compares against
-`HEAD^1` and checks that `HEAD^2` is the PR head. The first parent supplies the guard scripts and Core path rules.
-The static job checks the privacy diff, changed ratchets, changed Go files, affected migrations and Agent guides.
-Copy, review-round names and enum-like column guesses give warnings. Raising a baseline still fails. A Core change
-needs the `core-change` label and a reason under `## Why this must change the core`. Adding a label or editing the PR
-reruns the checks. Local merge checks retain their own rules.
+**PR Fast Guards** (`.github/workflows/pr-fast-guards.yml`) is the hosted workflow that runs on every PR's synthetic
+merge (`HEAD^1` + `HEAD^2`). It compares against `HEAD^1` and checks that `HEAD^2` is the PR head. The first parent
+supplies the guard scripts and Core path rules. The static job (`Python Static Delta Guards`) checks the privacy diff,
+changed ratchets, changed Go files, affected migrations and Agent guides. Copy, review-round names and enum-like column
+guesses give warnings. Raising a baseline still fails. Core-path metadata is advisory in `core-change-check.py`. Adding
+a label or editing the PR reruns the checks. Local merge checks (`scripts/hooks/merge-pr.sh`) retain their own rules.
 
-Changes under `server/` or `schema/` also run archguard without Postgres. A passing run needs no second checkout.
-On failure, only failing tests run in a temporary checkout of the first parent. A failing test already present there
-gives a warning. A new failing test, an extra reported violation in the same test or an incomplete comparison fails.
-Run these from a checkout of the merge to reproduce the two delta checks.
+When a PR changes Go, schema, SDK, fixture or guard-read doc inputs, two Go delta jobs run in parallel without Postgres
+and report into the **`Go archguard Delta Gate`** aggregate job:
+
+- **`Go archguard Checks`** (`server/**`, `schema/**`): runs `./internal/archguard/...`.
+- **`Go Cross-Cutting Guard Delta Gate`** (`server/**`, `schema/**`, `sdk/go/**`, `sdk/ts/**`,
+  `spec/fixtures/token-count/**`, `spec/fixtures/injected/**`, `docs/assistant/prompts.md`, `docs/extensions/**`,
+  `web/src/lib/kb-map.ts`, `apple/Persona/Views/Knowledge/KBTopics.swift`,
+  `android/module/knowledge-ui/src/main/kotlin/persona/module/knowledge/KnowledgeMap.kt`,
+  `harmony/entry/src/main/ets/core/KnowledgeMapOutline.ts`, `scripts/ci/wire_types_baseline.json`,
+  `scripts/ci/archguard_delta.py`, `.github/workflows/pr-fast-guards.yml`): runs the cross-cutting Go guards that break
+  in packages a PR did not touch — whole-package guards (`internal/i18n`, `internal/lazyre`, `internal/tzguard`,
+  `internal/hub/storeguard`, `plugins`, `internal/prompts`, `internal/mcptoolgolden`, `internal/extension/conformance`,
+  `internal/assistant/tooltelemetry`), binary link and policy guards (`cmd/persona-hub`, `cmd/persona-manager`,
+  `cmd/persona-node`, `cmd/personad`, `internal/update`, `internal/upgrade`, `internal/hubcli`), the Lark migration
+  inventory (`internal/modules/lark -run '^TestLarkMigrationInventory$'`), hub architecture and MCP tool golden guards
+  (`internal/hub` with `-dwarf=false -ldflags=-w`), and the shard-tagged assistant prompt size/budget/golden guards
+  (`internal/assistant` with `-tags assistant_shard,assistant_tools_prompts,assistant_supervise,assistant_approvals_asks`
+  and `-dwarf=false -ldflags=-w` so the test binary stays well within the 16 GiB hosted runner). Docs-only PRs that do
+  not touch a guard-read doc skip both Go jobs.
+
+Both Go jobs use delta semantics (`scripts/ci/archguard_delta.py`): a passing run needs no second checkout, and every
+`-run` alternative and whole-package target must execute at least one top-level test on HEAD or fail closed. On failure,
+only non-panicking failing packages and tests rerun in a temporary checkout of the first parent. A test ending in a
+panic on HEAD is never inherited (remaining unrun tests in the panicked package are listed with `go test -list` and
+executed in fresh follow-up processes, or the gate fails closed). Package-level runtime crashes outside any test (such
+as a `TestMain` teardown `panic:` or runtime `fatal error:`) are likewise never inherited from the base, so while
+`main` has a package-level crash every triggered lane run fails closed until `main` is fixed. A non-panic failure with
+identical or non-increasing diagnostics already present on the base prints a warning, while any new failing test, extra
+error or continuation line (such as multi-line diagnostics in `TestHardcodedChineseBaseline`,
+`TestHardcodedTerminalBaseline`, and `TestDefaultIdentityPromptsUnchanged`), raised count, panic, missing `-run` match,
+or build/incomplete failure fails the job and fails `Go archguard Delta Gate` (even when `Python Static Delta Guards`
+also failed). Run these from a checkout of the merge to reproduce the delta checks:
 
 ```sh
 python3 scripts/ci/changed_ratchets.py --pr-static --base origin/main --head HEAD
 python3 scripts/ci/archguard_delta.py --base origin/main
+python3 scripts/ci/archguard_delta.py --suite cross-cutting --base origin/main
 ```
+
+`scripts/ci/affected.sh` is a local and dedicated-runner entry point, not a hosted GitHub PR workflow. The active
+`main` ruleset currently requires only `All available release-PR checks passed` (skipped on non-release PRs); once
+`Python Static Delta Guards` and `Go archguard Delta Gate` are added as required checks there, any failure in either
+the archguard or cross-cutting guard lane blocks merges through `Go archguard Delta Gate`.
 
 **Core UI Governance** runs on every PR, independently of full CI. Maintainers can also dispatch
 `.github/workflows/ui-governance.yml` with an open PR number. A depth-two checkout contains the synthetic merge and its
@@ -656,6 +690,130 @@ time (`s.store().(placementAuditStore)`), so the other shards would run without 
 branch; such a method belongs in a testkit file, and `TestAssistantShardTags` refuses it in a tagged file. The tags
 are temporary: remove them once the root package's tests are under 250,000 lines.
 
+### Shard tags for the node root package's tests (#33387)
+
+The `server/internal/node` root package is split with the same opt-in shard mechanism. W10-1e0 piloted two
+disjoint clusters, `cursoracp` (the eight `cursoracp*_test.go` files) and `t3codebridge` (the eleven
+`t3codebridge*_test.go` files). W10-1e1 adds four re-integrated C-class clusters: `agy` (`agy*_test.go`),
+`claude` (`claude*_test.go`, `claudedesktop*_test.go`, `ccplugin*_test.go`), `larkgate` (`larkgate*_test.go`)
+and `host` (`hostorca*_test.go`, `hostherdrcore*_test.go`, `herdr*_test.go`). W10-1e2 adds two more
+clusters: `runtime` (the `runtime*_test.go`, `runtimes*_test.go`, `modelrun*_test.go` and
+`model*_test.go` globs, 66 files / 23,930 lines at the final W10-1e2 merge base; 65 carry the
+`node_runtime` clause) and `extgate` (the `external*_test.go`, `gateproxy*_test.go` and `worktree*_test.go`
+globs, 26 files / 10,444 lines; 23 carry the `node_extgate` clause). The runtime line total moved from
+24,096 at the original assignment base to 23,930 at the merge base because an upstream change extracted the
+`runtimeHub`/`runtimeNode*` harness into the universal `testkit_runtime_test.go`, which is outside these globs;
+the file count is unchanged. The `usagewindows*_test.go` prefix set
+stays untagged because an in-flight change edits it; note `runtime_usagewindows_test.go` does match the
+`runtime*` glob and is tagged `node_runtime` (it is a different file from the `usagewindows*` prefix
+set). Each tagged file carries the
+exclusive clause below (alone, or after its existing platform/live constraint); every other node test file stays
+untagged. Four W10-1e2 glob files stay untagged as package-wide fixtures for the same fake-tool ratchet:
+`modelrun_test.go`, `gateproxy_test.go` and `gateproxy_health_test.go` keep their pinned hand-written
+`#!` scripts (`fakeModelRunCLIHome`, `gateNode`, `fakeCodexHome` and `spaceRig.skillIn`) and are
+called by untagged `launchercheck_*` / `assistant_*` tests that compile in the empty shard, so the
+helpers must stay universal and their `#!` literals must stay in the exact file names the baseline
+pins; `external_assistant_test.go` keeps its native `!windows` constraint with no shard clause because
+its POSIX shell constants and `externalAssistantFixture` are shared by the universal testkit helper
+and the `!windows` external tests (a shard clause would drop them from the other clusters and break the
+Windows build of testkit). None of these needs a baseline edit.
+
+Four pure platform-variant helper files, `herdrcorefake_{other,windows}_test.go` and
+`claudepeer_fake_{other,windows}_test.go`, keep their native `!windows` / `_windows` platform constraint and no
+shard clause: they define the platform-specific `listenHCTest` / `listenFakeInbox` socket implementations that
+the universal testkit calls, so they must compile in every shard on their own platform (Go cannot give one file
+two platform-specific definitions of the same symbol). Two more files stay untagged for the hand-written fake-tool
+ratchet (`TestNodeTestsWriteFakeToolsWithFakeexe`, `testdata/node_hand_written_fakes.txt`):
+`herdragent_shell_test.go` (`fakeProgram`, one `#!` script) and `claudedesktop_new_test.go`
+(`fakeClaudeOnPath` plus two inline seed scripts, three in total). Their `#!` literals are pinned to those exact
+file names and their helpers are called by untagged tests outside the host/claude clusters, so moving the helpers
+into testkit would both leave the empty shard unable to resolve them and make the per-file counts fall below the
+committed baseline; keeping the files universal preserves the counts and needs no baseline edit. The ratchet only
+goes down, so a future conversion to `fakeexe.Write` may lower those entries.
+
+Process-wide hooks are a third class of universal file. The root package has exactly one `TestMain`, in
+`hostorca_test.go`; it installs the throw-away `HOME` isolation and dispatches the test binary's child modes
+(runner, preflight, plugin, fake CLI, partitioned re-execution). Tagging that file `node_host` would leave
+`TestMain` out of the empty shard and every other cluster shard, so those binaries would run without HOME
+isolation and child-mode handling; `hostorca_test.go` therefore carries no shard clause and compiles in every
+shard. The same rule applies to package-level `init()` defaults that must hold in every binary: the no-real-herdr
+`launchHerdr` stub and `herdr.ReportSeq` default (formerly `herdrstart_test.go`) and the no-probe
+`claudeStartAuthOf` unknown-answer stub (formerly `claude_start_signin_test.go`) live in the untagged
+`testkit_node_shard_test.go`, which every shard compiles. W10-1e2 moves two more package-level hooks
+there: the `codex.exe` child-process dispatcher from `modelrun_native_windows_test.go` (a no-op unless
+the test binary is renamed `codex.exe`) and the Windows-only `makePrivateDir = EnsurePrivateDir` wiring
+from `runtimepipe_windows_test.go`, expressed through the cross-platform `prepareNodeSocketDir` helper so
+the universal init compiles on every GOOS. Neither is a `Test`/`Benchmark`/`Fuzz`/`Example`
+function, so adding these hooks keeps testkit helper-only and inside the root-size exemption; `TestMain` does
+match the test-function rule, which is why it stays in the universal harness file rather than testkit.
+`TestNodeShardTags` rejects any `func TestMain(` or top-level `func init()` in a shard-tagged file, with planted
+self-tests for both the tagged rejection and the untagged allowance.
+
+```go
+//go:build !node_shard || node_cursoracp
+```
+
+A build without `node_shard` is unchanged and compiles every file. `-tags node_shard` alone compiles the sources,
+the untagged tests and the shared testkit with no cluster; add one cluster tag to compile that cluster's tests too:
+
+```sh
+cd server
+go test -tags node_shard,node_cursoracp -run '^TestCursorACP' ./internal/node
+go test -tags node_shard,node_t3codebridge -run 'TestT3Code' ./internal/node
+go test -tags node_shard,node_agy -run 'TestAgy' ./internal/node
+go test -tags node_shard,node_claude -run 'TestClaude' ./internal/node
+go test -tags node_shard,node_larkgate -run 'TestLarkGate' ./internal/node
+go test -tags node_shard,node_host -run 'TestHerdr' ./internal/node
+go test -tags node_shard,node_runtime -run 'TestModel' ./internal/node
+go test -tags node_shard,node_extgate -run 'TestGateProxy' ./internal/node
+```
+
+Every shard is compile-checked together with the empty shard (`-tags node_shard`) and the default build:
+
+```sh
+for s in node_cursoracp node_t3codebridge node_agy node_claude node_larkgate node_host node_runtime node_extgate; do
+  go test -tags "node_shard,$s" -c -o /dev/null ./internal/node
+done
+```
+
+Helpers shared by a cluster and an untagged test (the fake cursor ACP server and its trace/queue/peer helpers;
+the herdr/orca and Claude peer fakes and their closures; the agy clock/scale fixtures; the larkgate policy
+helpers) live in the single untagged `testkit_node_shard_test.go`, which every shard compiles and which must hold
+no Test, Benchmark, Fuzz or Example function. W10-1e2 adds the runtime dial and call helpers and the extgate/gate
+proxy fixtures to the same file: the `fakeRuntime` dial/tap family (`dialRuntime`, `dialRuntimeAt`, `runtimeOn`,
+`dshHello`, `nodeCall`/`nodeCallRaw`/`nodeCallWithoutAttestation`, `listed`) and the test runtime host/listener
+rigs, the `fakeAPI`/`ledgerNode` gate fixtures, the `worktreeFixture`
+repository helpers and the cross-cluster model-run helpers (`runModelWithNode`, `mustAgyWarmRun`,
+`spawnedBy`, `runtimeGone`, `setModel` and the test-only methods `gateProxy.open`/`grant`,
+`Node.runtimeWorkspaces`, `scriptHub.lastCard`, `agyModelRunPool.workerPIDs`). The `gateNode`,
+`fakeCodexHome`, `fakeModelRunCLIHome` and `spaceRig.skillIn` fixtures stay in their untagged
+origin files (above) because the fake-tool baseline pins their `#!` literals to those file names. The
+`runtimeHub`/`runtimeNode`/`runtimeNodeOn`/`runtimeNodeTapped`/`lastList`/`listCount` harness is owned by the
+upstream untagged `testkit_runtime_test.go` (added independently of this shard change); W10-1e2 reuses it rather
+than declaring a second copy. The
+declarations that move into testkit are moved,
+not copied, so no symbol is duplicated;
+`TestNodeShardRefs` is the authoritative work list for that move. `TestNodeShardTags` and `TestNodeShardRefs`
+(`server/internal/archguard/node_shard_test.go`, `node_shard_refs_test.go`), with planted self-tests, enforce the
+clause form/cluster list, the helper-only testkit, the source-level cross-shard reference rule and the ban on
+`TestMain`/`init` in shard-tagged files. The root-package
+size ratchet does not count the gofmt-mandated shard header/blank separator or a helper-only `testkit_*` file. The
+tags are temporary, like the assistant ones.
+
+#### Re-exec -test.run child helpers must be untagged
+
+A harness that re-runs the current test binary as a fake child passes `-test.run=^TestFoo$`; that names `TestFoo`
+inside a string literal, so the symbol-level `TestNodeShardRefs` guard cannot see the reference. The child entry
+must be linked into every shard binary that can launch it. Keep the `TestFoo` declaration in a shard-untagged file
+(remove its `!node_shard || node_<cluster>` clause while preserving any pre-existing platform constraint), or move
+the entry and the small shared helper closure it needs into an untagged file. An entry hidden behind one cluster
+tag is absent from every other shard's binary, so the parent re-exec test fails or times out: this is the P2 review
+note on #36390 (`TestAgyWarmFakeACPHelper` under `node_agy`, and `TestCursorACPHelperProcess` reached from the
+untagged cursor launcher check). `TestNodeShardTags` scans every string literal for `-test.run=^?Test...` and
+reports when an untagged or different-cluster caller points at a shard-tagged entry; `TestNodeShardReexecRunPlanted`
+and the `TestNodeShardTagsPlanted` re-exec cases pin the red (cross-shard/testkit reference) and green (universal
+helper) shapes (Refs #33387).
+
 ## Go build cache across worktrees
 
 Unless `-trimpath` is set, Go's build cache key for a package includes the package's absolute directory. The same
@@ -691,7 +849,7 @@ test binaries that the CI scripts and `scripts/check-fast.sh` build leave out DW
 
 ## Test binaries without debug information
 
-The CI server shards, the PR gate's affected Go tests, check-fast's `go test` runs in `server/` and the CI tag steps
+The CI server shards, `scripts/ci/affected.sh`'s affected Go tests, check-fast's `go test` runs in `server/` and the CI tag steps
 that test `internal/assistant` build their test binaries without DWARF debug information (#26136), as listed below.
 `scripts/test/go_trimpath.sh --test` prints their `GOFLAGS`: the value above plus two flags.
 
@@ -970,7 +1128,7 @@ Path mapping (a new mapping is a rule in check-fast's per-path table, `scripts/c
 | `sdk/ts/src/**` | In addition to the `sdk/ts/**` check, `go test ./internal/extension/denohost/...`: the trusted Deno adapter `server/internal/extension/denohost/adapter.mjs` bundles these sources, and `TestTrustedAdapterMatchesOfficialSDK` fails while the committed one is stale (#4221; regenerate it with `scripts/gen/deno_adapter.sh` and the Bun version `.github/workflows/server-test.yml` pins). Skipped with a reason when bun is absent; `pre-push` is not (see "Trusted Deno adapter" below). CI's server lane runs on these paths too (`scripts/ci/paths.py`) |
 | `sdk/go/**` | `go test ./...` in sdk/go module |
 | `server/internal/foo/**`, `server/cmd/bar/**`, `server/plugins/baz/**`, `server/scripts/tool/**` | Affected packages, e.g. `go test ./internal/foo/...`, through `scripts/test/go_test_partitioned.py` (#12765): `./internal/assistant/...` runs `internal/assistant` in its partitions beside its subpackages, inside the same 300 s, since its serial run alone takes longer; `internal/node/...` and every other group run exactly as given (`internal/node`'s `TestMain` splits itself). Unmappable server changes fall back to `go build ./...` |
-| `server/internal/assistant/<component>/**`, and no other `server/` or `sdk/go/` path (no path in the root package `server/internal/assistant` itself) | The assistant component rule (#22548), in place of `./internal/assistant/...`: `go test` on the subtree of each changed component package and of each package under `internal/assistant` whose tests link one: it imports one directly or through other packages of the server module, inside `internal/assistant` or not (`kblark`'s tests reach `assistant/kernel` through `internal/modules/all`), never through the root package, which imports them all. The importers are found at run time with one `git grep` of the module's import path over `server/`, `//` comment lines, `testdata/`, `.*` and `_*` left out; a package only a `_test.go` imports it from runs, but its own importers are not followed. A component directory the diff deleted or moved away is not tested (its importers are). Then `go build ./internal/assistant` (about 12 s and 4 GiB against about 50 s and 17 GiB to compile the root package's test binary; a build failure fails check-fast). The root package's tests, the named guard and contract tests the repo-wide guard job runs there included, are left to the PR gate (`scripts/ci/affected.sh`, whose Go packages are every importer of a changed package, the root package among them; "Affected checks" above) and to CI on `main`; packages outside `internal/assistant` that import the component are not run here, as before. The whole subtree runs as before when any changed path counts for the root package (a file directly in `server/internal/assistant/`, its `testdata/`, or a directory without Go files there, such as one the root package embeds), when the diff also changes a `server/` or `sdk/go/` path outside `internal/assistant` (the root package's guard and contract tests check such a change; its own rows apply too), when a root package test reads a changed input (the `spec/fixtures/**` row below), when `server/go.mod` names no module, or with `CHECK_FAST_ASSISTANT_ROOT_TESTS=1` or `--assistant-root-tests`. An `INFO  assistant:` line names the rule that applied. Changed inputs outside `server/` and `sdk/go/` keep their own rows |
+| `server/internal/assistant/<component>/**`, and no other `server/` or `sdk/go/` path (no path in the root package `server/internal/assistant` itself) | The assistant component rule (#22548), in place of `./internal/assistant/...`: `go test` on the subtree of each changed component package and of each package under `internal/assistant` whose tests link one: it imports one directly or through other packages of the server module, inside `internal/assistant` or not (`kblark`'s tests reach `assistant/kernel` through `internal/modules/all`), never through the root package, which imports them all. The importers are found at run time with one `git grep` of the module's import path over `server/`, `//` comment lines, `testdata/`, `.*` and `_*` left out; a package only a `_test.go` imports it from runs, but its own importers are not followed. A component directory the diff deleted or moved away is not tested (its importers are). Then `go build ./internal/assistant` (about 12 s and 4 GiB against about 50 s and 17 GiB to compile the root package's test binary; a build failure fails check-fast). The root package's tests, the named guard and contract tests the repo-wide guard job runs there included, are left to `scripts/ci/affected.sh` (local/dedicated-runner affected verification, whose Go packages are every importer of a changed package, the root package among them; "Affected checks" above), the hosted cross-cutting guard delta lane in `PR Fast Guards` (for the shard-tagged prompt size, budget and golden guards), and CI on `main`; packages outside `internal/assistant` that import the component are not run here, as before. The whole subtree runs as before when any changed path counts for the root package (a file directly in `server/internal/assistant/`, its `testdata/`, or a directory without Go files there, such as one the root package embeds), when the diff also changes a `server/` or `sdk/go/` path outside `internal/assistant` (the root package's guard and contract tests check such a change; its own rows apply too), when a root package test reads a changed input (the `spec/fixtures/**` row below), when `server/go.mod` names no module, or with `CHECK_FAST_ASSISTANT_ROOT_TESTS=1` or `--assistant-root-tests`. An `INFO  assistant:` line names the rule that applied. Changed inputs outside `server/` and `sdk/go/` keep their own rows |
 | `server/**`, `sdk/go/**` | In addition to other checks in this table, the server's repo-wide guards (`job_go_guards` in `scripts/test/check-fast.sh`): `go test` on `internal/lazyre`, `internal/archguard`, `internal/tzguard`, `plugins`, `internal/i18n` and `internal/prompts`, and named tests of `internal/hub`, `internal/assistant` (left out under the assistant component rule above), `internal/update`, `cmd/persona-hub`, `cmd/persona-manager` and `cmd/persona-node`: the hub's and the assistant's architecture guards, `TestOneBuild`, each program's link guard, and the cross-package contract tests (the prompt and MCP tool goldens `TestGolden.*`, `TestNoWholeListMCPToolGoldens`, `TestWireSamples`, `TestRouteScopes`, `TestEveryExtensionRouteIsBounded`, the prompt and instruction size budgets, and the model purpose and repository guidance contracts; the start path contract is an `internal/archguard` test since #28601, so it runs with that package). They read other packages' source, `go list` output, the migrations or `sdk/go`, or pin what other packages render, so they fail on code outside their own package (#1936); a change otherwise tests only its own group's subtree, and the Go breakages that reached `main` past a correct check-fast run were, besides gofmt and Windows vet (the next two rows), failures of tests like these outside the touched group (#12842, #10615). All run with `-count=1`. The list is curated: not every `*guard*_test.go` is repo-wide. `scripts/test/test_check_fast_guards.py` fails when an entry of `GO_GUARD_TESTS` names no `func Test…` of the listed packages, since `go test -run` silently matches nothing after a rename. `--all` runs them within `go test ./...` |
 | `server/**`, `sdk/go/**` (vet) | Also `go vet` in a job of its own (`job_go_vet`, #12894): `go vet -ldflags= ./...` over the whole server module, then `GOOS=windows GOARCH=amd64 go vet -ldflags=` on each changed package group (`./internal/foo/...`), or on `./...` for a change outside every group (`server/go.mod`, a file directly in `server/plugins/`, `sdk/go/**`, which the server module imports). CI's server lane vets the module for both (`scripts/ci/server.sh`: "Server vet", "Windows node build and vet"), and Windows vet failures were among the breakages check-fast missed (#10615). The Windows step runs also when the first one failed, and its rerun line keeps its environment (`env GOOS=windows GOARCH=amd64 go vet …`). A group with no package that builds for Windows (every file of `server/scripts/fleetsoak` is `//go:build unix`, `server/cmd/password-wasm` is `js && wasm`), or whose directory is gone, is left out of the Windows step: given only such groups `go vet` says `no packages to vet` and exits 1, where CI's `./...` passes over them. It is left out only when `GOOS=windows go list` says its pattern matched no packages; any other answer, an error included, keeps it in. The PASS line names it (`PASS     server go vet (52s; windows vet left out ./scripts/fleetsoak/...: no package there builds for windows)`), and with no group left the Windows step does not run. Being a separate job, a vet that runs past its timeout on a cold build cache is a `TIMEOUT` of this job alone: in the guard job it would have made that job a `TIMEOUT` and hidden a contract test's `FAIL`. `--all` vets the whole module on both platforms |
 | `server/**/*.go`, `sdk/go/**/*.go` | `python3 scripts/ci/gofmt.py` on the changed `.go` files that still exist (`job_go_fmt`, #12894): the trees CI's Go formatting step covers, `testdata/` included; other `.go` files (`web/e2e/`, `sdk/templates/go/`) are not checked, as in CI. It takes no go slot, since gofmt compiles nothing, so it reports in seconds while the go slots are busy; without `gofmt` on `PATH` it is a `SKIP` line. `--all` checks both trees whole, as CI does |
@@ -1421,7 +1579,7 @@ xcrun simctl launch --terminate-running-process $SIM <bundle id> \
 - A run with nothing to report (#20495, `docs/assistant/assistant.md` "Nothing to report (#20495)"): `MOCK_QUIET_RUN=1` (`scripts/mock/quiet_run_mock.py`) marks the second-latest 项目巡检 run quiet with a summary; the task's run history shows "Nothing to report · <summary>".
 - Inbox channels and scopes (#21259, `docs/assistant/inbox.md` "Channels and scopes"): `MOCK_INBOX_SCOPES=1` (`scripts/mock/inbox_scopes_mock.py`) adds a made-up connector, Example chat, whose items come from a group (Release room), a second group, a direct chat, a webhook without a name and no channel at all, and a second one, Other chat, that reuses Release room's id and name; and an extension's scopes from two providers, Agents (Reviewer, which stands for a made-up Agent session, and Release bot) and Projects (all of Example chat). `=one` lists Agents only, `=empty` no scopes (no switcher), `=channels` the items without scopes (By channel only), `=old` a hub from before scopes (404 on `/api/v1/inbox/scopes`, `?scope=` ignored). `GET /mock/inbox_scopes?state=down|gone|ok&scope=<id>` takes a scope's provider down (every one without `scope`: its scopes answer 503 `scope_unavailable`, and `/api/v1/inbox/scopes` leaves them out and names it under `unavailable`), or makes a scope answer 404 and leave the list, or puts it back, then pushes `inbox`. Web: the switcher beside the Inbox title, a scope's notice and its dimmed pick in the menu (`state=down`) and its empty state; `/inbox?session=macbook/example-reviewer` picks Reviewer. Mock tests: `scripts/mock/test_inbox_scopes_mock.py`.
 - Cron scheduled tasks (#4399, `docs/assistant/assistant.md` "Scheduled tasks"): `MOCK_CRON=1` adds the `task_cron` feature and a cron task (every 30 minutes in work hours on weekdays, `rt_cron`), and answers `GET /api/v1/assistant/tasks/cron` for the web editor's examples (anything else gets the hub's kind of refusal). iOS: `-tab assistant -openAssistantPage routines` shows it in the list, `-openAssistantPage cronTask` opens it. Web: `node web/e2e/task-cron.mjs` (`docs/web/web.md`).
-- Sentry SDK envelopes (#35649, `docs/apple/ios.md` "Sentry SDK"): `MOCK_TELEMETRY_SDK=<directory>` (`scripts/mock/telemetry_sdk_mock.py`) adds the `telemetry_sdk` feature and answers `POST /api/v1/telemetry/envelope` with `{"enabled": true}`, keeping each envelope the app sends as `<n>.envelope` in that directory (any other non-empty value keeps none), so what the iPhone app's SDK sends can be read; a DEBUG build launched with `-telemetrySDKCheck YES` also sends one check message when the SDK starts. Without it the route answers `{"enabled": false}`.
+- Sentry SDK envelopes (#35649, `docs/apple/ios.md` "Sentry SDK"): `MOCK_TELEMETRY_SDK=<directory>` (`scripts/mock/telemetry_sdk_mock.py`) adds the `telemetry_sdk` feature and answers `POST /api/v1/telemetry/envelope` with `{"enabled": true}`, keeping each envelope the app sends as `<n>.envelope` in that directory (any other non-empty value keeps none), so what the iPhone app's SDK sends can be read (`MOCK_TELEMETRY_RUM=<directory>` adds `telemetry_rum` and answers `POST /api/v1/telemetry/web` with a `trace_ratio` of 1, keeping each batch of the web app's own spans as `<n>.json`; the web app's SDK samples its traces at that ratio, so it sends spans only with both switches on); a DEBUG build launched with `-telemetrySDKCheck YES` also sends one check message when the SDK starts. Without it the route answers `{"enabled": false}`.
 - Notification settings that can't load (#1860): `MOCK_PREFS_FAIL=1` makes `GET /api/v1/devices/<id>/prefs` answer 503; `-openNotificationSettings YES` shows "Couldn't load: …" with Retry while the system-settings buttons stay enabled. `GET /mock/prefs_fail?on=0` lets the next read through (Retry, or switching back to the app).
 - herdr stopped (#1916): `MOCK_HERDR_STOPPED=macbook` stops classic herdr for mock MacBook; Agents shows "MacBook's herdr isn't running" and "Start" at the top.
   `MOCK_HERDR_START=slow|fail|stale`: startup takes 6 seconds / fails (node's reason) / starts but `GET` still reports stopped (old hub). `GET /mock/herdr?stopped=…&start=…` changes it live,

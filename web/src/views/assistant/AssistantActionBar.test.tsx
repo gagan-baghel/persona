@@ -973,6 +973,11 @@ describe("Assistant Needs you / In progress trays", () => {
     const reads: string[] = [];
     const answer = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (url, init) => {
+      // W2-S5b: the cold row read tries /tasks/{id} first ({ task } envelope).
+      if (String(url).includes("/tasks/f-long")) {
+        reads.push(String(url));
+        return new Response(JSON.stringify({ task: long }), { headers: { "Content-Type": "application/json" } });
+      }
       if (!String(url).includes("/todos/f-long")) return answer(url, init);
       reads.push(String(url));
       return new Response(JSON.stringify({ todo: long }), { headers: { "Content-Type": "application/json" } });

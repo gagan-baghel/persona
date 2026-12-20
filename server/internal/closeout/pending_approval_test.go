@@ -17,6 +17,9 @@ func TestDetectPendingApprovalMarker(t *testing.T) {
 		}{
 			{"yaml_frontmatter_awaiting_approval", "---\ntitle: Rollout\nstatus: awaiting_approval\n---\nBody", "awaiting_approval"},
 			{"yaml_frontmatter_approval_pending", "---\napproval: pending\n---\nBody", "approval: pending"},
+			{"yaml_frontmatter_status_not_executed_underscore", "---\nstatus: not_executed\n---\nBody", "not_executed"},
+			{"yaml_frontmatter_status_not_executed_hyphen", "---\nstatus: not-executed\n---\nBody", "not-executed"},
+			{"yaml_frontmatter_approval_unapproved", "---\napproval: unapproved\n---\nBody", "approval: unapproved"},
 			{"chinese_status_line", "# 计划\n状态：待用户决定\n", "待用户决定"},
 			{"chinese_heading", "## 待批准项\n- 调整线上开关", "待批准"},
 			{"english_heading", "### Pending Approval\n- Production cutover", "pending approval"},

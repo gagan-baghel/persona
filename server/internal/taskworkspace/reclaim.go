@@ -77,6 +77,16 @@ func (r Record) ReclaimPaused(closed time.Time) bool {
 	return r.ReclaimClaim == nil && f != nil && f.ClosedAt.Equal(closed) && f.DeadLetter
 }
 
+// Keep the latest confirmed selection after settling its claim. The existing
+// cleanup receipt records cumulative progress across separate selections.
+type selectionReceipt struct {
+	Attempt   int64                           `json:"attempt"`
+	ClosedAt  time.Time                       `json:"closed_at"`
+	StartedAt time.Time                       `json:"started_at"`
+	Targets   []repositorywire.StorageTarget  `json:"targets"`
+	Results   []repositorywire.StorageRemoval `json:"results,omitempty"`
+}
+
 // ApplyReclaimReply records skips for diagnosis. Only an acknowledged claim
 // can release the fence and consume the automatic retry budget.
 func (r *Record) ApplyReclaimReply(closed time.Time, reply Record) {
@@ -96,6 +106,17 @@ func (r *Record) ApplyReclaimReply(closed time.Time, reply Record) {
 					r.State = "removed"
 				}
 			}
+		}
+		if selected {
+			r.LastSelection = &selectionReceipt{
+				Attempt: reply.ReclaimAttempt, ClosedAt: closed, StartedAt: r.ReclaimClaim.StartedAt,
+				Targets: r.ReclaimClaim.Selected, Results: reply.StorageRemovals,
+			}
+		}
+		if reply.ReconciledAttempt == reply.ReclaimAttempt && reply.ReclaimAttempt > 0 &&
+			reply.Launch == nil && len(reply.Uses) == 0 && r.OnlyLaunchUses() && ValidateCleanup(reply) == nil {
+			r.Uses, r.Launch = []string{}, nil
+			r.ReconciledAttempt = reply.ReclaimAttempt
 		}
 		r.NodeOperationID, r.ReclaimClaim = reply.NodeOperationID, nil
 		r.Revision++

@@ -14,12 +14,10 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
       "minimum": 0
     },
     "supervisor": {
-      "type": "string",
-      "description": "leader; omit=self"
+      "type": "string"
     },
     "preview_parents": {
-      "type": "boolean",
-      "description": "candidates+evidence"
+      "type": "boolean"
     },
     "tasks": {
       "type": "array",
@@ -60,8 +58,7 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           },
           "machine_policy": {
             "type": "string",
-            "enum": ["fixed", "flexible"],
-            "description": "default fixed; flexible=overflow"
+            "enum": ["fixed", "flexible"]
           },
           "placement_constraints": {
             "type": "object",
@@ -71,7 +68,11 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
               "capabilities": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
               "require_hub": {"type": "boolean"},
               "workload": {"type": "string", "enum": ["light", "standard", "heavy"]},
-              "candidate_machines": {"type": "array", "maxItems": 32, "items": {"type": "string"}}
+              "candidate_machines": {"type": "array", "maxItems": 32, "items": {"type": "string"}},
+              "required_clis": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+              "required_repo_origin": {"type": "string"},
+              "required_egress_class": {"type": "string"},
+              "required_skill_fingerprint": {"type": "string"}
             }
           },
           "cwd": {
@@ -115,21 +116,19 @@ wait_seconds only observes one immediate task dispatch inline ≤50s: completed(
           },
           "role": {
             "type": "string",
-            "enum": ["worker", "leader"],
-            "description": "leader starts/reviews workers"
+            "enum": ["worker", "leader"]
           },
 {{if .CollaborationRoles}}
           "role_pipeline": {"type": "object", "description": "Handoff on one deliverable. Use listed @roles. enabled:true, stages[{role,kind,prompt,parallel_roles?}] (parallel_roles: 2-4 unique read-only @roles for review/verify)"},
 {{end}}
           "ultracode": {
-            "type": "boolean",
-            "description": "large tasks; not in prompt"
+            "type": "boolean"
           },
           "agy_mode": {
             "type": "string",
             "enum": ["boost", "goal", "teamwork"]
           },
-          "multi_issue_report": {"type":"boolean","description":"needs findings"},
+          "multi_issue_report": {"type": "boolean"},
           "readonly": {
             "type": "boolean"
           },

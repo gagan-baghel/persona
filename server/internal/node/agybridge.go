@@ -921,8 +921,3 @@ func (h *runtimeConn) agyWorking() bool {
 func agyFiniteBackground(s proto.Session) bool {
 	return panebind.FiniteBackground(s)
 }
-
-// agyIdentifiedFiniteTask: task is finite background work the companion matched to its tool call.
-func agyIdentifiedFiniteTask(task proto.BackgroundTask) bool {
-	return panebind.IdentifiedFiniteTask(task)
-}

@@ -9,15 +9,20 @@ import (
 )
 
 // TopLevel TOML editing for the few Codex settings the app changes inside a
-// config.toml it does not own. Only top-level `key = value` lines are read or
-// written; every table, comment and array stays byte for byte. Multi-line basic
-// and literal strings are followed so their contents are never taken for a key
-// or table header.
+// config.toml it does not own. Only top-level bare `key = value` lines are read
+// or written as settings; dotted keys (a.b = ...) are recognized so their
+// multi-line values are followed, but are never reported as settings. Every
+// table, comment and array stays byte for byte. Multi-line basic and literal
+// strings are followed so their contents are never taken for a key or table
+// header.
 
 var (
 	tomlHeader    = lazyre.New(`^\s*\[\s*[A-Za-z0-9_-]+(?:\s*\.\s*[A-Za-z0-9_-]+)*\s*\]\s*(?:#.*)?$`)
 	tomlAnyHeader = lazyre.New(`^\s*\[`)
-	tomlKV        = lazyre.New(`^\s*([A-Za-z0-9_-]+)\s*=\s*(.*)$`)
+	// A top-level dotted key (a.b = ...) must match as well: only its key line
+	// arms the multi-line continuation skip, so lookalike key/header lines inside
+	// its value are never rewritten or treated as a table boundary.
+	tomlKV = lazyre.New(`^\s*([A-Za-z0-9_-]+(?:\s*\.\s*[A-Za-z0-9_-]+)*)\s*=\s*(.*)$`)
 )
 
 type tomlLine struct {
@@ -25,6 +30,16 @@ type tomlLine struct {
 	key    string
 	value  string
 	inner  bool // continuation of a multi-line string or array
+}
+
+// normDotted canonicalizes whitespace around the dots of a dotted key, matching
+// the pre-migration node TOML scanner.
+func normDotted(k string) string {
+	parts := strings.Split(k, ".")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return strings.Join(parts, ".")
 }
 
 // scanTopLevel labels each line well enough for top-level reads and writes.
@@ -57,7 +72,7 @@ func scanTopLevel(lines []string) []tomlLine {
 		if m == nil {
 			continue
 		}
-		out[i] = tomlLine{key: m[1], value: m[2]}
+		out[i] = tomlLine{key: normDotted(m[1]), value: m[2]}
 		v := strings.TrimSpace(m[2])
 		switch {
 		case strings.HasPrefix(v, `"""`) && !hasUnescapedTripleQuote(v[3:]):

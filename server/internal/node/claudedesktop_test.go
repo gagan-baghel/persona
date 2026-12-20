@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -23,36 +25,6 @@ func writeEntrypointTranscript(t *testing.T, dir, id, entrypoint string, age tim
 	}
 	at := time.Now().Add(-age)
 	_ = os.Chtimes(p, at, at)
-}
-
-// writeDesktopEntry writes one session of the desktop app's index under appDir (extra: more JSON fields, or "").
-func writeDesktopEntry(t *testing.T, appDir, name, transcript string, archived bool, prior []string, extra string) string {
-	t.Helper()
-	dir := filepath.Join(appDir, "claude-code-sessions", "account", "org")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	priorJSON, _ := json.Marshal(prior)
-	body := fmt.Sprintf(`{"sessionId":"local_%s","cliSessionId":%q,"isArchived":%v,"priorCliSessionIds":%s,"title":"t","cwd":"/src/app"%s}`,
-		name, transcript, archived, priorJSON, extra)
-	p := filepath.Join(dir, "local_"+name+".json")
-	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
-// useDesktopDirs points the desktop app's data directories at two under a test directory: the first-party app's and
-// the third-party build's.
-func useDesktopDirs(t *testing.T) (first, third string) {
-	t.Helper()
-	base := t.TempDir()
-	first, third = filepath.Join(base, "Claude"), filepath.Join(base, "Claude-3p")
-	old, oldOpens := claudeDesktopDirs, claudeDesktopOpens
-	claudeDesktopDirs = func(string) []string { return []string{first, third} }
-	claudeDesktopOpens = true // the Mac's app, on any system the tests run on
-	t.Cleanup(func() { claudeDesktopDirs, claudeDesktopOpens = old, oldOpens })
-	return first, third
 }
 
 // The offline list shows the desktop app's sessions as its sidebar does (#3304): not archived sessions, not a session's

@@ -415,6 +415,8 @@
   "change_task_trust_remove_edit": "Tasks that change files on {machine} in {directory} wait for Start on a plan card again",
   "change_task_trust_remove_read": "Tasks that only read files on {machine} in {directory} are no longer remembered (read-only tasks still start right away)",
   "title_idle_auto_compact": "Compact idle conversations",
+  "title_idle_auto_compact_main_leads_only": "Compact idle only the main and direction conversations",
+  "change_idle_auto_compact_main_leads_only": "Compact idle only main and direction conversations: {before} → {after}",
   "title_idle_auto_compact_minutes": "Idle time before compaction",
   "title_idle_auto_compact_tokens": "Context size before compaction",
   "change_idle_auto_compact": "Compact idle conversations: {before} → {after}",
