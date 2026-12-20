@@ -33,6 +33,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	"github.com/nwverse/persona/server/internal/workflowbudget"
 )
 
 const (
@@ -998,6 +999,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		permMode, _ := params["permission_mode"].(string)
 		t.deferredStart = &deferredTaskStart{text: deferredText, images: append([]proto.Image(nil), deferredImages...), clientMsgID: clientMsgID, permissionMode: permMode}
 	}
+	budgetReserved, budgetCtx := false, ctx
 	callNode := func() error {
 		if err := s.checkContinuationScope(t); err != nil {
 			return err
@@ -1020,10 +1022,17 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		if err != nil {
 			return err
 		}
+		if !budgetReserved {
+			var rerr error
+			if budgetCtx, rerr = budgetRuntime(s).ReservePlanTask(ctx, t.TodoID, t.spawnedSubagent, retry, t.autoRetrying, t.budgetChildCharged); rerr != nil {
+				return rerr
+			}
+			budgetReserved, t.budgetChildCharged = true, true
+		}
 		prompt = builtPrompt
 		params["prompt"] = prompt
 		deferredText = agentprompt.DeferredTaskPrompt(prompt, params)
-		bindCtx := context.WithValue(ctx, placementBindKey{}, p)
+		bindCtx := context.WithValue(budgetCtx, placementBindKey{}, p)
 		if req, ok := sharedelegation.ConsumeTaskDelegation(&shareDel, &s.humanSent.planGrants, t.planID, t.planIndex, t.TodoID, retry, t.reconnectReplay, s.supportsTodoCreationID(m)); ok {
 			bindCtx = devicewire.WithShareDelegation(bindCtx, req)
 		}
@@ -1111,6 +1120,10 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		var stateErr *gatewayQueueStateError
 		var blocked *todoStartBlocked
 		var holdErr *standingLaunchHoldError
+		if workflowbudget.IsPaused(err) {
+			_ = s.clearRecordedStartAttempt(context.WithoutCancel(ctx), t)
+			return "", "", err
+		}
 		if err == errGatewayTaskHandled || errors.As(err, &stateErr) || errors.As(err, &blocked) || errors.As(err, &holdErr) {
 			return "", "", err
 		}

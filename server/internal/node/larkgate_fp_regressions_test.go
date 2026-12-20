@@ -1,10 +1,13 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
 	"context"
-	"github.com/nwverse/persona/server/internal/proto"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestLarkFPFixesPermissionModes(t *testing.T) {

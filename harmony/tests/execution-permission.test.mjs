@@ -42,9 +42,9 @@ test('parses plan permission review and tracks deferred tasks', () => {
       }
     ]
   });
-  assert.equal(review.readyCount, 1);
-  assert.equal(review.blockedCount, 1);
-  assert.equal(review.permissions[0].roleLabel, 'Builder');
+  assert.equal(review.ready_count, 1);
+  assert.equal(review.blocked_count, 1);
+  assert.equal(review.permissions[0].role, 'Builder');
   assert.equal(review.permissions[1].reason, 'readonly');
 
   const deferredPlan = {

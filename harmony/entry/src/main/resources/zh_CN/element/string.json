@@ -11633,6 +11633,14 @@
       "value": "隐藏"
     },
     {
+      "name": "conversation_layout_background_fold",
+      "value": "折叠"
+    },
+    {
+      "name": "conversation_layout_background_activity_hint",
+      "value": "将后台消息折叠为一行，或展开显示每一轮。"
+    },
+    {
       "name": "conversation_layout_prompt_shortcuts",
       "value": "已保存提示词快捷入口"
     },
@@ -14443,6 +14451,42 @@
     {
       "name": "perm_settings_save_failed",
       "value": "无法保存权限设置。"
+    },
+    {
+      "name": "chat_long_image_note",
+      "value": "（长图按顺序切成 {total} 张）"
+    },
+    {
+      "name": "chat_long_image_note_partial",
+      "value": "（长图按顺序切成 {total} 张，只附上了前 {attached} 张）"
+    },
+    {
+      "name": "chat_long_image_slices_badge",
+      "value": "{count} 张"
+    },
+    {
+      "name": "main_background_to_notifications",
+      "value": "常规巡检与后台动态移至定时任务"
+    },
+    {
+      "name": "main_background_to_notifications_hint",
+      "value": "默认关闭。开启后，常规巡检、定时任务、后台督办与例行转发动态会移出主对话，归集到「后台活动」中；提问、审批、提醒、报错和你的消息始终留在主对话。"
+    },
+    {
+      "name": "main_background_to_notifications_unconfirmed",
+      "value": "Persona 服务器未能确认此主对话分流设置，请重新加载后再试。"
+    },
+    {
+      "name": "background_activity_mark_seen",
+      "value": "标为已读"
+    },
+    {
+      "name": "background_activity_unseen_badge",
+      "value": "{count} 条未读"
+    },
+    {
+      "name": "background_activity_all_seen",
+      "value": "已全部查看"
     }
   ]
 }

@@ -1040,6 +1040,10 @@ func recordingEntry(r *Recording) Entry {
 		Extra:          r.Device,
 		RecordingKind:  string(cmp.Or(r.Kind, RecordingNote)),
 	}
+	if date := r.DateOnly(); date != "" {
+		e.RecordingDate = date
+		e.Extra = strings.TrimSpace(date + " (time unknown) " + r.Device)
+	}
 	if r.ImportedMeeting != nil {
 		e.MeetingID = string(r.ImportedMeeting.ID)
 	}

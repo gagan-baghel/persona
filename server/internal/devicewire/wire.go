@@ -178,6 +178,7 @@ var readCallMethodList = []string{
 	"storage.list",
 	"network.list",
 	"skills.list",
+	proto.MethodMachineCapabilityManifest,
 }
 
 // IsReadCallMethod reports whether a node RPC method is a side-effect-free read that is safe to
@@ -280,6 +281,9 @@ type Config struct {
 	HubID      string `json:"hub_id"`
 	HubName    string `json:"hub_name"`
 	HubVersion string `json:"hub_version"`
+	// HubFP and HubFPNext carry the hub's active and staged SPKI pins for Persona Link smooth TLS rotation.
+	HubFP     string `json:"hub_fp,omitempty"`
+	HubFPNext string `json:"hub_fp_next,omitempty"`
 	// Endpoints are the hub's https addresses and MeshHubs how many hubs its mesh has: what Persona Link is told.
 	Endpoints []LinkEndpoint `json:"endpoints,omitempty"`
 	MeshHubs  int            `json:"mesh_hubs,omitempty"`
@@ -666,6 +670,7 @@ var MetricsRoutes = []string{
 	"GET /api/v1/metrics",
 	"GET /api/v1/machines/{id}/metrics",
 	"GET /api/v1/machines/{id}/usage",
+	"GET /api/v1/machines/live-rate", // fleet five-second live TPS/RPM (devices/liverate.go, #36157)
 	"GET /api/v1/usage",
 	"GET /api/v1/usage/days",
 	"GET /api/v1/usage/day", // one day by machine and by model (usage_day.go)

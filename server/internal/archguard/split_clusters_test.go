@@ -1157,18 +1157,22 @@ var movedClusters = []struct {
 		"lookUploadMaxImage", "lookUploadMaxTotalImages", "lookUploadMinSide", "lookUploadMaxName",
 		"lookUploadMaxSub", "lookUploadMaxPixels",
 	}},
-	// The isolated preview-origin pure rules (#34788, Lane H2): target-path validation,
+	// The isolated preview-origin pure rules (#34788, Lane H2/H2b): target-path validation,
 	// frame-ancestors CSP build/strip, outbound credential/cookie stripping, response framing,
-	// WebSocket/HTML predicates, the master-token hash and the AES-GCM session envelope moved to
+	// WebSocket/HTML predicates, the master-token hash, the AES-GCM session envelope, the
+	// Host/Origin/DNS canonicalizers and the session-cookie constructor moved to
 	// hub/previeworigin, a library with no Host. preview_origin.go stays in the root for the HTTP
-	// handlers, key derivation, code/device state, routing and the shared Host/Origin canonicalizers,
-	// and calls the package through its exported CleanPath/CSPFrameAncestors/Strip* /SealToken/
-	// OpenToken entry points. The wire path and cookie name remain as root aliases, so they are not
-	// in the locked name list. The row lists the top-level names that left under their old names.
+	// handlers, key derivation, code/device state and routing. config_preview.go keeps one-line
+	// forwarders for the canonicalizers still called by the public/sandbox/artifact/pairing config
+	// surfaces (those lowercase names therefore stay declared and are not locked); the
+	// preview-only previewHostLabel and setPreviewSessionCookie have no root caller left and are
+	// locked out. The wire path and cookie name remain as root aliases, so they are not in the
+	// locked name list. The row lists the top-level names that left under their old names.
 	{"hub", "hub/previeworigin", nil, []string{
 		"previewMasterHash", "previewCSPFrameAncestors", "cleanPreviewPath", "isWebSocketUpgrade",
 		"previewStrippedCookies", "stripPreviewOutboundCredentials", "applyPreviewResponseHeaders",
 		"stripCSPFrameAncestors", "wantsPreviewHTML",
+		"previewHostLabel", "setPreviewSessionCookie",
 	}},
 	// The relay quote text rules (#34788, Lane C1): the whitespace-folded byte-preserving excerpt matcher and the
 	// quote-carried send-result wording moved from relay_quote.go to relayfold/quote.go, beside the quiet-relay fold

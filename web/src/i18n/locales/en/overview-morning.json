@@ -92,5 +92,10 @@
   "todo_status_can_wait": "Can wait",
   "todo_status_todo": "To do",
   "todo_status_someday": "Someday",
-  "todo_chart_detail": "Done {done} · cancelled {cancelled}"
+  "todo_chart_detail": "Done {done} · cancelled {cancelled}",
+  "live_now": "Live",
+  "live_tps": "{n} tok/s",
+  "live_rpm": "~{n} req/min",
+  "live_sessions_one": "{count} active session",
+  "live_sessions_other": "{count} active sessions"
 }

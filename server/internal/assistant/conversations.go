@@ -861,7 +861,7 @@ func relayWakeMeta(to string, m relayMsg, doubted map[string]time.Time) reconcil
 	doubtedNow := !m.DoubtedAt.IsZero() || (doubted != nil && !doubted[relayMsgID(to, m)].IsZero())
 	return reconcile.NewWakeMeta(m.Tool, m.From, m.State, m.WakeReason, structured && len(sigs) > 0, tracked,
 		!m.TriedAt.IsZero() || m.Looks > 0 || !m.LookAfter.IsZero(), doubtedNow, m.DeliveryQueued, m.Withdrawn,
-		m.Owner, m.Private, m.Quote != nil, m.Handover != "", m.Answers != "", m.Card != "", m.Continuation, m.TodoDeliveryID != "", m.Chat != nil, !m.Due.IsZero())
+		m.Owner, m.Private, m.Quote != nil, m.Handover != "", m.Answers != "", m.Card != "", m.Continuation, m.TodoDeliveryID != "", m.Chat != nil, !m.Due.IsZero()).OnOwnClock(m.Tool == superviseTool && anyDecision(sigs)) // a decision's escalation times its own QueuedAt
 }
 
 // QueueWake durably queues a wake notification for conversation to, coalescing repeated
@@ -876,6 +876,9 @@ func (s *Service) QueueWake(_ context.Context, to, from, fromTitle, tool, wakeRe
 
 // RunConversationPatrol executes one level-triggered conversation reconciliation sweep.
 func (s *Service) RunConversationPatrol(ctx context.Context, now time.Time) reconcile.PatrolReport {
+	if h := s.hello(ctx).Assistant; h.Standby || h.DRQuarantine {
+		return reconcile.PatrolReport{}
+	}
 	p := s.relays.patrol.Load()
 	if p == nil {
 		p = reconcile.NewConversationPatrol(conversationPatrolSource{s})
@@ -1099,6 +1102,11 @@ func (msg relayMsg) source() *proto.MessageSource {
 
 // sendRelay performs the assistant.send RPC for a relayed message without marking supervision delivery complete.
 func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMsg) (superviseRoundReply, bool, error) {
+	ctx, unfence := s.writerLease.Bind(ctx) // through the node call: it ends when the lease is no longer surely ours
+	defer unfence()
+	if err := context.Cause(ctx); errors.Is(err, db.ErrWriterLeaseLost) {
+		return superviseRoundReply{}, false, beforeNodeWrite(DeviceAssistantSend, err) // the next manager sends what is still queued
+	}
 	if !supervisionRelayAllowed(s.supervisionMode(ctx), msg) {
 		return superviseRoundReply{}, false, errSupervisionSuppressed // the last look before the send: a timer or a drain that was already running
 	}

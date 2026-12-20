@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -16,7 +17,7 @@ func TestWorkflowBudgetReserveNestedInheritanceAndNarrowing(t *testing.T) {
 	d, ctx := open(t), context.Background()
 	wf := assistantwire.WorkflowID("todo:root-1")
 	rootScope := WorkflowBudgetScope{
-		WorkflowID: wf, Lineage: "lin-1", RootTodoID: wireids.TodoID("root-1"),
+		WorkflowID: wf, LineageID: rpc.LineageID("lin-1"), RootTodoID: wireids.TodoID("root-1"),
 		OriginConversation: wireids.ConversationID("conv-1"), ScopeKind: assistantwire.BudgetScopeTodoTree,
 		Policy: assistantwire.WorkflowBudgetPolicy{
 			Mode: assistantwire.BudgetModeEnforce, MaxTokens: 1000, MaxCostUSD: 10,
@@ -177,8 +178,17 @@ func TestWorkflowBudgetWatermarkDedupAndRestartNonReset(t *testing.T) {
 	if r, err := restarted.ReconcileWorkflowSessionUsage(ctx, WorkflowUsageParams{Scope: scope, Source: "node_session", MachineID: m, SessionID: s, Incremental: true, InputTokens: 250, OutputTokens: 150, CostMicroUSD: 800}); err != nil || r.AppliedTokens != 400 || r.Snapshot.TotalTokens != 1400 {
 		t.Fatalf("turn 2 node delta: res=%+v err=%v", r, err)
 	}
-	if r, err := restarted.ReconcileWorkflowSessionUsage(ctx, WorkflowUsageParams{Scope: scope, Source: "transcript_session", MachineID: m, SessionID: s, InputTokens: 850, OutputTokens: 550, CostMicroUSD: 2800}); err != nil || r.AppliedTokens != 0 || r.Snapshot.TotalTokens != 1400 {
-		t.Fatalf("turn 2 transcript match must add 0: res=%+v err=%v", r, err)
+	// Multi-turn incremental transcript_session when node_session is absent or rolls off:
+	// Turn 1 (1000) + Turn 2 (600, smaller than Turn 1) -> accumulates to 1600, and matching node_session adds 0.
+	m2, s2 := wireids.MachineID("mac-2"), wireids.SessionID("sess-2")
+	if r, err := restarted.ReconcileWorkflowSessionUsage(ctx, WorkflowUsageParams{Scope: scope, Source: "transcript_session", MachineID: m2, SessionID: s2, Incremental: true, InputTokens: 700, OutputTokens: 300, CostMicroUSD: 1000}); err != nil || r.AppliedTokens != 1000 || r.Snapshot.TotalTokens != 2400 {
+		t.Fatalf("transcript turn 1: res=%+v err=%v", r, err)
+	}
+	if r, err := restarted.ReconcileWorkflowSessionUsage(ctx, WorkflowUsageParams{Scope: scope, Source: "transcript_session", MachineID: m2, SessionID: s2, Incremental: true, InputTokens: 400, OutputTokens: 200, CostMicroUSD: 600}); err != nil || r.AppliedTokens != 600 || r.Snapshot.TotalTokens != 3000 {
+		t.Fatalf("transcript turn 2 (smaller than turn 1) must still accumulate: res=%+v err=%v", r, err)
+	}
+	if r, err := restarted.ReconcileWorkflowSessionUsage(ctx, WorkflowUsageParams{Scope: scope, Source: "node_session", MachineID: m2, SessionID: s2, Incremental: false, InputTokens: 1100, OutputTokens: 500, CostMicroUSD: 1600}); err != nil || r.AppliedTokens != 0 || r.Snapshot.TotalTokens != 3000 {
+		t.Fatalf("matching node_session rolling total must add 0: res=%+v err=%v", r, err)
 	}
 }
 
@@ -208,9 +218,31 @@ func TestWorkflowBudgetShadowEnforceResumeAndWriterLeaseFence(t *testing.T) {
 	if err != nil || !uRes.JustPaused || uRes.Snapshot.State != assistantwire.BudgetStatePaused || uRes.Snapshot.ReservedTokens != 0 || uRes.Snapshot.TotalTokens != 600 {
 		t.Fatalf("usage pause: res=%+v err=%v", uRes, err)
 	}
-	resumed, ok, err := d.ResumeWorkflowBudget(ctx, enfScope.WorkflowID, assistantwire.WorkflowBudgetResumeRequest{AddTokens: 500, AddAttempts: 3, ExtendDeadlineSeconds: 600})
-	if err != nil || !ok || resumed.State != assistantwire.BudgetStateActive || resumed.MaxTokens != 1000 || resumed.MaxAttempts != 5 || resumed.TotalTokens != 600 || resumed.AttemptsUsed != 1 {
-		t.Fatalf("resume must bump limits and preserve cumulative usage: ok=%v snap=%+v err=%v", ok, resumed, err)
+	// Resume uses GREATEST(max_tokens, total_tokens+reserved_tokens) + AddTokens (GREATEST(500,600)+500 = 1100).
+	resumed, ok, err := d.ResumeWorkflowBudget(ctx, enfScope.WorkflowID, assistantwire.WorkflowBudgetResumeRequest{AddTokens: 500, AddAttempts: 3, AddDepth: 2, ExtendDeadlineSeconds: 600})
+	if err != nil || !ok || resumed.State != assistantwire.BudgetStateActive || resumed.MaxTokens != 1100 || resumed.MaxAttempts != 5 || resumed.TotalTokens != 600 || resumed.AttemptsUsed != 1 {
+		t.Fatalf("resume must bump limits with GREATEST and preserve cumulative usage: ok=%v snap=%+v err=%v", ok, resumed, err)
+	}
+	// Unknown workflow returns found=false, err=nil; completed workflow returns ErrWorkflowBudgetCompleted.
+	if _, found, err := d.ResumeWorkflowBudget(ctx, "lin:does-not-exist", assistantwire.WorkflowBudgetResumeRequest{}); err != nil || found {
+		t.Fatalf("unknown resume: found=%v err=%v, want false/nil", found, err)
+	}
+	compScope := WorkflowBudgetScope{
+		WorkflowID: "lin:enf-completed", ScopeKind: assistantwire.BudgetScopeLineage,
+		Policy: assistantwire.WorkflowBudgetPolicy{Mode: assistantwire.BudgetModeEnforce, MaxTokens: 500, MaxDepth: 2},
+	}
+	if _, err := d.ReserveWorkflowBudget(ctx, WorkflowBudgetReserveParams{Scope: compScope, AddAttempts: 1, Depth: 2}); err != nil {
+		t.Fatalf("seed completed scope: %v", err)
+	}
+	// Bump depth cap via AddDepth before marking completed.
+	if bDepth, ok, err := d.ResumeWorkflowBudget(ctx, compScope.WorkflowID, assistantwire.WorkflowBudgetResumeRequest{AddDepth: 2}); err != nil || !ok || bDepth.MaxDepth != 4 {
+		t.Fatalf("resume AddDepth: ok=%v max_depth=%d err=%v, want 4", ok, bDepth.MaxDepth, err)
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE workflow_budgets SET state='completed' WHERE workflow_id=$1`, string(compScope.WorkflowID)); err != nil {
+		t.Fatalf("mark completed: %v", err)
+	}
+	if _, found, err := d.ResumeWorkflowBudget(ctx, compScope.WorkflowID, assistantwire.WorkflowBudgetResumeRequest{AddTokens: 100}); !found || !errors.Is(err, ErrWorkflowBudgetCompleted) {
+		t.Fatalf("completed resume: found=%v err=%v, want true/ErrWorkflowBudgetCompleted", found, err)
 	}
 	if rNext, err := d.ReserveWorkflowBudget(ctx, WorkflowBudgetReserveParams{Scope: enfScope, ReserveTokens: 200, AddAttempts: 1}); err != nil || !rNext.Allowed || rNext.Snapshot.AttemptsUsed != 2 {
 		t.Fatalf("post-resume reserve: res=%+v err=%v", rNext, err)
@@ -390,7 +422,7 @@ func TestWorkflowBudgetChildRelativeDeadlineUncappedAndCompletedResume(t *testin
 	if _, err := d.pool.Exec(ctx, `UPDATE workflow_budgets SET state='completed' WHERE workflow_id=$1`, string(uncapped.WorkflowID)); err != nil {
 		t.Fatalf("mark completed: %v", err)
 	}
-	if _, ok, err := d.ResumeWorkflowBudget(ctx, uncapped.WorkflowID, assistantwire.WorkflowBudgetResumeRequest{AddTokens: 100}); err != nil || ok {
-		t.Fatalf("completed workflow must not resume: ok=%v err=%v", ok, err)
+	if snap, ok, err := d.ResumeWorkflowBudget(ctx, uncapped.WorkflowID, assistantwire.WorkflowBudgetResumeRequest{AddTokens: 100}); !ok || !errors.Is(err, ErrWorkflowBudgetCompleted) || snap.State != assistantwire.BudgetStateCompleted {
+		t.Fatalf("completed workflow must return ErrWorkflowBudgetCompleted without resurrecting: ok=%v state=%q err=%v", ok, snap.State, err)
 	}
 }

@@ -299,9 +299,9 @@ func (e *askTodoEnv) mustEnd(id, answer string) {
 }
 
 // askLater has s1 ask without waiting on s and waits until its card is on the queue.
-func (a *askRig) askLater(t *testing.T, s *Service) proto.Interaction {
+func (a *askRig) askLater(t *testing.T, s *Service, input string) proto.Interaction {
 	t.Helper()
-	args := strings.Replace(askUserArgs, `{"why_owner"`, `{"wait":false,"why_owner"`, 1)
+	args := strings.Replace(input, `{"why_owner"`, `{"wait":false,"why_owner"`, 1)
 	if _, err := s.toolAskUser(context.Background(), "mac", "s1", json.RawMessage(args)); err != nil {
 		t.Fatal(err)
 	}

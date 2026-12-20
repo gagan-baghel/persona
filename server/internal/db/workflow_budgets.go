@@ -11,14 +11,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 const maxBudgetCostUSD = 1e9
 
+// ErrWorkflowBudgetCompleted is returned when attempting to resume a completed workflow budget.
+var ErrWorkflowBudgetCompleted = errors.New("workflow budget is completed")
+
 type WorkflowBudgetScope struct {
 	WorkflowID         assistantwire.WorkflowID
-	Lineage            string
+	LineageID          rpc.LineageID
 	RootTodoID         wireids.TodoID
 	OriginConversation wireids.ConversationID
 	ScopeKind          assistantwire.BudgetScopeKind
@@ -102,7 +106,7 @@ func scanBudget(row pgx.Row) (scannedBudget, error) {
 	var b scannedBudget
 	var pausedAt, deadAt, shadowAt sql.NullTime
 	s := &b.snap
-	if err := row.Scan(&s.WorkflowID, &s.Lineage, &s.RootTodoID, &s.OriginConversation, &s.ScopeKind, &s.State, &s.PausedDimension, &s.PausedReason, &pausedAt, &s.PauseNoticeSent, &s.MaxTokens, &b.maxMicro, &deadAt, &s.MaxAttempts, &s.MaxDepth, &s.MaxChildren, &s.InputTokens, &s.OutputTokens, &s.CacheReadTokens, &s.CacheWriteTokens, &s.TotalTokens, &s.ReservedTokens, &b.costMicro, &s.AttemptsUsed, &s.MaxDepthSeen, &s.ChildrenSpawned, &s.ShadowBreachCount, &s.ShadowLastDimension, &shadowAt, &s.Revision, &s.CreatedAt, &s.UpdatedAt, &b.dbNow); err != nil {
+	if err := row.Scan(&s.WorkflowID, &s.LineageID, &s.RootTodoID, &s.OriginConversation, &s.ScopeKind, &s.State, &s.PausedDimension, &s.PausedReason, &pausedAt, &s.PauseNoticeSent, &s.MaxTokens, &b.maxMicro, &deadAt, &s.MaxAttempts, &s.MaxDepth, &s.MaxChildren, &s.InputTokens, &s.OutputTokens, &s.CacheReadTokens, &s.CacheWriteTokens, &s.TotalTokens, &s.ReservedTokens, &b.costMicro, &s.AttemptsUsed, &s.MaxDepthSeen, &s.ChildrenSpawned, &s.ShadowBreachCount, &s.ShadowLastDimension, &shadowAt, &s.Revision, &s.CreatedAt, &s.UpdatedAt, &b.dbNow); err != nil {
 		return scannedBudget{}, err
 	}
 	s.MaxCostUSD, s.EstimatedCostUSD = float64(b.maxMicro)/1e6, float64(b.costMicro)/1e6
@@ -125,7 +129,7 @@ func ensureBudgetForUpdateTx(ctx context.Context, tx pgx.Tx, sc WorkflowBudgetSc
 	}
 	p := sc.Policy
 	if _, err := tx.Exec(ctx, `INSERT INTO workflow_budgets (workflow_id,lineage_id,root_todo_id,origin_conversation,scope_kind,max_tokens,max_cost_microusd,deadline_at,max_attempts,max_depth,max_children) VALUES ($1,$2,$3,$4,$5,$6,$7,CASE WHEN $8::timestamptz IS NOT NULL THEN $8::timestamptz WHEN $9::bigint>0 THEN clock_timestamp()+($9::bigint*interval '1 second') ELSE NULL END,$10,$11,$12) ON CONFLICT (workflow_id) DO NOTHING`,
-		clampLen(string(sc.WorkflowID), 128), clampLen(sc.Lineage, 128), clampLen(string(sc.RootTodoID), 128), clampLen(string(sc.OriginConversation), 128),
+		clampLen(string(sc.WorkflowID), 128), clampLen(string(sc.LineageID), 128), clampLen(string(sc.RootTodoID), 128), clampLen(string(sc.OriginConversation), 128),
 		string(cmp.Or(sc.ScopeKind, assistantwire.BudgetScopeLineage)), max(p.MaxTokens, 0), usdMicro(p.MaxCostUSD), nullUTC(sc.DeadlineAt),
 		max(p.DefaultDeadlineSeconds, 0), max(p.MaxAttempts, 0), max(p.MaxDepth, 0), max(p.MaxChildren, 0)); err != nil {
 		return scannedBudget{}, err
@@ -347,12 +351,21 @@ func (d *DB) ListWorkflowBudgets(ctx context.Context, stateFilter assistantwire.
 func (d *DB) ResumeWorkflowBudget(ctx context.Context, workflowID assistantwire.WorkflowID, req assistantwire.WorkflowBudgetResumeRequest) (assistantwire.WorkflowBudgetSnapshot, bool, error) {
 	var out assistantwire.WorkflowBudgetSnapshot
 	var found bool
+	wf := clampLen(string(workflowID), 128)
 	err := d.budgetTx(ctx, func(tx pgx.Tx) error {
-		u, err := scanBudget(tx.QueryRow(ctx, `UPDATE workflow_budgets SET state='active',paused_dimension='',paused_reason='',paused_at=NULL,pause_notice_sent=false,max_tokens=CASE WHEN $2>0 AND max_tokens>0 THEN max_tokens+$2 ELSE max_tokens END,max_cost_microusd=CASE WHEN $3>0 AND max_cost_microusd>0 THEN max_cost_microusd+$3 ELSE max_cost_microusd END,max_attempts=CASE WHEN $4>0 AND max_attempts>0 THEN max_attempts+$4 ELSE max_attempts END,max_children=CASE WHEN $5>0 AND max_children>0 THEN max_children+$5 ELSE max_children END,deadline_at=CASE WHEN $6>0 AND deadline_at IS NOT NULL THEN GREATEST(deadline_at,clock_timestamp())+($6*interval '1 second') ELSE deadline_at END,revision=revision+1,updated_at=clock_timestamp() WHERE workflow_id=$1 AND state<>'completed' RETURNING `+budgetCols,
-			clampLen(string(workflowID), 128), max(req.AddTokens, 0), usdMicro(req.AddCostUSD), max(req.AddAttempts, 0), max(req.AddChildren, 0), max(req.ExtendDeadlineSeconds, 0)))
+		cur, err := scanBudget(tx.QueryRow(ctx, `SELECT `+budgetCols+` FROM workflow_budgets WHERE workflow_id=$1 FOR UPDATE`, wf))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
+		if err != nil {
+			return err
+		}
+		if cur.snap.State == assistantwire.BudgetStateCompleted {
+			out, found = cur.snap, true
+			return ErrWorkflowBudgetCompleted
+		}
+		u, err := scanBudget(tx.QueryRow(ctx, `UPDATE workflow_budgets SET state='active',paused_dimension='',paused_reason='',paused_at=NULL,pause_notice_sent=false,max_tokens=CASE WHEN $2>0 AND max_tokens>0 THEN GREATEST(max_tokens,total_tokens+reserved_tokens)+$2 ELSE max_tokens END,max_cost_microusd=CASE WHEN $3>0 AND max_cost_microusd>0 THEN GREATEST(max_cost_microusd,cost_microusd)+$3 ELSE max_cost_microusd END,max_attempts=CASE WHEN $4>0 AND max_attempts>0 THEN GREATEST(max_attempts,attempts_used)+$4 ELSE max_attempts END,max_children=CASE WHEN $5>0 AND max_children>0 THEN GREATEST(max_children,children_spawned)+$5 ELSE max_children END,max_depth=CASE WHEN $6>0 AND max_depth>0 THEN GREATEST(max_depth,max_depth_seen)+$6 ELSE max_depth END,deadline_at=CASE WHEN $7>0 AND deadline_at IS NOT NULL THEN GREATEST(deadline_at,clock_timestamp())+($7*interval '1 second') ELSE deadline_at END,revision=revision+1,updated_at=clock_timestamp() WHERE workflow_id=$1 RETURNING `+budgetCols,
+			wf, max(req.AddTokens, 0), usdMicro(req.AddCostUSD), max(req.AddAttempts, 0), max(req.AddChildren, 0), max(req.AddDepth, 0), max(req.ExtendDeadlineSeconds, 0)))
 		if err == nil {
 			out, found = u.snap, true
 		}

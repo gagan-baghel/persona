@@ -59,76 +59,17 @@ func acquireManagerWriterLease(ctx context.Context, store managerWriterLeaseStor
 	return lease, err
 }
 
-// startWriterLeaseRenewal keeps lease extended until stop is called or ctx ends. Expiry can be recovered
-// after a process pause. A superseded or released lease invokes onLost so the stale manager stops.
-func startWriterLeaseRenewal(ctx context.Context, store managerWriterLeaseStore, lease *db.ManagerWriterLease, ttl time.Duration, onLost func(), logf func(string, ...any)) func() {
+// startWriterLeaseRenewal keeps lease extended until stop is called, for at most dbpools.WriterLeaseStopHold after ctx
+// ends, and returns the fence of the manager's outward sends (dbpools.RenewWriterLease).
+func startWriterLeaseRenewal(ctx context.Context, store managerWriterLeaseStore, lease *db.ManagerWriterLease, ttl time.Duration, onLost func(), logf func(string, ...any)) (func(), *dbpools.WriterLeaseFence) {
 	if ttl <= 0 {
 		ttl = defaultWriterLeaseTTL
 	}
-	interval := max(ttl/3, 50*time.Millisecond)
-	timeout := min(interval, 5*time.Second)
-	slow := dbpools.WriterLeaseSlowThreshold(ttl)
-	if logf == nil {
-		logf = func(string, ...any) {}
-	}
-	renewCtx, cancel := context.WithCancel(db.Control(ctx))
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-renewCtx.Done():
-				return
-			case <-t.C:
-			}
-			var timing db.WriterLeaseTiming
-			timedCtx := db.WithWriterLeaseTiming(renewCtx, &timing)
-			callCtx, callCancel := context.WithTimeout(timedCtx, timeout)
-			start := time.Now()
-			err := store.RenewManagerWriterLease(callCtx, lease, ttl)
-			total := time.Since(start)
-			callCancel()
-			if err == nil && total >= slow {
-				logf("writer lease renew slow (epoch %d, %s)", lease.Epoch, dbpools.WriterLeaseDiag(&timing, nil, total))
-			}
-			if errors.Is(err, db.ErrWriterLeaseLost) && renewCtx.Err() == nil {
-				timing = db.WriterLeaseTiming{}
-				start = time.Now()
-				err = reclaimWriterLease(timedCtx, store, lease, ttl, timeout, logf)
-				total = time.Since(start)
-			}
-			if err == nil {
-				continue
-			}
-			if renewCtx.Err() != nil {
-				return
-			}
-			if errors.Is(err, db.ErrWriterLeaseLost) {
-				logf("writer lease lost (epoch %d superseded or released, %s): stopping manager", lease.Epoch, dbpools.WriterLeaseDiag(&timing, err, total))
-				if onLost != nil {
-					onLost()
-				}
-				return
-			}
-			logf("writer lease renew failed (epoch %d, %s): %v", lease.Epoch, dbpools.WriterLeaseDiag(&timing, err, total), err)
-		}
-	}()
-	return func() {
-		cancel()
-		<-done
-	}
+	return dbpools.RenewWriterLease(ctx, store.RenewManagerWriterLease, store.ReclaimManagerWriterLease, lease, ttl, onLost, logf)
 }
 
 func reclaimWriterLease(ctx context.Context, store managerWriterLeaseStore, lease *db.ManagerWriterLease, ttl, timeout time.Duration, logf func(string, ...any)) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	err := store.ReclaimManagerWriterLease(ctx, lease, ttl)
-	if err == nil {
-		logf("writer lease reclaimed (epoch %d)", lease.Epoch)
-	}
-	return err
+	return dbpools.ReclaimWriterLease(ctx, store.ReclaimManagerWriterLease, lease, ttl, timeout, logf)
 }
 
 // releaseManagerWriterLease marks lease as released in Postgres (preserving epoch monotonicity) and clears the pool fence.
@@ -241,6 +182,7 @@ func (s *Service) drainInflight(timeout time.Duration) bool {
 		wg.Go(s.waitInboxTaskTerminal)
 		wg.Go(s.tasks.turns.judging.Wait) // the turn ends being judged: none writes after the next service has read the store
 		wg.Go(s.tasks.turns.recover.Wait)
+		wg.Go(s.approvals.Sends.Stop) // approval results under way, and no new ones: the next manager delivers those
 		wg.Wait()
 		close(done)
 	}()

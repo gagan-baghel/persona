@@ -46,7 +46,7 @@ func cmdRun(ctx context.Context, e *env, build update.Build, args []string) erro
 		return errUsage
 	}
 	d := *dir
-	if *join && (d == "" || !fileExists(filepath.Join(d, assistant.ManagerFile))) {
+	if *join && (d == "" || !fileExists(filepath.Join(d, managerconf.File))) {
 		dbAt := *dbURL
 		if dbAt == "" {
 			dbAt = e.getenv(databaseEnv)
@@ -151,7 +151,7 @@ func (e *env) runBoundManager(ctx context.Context, build update.Build, dir, host
 		watch.hostDataDir = hostDataDir
 	}
 	for {
-		before, err := assistant.ReadManagerConfig(dir)
+		before, err := managerconf.ReadManagerConfig(dir)
 		if err != nil {
 			return ConfigError{err} // the service needs a valid binding
 		}
@@ -186,7 +186,7 @@ func (e *env) runBoundManager(ctx context.Context, build update.Build, dir, host
 		var acknowledgeStop func() error
 		var stopErr error
 		err = runManagerWith(run, build, dir, assistant.MainHooks{
-			PrepareDatabase: func(ctx context.Context, dir string, c *assistant.ManagerConfig) error {
+			PrepareDatabase: func(ctx context.Context, dir string, c *managerconf.ManagerConfig) error {
 				controlled, err := managerupdate.AdmitManagerStartup(ctx, dir, build, c.DatabaseURL)
 				if err != nil {
 					return err
@@ -389,7 +389,7 @@ func runBuiltinBound(ctx context.Context, build update.Build, out io.Writer, hom
 		if errors.Is(err, managerconf.ErrNotBound) {
 			return ConfigError{err}
 		}
-		c := &assistant.ManagerConfig{ID: assistantwire.AssistantID, Hub: before.Hub, Token: before.Token, Fingerprint: before.Fingerprint}
+		c := &managerconf.ManagerConfig{ID: assistantwire.AssistantID, Hub: before.Hub, Token: before.Token, Fingerprint: before.Fingerprint}
 		switch {
 		case errors.Is(err, bus.ErrSuperseded):
 			if err := awaitSupersededStandby(ctx, assistantwire.AssistantID, c, builtinToken(home), out); err != nil {

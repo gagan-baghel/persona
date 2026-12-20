@@ -244,7 +244,7 @@ func readTaskReviewArgs(ctx context.Context, args json.RawMessage, modelLed bool
 			Reason:          a.Reason,
 			EvidenceDetail:  a.EvidenceDetail,
 			Recommend:       a.Recommend,
-			BriefMissing:    policy.Missing(a.PriorDecision, a.NewContext, a.Recommend),
+			BriefMissing:    policy.Review(a.PriorDecision, a.NewContext, a.Recommend, a.Headline, a.Reason, options),
 			CostOfWaiting:   a.CostOfWaiting,
 			Options:         options,
 			OptionFollowUps: followUps,
@@ -573,7 +573,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			w := *t.Supervision.Waits
 			return "", taskapp.OwnerWaitError(t.ID, w.Reason)
 		}
-		if err := deliveryHoldAcceptError(t, a.Outcome, a.UserCheck, withdraw, note, a.Reason); err != nil {
+		if err := deliveryHoldAcceptError(t, a.Outcome, a.UserCheck, withdraw, false, note, a.Reason); err != nil {
 			return "", err
 		}
 		if a.Outcome != outcomeCannot && t.Supervision != nil {
@@ -689,9 +689,18 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if parkRequested && coverReg.targetID != "" {
 		park.Evidence = nil
 	}
-	var priorReply *decisionAgentReply
 	reworkOverPre, _, _ := t.Supervision.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap)
 	mayRaiseDecision := verdict == reviewNeedsUser || verdict == reviewRework && decided && reworkOverPre
+	var intent decisionbrief.Intent
+	if mayRaiseDecision && !parkDelayConsent {
+		intent = decisionbrief.ReviewIntent(t.ID, decision.Headline, a.NewContext, decision.Options)
+		release, err := s.reserveDecision(ctx, "review_"+randomHex(8), t.ID, intent)
+		if err != nil {
+			return "", err
+		}
+		defer release()
+	}
+	var priorReply *decisionAgentReply
 	_, findingDrop := findingDropID(decision.Reason)
 	if mayRaiseDecision && !findingDrop && checkSource == "" {
 		priorReply = s.priorDecisionReply(ctx, t, cmp.Or(
@@ -842,9 +851,8 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 					return false
 				}
 				if verdict == reviewAccepted {
-					findingErr = cur.requireMatterReport(readonly)
-					if findingErr == nil {
-						findingErr = deliveryHoldAcceptError(cur, a.Outcome, a.UserCheck, withdraw, note, a.Reason)
+					if findingErr = cur.requireMatterReport(readonly); findingErr == nil {
+						findingErr = deliveryHoldAcceptError(cur, a.Outcome, a.UserCheck, withdraw, false, note, a.Reason)
 					}
 					if findingErr == nil && !a.UserCheck {
 						findingErr = s.acceptMatterStep(ctx, cur, gapDisposition, coverReg.targetID != "", false)
@@ -940,7 +948,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			}
 			if verdict == reviewRework {
 				if blocked, safetyCap, count := v.reworkBlockedWithLimit(a.ReworkKind, modelLed, reworkCap); blocked {
-					if !decided {
+					if !decided || intent.Key() == "" {
 						refused, refusedSafetyCap, refusedCount = true, safetyCap, count // another rework took the last round meanwhile: nothing is written
 						return false
 					}
@@ -983,6 +991,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			reviewedAt = r.At
 			v.applyChecks(checks, r.At, "supervisor:"+self)
 			if verdict == reviewNeedsUser {
+				r.DecisionKey = intent.Key()
 				r.WhyOwner, r.Headline, r.Reason, r.EvidenceDetail, r.Recommend = decision.WhyOwner, decision.Headline, decision.Reason, decision.EvidenceDetail, decision.Recommend
 				r.VisualEvidence = decision.VisualEvidence.Clone()
 				r.Options, r.CostOfWaiting, r.CanWait = decision.Options, decision.CostOfWaiting, held

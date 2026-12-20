@@ -10,7 +10,7 @@ import { collaborationAgentName, isMarked, markId, providerAgent, sessionAgent }
 import { roleMention } from "../../lib/collaboration-role-reads";
 import { useCollaborationRole } from "../../lib/use-collaboration-role";
 import { sameManager, useShownManager } from "../../lib/manager-choice";
-import { field, sentByPersona, startFailure, type DisplayLine, type FeedItem, type TaskPlan } from "../../lib/feed";
+import { field, hasDeferredPlanTasks, itemPlan, sentByPersona, startFailure, type DisplayLine, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { startFailureCardLine } from "../../lib/start-failure";
 import { interruption, isSupersededFailedStart, todoStatusLabel, TODO_STATUS_INFO, type Todo, type TodoStatus } from "../../lib/todos";
 import { stateOf, when } from "../../lib/format";
@@ -365,9 +365,12 @@ export interface GroupAssistantOptions {
    *  Full log or when inline background folding is off; the single per-card review bar still renders either way. */
   internalReviews?: boolean;
   /** Coalesce automated background feed notices (`isInboxAutoForward` and non-owner-answer `sentByPersona` routed
-   *  receipts) and automatic context-rollover dividers (`sectionKind === "auto"`) into inline background fold groups.
-   *  True only when inline background folding is active; false in Leader legacy / Full log or when folding is off. */
+   *  receipts), settled dispatched task/plan strips following background rounds, and automatic context-rollover
+   *  dividers (`sectionKind === "auto"`) into inline background fold groups. True only when inline background folding
+   *  is active; false in Leader legacy / Full log or when folding is off. */
   coalesceBackground?: boolean;
+  /** Live plans map for checking whether a `plan` feed item is already settled (no open Start card / deferred task). */
+  plans?: Readonly<Record<string, TaskPlan>>;
   /** Ids anchoring a failed outbox bubble before them (`outbox.placeFailed` `before` keys). A fold run must not extend
    *  across such an anchor, or the bubble is rendered before an earlier member and time order breaks. Applied to every
    *  fold kind, not just reviews. */
@@ -419,8 +422,26 @@ export function isAutomatedBackgroundFeed(item: FeedItem): boolean {
   return sentByPersona(item) && item.body?.relay !== "answer";
 }
 
+/** Whether a feed item is a settled dispatched-task strip without an open Start card (started/dismissed plan with
+ *  no deferred permission tasks, or non-handover task dispatch). Open plans and deferred tasks stay fail-visible (#36137). */
+export function isSettledDispatchedFeed(
+  item: FeedItem,
+  plans?: Readonly<Record<string, TaskPlan>>,
+): boolean {
+  if (item.kind === "task") return !isMainHandover(item);
+  if (item.kind === "plan") {
+    const plan = (item.ref ? plans?.[item.ref] : undefined) ?? itemPlan(item);
+    if (!plan) return false;
+    return (plan.state === "started" && !hasDeferredPlanTasks(plan)) || plan.state === "dismissed";
+  }
+  return false;
+}
+
 const isAutomatedFeedDisplay = (d: DisplayLine): d is Extract<DisplayLine, { kind: "feed" }> =>
   d.kind === "feed" && isAutomatedBackgroundFeed(d.item);
+
+const isSettledDispatchedDisplay = (d: DisplayLine, plans?: Readonly<Record<string, TaskPlan>>): d is Extract<DisplayLine, { kind: "feed" }> =>
+  d.kind === "feed" && isSettledDispatchedFeed(d.item, plans);
 
 const isAutoRolloverDisplay = (d: DisplayLine): d is AutoSectionDisplayLine =>
   d.kind === "auto_section" && d.sectionKind === "auto";
@@ -491,6 +512,10 @@ export function groupAssistantLines(input: readonly DisplayLine[], opts: GroupAs
           entries.push(d);
           feedCount++;
           if (!isInboxAutoForward(d.item)) allInboxForward = false;
+        } else if (opts.coalesceBackground === true && isSettledDispatchedDisplay(d, opts.plans)) {
+          entries.push(d);
+          feedCount++;
+          allInboxForward = false;
         } else if (isAutoRolloverDisplay(d)) {
           entries.push(d);
           sectionCount++;
@@ -500,7 +525,13 @@ export function groupAssistantLines(input: readonly DisplayLine[], opts: GroupAs
       addEntry(cur);
       while (j < lines.length) {
         const { k, lastDay, next } = skipDays(j);
-        if (!next || !isBackgroundFoldDisplay(next)) break;
+        const continues = Boolean(
+          next && (
+            isBackgroundFoldDisplay(next)
+            || (opts.coalesceBackground === true && isSettledDispatchedDisplay(next, opts.plans))
+          ),
+        );
+        if (!next || !continues) break;
         if (next.kind === "chat" && opts.failedAnchorIds?.has(next.line.id)) break;
         addEntry(next);
         if (lastDay) bridgedDay = lastDay;

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
@@ -16,25 +17,13 @@ var (
 	askUserWithdrawnResult = approvaldurable.AskUserWithdrawnResult
 )
 
-const terminalQuestionsMax = 256
-
-type endedAskQuestion struct{ machine, session, status, reason string }
-
 func (qs *questions) recordTerminalLocked(ix proto.Interaction, status, reason string) {
 	if ix.ID == "" || ix.ToolName != "ask_user" && !approvaldurable.ParkWatchOwnCard(ix) || status == "" || status == "pending" {
 		return
 	}
-	if qs.terminal == nil {
-		qs.terminal = map[string]endedAskQuestion{}
-	}
-	if _, exists := qs.terminal[ix.ID]; !exists {
-		qs.order = append(qs.order, ix.ID)
-		for len(qs.order) > terminalQuestionsMax {
-			delete(qs.terminal, qs.order[0])
-			qs.order = qs.order[1:]
-		}
-	}
-	qs.terminal[ix.ID] = endedAskQuestion{ix.MachineID, ix.SessionID, status, reason}
+	qs.terminal.Record(ix, status, reason)
+	q := qs.m[ix.ID]
+	qs.cards.End(ix.ID, status == "cancelled" && (reason != "" || q != nil && q.withdrawn), time.Now())
 }
 
 func isOwnerEngagedLocked(a *approvaldurable.Prepared) bool {
@@ -102,6 +91,7 @@ func (s *Service) toolAskUserWithdraw(ctx context.Context, machine, self string,
 					default:
 					}
 				} else {
+					s.questions.cards.End(ix.ID, true, time.Now())
 					delete(s.questions.m, ix.ID)
 				}
 				s.questions.recordTerminalLocked(ix, "cancelled", reason)
@@ -115,7 +105,7 @@ func (s *Service) toolAskUserWithdraw(ctx context.Context, machine, self string,
 			},
 		)
 	}
-	term, hasTerm := s.questions.terminal[id]
+	hasTerm, origin, session, status, why := s.questions.terminal.Lookup(id)
 	s.questions.mu.Unlock()
 
 	if ix, ok := s.pendingIx(id); ok {
@@ -124,7 +114,7 @@ func (s *Service) toolAskUserWithdraw(ctx context.Context, machine, self string,
 		}
 		return approvaldurable.WithdrawPendingAskCard(ctx, ix, machine, self, safeInteractionSummary(ix), reason, errNotPending, s.resolve, s.endedStatus, s.recordTerminalAsk)
 	}
-	out, routeMsg, err := s.approvalDurable().LookupNonLiveWithdraw(ctx, id, machine, self, hasTerm, term.machine, term.session, term.status, term.reason)
+	out, routeMsg, err := s.approvalDurable().LookupNonLiveWithdraw(ctx, id, machine, self, hasTerm, origin, session, status, why)
 	if routeMsg {
 		return s.withdrawMessageSend(ctx, machine, self, id, reason)
 	}

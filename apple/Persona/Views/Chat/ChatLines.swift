@@ -251,23 +251,27 @@ struct ChatLines {
 
     /// The sources whose rounds are background rounds: a supervising conversation's message, a follow-up, a scheduled
     /// run, a scheduled task, an extension report or an automated notice (including an inbox auto-forward).
-    static let backgroundKinds: Set<String> = ["conversation", "followup", "patrol", "scheduled_task", "extension", "notice"]
+    static let backgroundKinds: Set<String> = ["supervision", "conversation", "followup", "patrol", "scheduled_task", "extension", "notice"]
 
     /// The input's source when it starts a background round. A `followup` is one only as a scheduled follow-up (the hub
     /// titles those): Persona continuing the user's own work after a usage limit reset (`limit_continue`) or waking the
     /// chat for what it waits on (`wake`) carries the same source, and folding it would hide the answer to the user.
     static func backgroundSource(_ item: Item) -> MessageSource? {
+        if let text = item.text, MessageSource.hasOwnerRequestContext(text) { return nil }
+        let injected = Injected.of(item)
+        if injected?.kind == "task_notice", injected?.state != "done" { return nil }
         if let source = MessageSource.of(item) {
             guard !source.ownerVisible, backgroundKinds.contains(source.kind) else { return nil }
             if source.kind == "followup" {
-                let state = Injected.of(item)?.state
-                if state == "limit_continue" || state == "wake" { return nil }
-                if (source.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+                let state = injected?.state
+                if state == "limit_continue" || state == "limit_fallback" || state == "wake" { return nil }
+                // An untitled, unmarked follow-up may be the owner's own reminder: fail closed.
+                if (source.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, injected == nil { return nil }
             }
             return source
         }
         // Injected extension info events and done task notices have no structured source: fold them under neutral labels.
-        guard let injected = Injected.of(item), !injected.isSupervision else { return nil }
+        guard let injected, !injected.isSupervision else { return nil }
         switch injected.kind {
         case "extension_event" where injected.state == "info":
             return MessageSource(kind: "extension", title: injected.title)
@@ -340,13 +344,10 @@ struct ChatLines {
                 if running || policy.failVisible || attentionHere {
                     // Running live tail, active cards, owner signals and terminal errors stay expanded (fail-visible).
                     visible = true
-                } else if policy.forceFold, policy.category != nil {
-                    // Settled approvals and explicit P1 background news auto-collapse over the older reply rule.
-                    visible = false
-                } else if supervisionVisible {
-                    visible = true
                 } else {
-                    // An unknown provenance category (nil) stays visible rather than hiding an unclassified round.
+                    // Plan A (#36137): every non-user round without an active owner demand folds, including a
+                    // substantive final reply, settled acceptance or dispatch summary; unknown provenance (nil)
+                    // fails closed and stays visible rather than hiding an unclassified round.
                     visible = policy.category == nil
                 }
             } else {

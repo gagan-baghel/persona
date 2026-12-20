@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -39,6 +40,7 @@ type pairCode struct {
 	URL       string    `json:"url"`
 	HubID     string    `json:"hub_id"`
 	FP        string    `json:"fp"`
+	FPNext    string    `json:"fp_next,omitempty"`
 	TLSPort   int       `json:"tls_port"`
 	Alt       []string  `json:"alt"`
 	// Via: public HTTPS endpoints of online mesh members that forward pairing and app traffic to the center, or carry a
@@ -47,6 +49,8 @@ type pairCode struct {
 	// ViaFP: per-member SPKI SHA-256 pins aligned 1:1 with Via for direct-TLS member endpoints;
 	// empty string slots mark public-CA reverse-proxied member hostnames. Omitted when no Via carries a pin.
 	ViaFP []string `json:"via_fp,omitempty"`
+	// ViaFPNext: per-member staged next SPKI SHA-256 pins aligned 1:1 with Via; omitted when none is staged.
+	ViaFPNext []string `json:"via_fp_next,omitempty"`
 	// Machine: made for that machine's persona-link (`personad hub pair --machine`); the URL is then persona://link?….
 	Machine string `json:"machine,omitempty"`
 	PairURL string `json:"pair_url"`
@@ -62,6 +66,9 @@ func (p pairCode) pairURL() string {
 	}
 	if p.FP != "" {
 		values.Set("fp", p.FP)
+		if p.FPNext != "" && p.FPNext != p.FP {
+			values.Set("fp_next", p.FPNext)
+		}
 	}
 	if p.TLSPort > 0 {
 		values.Set("tls", strconv.Itoa(p.TLSPort))
@@ -69,12 +76,7 @@ func (p pairCode) pairURL() string {
 	for _, alt := range p.Alt {
 		values.Add("alt", alt)
 	}
-	for _, via := range p.Via {
-		values.Add("via", via)
-	}
-	for _, fp := range p.ViaFP {
-		values.Add("via_fp", fp)
-	}
+	httpauth.AppendPairViaQuery(values, p.Via, p.ViaFP, p.ViaFPNext, p.Machine != "")
 	if p.Machine != "" {
 		return "persona://link?" + values.Encode()
 	}
@@ -294,11 +296,11 @@ func (h *Hub) newPairCodeAt(ctx context.Context, machine, primary string) (*pair
 	}
 	p := pairCode{Token: "jp_" + hex.EncodeToString(secret[:]), ExpiresAt: time.Now().UTC().Add(pairLifetime),
 		URL: primary, HubID: h.hubID(), Alt: []string{}, Machine: machine}
-	p.TLSPort, p.FP = h.tlsPin()
+	p.TLSPort, p.FP, p.FPNext = h.tlsPins()
 	switch {
 	case machine == "":
 		p.Alt = append(p.Alt, h.appPairCandidates(primary)...)
-		p.Via, p.ViaFP = h.pairViaCandidates()
+		p.Via, p.ViaFP, p.ViaFPNext = h.pairViaCandidates()
 	case p.FP != "" && len(h.cfg.Public.LinkAdvertise) > 0:
 		endpoints := h.linkEndpointList()
 		if len(endpoints) == 0 {
@@ -326,7 +328,7 @@ func (h *Hub) newPairCodeAt(ctx context.Context, machine, primary string) (*pair
 				p.Alt = append(p.Alt, tunnelURL)
 			}
 			// The same online public members as an app's code: persona-link tunnels to tunnelURL through them.
-			p.Via, p.ViaFP = h.pairViaCandidates()
+			p.Via, p.ViaFP, p.ViaFPNext = h.pairViaCandidates()
 		}
 	}
 	if err := h.store.CreatePairToken(ctx, hashToken(p.Token), p.ExpiresAt, p.Machine); err != nil {
@@ -424,10 +426,10 @@ func localPairMDNSHost(ctx context.Context) string {
 
 // pairViaCandidates collects public HTTPS endpoints and aligned per-member SPKI pins from online mesh members
 // that recognize this hub as center.
-func (h *Hub) pairViaCandidates() ([]string, []string) {
+func (h *Hub) pairViaCandidates() ([]string, []string, []string) {
 	v := h.meshView()
 	if v == nil || !h.isCenter() {
-		return nil, nil
+		return nil, nil, nil
 	}
 	self := h.hubID()
 	var members []httpauth.PairViaMember
@@ -439,22 +441,11 @@ func (h *Hub) pairViaCandidates() ([]string, []string) {
 		if vh == nil || !vh.reachable || vh.rec == nil || vh.rec.Center != self {
 			continue
 		}
-		fp := strings.TrimSpace(vh.rec.FP)
-		if fp == "" {
-			fp = h.pairedPeerFP(id)
-		}
-		members = append(members, httpauth.NewPairViaMember(vh.rec.Endpoints, vh.rec.TLSPort, fp))
+		p, paired := h.pairedWith(id)
+		fp, fpNext := federation.ResolvedMemberPins(p, paired, vh.rec.FP, vh.rec.FPNext)
+		members = append(members, httpauth.NewPairViaMember(vh.rec.Endpoints, vh.rec.TLSPort, fp).WithFPNext(fpNext))
 	}
-	return httpauth.SelectPairVia(members, pairViaPerMember, pairViaMaxTotal)
-}
-
-func (h *Hub) pairedPeerFP(hubID string) string {
-	h.mesh.mu.Lock()
-	defer h.mesh.mu.Unlock()
-	if p, ok := h.mesh.peers[hubID]; ok {
-		return strings.TrimSpace(p.FP)
-	}
-	return ""
+	return httpauth.SelectPairViaWithNext(members, pairViaPerMember, pairViaMaxTotal)
 }
 
 func pairExpires(p *db.PairToken) time.Time {

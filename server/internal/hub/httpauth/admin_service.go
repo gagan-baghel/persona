@@ -42,8 +42,9 @@ type deps struct {
 	ApplyFileAccess func(access string, cidrs []string)
 	// Disk reads hub.json on disk with env overrides (what the page edits).
 	Disk func() (*DiskConfigView, error)
-	// TLSPin / Endpoints feed the network overview.
+	// TLSPin / TLSPins / Endpoints feed the network overview.
 	TLSPin    func() (int, string)
+	TLSPins   func() (int, string, string)
 	Endpoints func() []EndpointView
 	// Now is the clock (test seam); nil uses time.Now.
 	Now func() time.Time
@@ -182,14 +183,6 @@ func adminCookiePathFor(secure bool, name string) string {
 	}
 	return adminCookiePath
 }
-
-// AdminCookiePathForExported is the root wrapper for the cookie-path rule.
-func AdminCookiePathForExported(secure bool, name string) string {
-	return adminCookiePathFor(secure, name)
-}
-
-// ClearAdminCookie expires both current/legacy admin cookie names.
-func ClearAdminCookie(w http.ResponseWriter, r *http.Request) { clearCookie(w, r) }
 
 // CompatibleAdminCookie returns the highest-precedence admin session cookie (same semantics as the root helper).
 func CompatibleAdminCookie(r *http.Request) (*http.Cookie, error) {

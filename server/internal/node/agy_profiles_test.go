@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -13,16 +15,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func writeAgyProfileFixture(t *testing.T, path, content string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func addAgyProfileFixture(t *testing.T, home, id string) {
 	t.Helper()
@@ -52,7 +44,7 @@ func TestAgyProfileLauncherAndUsage(t *testing.T) {
 	for _, id := range []string{"alpha", "beta"} {
 		addAgyProfileFixture(t, home, id)
 		token := filepath.Join(agyProfileData(agyProfileHome(home, id)), agyProfileToken)
-		writeAgyProfileFixture(t, token, fmt.Sprintf(`{"token":{"refresh_token":"fixture-%s","expiry":"2999-01-01T00:00:00Z"}}`, id))
+		writeAgyProfileFixture(t, token, fmt.Sprintf(`{"id_token_email":"%[1]s@example.com","token":{"refresh_token":"fixture-%[1]s","expiry":"2999-01-01T00:00:00Z"}}`, id))
 	}
 	list := n.withAgyProfileLaunchers(original)
 	if len(list) != 3 || list[1].Name != "agy@alpha" || list[1].Source != "agy-profile" ||
@@ -100,7 +92,7 @@ printf '{"status":"SUCCESS","command":{"name":"usage","data":{"buckets":[{"windo
 	for id, used := range map[string]float64{"alpha": 75, "beta": 25} {
 		key := "agy-profile:" + id
 		sample := found[key]
-		if sample.SourceKey != key || sample.AccountKey == "" || len(sample.Windows) != 1 ||
+		if sample.SourceKey != key || sample.AccountKey != agyAccountKey(id+"@example.com") || sample.AccountLabel != id+"@example.com" || len(sample.Windows) != 1 ||
 			sample.Windows[0].UsedPercent != used || !reflect.DeepEqual(sample.Launchers, []string{"agy@" + id}) {
 			t.Errorf("profile %s sample = %+v", id, sample)
 		}

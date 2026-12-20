@@ -155,6 +155,13 @@ nonisolated enum BackgroundFoldPolicy {
     static func terminalNotice(_ item: Item) -> Bool {
         if item.modelRefusal != nil { return true }
         if isTurnInterrupt(item) { return true }
+        if item.role == "assistant", item.kind == .text, item.narration != true {
+            if item.isError == true { return true }
+            if let text = item.text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+               !text.hasSuffix("（正在重试）"), APIErrorInfo.parse(text) != nil { // i18n-ignore: transcript marker
+                return true
+            }
+        }
         guard item.kind == .notice, item.task == nil, item.wake != true, let raw = item.text else { return false }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty { return false }
@@ -163,23 +170,91 @@ nonisolated enum BackgroundFoldPolicy {
         return APIErrorInfo.parse(text) != nil
     }
 
-    /// Evaluates one completed or running round for full folding.
+    private static func jsonValue(_ result: Item?) -> JSONValue? {
+        guard let result, let text = result.text else { return nil }
+        let raw = HubNaming.stripToolResultTimestampHeaders(text)
+        if let value = try? JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8)) { return value }
+        if let start = raw.firstIndex(of: "{"), let end = raw.lastIndex(of: "}"), start < end,
+           let value = try? JSONDecoder().decode(JSONValue.self, from: Data(raw[start...end].utf8)) { return value }
+        return nil
+    }
+
+    private static func planReceiptID(_ result: Item?) -> String? {
+        guard let result else { return nil }
+        let raw = HubNaming.stripToolResultTimestampHeaders(result.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.hasPrefix("Plan ") {
+            let rest = raw.dropFirst("Plan ".count).drop(while: \.isWhitespace)
+            if let range = rest.range(of: "needs the user's Start") {
+                let id = rest[..<range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+                if !id.isEmpty, !id.contains(where: \.isWhitespace) { return id }
+            }
+        }
+        guard let object = jsonValue(result)?.object else { return nil }
+        let primary = object["plan_id"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !primary.isEmpty { return primary }
+        let fallback = object["id"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return fallback.isEmpty ? nil : fallback
+    }
+
+    /// Mirrors the server `taskReviewEscalatedToOwner`: a parked/rework review the server converted into an owner
+    /// decision (a postponement ask, a user-waiting receipt or an owner-action JSON receipt) stays visible.
+    private static func taskReviewEscalatedToOwner(_ result: Item) -> Bool {
+        guard result.isError != true, let text = result.text else { return false }
+        let raw = HubNaming.stripToolResultTimestampHeaders(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return false }
+        if raw.contains("The owner was asked whether to postpone it") || raw.contains("waits for the user")
+            || raw.contains("started on the next model candidate") {
+            return true
+        }
+        guard raw.hasPrefix("{"), let object = jsonValue(result)?.object else { return false }
+        return object["needs_user"]?.bool == true || object["owner_action"]?.bool == true
+            || object["verdict"]?.string == "needs_user"
+    }
+
+    /// Mirrors the server `internalAskEscalateResult`: a custody-chain escalation that did not reach the owner stays
+    /// internal, while unrecognized or owner-bound results fail closed and stay visible.
+    private static func internalAskEscalateResult(_ result: Item?) -> Bool {
+        guard let result, result.isError != true, let text = result.text else { return false }
+        let raw = HubNaming.stripToolResultTimestampHeaders(text)
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("{") || trimmed.hasPrefix("[") {
+            guard let object = jsonValue(result)?.object, object["background"]?.bool == true else { return false }
+            return object.keys.allSatisfy { key in key == "background" || (key == "message" && object["message"]?.string != nil) }
+        }
+        let standalone = #"^The card went one level up its custody chain, to [^\s.]+\.$"#
+        let spaceChain = #"^[1-9]\d* card\(s\) of task [^\s,]+ went one level up, to [^\s,]+, with your reason; the owner is not asked\. Tell the main conversation how it ends with conversation_send when that matters\.$"#
+        return raw.range(of: standalone, options: .regularExpression) != nil
+            || raw.range(of: spaceChain, options: .regularExpression) != nil
+    }
+
+    private static func carriesOwnerQuote(_ use: Item) -> Bool {
+        let input = HubNaming.foldedPersonaTool(use.toolName, input: use.toolInput)?.input ?? use.toolInput
+        guard let quote = input?["owner_quote"]?.string else { return false }
+        return !quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Evaluates one completed or running round for full background folding (Plan A, #36137).
     static func evaluate(_ items: [Item], results: [String: Item], source: MessageSource?,
                          pending: BackgroundFoldPending? = nil) -> Evaluation {
-        if items.contains(where: { $0.fold?.supervisionUser == true || $0.supervisionUser == true }) {
-            return Evaluation(failVisible: true, forceFold: false, category: nil)
-        }
-        if source?.ownerVisible == true {
-            return Evaluation(failVisible: true, forceFold: false, category: nil)
-        }
-        if items.contains(where: terminalNotice) {
-            return Evaluation(failVisible: true, forceFold: false, category: nil)
-        }
+        let fail = Evaluation(failVisible: true, forceFold: false, category: nil)
+        if items.contains(where: { $0.fold?.supervisionUser == true || $0.supervisionUser == true }) { return fail }
+        if source?.ownerVisible == true || items.contains(where: { MessageSource.of($0)?.ownerVisible == true }) { return fail }
+        if items.contains(where: terminalNotice) { return fail }
         if items.contains(where: { item in
             guard let injected = Injected.of(item), injected.isSupervision else { return false }
             return injected.level == "user"
-        }) {
-            return Evaluation(failVisible: true, forceFold: false, category: nil)
+        }) { return fail }
+        if items.contains(where: { item in
+            item.role == "user" && item.kind == .text && MessageSource.hasOwnerRequestContext(item.text ?? "")
+        }) { return fail }
+        if let pending, items.contains(where: { item in
+            guard let id = item.toolUseID, !id.isEmpty else { return false }
+            return pending.toolUseIDs.contains(id)
+        }) { return fail }
+        // A tool call without its paired result is still running: it is a hard fold boundary.
+        for use in items where use.kind == .toolUse {
+            if let id = use.toolUseID, !id.isEmpty, results[id] == nil { return fail }
+            if carriesOwnerQuote(use) { return fail }
         }
         var settled = false
         var forceFold = false
@@ -188,26 +263,19 @@ nonisolated enum BackgroundFoldPolicy {
             let result = use.toolUseID.flatMap { results[$0] }
             switch call.name {
             case "urgent_call":
-                return Evaluation(failVisible: true, forceFold: false, category: nil)
+                return fail
             case "ask_user":
-                if result == nil { return Evaluation(failVisible: true, forceFold: false, category: nil) }
-                if let id = use.toolUseID, pending?.toolUseIDs.contains(id) == true {
-                    return Evaluation(failVisible: true, forceFold: false, category: nil)
-                }
+                if result == nil { return fail }
                 if let id = Supervision.receipt(result)?["interaction_id"]?.string, pending?.interactionIDs.contains(id) == true {
-                    return Evaluation(failVisible: true, forceFold: false, category: nil)
+                    return fail
                 }
                 if result?.isError != true {
                     settled = true
                     forceFold = true
                 }
             case "task_plan":
-                if result == nil { return Evaluation(failVisible: true, forceFold: false, category: nil) }
-                let receipt = Supervision.receipt(result)
-                let planID = receipt?["plan_id"]?.string ?? receipt?["id"]?.string
-                if let planID, pending?.planIDs.contains(planID) == true {
-                    return Evaluation(failVisible: true, forceFold: false, category: nil)
-                }
+                if result == nil { return fail }
+                if let planID = planReceiptID(result), pending?.planIDs.contains(planID) == true { return fail }
                 if result?.isError != true {
                     settled = true
                     forceFold = true
@@ -221,30 +289,35 @@ nonisolated enum BackgroundFoldPolicy {
                     if p1 && quote.isEmpty {
                         forceFold = true
                     } else {
-                        return Evaluation(failVisible: true, forceFold: false, category: nil)
+                        return fail
                     }
                 case "supervision_finish":
                     let requested = call.input?["visibility"]?.string == "user"
-                    let recorded = Supervision.receipt(result ?? use)?["visibility"]?.string == "user"
-                    if requested || recorded {
-                        return Evaluation(failVisible: true, forceFold: false, category: nil)
-                    }
+                    let recorded = jsonValue(result ?? use)?["visibility"]?.string == "user"
+                    if requested || recorded { return fail }
                 case "task_review":
-                    let verdict = call.input?["verdict"]?.string
-                    if verdict == "needs_user" {
-                        return Evaluation(failVisible: true, forceFold: false, category: nil)
-                    }
-                    if verdict == "accepted" {
-                        let userCheck = call.input?["user_check"]?.bool == true
-                        let background = Supervision.receipt(result ?? use)?["background"]?.bool == true
-                        if userCheck || !background {
-                            return Evaluation(failVisible: true, forceFold: false, category: nil)
-                        }
+                    // Missing, clipped or non-object arguments leave the verdict unknown: fail closed.
+                    if use.fullSize != nil { return fail }
+                    guard let input = call.input, let arguments = input.object else { return fail }
+                    switch arguments["verdict"]?.string {
+                    case "needs_user":
+                        return fail
+                    case "accepted":
+                        // Plan A: an autonomous acceptance folds unless the call asks the owner to confirm; the
+                        // receipt's background marker is no longer required.
+                        if arguments["user_check"]?.bool == true { return fail }
+                        settled = true
+                        forceFold = true
+                    case "parked", "rework":
+                        if let result, taskReviewEscalatedToOwner(result) { return fail }
+                        settled = true
+                        forceFold = true
+                    default:
+                        break
                     }
                 case "ask_escalate":
-                    if Supervision.receipt(result)?["background"]?.bool != true {
-                        return Evaluation(failVisible: true, forceFold: false, category: nil)
-                    }
+                    if !internalAskEscalateResult(result) { return fail }
+                    settled = true
                 default:
                     break
                 }
@@ -258,7 +331,7 @@ nonisolated enum BackgroundFoldPolicy {
 
     /// The category a foldable round collapses under; nil keeps it visible (unknown provenance or unmarked notice).
     static func category(_ items: [Item], _ source: MessageSource?) -> BackgroundFoldCategory? {
-        if let source {
+        if let source = source ?? items.lazy.compactMap({ MessageSource.of($0) }).first {
             switch source.kind {
             case "supervision": return .supervision
             case "conversation": return .conversation

@@ -690,6 +690,77 @@ time (`s.store().(placementAuditStore)`), so the other shards would run without 
 branch; such a method belongs in a testkit file, and `TestAssistantShardTags` refuses it in a tagged file. The tags
 are temporary: remove them once the root package's tests are under 250,000 lines.
 
+### Shard tags for the node root package's tests (#33387)
+
+The `server/internal/node` root package is split with the same opt-in shard mechanism. W10-1e0 piloted two
+disjoint clusters, `cursoracp` (the eight `cursoracp*_test.go` files) and `t3codebridge` (the eleven
+`t3codebridge*_test.go` files). W10-1e1 adds four re-integrated C-class clusters: `agy` (`agy*_test.go`),
+`claude` (`claude*_test.go`, `claudedesktop*_test.go`, `ccplugin*_test.go`), `larkgate` (`larkgate*_test.go`)
+and `host` (`hostorca*_test.go`, `hostherdrcore*_test.go`, `herdr*_test.go`). Each tagged file carries the
+exclusive clause below (alone, or after its existing platform/live constraint); every other node test file stays
+untagged. Four pure platform-variant helper files, `herdrcorefake_{other,windows}_test.go` and
+`claudepeer_fake_{other,windows}_test.go`, keep their native `!windows` / `_windows` platform constraint and no
+shard clause: they define the platform-specific `listenHCTest` / `listenFakeInbox` socket implementations that
+the universal testkit calls, so they must compile in every shard on their own platform (Go cannot give one file
+two platform-specific definitions of the same symbol). Two more files stay untagged for the hand-written fake-tool
+ratchet (`TestNodeTestsWriteFakeToolsWithFakeexe`, `testdata/node_hand_written_fakes.txt`):
+`herdragent_shell_test.go` (`fakeProgram`, one `#!` script) and `claudedesktop_new_test.go`
+(`fakeClaudeOnPath` plus two inline seed scripts, three in total). Their `#!` literals are pinned to those exact
+file names and their helpers are called by untagged tests outside the host/claude clusters, so moving the helpers
+into testkit would both leave the empty shard unable to resolve them and make the per-file counts fall below the
+committed baseline; keeping the files universal preserves the counts and needs no baseline edit. The ratchet only
+goes down, so a future conversion to `fakeexe.Write` may lower those entries.
+
+Process-wide hooks are a third class of universal file. The root package has exactly one `TestMain`, in
+`hostorca_test.go`; it installs the throw-away `HOME` isolation and dispatches the test binary's child modes
+(runner, preflight, plugin, fake CLI, partitioned re-execution). Tagging that file `node_host` would leave
+`TestMain` out of the empty shard and every other cluster shard, so those binaries would run without HOME
+isolation and child-mode handling; `hostorca_test.go` therefore carries no shard clause and compiles in every
+shard. The same rule applies to package-level `init()` defaults that must hold in every binary: the no-real-herdr
+`launchHerdr` stub and `herdr.ReportSeq` default (formerly `herdrstart_test.go`) and the no-probe
+`claudeStartAuthOf` unknown-answer stub (formerly `claude_start_signin_test.go`) live in the untagged
+`testkit_node_shard_test.go`, which every shard compiles. `init` is not a `Test`/`Benchmark`/`Fuzz`/`Example`
+function, so adding these hooks keeps testkit helper-only and inside the root-size exemption; `TestMain` does
+match the test-function rule, which is why it stays in the universal harness file rather than testkit.
+`TestNodeShardTags` rejects any `func TestMain(` or top-level `func init()` in a shard-tagged file, with planted
+self-tests for both the tagged rejection and the untagged allowance.
+
+```go
+//go:build !node_shard || node_cursoracp
+```
+
+A build without `node_shard` is unchanged and compiles every file. `-tags node_shard` alone compiles the sources,
+the untagged tests and the shared testkit with no cluster; add one cluster tag to compile that cluster's tests too:
+
+```sh
+cd server
+go test -tags node_shard,node_cursoracp -run '^TestCursorACP' ./internal/node
+go test -tags node_shard,node_t3codebridge -run 'TestT3Code' ./internal/node
+go test -tags node_shard,node_agy -run 'TestAgy' ./internal/node
+go test -tags node_shard,node_claude -run 'TestClaude' ./internal/node
+go test -tags node_shard,node_larkgate -run 'TestLarkGate' ./internal/node
+go test -tags node_shard,node_host -run 'TestHerdr' ./internal/node
+```
+
+Every shard is compile-checked together with the empty shard (`-tags node_shard`) and the default build:
+
+```sh
+for s in node_cursoracp node_t3codebridge node_agy node_claude node_larkgate node_host; do
+  go test -tags "node_shard,$s" -c -o /dev/null ./internal/node
+done
+```
+
+Helpers shared by a cluster and an untagged test (the fake cursor ACP server and its trace/queue/peer helpers;
+the herdr/orca and Claude peer fakes and their closures; the agy clock/scale fixtures; the larkgate policy
+helpers) live in the single untagged `testkit_node_shard_test.go`, which every shard compiles and which must hold
+no Test, Benchmark, Fuzz or Example function. The declarations are moved, not copied, so no symbol is duplicated;
+`TestNodeShardRefs` is the authoritative work list for that move. `TestNodeShardTags` and `TestNodeShardRefs`
+(`server/internal/archguard/node_shard_test.go`, `node_shard_refs_test.go`), with planted self-tests, enforce the
+clause form/cluster list, the helper-only testkit, the source-level cross-shard reference rule and the ban on
+`TestMain`/`init` in shard-tagged files. The root-package
+size ratchet does not count the gofmt-mandated shard header/blank separator or a helper-only `testkit_*` file. The
+tags are temporary, like the assistant ones.
+
 ## Go build cache across worktrees
 
 Unless `-trimpath` is set, Go's build cache key for a package includes the package's absolute directory. The same

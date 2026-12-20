@@ -12,6 +12,7 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ChatComposerService
 import persona.core.contracts.api.ChatTransport
+import persona.core.contracts.api.InboxActionsTransport
 import persona.core.contracts.api.InboxAssistantTransport
 import persona.core.contracts.api.MessageTransport
 import persona.core.contracts.api.ReviewApi
@@ -46,6 +47,7 @@ internal class SpatialHubRuntime(
     @Volatile var activeImageLimits: () -> ImageLimitsTable = { ImageLimitsTable.Standard }
     @Volatile var activeTerminalTransport: persona.core.contracts.api.TerminalTransport? = null
     var activeInboxTransport: InboxAssistantTransport? = null
+    var activeInboxActionsTransport: InboxActionsTransport? = null
     var activeTasksApi: TasksApi? = null
     @Volatile var activeReviewApi: ReviewApi? = null
     var reviewApiOverride: ReviewApi? = null
@@ -559,6 +561,7 @@ internal class SpatialHubRuntime(
         activeImageLimits = { ImageLimitsTable.Standard }
         activeTerminalTransport = null
         activeInboxTransport = null
+        activeInboxActionsTransport = null
         activeTasksApi = null
         activeReviewApi = null
         activeExtensionManagement = null

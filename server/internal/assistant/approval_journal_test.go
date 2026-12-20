@@ -136,7 +136,7 @@ func TestApprovalResultJournalStopsRetryingDeletedConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	putApprovalJournal(t, ft, entry)
-	if err := ft.s.deliverApprovalResult(entry); !errors.Is(err, errApprovalConversationGone) {
+	if err := ft.s.deliverApprovalResult(t.Context(), entry); !errors.Is(err, errApprovalConversationGone) {
 		t.Fatalf("missing originating conversation error = %v", err)
 	}
 	ft.s.deliverApprovalResults()
@@ -171,7 +171,7 @@ func TestApprovalResultJournalStopsRetryingNotFoundConversation(t *testing.T) {
 		Result: "Approval ix_journal_not_found is approved.", UpdatedAt: time.Now().UTC()}
 	putApprovalJournal(t, ft, entry)
 
-	if err := ft.s.deliverApprovalResult(entry); !errors.Is(err, errApprovalConversationGone) {
+	if err := ft.s.deliverApprovalResult(t.Context(), entry); !errors.Is(err, errApprovalConversationGone) {
 		t.Fatalf("not_found originating conversation error = %v, want errApprovalConversationGone", err)
 	}
 	ft.s.deliverApprovalResults()

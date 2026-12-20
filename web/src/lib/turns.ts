@@ -1218,13 +1218,16 @@ function supervisionDisposition(
       if (strictDetach ? !strictInternalEscalate(result) : (!result || receiptOf(result)?.background !== true)) return "user";
       continue;
     }
+    if (name === "task_review" && use.stored?.complete === false) return "user";
     if (!result || name !== "task_review" && name !== "supervision_finish") continue;
     let receipt: { background?: boolean; visibility?: string } | undefined;
     try { receipt = JSON.parse(stripToolResultTimestampHeaders(result.text ?? "")); } catch { /* Legacy receipts carry no flags. */ }
     if (name === "task_review") {
-      if (strictDetach && taskReviewEscalatedToOwner(result)) return "user";
-      const verdict = input?.verdict;
-      if (verdict === "needs_user" || verdict === "accepted" && (input?.user_check === true || (strictDetach ? !strictInternalReview(result) : receipt?.background !== true))) return "user";
+      if (!input) return "user";
+      const verdict = input.verdict;
+      if (verdict === "needs_user") return "user";
+      if (verdict === "accepted" && (input.user_check === true || (strictDetach && !strictInternalReview(result)))) return "user";
+      if ((verdict === "parked" || verdict === "rework" || strictDetach) && taskReviewEscalatedToOwner(result)) return "user";
     } else {
       if (receipt?.visibility === "user") return "user";
       silent ||= receipt?.visibility === "silent";

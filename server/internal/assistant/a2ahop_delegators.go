@@ -8,8 +8,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/collabwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -88,41 +86,11 @@ func (s *Service) a2aSignal()                  { s.a2aHop.A2ASignal() }
 func (s *Service) a2aRecipientIdle(ctx context.Context, ref a2aRef) {
 	s.a2aHop.A2ARecipientIdle(ctx, ref)
 }
-func (s *Service) a2aItems(ctx context.Context, ref a2aRef) ([]proto.Item, error) {
-	return s.a2aHop.A2AItems(ctx, ref)
-}
-func (s *Service) collabLease(ctx context.Context, t *a2aTask) bool {
-	return s.a2aHop.CollabLease(ctx, t)
-}
 func (s *Service) a2aProcess(ctx context.Context, st a2aStore, cfg assistantwire.A2AConfig, t *a2aTask) error {
 	return s.a2aHop.A2AProcess(ctx, st, cfg, t)
 }
-func (s *Service) a2aEndpointClosed(ctx context.Context, cfg assistantwire.A2AConfig, ref a2aRef) bool {
-	return s.a2aHop.A2AEndpointClosed(ctx, cfg, ref)
-}
-func (s *Service) a2aExpireDelivery(ctx context.Context, st a2aStore, t *a2aTask, i int) (bool, error) {
-	return s.a2aHop.A2AExpireDelivery(ctx, st, t, i)
-}
-func (s *Service) a2aObserveAnswer(ctx context.Context, st a2aStore, t *a2aTask) error {
-	return s.a2aHop.A2AObserveAnswer(ctx, st, t)
-}
-func (s *Service) a2aDeliverPendingAlert(ctx context.Context, st a2aStore, cfg assistantwire.A2AConfig, t *a2aTask) (bool, error) {
-	return s.a2aHop.A2ADeliverPendingAlert(ctx, st, cfg, t)
-}
-func (s *Service) a2aCheckQueueAlert(ctx context.Context, st a2aStore, cfg assistantwire.A2AConfig, t *a2aTask, queuedBehindTask bool) (bool, error) {
-	return s.a2aHop.A2ACheckQueueAlert(ctx, st, cfg, t, queuedBehindTask)
-}
-func (s *Service) a2aProcessQueued(ctx context.Context, st a2aStore, cfg assistantwire.A2AConfig, t *a2aTask) error {
-	return s.a2aHop.A2AProcessQueued(ctx, st, cfg, t)
-}
 func (s *Service) a2aDeliver(ctx context.Context, st a2aStore, cfg assistantwire.A2AConfig, t *a2aTask, i int, to a2aRef, from a2aRef) (bool, error) {
 	return s.a2aHop.A2ADeliver(ctx, st, cfg, t, i, to, from)
-}
-func (s *Service) a2aSendNode(ctx context.Context, st a2aStore, taskID string, seq int, to a2aRef, method string, params map[string]any) error {
-	return s.a2aHop.A2ASendNode(ctx, st, taskID, seq, to, method, params)
-}
-func (s *Service) a2aSendNodeWithOutcome(ctx context.Context, st a2aStore, taskID string, seq int, to a2aRef, method string, params map[string]any, assistantWake bool) (receipt, reason string, noDelivery bool, err error) {
-	return s.a2aHop.A2ASendNodeWithOutcome(ctx, st, taskID, seq, to, method, params, assistantWake)
 }
 func (s *Service) budgetA2AReceipt(ctx context.Context, t *a2aTask, e *a2aEvent, to a2aRef, from a2aRef) (string, error) {
 	return s.a2aHop.BudgetA2AReceipt(ctx, t, e, to, from)
@@ -133,9 +101,6 @@ func (s *Service) a2aSessionExecutable(ctx context.Context, machine string, sess
 func (s *Service) a2aLaunchExecutable(ctx context.Context, dev Device, params map[string]any) string {
 	return s.a2aHop.A2ALaunchExecutable(ctx, dev, params)
 }
-func (s *Service) a2aLaunchAgent(ctx context.Context, machine string, launcher string) (models.StartAgent, bool) {
-	return s.a2aHop.A2ALaunchAgent(ctx, machine, launcher)
-}
 func (s *Service) a2aLaunch(ctx context.Context, st a2aStore, t *a2aTask) error {
 	return s.a2aHop.A2ALaunch(ctx, st, t)
 }
@@ -144,9 +109,6 @@ func (s *Service) a2aLaunched(ctx context.Context, st a2aStore, t *a2aTask, sess
 }
 func (s *Service) a2aReceipt(ctx context.Context, st a2aStore, id string, seq int, receipt string, reasons ...string) error {
 	return s.a2aHop.A2AReceipt(ctx, st, id, seq, receipt, reasons...)
-}
-func (s *Service) a2aObserve(ctx context.Context, st a2aStore, t *a2aTask) error {
-	return s.a2aHop.A2AObserve(ctx, st, t)
 }
 func (s *Service) a2aTargetMachineOffline(ctx context.Context, to a2aRef) bool {
 	return s.a2aHop.A2ATargetMachineOffline(ctx, to)
@@ -163,23 +125,14 @@ func (s *Service) a2aOwnerTurnActive(sessionID string, now time.Time) bool {
 func (s *Service) a2aCheckHop(ctx context.Context, from a2aRef, to a2aRef) (int, bool, error) {
 	return s.a2aHop.A2ACheckHop(ctx, from, to)
 }
-func (s *Service) a2aConsumeHopAnswer(ctx context.Context, fromSession string) {
-	s.a2aHop.A2AConsumeHopAnswer(ctx, fromSession)
-}
 func (s *Service) a2aRecordDeliveredHop(ctx context.Context, t *a2aTask, e a2aEvent) {
 	s.a2aHop.A2ARecordDeliveredHop(ctx, t, e)
 }
 func (s *Service) a2aAssistantWakeModel(ctx context.Context, machine string, sid string, params map[string]any) error {
 	return s.a2aHop.A2AAssistantWakeModel(ctx, machine, sid, params)
 }
-func (s *Service) a2aSetWaitingReason(ctx context.Context, st a2aStore, t *a2aTask, i int, reason string) (bool, error) {
-	return s.a2aHop.A2ASetWaitingReason(ctx, st, t, i, reason)
-}
 func (s *Service) a2aHoldInTurn(ctx context.Context, t *a2aTask, i int, to a2aRef, from a2aRef, sess proto.Session) {
 	s.a2aHop.A2AHoldInTurn(ctx, t, i, to, from, sess)
-}
-func (s *Service) pendingInTurn(id string, except relaypriority.ConvInTurnReservation) bool {
-	return s.a2aHop.PendingInTurn(id, except)
 }
 func (s *Service) signalInTurn(ctx context.Context, machine string, id string) {
 	s.a2aHop.SignalInTurn(ctx, machine, id)
@@ -195,13 +148,4 @@ func (s *Service) inTurnBlock(ctx context.Context, session string, includeConv b
 }
 func (s *Service) takeInTurnForWake(ctx context.Context, st a2aStore, session string) (string, wakeInTurnClaim) {
 	return s.a2aHop.TakeInTurnForWake(ctx, st, session)
-}
-func (s *Service) claimInTurn(ctx context.Context, st a2aStore, session string, includeConv bool, maxBytes int, deferCommit bool) (string, wakeInTurnClaim) {
-	return s.a2aHop.ClaimInTurn(ctx, st, session, includeConv, maxBytes, deferCommit)
-}
-func (s *Service) finishWakeInTurn(ctx context.Context, st a2aStore, claim wakeInTurnClaim, receipt string, reason string, noDelivery bool) {
-	s.a2aHop.FinishWakeInTurn(ctx, st, claim, receipt, reason, noDelivery)
-}
-func (s *Service) changeInTurnReport(ctx context.Context, st a2aStore, n inTurnNote, from string, to string, reason string) (bool, error) {
-	return s.a2aHop.ChangeInTurnReport(ctx, st, n, from, to, reason)
 }

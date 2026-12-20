@@ -14,7 +14,7 @@ import {
   type UIPlacementEdit,
 } from "../../../lib/ui-placements-edits";
 import { effectiveUIPlacements } from "../../../lib/ui-placements-effective";
-import type { UIPlacementFormFactor } from "../../../lib/ui-placements-projection";
+import { scopeLayers, type UIPlacementFormFactor } from "../../../lib/ui-placements-projection";
 import {
   uIPlacementEntryVariantID,
   uIPlacementID,
@@ -413,11 +413,11 @@ export function useWorkbenchPersistence(
         : [];
       const patchOwner = ownerOfSnapshot(snapshot);
 
-      if (onPendingPreview && !opts?.skipOptimistic && targetScope === effectiveScope) {
+      if (onPendingPreview && !opts?.skipOptimistic && scopeLayers(effectiveScope).includes(targetScope)) {
         onPendingPreview({
           baseSnapshot: snapshot,
           scope: effectiveScope,
-          snapshot: applyOptimisticPlacementEdits(snapshot, effectiveScope, operations),
+          snapshot: applyOptimisticPlacementEdits(snapshot, targetScope, operations, effectiveScope),
         });
       }
       setSaving(true);

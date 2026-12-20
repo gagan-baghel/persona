@@ -50,7 +50,7 @@ type RecordingWriteMinutes struct {
 	Where     string          `json:"where,omitempty"`
 	Attendees []string        `json:"attendees,omitempty"`
 	Points    []MinutesPoint  `json:"points,omitempty"`
-	Decisions []MinutesItem   `json:"decisions,omitempty"`
+	Decisions []MinutesPoint  `json:"decisions,omitempty"`
 	Actions   []MinutesAction `json:"actions,omitempty"`
 	Open      []MinutesItem   `json:"open,omitempty"`
 	Language  string          `json:"language,omitempty"`

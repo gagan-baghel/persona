@@ -732,7 +732,7 @@ struct PlanTaskRow: View {
             FlowLayoutRow(spacing: Theme.Space.xs) {
                 Chip(text: machineName, symbol: Theme.Icon.laptop)
                 Chip(text: task.project, symbol: Theme.Icon.folder)
-                if let role = permission?.roleLabel, !role.isEmpty {
+                if let role = permission?.role, !role.isEmpty {
                     Chip(text: role, symbol: Theme.Icon.agents, look: .outline)
                 }
                 Chip(text: modelLabel, symbol: Theme.Icon.cpu)

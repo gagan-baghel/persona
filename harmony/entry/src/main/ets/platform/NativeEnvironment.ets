@@ -10,6 +10,7 @@ import {
   resolveMorphVisualMetricsFromBand
 } from '../core/VisualMorphMatrix';
 import type { FontScaleBand, MorphVisualMetrics, VisualMorphKind } from '../core/VisualMorphMatrix';
+import { resolveActivePaneCountForMorph } from '../core/RuntimeMemoryBudget';
 
 class ViewerSystemBars {
   layoutFull: boolean;
@@ -132,6 +133,10 @@ export class NativeEnvironment {
 
   @Computed get visualMorph(): VisualMorphKind {
     return classifyVisualMorph(this.foldPosture, this.isTriFold, this.windowWidthVp);
+  }
+
+  @Computed get activePaneCount(): number {
+    return resolveActivePaneCountForMorph(this.visualMorph);
   }
 
   @Computed get morphKey(): string {

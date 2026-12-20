@@ -4,10 +4,10 @@ import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateActio
 
 import { t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
-import { errorText } from "../../lib/api";
+import { api, credentialOwner, errorText } from "../../lib/api";
 import { modelSummary, type ModelProvider, type ModelPurpose } from "../../lib/model-config";
 import { draftFor, modelPatch, providersFor, resetPatch, saveModelPurpose, supportsField } from "../../lib/model-config-execution";
-import { useShownManager } from "../../lib/manager-choice";
+import { MANAGER_HEADER, useShownManager } from "../../lib/manager-choice";
 import { getAssistantModules, isAssistantModulesUnsupported, isModuleSavedEnabled, setAssistantModuleState, type AssistantModulesView } from "../../lib/settings/manager-modules";
 import { patchAssistant } from "../../lib/store";
 import { Switch } from "../../ui/atoms";
@@ -279,6 +279,7 @@ function NumberSetting({ label, value, min, max, unit, disabled, onCommit }: {
 type LoadState = {
   loading: boolean;
   error: string;
+  profileLoaded: boolean;
   purposes: Map<string, ModelPurpose>;
   providers: ModelProvider[];
   profile: AssistantProfile;
@@ -286,7 +287,7 @@ type LoadState = {
 
 export function BackgroundAiPage() {
   const manager = useShownManager();
-  const [state, setState] = useState<LoadState>({ loading: true, error: "", purposes: new Map(), providers: [], profile: {} });
+  const [state, setState] = useState<LoadState>({ loading: true, error: "", profileLoaded: false, purposes: new Map(), providers: [], profile: {} });
   const [switchBusy, setSwitchBusy] = useState<Set<string>>(new Set());
   const [switchErrors, setSwitchErrors] = useState<Record<string, string>>({});
   const [modelBusy, setModelBusy] = useState<Set<string>>(new Set());
@@ -295,6 +296,9 @@ export function BackgroundAiPage() {
   const [modulesLoading, setModulesLoading] = useState(true);
   const [moduleLoadError, setModuleLoadError] = useState("");
   const mounted = useRef(true);
+  const managerRef = useRef(manager);
+  managerRef.current = manager;
+  const contextEpochRef = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
@@ -302,35 +306,53 @@ export function BackgroundAiPage() {
   }, []);
 
   useEffect(() => {
+    const ac = new AbortController();
+    const epoch = ++contextEpochRef.current;
+    const targetManager = manager;
+    const startOwner = credentialOwner();
+    const headers = targetManager ? { [MANAGER_HEADER]: targetManager } : undefined;
     let alive = true;
+    let assistantJson = true;
+    setState({ loading: true, error: "", profileLoaded: false, purposes: new Map(), providers: [], profile: {} });
+    setSwitchBusy(new Set());
+    setSwitchErrors({});
     (async () => {
       try {
-        const token = localStorage.getItem("persona.token");
-        const headers = token ? { Authorization: "Bearer " + token } : undefined;
-        const [mcRes, asRes] = await Promise.all([
-          fetch("/api/v1/model-config", { headers }),
-          fetch("/api/v1/assistant", { headers }),
+        const [mc, as] = await Promise.all([
+          api<{ purposes?: ModelPurpose[]; providers?: ModelProvider[]; data?: { purposes?: ModelPurpose[]; providers?: ModelProvider[] } }>("/model-config", {
+            signal: ac.signal,
+            headers,
+            skipManagerSelection: true,
+          }),
+          api<AssistantProfile>("/assistant", {
+            signal: ac.signal,
+            headers,
+            skipManagerSelection: true,
+            onResponse: (resHeaders) => {
+              const ct = resHeaders.get("Content-Type");
+              if (ct) assistantJson = ct.toLowerCase().includes("json");
+            },
+          }),
         ]);
-        if (!mcRes.ok) throw new Error(t("background-ai.error_model_config_status", { status: mcRes.status }));
-        const mc = await mcRes.json();
-        const as = asRes.ok ? await asRes.json() : {};
+        const validProfile = assistantJson && Boolean(as) && typeof as === "object" && !Array.isArray(as) && typeof (as as { error?: unknown }).error !== "string";
         const list: ModelPurpose[] = mc.purposes ?? mc.data?.purposes ?? [];
         const providers: ModelProvider[] = mc.providers ?? mc.data?.providers ?? [];
-        if (!alive) return;
+        if (!alive || ac.signal.aborted || contextEpochRef.current !== epoch || managerRef.current !== targetManager || credentialOwner() !== startOwner) return;
         setState({
           loading: false,
           error: "",
+          profileLoaded: validProfile,
           purposes: new Map(list.map((p) => [p.id, p])),
           providers,
-          profile: (as ?? {}) as AssistantProfile,
+          profile: validProfile ? as : {},
         });
       } catch (err) {
-        if (!alive) return;
-        setState((s) => ({ ...s, loading: false, error: err instanceof Error ? err.message : t("background-ai.error_load_failed") }));
+        if (!alive || ac.signal.aborted || contextEpochRef.current !== epoch || managerRef.current !== targetManager || credentialOwner() !== startOwner) return;
+        setState((s) => ({ ...s, loading: false, profileLoaded: false, error: errorText(err) || t("background-ai.error_load_failed") }));
       }
     })();
-    return () => { alive = false; };
-  }, []);
+    return () => { alive = false; ac.abort(); };
+  }, [manager]);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -377,8 +399,19 @@ export function BackgroundAiPage() {
   };
 
   const saveSetting = async (cap: Cap, key: string | undefined, next: boolean | string | number): Promise<boolean> => {
-    if (!key || !PROFILE_SWITCH_KEYS.has(key) || switchBusy.has(cap.id)) return false;
+    if (!key || !PROFILE_SWITCH_KEYS.has(key) || !state.profileLoaded || switchBusy.has(cap.id)) return false;
+    const startEpoch = contextEpochRef.current;
+    const targetManager = manager;
+    const startOwner = credentialOwner();
+    const isCurrentContext = () => mounted.current && contextEpochRef.current === startEpoch && managerRef.current === targetManager && credentialOwner() === startOwner;
+    const headers = targetManager ? { [MANAGER_HEADER]: targetManager } : undefined;
     const legacySupervision = key === "auto_supervision_mode" && typeof state.profile.auto_supervision_mode !== "string";
+    const expectedValue = legacySupervision ? next !== "off" : cap.invert && key === "schedules_paused" ? !next : next;
+    const targetKey = legacySupervision ? "auto_supervision_messages" : key;
+    const isValidAck = (candidate: unknown, isJson: boolean): candidate is AssistantWriteResult =>
+      isJson && Boolean(candidate) && typeof candidate === "object" && !Array.isArray(candidate)
+      && typeof (candidate as { error?: unknown }).error !== "string"
+      && typeof (candidate as AssistantWriteResult)[targetKey] === typeof expectedValue;
     const body = cap.invert && key === "schedules_paused"
       ? { schedules_paused: !next }
       : key === "timeline_highlights"
@@ -390,29 +423,51 @@ export function BackgroundAiPage() {
     setBusy(setSwitchBusy, cap.id, true);
     setSwitchErrors((errors) => ({ ...errors, [cap.id]: "" }));
     try {
-      const token = localStorage.getItem("persona.token");
-      const res = await fetch("/api/v1/assistant", {
+      let responseIsJson = true;
+      const result = await api<AssistantWriteResult>("/assistant", {
         method: "PUT",
-        headers: { ...(token ? { Authorization: "Bearer " + token } : {}), "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        json: body,
+        headers,
+        skipManagerSelection: true,
+        isAuthContextCurrent: isCurrentContext,
+        onResponse: (resHeaders) => {
+          const ct = resHeaders.get("Content-Type");
+          if (ct) responseIsJson = ct.toLowerCase().includes("json");
+        },
       });
-      if (!res.ok) throw new Error(t("background-ai.error_save_failed_status", { status: res.status }));
-      const result = (await res.json()) as AssistantWriteResult;
-      const confirmed = legacySupervision
-        ? { auto_supervision_messages: result.auto_supervision_messages ?? next !== "off" }
-        : { [key]: result[key] ?? (cap.invert ? !next : next) };
-      const saved = { ...result, ...confirmed } as AssistantWriteResult;
+      if (!responseIsJson || !result || typeof result !== "object" || Array.isArray(result) || typeof (result as { error?: unknown }).error === "string") {
+        throw new Error(t("background-ai.error_save_failed"));
+      }
+      let saved: AssistantWriteResult;
+      if (isValidAck(result, responseIsJson)) {
+        saved = result;
+      } else {
+        let rereadJson = true;
+        const fresh = await api<AssistantWriteResult>("/assistant", {
+          dedupe: false,
+          headers,
+          skipManagerSelection: true,
+          isAuthContextCurrent: isCurrentContext,
+          onResponse: (resHeaders) => {
+            const ct = resHeaders.get("Content-Type");
+            if (ct) rereadJson = ct.toLowerCase().includes("json");
+          },
+        });
+        if (!isValidAck(fresh, rereadJson)) {
+          throw new Error(t("background-ai.error_save_failed"));
+        }
+        saved = fresh;
+      }
+      if (!isCurrentContext()) return false;
       // patchAssistant 只合并本地快照；真实持久化由上面的 PUT 完成。
       patchAssistant(saved);
-      if (mounted.current) {
-        setState((current) => ({ ...current, profile: { ...current.profile, ...saved } }));
-      }
+      setState((current) => ({ ...current, profile: { ...current.profile, ...saved } }));
       return true;
     } catch (err) {
-      if (mounted.current) setSwitchErrors((errors) => ({ ...errors, [cap.id]: errorText(err) || t("background-ai.error_save_failed") }));
+      if (isCurrentContext()) setSwitchErrors((errors) => ({ ...errors, [cap.id]: errorText(err) || t("background-ai.error_save_failed") }));
       return false;
     } finally {
-      if (mounted.current) setBusy(setSwitchBusy, cap.id, false);
+      if (isCurrentContext()) setBusy(setSwitchBusy, cap.id, false);
     }
   };
 
@@ -502,11 +557,13 @@ export function BackgroundAiPage() {
                       const profileManaged = !!cap.switchKey && PROFILE_SWITCH_KEYS.has(cap.switchKey);
                       const supervisionMode = cap.switchKind === "supervision" ? supervisionModeOf(state.profile) : "";
                       const legacySupervision = cap.switchKey === "auto_supervision_mode" && typeof state.profile.auto_supervision_mode !== "string";
-                      const known = cap.switchKey === "kb_topics"
-                        ? true
-                        : cap.switchKind === "supervision"
-                          ? SUPERVISION_MODES.includes(supervisionMode as (typeof SUPERVISION_MODES)[number])
-                          : typeof raw === "boolean";
+                      const known = !state.profileLoaded
+                        ? false
+                        : cap.switchKey === "kb_topics"
+                          ? true
+                          : cap.switchKind === "supervision"
+                            ? SUPERVISION_MODES.includes(supervisionMode as (typeof SUPERVISION_MODES)[number])
+                            : typeof raw === "boolean";
                       const on = cap.switchKind === "supervision"
                         ? supervisionMode === "all" || supervisionMode === "outcomes"
                         : cap.switchKey === "kb_topics" ? raw !== false

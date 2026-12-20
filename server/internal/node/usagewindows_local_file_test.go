@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -78,7 +79,7 @@ func TestLocalUsageFileRefreshKeepsTheNewestSample(t *testing.T) {
 		write(newer.Add(time.Minute), 95)
 		n.usageWin.localFileScan.Lock()
 		defer n.usageWin.localFileScan.Unlock()
-		ctx, cancel := context.WithTimeout(t.Context(), localUsageFileScanBudget)
+		ctx, cancel := context.WithTimeout(t.Context(), orchestrator.LocalFileScanBudget)
 		defer cancel()
 		done := make(chan proto.UsageSnapshot, 1)
 		go func() {
@@ -134,11 +135,11 @@ func TestLocalUsageFileRefreshKeepsTheNewestSample(t *testing.T) {
 func TestLocalUsageFilePreservesNameForBuiltInProviderID(t *testing.T) {
 	now := time.Now().UTC()
 	body := strings.Replace(localUsageFixture(now, `"balance":{"amount":"0","currency":"USD"}`), "my-provider", agyAgent, 1)
-	account, ok := parseLocalUsageFile([]byte(body), now)
+	account, ok := orchestrator.ParseLocalUsageFile([]byte(body), now)
 	if !ok {
 		t.Fatal("the registered source rejected a built-in provider ID")
 	}
-	key := localUsageFileKey("custom-plan.json")
+	key := orchestrator.LocalFileKey("custom-plan.json")
 	n := &Node{home: t.TempDir(), dir: t.TempDir()}
 	n.usageWin.setAccounts(map[string]proto.UsageNodeAccount{key: {UsageAccount: account, SourceKey: key}}, now)
 	n.persistUsageWindows()

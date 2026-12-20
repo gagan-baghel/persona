@@ -1431,7 +1431,7 @@
 **Title:** Long screenshots sent as ordered slices · **Priority:** `P2` · **Kind:** `feature`
 
 1. **Client changes** (`feature`):
-   - Cut a picture whose long side is more than twice its short side, and still past max_side at its own width, into ordered slices that keep the short side, are max_side long and overlap by 48 px.
+   - Cut a picture only when all three readability gates hold (#36170): an orientation-aware ratio past 2.5:1 tall or 3:1 wide, a whole-picture max_side scaling that leaves the short side under 600 px, and a slice short side whose scaled long side reaches at least 1.5 × max_side; the slices keep the short side, are max_side long and overlap by 48 px. Moderate diagrams and barely-over-max_side images stay whole.
    - Fit the slices to per_message and request_bytes by lowering JPEG quality, then the short side (never under 720), then sending only the first slices with a notice.
    - Show the long picture as one thumbnail with a slice-count badge and add a short note for the Agent after the words.
 2. **Impact**: A scrolling screenshot reaches the Agent with readable text instead of a strip about 205 px wide.

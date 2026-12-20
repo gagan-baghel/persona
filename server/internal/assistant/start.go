@@ -1181,7 +1181,7 @@ func (s *Service) replaceMain(ctx context.Context, carry bool, expect string, ro
 		}
 		row, idle := s.idleRotationSession(ctx, ref, rotation.checkAt, rotation.policy.minutes)
 		if !idle || idleAutoRotateOf(cfg) != rotation.policy || row.Rev != rotation.row.Rev ||
-			!row.UpdatedAt.Equal(rotation.row.UpdatedAt) || !s.conversationsOut.reserveRotation(rotation.watch) {
+			!row.UpdatedAt.Equal(rotation.row.UpdatedAt) || !s.conversationGuard.reserveRotation(rotation.watch) {
 			return "", false, &rpc.Error{Code: "busy", Message: i18n.T(s.lang(ctx), "assistant-start.main_busy")}
 		}
 		rotation.handoff.Until = time.Now().UTC()

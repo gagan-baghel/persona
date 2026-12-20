@@ -1,5 +1,20 @@
 # Lessons: hub / node and networking
 
+## A lease renewed on the run's context lapses during the stop (#35996)
+
+The manager renewed its writer lease on its run context and released the lease at the end of its stop. A stop began
+by cancelling that context, so renewal ended first and the lease expired one TTL later, while the process still
+drained work and held machine connections; a waiting manager took the lease and delivered an approval result the old
+process was still sending. Renewing longer only narrows that window: no bound on the renewal covers every stop (the
+stop waits for background jobs without a deadline; a standalone manager's systemd unit allows 90 s; the hub edge never
+kills an old manager that outlives its hub), and a renewal can fail during the stop, when `onLost` has nothing left to
+stop. Fence the side effects instead: end a context the sends run in the moment renewal ends or stops succeeding, a
+third of the TTL before a successor can acquire the lease, and never deliver from memory a result the store refused
+to save because the lease was lost. Bind every send to that context, queued ones too, and do not queue what it
+refused. Measure its stretches from a renewal it timed itself, not from an answer that may have come late, and check
+them on each call. Test it by holding a send open while the lease lapses, is taken over, or its renewal fails. A save
+that fails for any other reason must still deliver: dropping that result reports a false failure after a restart.
+
 ## A live node.configure sent on the raw connection loses the node's Claude directories (#35540)
 
 The node takes a `node.configure` without `claude_dirs` as a full configuration unless it carries one of its partial

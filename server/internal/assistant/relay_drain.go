@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"maps"
@@ -624,7 +625,8 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			msg := q[0]
 			original := msg
 			b.mu.Unlock()
-			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			fenced, unfence := s.writerLease.Bind(context.Background()) // what it sends ends with the lease fence
+			ctx, cancel := context.WithTimeout(fenced, 90*time.Second)
 			// A needs notice may have been answered on the phone after it queued while the agent's node still
 			stale, keep := msg.Withdrawn || s.chatReplyStale(ctx, msg), false
 			if !stale && msg.Tool == noticeTool && msg.Signals != "" {
@@ -733,7 +735,17 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 					stale, err = true, nil
 				}
 			}
+			lost := errors.Is(context.Cause(ctx), db.ErrWriterLeaseLost)
 			cancel()
+			unfence()
+			if lost && (err != nil || stale || keep) { // the fence ended before it was sent: the queue stays as it was
+				b.mu.Lock()
+				delete(b.draining, id)
+				b.drainTurns.End(id, false, b.clock(), 0)
+				s.drainAfterLocked(machine, id, relayRetryGap) // nothing while stopping: the next manager sends it
+				b.mu.Unlock()
+				return
+			}
 			// Withdrawing the text does not erase an earlier send's outcome. If its in-doubt line has since landed, the
 			landed = landed || msg.Withdrawn && s.relayLanded(machine, id, msg)
 			// What the failure says (relayFailureOf): refused for good, it leaves the queue once unless its kind keeps it

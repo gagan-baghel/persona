@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1037,7 +1038,7 @@ func retried(h *Service) bool {
 func newTaskExecutionWaitService(t *testing.T, f *fakeHub, h Hub, assistantConfig string) *Service {
 	t.Helper()
 	if assistantConfig != "" {
-		file := filepath.Join(t.TempDir(), ManagerFile)
+		file := filepath.Join(t.TempDir(), managerconf.File)
 		raw := `{"assistant":` + assistantConfig + `}`
 		if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
 			t.Fatal(err)

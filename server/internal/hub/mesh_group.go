@@ -87,6 +87,21 @@ func (h *Hub) adoptGroup(center string, term int64, why string) bool {
 }
 
 func (h *Hub) adoptPeerGroup(from *peerLink, proposal meshGroup, why string) bool {
+	return h.adoptPeerGroupInstance(from, proposal, "", why)
+}
+
+func (h *Hub) adoptPeerGroupInstance(from *peerLink, proposal meshGroup, proposalInstance, why string) bool {
+	peerID := ""
+	if from != nil {
+		peerID = from.HubID
+	}
+	if fence := federation.EvaluateDRFence(h.hubID(), h.drInstance(), h.group(), h.drSelfFenced(), peerID, proposal.Center, proposal.Term, proposalInstance); fence.Action() == federation.DRFenceSelfFence {
+		h.enterDRSelfFence(context.Background(), fence.LocalTerm(), fence.ObservedTerm(), fence.ObservedFrom(), fence.Reason())
+		return false
+	}
+	if h.drSelfFenced() {
+		return false
+	}
 	ms := &h.mesh
 	ms.groupMu.Lock()
 	defer ms.groupMu.Unlock()
@@ -132,6 +147,9 @@ func (h *Hub) selectPairedGroupLocked(center string, term int64, why string) (me
 }
 
 func (h *Hub) proposeGroupLocked(cur, g meshGroup, promote bool) (meshGroup, error) {
+	if h.drSelfFenced() {
+		return cur, federation.ErrDRSelfFenced
+	}
 	ms := &h.mesh
 	if cur.Center == "" {
 		return cur, errors.New("mesh: group has not been loaded")
@@ -256,6 +274,9 @@ func (h *Hub) dropAppConnections(why string) {
 
 // Promoting a new center while the current center is unreachable requires confirmation.
 func (h *Hub) setCenter(ctx context.Context, target string, confirm bool) (meshGroup, error) {
+	if h.drSelfFenced() {
+		return h.group(), federation.ErrDRSelfFenced
+	}
 	g := h.group()
 	if target == "" {
 		target = h.hubID()
@@ -278,6 +299,9 @@ func (h *Hub) setCenter(ctx context.Context, target string, confirm bool) (meshG
 }
 
 func (h *Hub) leftGroup() {
+	if h.drSelfFenced() {
+		return
+	}
 	ms := &h.mesh
 	ms.groupMu.Lock()
 	defer ms.groupMu.Unlock()
@@ -301,6 +325,9 @@ func (h *Hub) retryGroup() {
 	ms := &h.mesh
 	ms.groupMu.Lock()
 	defer ms.groupMu.Unlock()
+	if h.drSelfFenced() {
+		return
+	}
 	if local := ms.pendingLocal; local.Center != "" {
 		cur := h.group()
 		if cur.Center == "" {
@@ -347,6 +374,9 @@ func (ms *meshState) stopHandoverRetry() {
 
 // Hand a member's device credentials to each reachable center once per term.
 func (h *Hub) handOverCredentials() {
+	if h.drQuarantined() {
+		return
+	}
 	cs := h.centerStore()
 	if cs == nil {
 		return

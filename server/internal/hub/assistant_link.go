@@ -329,7 +329,7 @@ func (l assistantLink) helloBase() assistantwire.Hello {
 	}
 	// The address the apps are told the hub's links start with (hello.go): the managers write theirs from it (#36081).
 	out.PublicURL = strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/")
-	out.Assistant = assistantwire.Placement{MachineID: h.defaultAssistantMachine(), Standby: h.isMember()}
+	out.Assistant = assistantwire.Placement{MachineID: h.defaultAssistantMachine(), Standby: h.isMember() || h.drQuarantined(), DRQuarantine: h.drQuarantined()}
 	out.Assistant.Machines = h.machineIDs()
 	out.PersonaView, out.HTMLViews = true, true // for a manager from before #5509, which still reads them
 	out.DoneDelayMS = taskSettleDelay(h.cfg.Notify).Milliseconds()
@@ -661,6 +661,9 @@ func init() {
 		return out, busCodedError(err)
 	})
 	handleTypedBus(assistantwire.NotifyMethod, assistantwire.MethodNotify+": ", func(h *Hub, ctx context.Context, c *busConn, p assistantwire.NotifyRequest) (assistantwire.NotifyResult, error) {
+		if h.drQuarantined() {
+			return assistantwire.NotifyResult{}, &rpc.Error{Code: h.admin.dr.ErrorCode(), Message: "hub is in disaster-recovery quarantine safe mode"}
+		}
 		from, id := c.managerID(), p.Notification.ID
 		var release func()
 		if id != "" {
@@ -849,13 +852,27 @@ func (h *Hub) legacyConfig() json.RawMessage {
 // assistantUpdated tells the connected assistant its hello answer changed (manager.updated): this hub's mesh role, the
 // machines (and with them the default machine). It is called wherever one of them may have changed, often (every
 // machine update): bursts are taken together, and only a different answer is sent.
-func (h *Hub) assistantUpdated() {
+func (h *Hub) assistantUpdated() { h.pushAssistantUpdated(false) }
+
+func (h *Hub) forceAssistantUpdated() { h.pushAssistantUpdated(true) }
+
+func (h *Hub) pushAssistantUpdated(force bool) {
 	for _, p := range h.busRoster() {
 		if p.Role == bus.RoleManager && p.ID != assistantwire.AssistantID {
-			h.managerUpdated(p.ID)
+			h.managerUpdatedForce(p.ID, force)
 		}
 	}
-	h.managerUpdated(assistantwire.AssistantID)
+	h.managerUpdatedForce(assistantwire.AssistantID, force)
+}
+
+func (h *Hub) managerUpdatedForce(id string, force bool) {
+	if force {
+		a := h.assistantOf(id)
+		a.helloMu.Lock()
+		a.lastHello = ""
+		a.helloMu.Unlock()
+	}
+	h.managerUpdated(id)
 }
 
 // managerUpdated is assistantUpdated for manager id.

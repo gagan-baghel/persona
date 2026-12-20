@@ -635,7 +635,7 @@ internal/voicelint legacy
 internal/webasset legacy
 internal/webpush legacy
 internal/wireids legacy
-internal/workflowbudget core-capability durable workflow/lineage budget ledger, atomic pre-dispatch reservation, narrowing-only inheritance, hourly digest, and shadow/enforce pause controller (PR-W6-1a)
+internal/workflowbudget core-capability durable workflow/lineage budget ledger, atomic pre-dispatch reservation, narrowing-only inheritance, hourly digest, and shadow/enforce pause controller (issue-36019)
 internal/workspaceboard legacy
 internal/workspacenaming legacy
 internal/writeboundary legacy

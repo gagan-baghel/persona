@@ -175,6 +175,7 @@ function ComposerBody({
   canSteer,
   followUpMode,
   disabled,
+  keepDraftFocus,
   commands = AGENT_COMMANDS,
   onSend = async () => false,
   onStop,
@@ -218,6 +219,8 @@ function ComposerBody({
   /** Subtle busy-turn toggle between Queue and Steer (synced with PUT /api/v1/assistant). Omitted when idle or guarded. */
   followUpMode?: FollowUpModeToggleProps;
   disabled?: boolean;
+  /** The active chat lost its send capability during editing. Keep only the local text field open. */
+  keepDraftFocus?: boolean;
   commands?: Command[];
   /** False: it did not go and nothing shows it (the chat keeps one that failed as a failed bubble, true), so the words go
    *  back into the box. */
@@ -1532,7 +1535,7 @@ function ComposerBody({
           </ComposerStagedArea>
         )}
         {/* a field that turns disabled loses focus with no blur event: the keyboard is down, say so */}
-        <DisabledBlur disabled={Boolean(disabled)} focused={focused} onBlur={() => { setFocused(false); onFocusChange?.(false); }} />
+        <DisabledBlur disabled={Boolean(disabled)} focused={focused && !keepDraftFocus} onBlur={() => { setFocused(false); onFocusChange?.(false); }} />
         <div className="relative">
         <ComposerField
           inputRef={input}
@@ -1540,6 +1543,7 @@ function ComposerBody({
           value={doc}
           resetKey={editingPrompt ? undefined : draftKey}
           disabled={disabled}
+          keepDraftFocus={keepDraftFocus}
           {...ime.handlers}
           readOnly={loadingDraft || dictating}
           aria-haspopup={canMention ? "listbox" : undefined}
@@ -1570,7 +1574,7 @@ function ComposerBody({
           }}
           onSelectionChange={trackCaret}
           onPaste={(e) => {
-            if (editor) return;
+            if (editor || disabled) return;
             const files = Array.from(e.clipboardData.files ?? []);
             if (!files.length) {
               for (const item of Array.from(e.clipboardData.items ?? [])) {
@@ -1602,6 +1606,10 @@ function ComposerBody({
             if (ime.busy(e.nativeEvent)) {
               // the IME's own Escape (cancelling a candidate) must not reach ChatView's interrupt on the window
               if (e.key === "Escape") e.stopPropagation();
+              return;
+            }
+            if (disabled) {
+              if (enterSends(e, hasFinePointer())) e.preventDefault();
               return;
             }
             // Backspace in an empty box takes its last comment off (the owner, 2026-12-02), as a tag field drops its

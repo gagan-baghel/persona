@@ -354,8 +354,7 @@ func (s *Component) kbRecentRPC(ctx context.Context, recent assistantwire.KBRece
 			return nil, kbRPCError(listErr)
 		}
 		for _, en := range kb.FilterVisibleSensitive(entries, hider.entryHidden) {
-			ts := kb.EntryTime(en, recent.ByModified)
-			if !ts.Before(since) && (until.IsZero() || ts.Before(until)) {
+			if e.EntryInRange(en, recent.ByModified, since, until) {
 				items = append(items, en)
 			}
 		}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/link"
@@ -47,12 +48,15 @@ var (
 	peerRelayMethod = buswire.Method[meshRelayReq, json.RawMessage]{Name: peerMethodRelay}
 )
 
-// peerHello is the first call each way on a link: the hub's id, its name, its version and its mesh epoch.
+// peerHello is the first call each way on a link: the hub's id, its name, its version, mesh epoch, and optional DR fence metadata.
 type peerHello struct {
-	HubID   wireids.HubID `json:"hub_id"`
-	Name    string        `json:"name"`
-	Version string        `json:"version,omitempty"`
-	Epoch   int64         `json:"epoch"`
+	HubID    wireids.HubID `json:"hub_id"`
+	Name     string        `json:"name"`
+	Version  string        `json:"version,omitempty"`
+	Epoch    int64         `json:"epoch"`
+	Center   wireids.HubID `json:"center,omitempty"`
+	Term     int64         `json:"term,omitempty"`
+	Instance string        `json:"instance,omitempty"`
 }
 
 func (hello peerHello) checkIdentity(expected string) error {
@@ -108,7 +112,16 @@ func (h *peer) peerHello() peerHello {
 	ms.Mu.Lock()
 	epoch := (*ms.Epoch)
 	ms.Mu.Unlock()
-	return peerHello{HubID: wireids.HubID(h.hubID()), Name: h.hubName(), Version: h.version(), Epoch: epoch}
+	g := h.Host.Group()
+	return peerHello{
+		HubID:    wireids.HubID(h.hubID()),
+		Name:     h.hubName(),
+		Version:  h.version(),
+		Epoch:    epoch,
+		Center:   wireids.HubID(g.Center),
+		Term:     g.Term,
+		Instance: h.Host.DRCenterInstance(),
+	}
 }
 
 func (l *peerLink) rttMS() int {
@@ -179,6 +192,10 @@ func (l *peerLink) keepAlive(socketCtx context.Context) {
 // runPeerLink serves one link until it ends, and says why.
 func (h *peer) runPeerLink(parent context.Context, conn *websocket.Conn, hubID, dialer, address, tokenID string) error {
 	defer conn.CloseNow()
+	if h.Host.DRSelfFenced() {
+		_ = conn.Close(websocket.StatusPolicyViolation, "dr self-fenced")
+		return ErrDRSelfFenced
+	}
 	conn.SetReadLimit(64 << 20)
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
@@ -254,6 +271,9 @@ func (h *peer) runPeerLink(parent context.Context, conn *websocket.Conn, hubID, 
 		l.Info = info
 		err = info.checkIdentity(hubID)
 	}
+	if err == nil {
+		err = h.Host.CheckDRPeerHello(hubID, info)
+	}
 	if err != nil {
 		_ = conn.Close(websocket.StatusPolicyViolation, "hello failed")
 		return fmt.Errorf("hello: %w", err)
@@ -263,6 +283,8 @@ func (h *peer) runPeerLink(parent context.Context, conn *websocket.Conn, hubID, 
 	defer l.Transport.CloseIdleConnections()
 	if err := h.registerLink(l); err != nil {
 		switch {
+		case errors.Is(err, ErrDRSelfFenced):
+			_ = conn.Close(websocket.StatusPolicyViolation, "dr self-fenced")
 		case errors.Is(err, errLinkStopping):
 			_ = conn.Close(websocket.StatusGoingAway, "hub stopping")
 		case errors.Is(err, errLinkUnpaired):
@@ -273,6 +295,10 @@ func (h *peer) runPeerLink(parent context.Context, conn *websocket.Conn, hubID, 
 		return err
 	}
 	defer h.unregisterLink(l)
+	if err := h.Host.ApplyDRPeerHello(l); err != nil {
+		l.close(websocket.StatusPolicyViolation, "dr self-fenced")
+		return fmt.Errorf("hello: %w", err)
+	}
 	earlyMu.Lock()
 	close(ready)
 	records := early
@@ -319,6 +345,10 @@ func (h *peer) registerLink(l *peerLink) error {
 	if !(*ms.Running) {
 		ms.Mu.Unlock()
 		return errLinkStopping
+	}
+	if h.Host.DRSelfFenced() {
+		ms.Mu.Unlock()
+		return ErrDRSelfFenced
 	}
 	l.Credential = cmp.Or(l.Credential, l.TokenID, (*ms.Peers)[l.HubID].CredentialID)
 	if !h.peerCredentialLocked(l.HubID, l.Credential) {
@@ -428,6 +458,13 @@ func (h *peer) activePeerLocked(l *peerLink) bool {
 
 func (h *peer) peerRequest(ctx context.Context, l *peerLink, method string, params json.RawMessage) (any, error) {
 	if method == peerMethodHello {
+		var remote peerHello
+		if len(params) > 0 && json.Unmarshal(params, &remote) == nil {
+			if err := h.Host.CheckDRPeerHello(l.HubID, remote); err != nil {
+				l.close(websocket.StatusPolicyViolation, "dr self-fenced")
+				return nil, &rpc.Error{Code: assistantwire.CodeDRSelfFenced, Message: err.Error()}
+			}
+		}
 		return h.peerHello(), nil
 	}
 	if method == peerMethodUnpair {

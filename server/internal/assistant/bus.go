@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/navprefs/navprefshttp"
+	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/views"
@@ -132,6 +133,7 @@ type BusHub struct {
 	deltas  map[string]json.RawMessage
 
 	out      *outbox // nil: none (outbox.go)
+	dr       reconcile.DRGate
 	reported *report // the current connection's report of the manager's state (outbox.go); guarded by mu
 	// speakerTurnsImport is kb.speaker_turns_import read once at manager start (ownconfig); never updated by setHello.
 	speakerTurnsImport bool
@@ -521,9 +523,22 @@ func applySourceChanges(ctx context.Context, s *Service, changes settings.Source
 	}
 }
 
+func (b *BusHub) initDRQuarantine(ctx context.Context) {
+	b.dr.LoadLocal(ctx, b.opts.Outbox, b.opts.Logf)
+}
+
+func (b *BusHub) drQuarantined() bool { return b != nil && b.dr.Active() }
+
 // sourceMu orders the merge and its consumers. Keep the old inputs before
 // reading the new file, even when the merged hello would look identical.
 func (b *BusHub) mergeHello(ctx context.Context, s *Service, h Hello, reconnect bool) (Hello, settings.SourceChanges) {
+	if b.dr.SyncFromHub(ctx, b.opts.Outbox, h.Assistant.DRQuarantine, b.opts.Logf) && !b.dr.Active() && b.out != nil {
+		b.wakeOutbox()
+	}
+	if b.dr.Active() {
+		h.Assistant.Standby = true
+		h.Assistant.DRQuarantine = true
+	}
 	oldInputs := b.inputs
 	h, newInputs := b.files.Merge(h, b.opts.ConfigFile, maxSupervisionBatchMinutes, b.opts.Logf)
 	keep := func() {
@@ -622,11 +637,16 @@ func (b *BusHub) waitHelloAfter(ctx context.Context, conn uint64) bool {
 
 func (b *BusHub) Hello(context.Context) (Hello, error) { return b.helloNow(), nil }
 
-// helloNow is the hello's answer as last kept.
+// helloNow is the hello's answer as last kept, with fail-closed local DR quarantine overlaid.
 func (b *BusHub) helloNow() Hello {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.hello
+	h := b.hello
+	b.mu.Unlock()
+	if b.dr.Active() {
+		h.Assistant.Standby = true
+		h.Assistant.DRQuarantine = true
+	}
+	return h
 }
 
 func (b *BusHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
@@ -1008,7 +1028,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 	case assistantwire.MethodHealthDeep:
 		return handleBusRequest(ctx, assistantwire.HealthDeepMethod, decode,
 			func(ctx context.Context, _ buswire.None) (assistantwire.HealthDeepReport, error) {
-				return dbpools.HealthDeep(ctx, s.store(), b.opts.Extensions, dbpools.ManagerBreakerProbe(ctx, s.modelsComponent.Load(), s.cardBurstTracker(), b.opts.Extensions, s.background.rounds.breakerSnapshots, s.softFailTracker().BreakerSnapshots)), nil
+				return dbpools.HealthDeepWithDevices(ctx, s.store(), b.opts.Extensions, s.devs, dbpools.ManagerBreakerProbe(ctx, s.modelsComponent.Load(), s.cardBurstTracker(), b.opts.Extensions, s.background.rounds.breakerSnapshots, s.softFailTracker().BreakerSnapshots)), nil
 			})
 	}
 	if out, ok, err := s.conversationsRequest(ctx, method, params); ok { // extensions' assistant.read (conversations_rpc.go)
@@ -1077,8 +1097,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 				}
 				return s.conversationParamsAvailable(pre, machine, p.Params)
 			}
-			// A write is checked and counted under conversationWrites, which is never held across a node call
-			// (conversation_inflight.go).
+			// A write is checked/counted under the guard's read side, never held across the node call (#18578).
 			if conversationWrite(p.Method) {
 				leave, err := s.admitConversationWrite(pre, p.Params, check)
 				if err != nil {

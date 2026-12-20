@@ -287,6 +287,32 @@ func scanDREventRow(r pgx.Row) (DREvent, error) {
 	return ev, nil
 }
 
+// GetHubDRQuarantine returns the singleton Hub DR quarantine state (touches hub_dr_quarantine only).
+func (d *DB) GetHubDRQuarantine(ctx context.Context) (DRQuarantine, error) {
+	if d.sets&HubSet == 0 {
+		return DRQuarantine{}, errors.New("hub DR tables require a hub database")
+	}
+	q, err := scanDRQuarantineRow(d.pool.QueryRow(ctx, `SELECT active, cause, promote_ref, local_term, observed_term,
+		observed_from, reason, operator, activated_at, lifted_at, updated_at FROM `+hubDRQuarantineTable+` WHERE singleton = 1`))
+	if err != nil {
+		return DRQuarantine{}, fmt.Errorf("read dr_quarantine: %w", err)
+	}
+	return q, nil
+}
+
+// GetManagerDRQuarantine returns the singleton Manager DR quarantine state (touches manager_dr_quarantine only).
+func (d *DB) GetManagerDRQuarantine(ctx context.Context) (DRQuarantine, error) {
+	if d.sets&ManagerSet == 0 {
+		return DRQuarantine{}, errors.New("manager DR tables require a manager database")
+	}
+	q, err := scanDRQuarantineRow(d.pool.QueryRow(ctx, `SELECT active, cause, promote_ref, local_term, observed_term,
+		observed_from, reason, operator, activated_at, lifted_at, updated_at FROM `+managerDRQuarantineTable+` WHERE singleton = 1`))
+	if err != nil {
+		return DRQuarantine{}, fmt.Errorf("read dr_quarantine: %w", err)
+	}
+	return q, nil
+}
+
 // GetDRQuarantine returns the singleton DR quarantine state for d's default side
 // ("hub" for HubSet; "manager" for ManagerSet or AllSets; use GetDRQuarantineFor on AllSets).
 func (d *DB) GetDRQuarantine(ctx context.Context) (DRQuarantine, error) {
@@ -295,16 +321,47 @@ func (d *DB) GetDRQuarantine(ctx context.Context) (DRQuarantine, error) {
 
 // GetDRQuarantineFor returns the singleton DR quarantine state for part ("hub" or "manager").
 func (d *DB) GetDRQuarantineFor(ctx context.Context, part string) (DRQuarantine, error) {
-	qTable, _, err := d.drTablesForPart(part)
-	if err != nil {
-		return DRQuarantine{}, err
+	switch part {
+	case "hub":
+		return d.GetHubDRQuarantine(ctx)
+	case "manager":
+		return d.GetManagerDRQuarantine(ctx)
+	default:
+		return DRQuarantine{}, fmt.Errorf("invalid DR part %q", part)
 	}
-	q, err := scanDRQuarantineRow(d.pool.QueryRow(ctx, `SELECT active, cause, promote_ref, local_term, observed_term,
-		observed_from, reason, operator, activated_at, lifted_at, updated_at FROM `+qTable+` WHERE singleton = 1`))
-	if err != nil {
-		return DRQuarantine{}, fmt.Errorf("read dr_quarantine: %w", err)
+}
+
+// SetHubDRQuarantine atomically upserts the singleton Hub DR quarantine state (touches hub_dr_quarantine only).
+func (d *DB) SetHubDRQuarantine(ctx context.Context, q DRQuarantine) error {
+	if d.sets&HubSet == 0 {
+		return errors.New("hub DR tables require a hub database")
 	}
-	return q, nil
+	if err := upsertDRQuarantine(ctx, d.pool, hubDRQuarantineTable, q); err != nil {
+		return fmt.Errorf("write dr_quarantine: %w", err)
+	}
+	return nil
+}
+
+// SetManagerDRQuarantine atomically upserts the singleton Manager DR quarantine state (touches manager_dr_quarantine only).
+func (d *DB) SetManagerDRQuarantine(ctx context.Context, q DRQuarantine) error {
+	if d.sets&ManagerSet == 0 {
+		return errors.New("manager DR tables require a manager database")
+	}
+	if l := d.WriterLease(); l != nil {
+		if err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+			if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
+				return err
+			}
+			return upsertDRQuarantine(ctx, tx, managerDRQuarantineTable, q)
+		}); err != nil {
+			return fmt.Errorf("write dr_quarantine: %w", err)
+		}
+		return nil
+	}
+	if err := upsertDRQuarantine(ctx, d.pool, managerDRQuarantineTable, q); err != nil {
+		return fmt.Errorf("write dr_quarantine: %w", err)
+	}
+	return nil
 }
 
 // SetDRQuarantine atomically upserts the singleton DR quarantine state for d's default side.
@@ -315,27 +372,52 @@ func (d *DB) SetDRQuarantine(ctx context.Context, q DRQuarantine) error {
 // SetDRQuarantineFor atomically upserts the singleton DR quarantine state for part ("hub" or "manager").
 // Manager writes enforce d.WriterLease() when a live manager lease is bound to d.
 func (d *DB) SetDRQuarantineFor(ctx context.Context, part string, q DRQuarantine) error {
-	qTable, _, err := d.drTablesForPart(part)
+	switch part {
+	case "hub":
+		return d.SetHubDRQuarantine(ctx, q)
+	case "manager":
+		return d.SetManagerDRQuarantine(ctx, q)
+	default:
+		return fmt.Errorf("invalid DR part %q", part)
+	}
+}
+
+// RecordHubDREvent appends one Hub DR audit event (touches hub_dr_events only).
+func (d *DB) RecordHubDREvent(ctx context.Context, ev DREvent) (int64, error) {
+	if d.sets&HubSet == 0 {
+		return 0, errors.New("hub DR tables require a hub database")
+	}
+	seq, err := insertDREvent(ctx, d.pool, hubDREventsTable, ev)
 	if err != nil {
-		return err
+		return 0, fmt.Errorf("record dr event: %w", err)
 	}
-	if part == "manager" {
-		if l := d.WriterLease(); l != nil {
-			if err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-				if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
-					return err
-				}
-				return upsertDRQuarantine(ctx, tx, qTable, q)
-			}); err != nil {
-				return fmt.Errorf("write dr_quarantine: %w", err)
+	return seq, nil
+}
+
+// RecordManagerDREvent appends one Manager DR audit event (touches manager_dr_events only).
+func (d *DB) RecordManagerDREvent(ctx context.Context, ev DREvent) (int64, error) {
+	if d.sets&ManagerSet == 0 {
+		return 0, errors.New("manager DR tables require a manager database")
+	}
+	if l := d.WriterLease(); l != nil {
+		var seq int64
+		if err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+			if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
+				return err
 			}
-			return nil
+			var iErr error
+			seq, iErr = insertDREvent(ctx, tx, managerDREventsTable, ev)
+			return iErr
+		}); err != nil {
+			return 0, fmt.Errorf("record dr event: %w", err)
 		}
+		return seq, nil
 	}
-	if err := upsertDRQuarantine(ctx, d.pool, qTable, q); err != nil {
-		return fmt.Errorf("write dr_quarantine: %w", err)
+	seq, err := insertDREvent(ctx, d.pool, managerDREventsTable, ev)
+	if err != nil {
+		return 0, fmt.Errorf("record dr event: %w", err)
 	}
-	return nil
+	return seq, nil
 }
 
 // RecordDREvent appends one audit event to d's default side and returns its sequence number.
@@ -346,31 +428,43 @@ func (d *DB) RecordDREvent(ctx context.Context, ev DREvent) (int64, error) {
 // RecordDREventFor appends one audit event for part ("hub" or "manager") and returns its sequence number.
 // Manager writes enforce d.WriterLease() when a live manager lease is bound to d.
 func (d *DB) RecordDREventFor(ctx context.Context, part string, ev DREvent) (int64, error) {
-	_, eTable, err := d.drTablesForPart(part)
+	switch part {
+	case "hub":
+		return d.RecordHubDREvent(ctx, ev)
+	case "manager":
+		return d.RecordManagerDREvent(ctx, ev)
+	default:
+		return 0, fmt.Errorf("invalid DR part %q", part)
+	}
+}
+
+func (d *DB) listDREventsFrom(ctx context.Context, table, kind string, limit int) ([]DREvent, error) {
+	if kind != "" && !slices.Contains(drEventKinds, kind) {
+		return nil, fmt.Errorf("invalid dr event kind filter %q", kind)
+	}
+	limit = min(max(limit, 1), 500)
+	rows, err := d.pool.Query(ctx, `SELECT seq, kind, outcome, promote_ref, operator, detail::text, created_at
+		FROM `+table+` WHERE ($1 = '' OR kind = $1) ORDER BY seq DESC LIMIT $2`, kind, limit)
 	if err != nil {
-		return 0, err
+		return nil, fmt.Errorf("list dr events: %w", err)
 	}
-	if part == "manager" {
-		if l := d.WriterLease(); l != nil {
-			var seq int64
-			if err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-				if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
-					return err
-				}
-				var iErr error
-				seq, iErr = insertDREvent(ctx, tx, eTable, ev)
-				return iErr
-			}); err != nil {
-				return 0, fmt.Errorf("record dr event: %w", err)
-			}
-			return seq, nil
-		}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (DREvent, error) { return scanDREventRow(r) })
+}
+
+// ListHubDREvents returns up to limit recent Hub DR audit events ordered newest-first (touches hub_dr_events only).
+func (d *DB) ListHubDREvents(ctx context.Context, kind string, limit int) ([]DREvent, error) {
+	if d.sets&HubSet == 0 {
+		return nil, errors.New("hub DR tables require a hub database")
 	}
-	seq, err := insertDREvent(ctx, d.pool, eTable, ev)
-	if err != nil {
-		return 0, fmt.Errorf("record dr event: %w", err)
+	return d.listDREventsFrom(ctx, hubDREventsTable, kind, limit)
+}
+
+// ListManagerDREvents returns up to limit recent Manager DR audit events ordered newest-first (touches manager_dr_events only).
+func (d *DB) ListManagerDREvents(ctx context.Context, kind string, limit int) ([]DREvent, error) {
+	if d.sets&ManagerSet == 0 {
+		return nil, errors.New("manager DR tables require a manager database")
 	}
-	return seq, nil
+	return d.listDREventsFrom(ctx, managerDREventsTable, kind, limit)
 }
 
 // ListDREvents returns up to limit recent DR audit events ordered newest-first for d's default side.
@@ -380,20 +474,48 @@ func (d *DB) ListDREvents(ctx context.Context, kind string, limit int) ([]DREven
 
 // ListDREventsFor returns up to limit recent DR audit events ordered newest-first for part.
 func (d *DB) ListDREventsFor(ctx context.Context, part, kind string, limit int) ([]DREvent, error) {
-	_, eTable, err := d.drTablesForPart(part)
+	switch part {
+	case "hub":
+		return d.ListHubDREvents(ctx, kind, limit)
+	case "manager":
+		return d.ListManagerDREvents(ctx, kind, limit)
+	default:
+		return nil, fmt.Errorf("invalid DR part %q", part)
+	}
+}
+
+func (d *DB) latestDREventFrom(ctx context.Context, table, kind, outcome string) (DREvent, bool, error) {
+	if !slices.Contains(drEventKinds, kind) {
+		return DREvent{}, false, fmt.Errorf("invalid dr event kind %q", kind)
+	}
+	if outcome != "" && !slices.Contains(drEventOutcomes, outcome) {
+		return DREvent{}, false, fmt.Errorf("invalid dr event outcome %q", outcome)
+	}
+	ev, err := scanDREventRow(d.pool.QueryRow(ctx, `SELECT seq, kind, outcome, promote_ref, operator, detail::text, created_at
+		FROM `+table+` WHERE kind = $1 AND ($2 = '' OR outcome = $2) ORDER BY seq DESC LIMIT 1`, kind, outcome))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return DREvent{}, false, nil
+	}
 	if err != nil {
-		return nil, err
+		return DREvent{}, false, fmt.Errorf("read latest dr event: %w", err)
 	}
-	if kind != "" && !slices.Contains(drEventKinds, kind) {
-		return nil, fmt.Errorf("invalid dr event kind filter %q", kind)
+	return ev, true, nil
+}
+
+// LatestHubDREvent returns the newest Hub DR event matching kind and optional outcome (touches hub_dr_events only).
+func (d *DB) LatestHubDREvent(ctx context.Context, kind, outcome string) (DREvent, bool, error) {
+	if d.sets&HubSet == 0 {
+		return DREvent{}, false, errors.New("hub DR tables require a hub database")
 	}
-	limit = min(max(limit, 1), 500)
-	rows, err := d.pool.Query(ctx, `SELECT seq, kind, outcome, promote_ref, operator, detail::text, created_at
-		FROM `+eTable+` WHERE ($1 = '' OR kind = $1) ORDER BY seq DESC LIMIT $2`, kind, limit)
-	if err != nil {
-		return nil, fmt.Errorf("list dr events: %w", err)
+	return d.latestDREventFrom(ctx, hubDREventsTable, kind, outcome)
+}
+
+// LatestManagerDREvent returns the newest Manager DR event matching kind and optional outcome (touches manager_dr_events only).
+func (d *DB) LatestManagerDREvent(ctx context.Context, kind, outcome string) (DREvent, bool, error) {
+	if d.sets&ManagerSet == 0 {
+		return DREvent{}, false, errors.New("manager DR tables require a manager database")
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (DREvent, error) { return scanDREventRow(r) })
+	return d.latestDREventFrom(ctx, managerDREventsTable, kind, outcome)
 }
 
 // LatestDREvent returns the newest DR event matching kind and optional outcome for d's default side.
@@ -403,25 +525,14 @@ func (d *DB) LatestDREvent(ctx context.Context, kind, outcome string) (DREvent, 
 
 // LatestDREventFor returns the newest DR event matching kind and optional outcome for part.
 func (d *DB) LatestDREventFor(ctx context.Context, part, kind, outcome string) (DREvent, bool, error) {
-	_, eTable, err := d.drTablesForPart(part)
-	if err != nil {
-		return DREvent{}, false, err
+	switch part {
+	case "hub":
+		return d.LatestHubDREvent(ctx, kind, outcome)
+	case "manager":
+		return d.LatestManagerDREvent(ctx, kind, outcome)
+	default:
+		return DREvent{}, false, fmt.Errorf("invalid DR part %q", part)
 	}
-	if !slices.Contains(drEventKinds, kind) {
-		return DREvent{}, false, fmt.Errorf("invalid dr event kind %q", kind)
-	}
-	if outcome != "" && !slices.Contains(drEventOutcomes, outcome) {
-		return DREvent{}, false, fmt.Errorf("invalid dr event outcome %q", outcome)
-	}
-	ev, err := scanDREventRow(d.pool.QueryRow(ctx, `SELECT seq, kind, outcome, promote_ref, operator, detail::text, created_at
-		FROM `+eTable+` WHERE kind = $1 AND ($2 = '' OR outcome = $2) ORDER BY seq DESC LIMIT 1`, kind, outcome))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return DREvent{}, false, nil
-	}
-	if err != nil {
-		return DREvent{}, false, fmt.Errorf("read latest dr event: %w", err)
-	}
-	return ev, true, nil
 }
 
 // ListDRUncertainSideEffects lists rows from dr_uncertain_side_effects ordered by seq ASC.

@@ -45,7 +45,7 @@ func (b *supersededBuf) String() string {
 	return b.buf.String()
 }
 
-func writeTestManagerConfig(t *testing.T, dir string, cfg assistant.ManagerConfig) {
+func writeTestManagerConfig(t *testing.T, dir string, cfg managerconf.ManagerConfig) {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -54,7 +54,7 @@ func writeTestManagerConfig(t *testing.T, dir string, cfg assistant.ManagerConfi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, assistant.ManagerFile), raw, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, managerconf.File), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -62,7 +62,7 @@ func writeTestManagerConfig(t *testing.T, dir string, cfg assistant.ManagerConfi
 func TestRunBoundManagerSupersededEntersSilentStandby(t *testing.T) {
 	isolate(t)
 	dir := filepath.Join(t.TempDir(), "mgr")
-	writeTestManagerConfig(t, dir, assistant.ManagerConfig{ID: "m-sup1", Hub: "http://127.0.0.1:1", Token: "tok-old"})
+	writeTestManagerConfig(t, dir, managerconf.ManagerConfig{ID: "m-sup1", Hub: "http://127.0.0.1:1", Token: "tok-old"})
 
 	origRun, origRestart, origPoll, origProbe := runManagerWith, restart, revokedPoll, probeToken
 	t.Cleanup(func() {
@@ -70,7 +70,7 @@ func TestRunBoundManagerSupersededEntersSilentStandby(t *testing.T) {
 	})
 	revokedPoll = 15 * time.Millisecond
 	restart = nil
-	probeToken = func(context.Context, *assistant.ManagerConfig) error {
+	probeToken = func(context.Context, *managerconf.ManagerConfig) error {
 		t.Error("probeToken must never be called during superseded standby")
 		return nil
 	}
@@ -112,7 +112,7 @@ func TestRunBoundManagerSupersededEntersSilentStandby(t *testing.T) {
 	}
 
 	// Writing a new token to manager.json wakes it from standby.
-	writeTestManagerConfig(t, dir, assistant.ManagerConfig{ID: "m-sup1", Hub: "http://127.0.0.1:1", Token: "tok-new"})
+	writeTestManagerConfig(t, dir, managerconf.ManagerConfig{ID: "m-sup1", Hub: "http://127.0.0.1:1", Token: "tok-new"})
 	select {
 	case <-secondStarted:
 	case <-time.After(5 * time.Second):
@@ -143,7 +143,7 @@ func TestRunBuiltinBoundSupersededEntersSilentStandby(t *testing.T) {
 	})
 	revokedPoll = 15 * time.Millisecond
 	restart = nil
-	probeToken = func(context.Context, *assistant.ManagerConfig) error {
+	probeToken = func(context.Context, *managerconf.ManagerConfig) error {
 		t.Error("probeToken must never be called during superseded standby")
 		return nil
 	}

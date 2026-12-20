@@ -330,9 +330,13 @@ var (
 		"not yet executed", "not executed",
 	}
 
-	resolvedLineHints = []string{
+	resolvedPhraseHints = []string{
 		"已批准", "已通过", "已确认", "已执行", "已解决", "已过期", "误报", // i18n-ignore: resolved/stale qualifiers in workspace documents
-		"approved", "already approved", "resolved", "completed", "executed", "stale marker", "false positive",
+		"already approved", "already executed", "stale marker", "false positive",
+	}
+
+	resolvedWordHints = []string{
+		"approved", "resolved", "completed", "executed",
 	}
 )
 
@@ -407,21 +411,68 @@ func isUncheckedCheckbox(trimmed string) bool {
 	return strings.HasPrefix(trimmed, "- [ ]") || strings.HasPrefix(trimmed, "* [ ]")
 }
 
-func lineMarkedResolved(lowerLine, marker string) bool {
-	for _, hint := range resolvedLineHints {
-		if hint == "executed" && (marker == "not executed" || marker == "not yet executed") {
-			// Check whether "executed" also appears outside "not executed" / "not yet executed".
-			cleaned := strings.ReplaceAll(strings.ReplaceAll(lowerLine, "not yet executed", ""), "not executed", "")
-			if strings.Contains(cleaned, "executed") {
-				return true
-			}
-			continue
+func lineMarkedResolved(lowerLine, _ string) bool {
+	for _, phrase := range resolvedPhraseHints {
+		if strings.Contains(lowerLine, phrase) {
+			return true
 		}
-		if strings.Contains(lowerLine, hint) {
+	}
+	for _, word := range resolvedWordHints {
+		if hasUnnegatedWord(lowerLine, word) {
 			return true
 		}
 	}
 	return false
+}
+
+// hasUnnegatedWord reports whether word appears in lower on ASCII letter boundaries (so "unapproved" does not match
+// "approved") without an immediate negation token ("not", "not yet", "never", "no") separated by spaces, hyphens,
+// or underscores (so "not_executed", "not-executed", and "not executed" do not match "executed").
+func hasUnnegatedWord(lower, word string) bool {
+	for offset := 0; offset < len(lower); {
+		idx := strings.Index(lower[offset:], word)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(word)
+		beforeLetter := start > 0 && isASCIILetter(lower[start-1])
+		afterLetter := end < len(lower) && isASCIILetter(lower[end])
+		if !beforeLetter && !afterLetter && !precededByNegation(lower[:start]) {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
+func isASCIILetter(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
+func precededByNegation(prefix string) bool {
+	trimmed := strings.TrimRight(prefix, " \t-_/")
+	if len(trimmed) == len(prefix) {
+		return false
+	}
+	prev := lastASCIIWord(trimmed)
+	switch prev {
+	case "not", "never", "no":
+		return true
+	case "yet":
+		beforeYet := strings.TrimRight(trimmed[:len(trimmed)-len("yet")], " \t-_/")
+		return lastASCIIWord(beforeYet) == "not"
+	}
+	return false
+}
+
+func lastASCIIWord(s string) string {
+	end := len(s)
+	start := end
+	for start > 0 && isASCIILetter(s[start-1]) {
+		start--
+	}
+	return s[start:end]
 }
 
 func matchStructuredStatusLine(trimmed string) (string, bool) {

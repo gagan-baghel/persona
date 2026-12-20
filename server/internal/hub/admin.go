@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -43,6 +44,7 @@ type adminState struct {
 	// core is the converged httpauth component (auth/setup/scope/books/handlers), built once and bound to h.
 	coreOnce sync.Once
 	core     *httpauth.Admin
+	dr       httpauth.DRRuntime
 
 	setup          *setupCode  // the first-run setup code (admin_setupcode.go), nil when none is live
 	failures       authLimiter // failed sign-ins per source
@@ -145,6 +147,7 @@ func (h *Hub) adminRoutes(mux *http.ServeMux, api, web http.Handler) http.Handle
 	h.adminExtensionRoutes(closed)
 	// Hub mesh (docs/archive/operations/plan-hub-mesh.md 2.7): /peers and /routes, from the mesh's own file.
 	h.registerPeerAdmin(closed)
+	h.adminDRRoutes(closed)
 	h.peerCLIRoutes(open) // personad hub pair --peer, personad hub peer … (peer_admin.go)
 	h.peerTokenRoutes(open)
 	signedIn := jsonRouteErrors(closed)
@@ -165,6 +168,10 @@ func (h *Hub) adminRoutes(mux *http.ServeMux, api, web http.Handler) http.Handle
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if h.drQuarantined() && !httpauth.AllowedAdminWriteDuringDR(r.URL.Path) {
+				writeErrCode(w, http.StatusServiceUnavailable, h.admin.dr.ErrorCode(), errors.New("hub is in DR quarantine safe mode"))
+				return
+			}
 			if code, err := adminWriteCheck(r); err != nil {
 				writeErrCode(w, http.StatusForbidden, code, err)
 				return
@@ -422,7 +429,8 @@ func (h *Hub) adminDeps() httpauth.Deps {
 				},
 			}, nil
 		},
-		TLSPin: h.tlsPin,
+		TLSPin:  h.tlsPin,
+		TLSPins: h.tlsPins,
 		Endpoints: func() []httpauth.EndpointView {
 			eps := h.endpointList()
 			out := make([]httpauth.EndpointView, len(eps))
@@ -545,6 +553,108 @@ func (h *Hub) machineDeps() httpauth.MachineDeps {
 		},
 		MeshView: func() any { return h.meshView() },
 	}
+}
+
+func (h *Hub) drQuarantined() bool { return h != nil && h.admin.dr.Quarantined() }
+func (h *Hub) drSelfFenced() bool  { return h != nil && h.admin.dr.SelfFenced() }
+func (h *Hub) drInstance() string  { return h.admin.dr.Instance() }
+
+func (h *Hub) loadDRStartup(ctx context.Context) { h.admin.dr.LoadStartup(ctx, h.store, h.logf) }
+
+func (h *Hub) drCenterInstance() string {
+	if h.isCenter() {
+		return h.drInstance()
+	}
+	center := h.centerID()
+	if rec := h.recordOf(center); rec != nil && rec.Instance != "" {
+		return rec.Instance
+	}
+	return h.admin.dr.KnownInstance(center)
+}
+
+func (h *Hub) enterDRSelfFence(ctx context.Context, localTerm, observedTerm int64, observedFrom, reason string) {
+	if !h.admin.dr.EnterSelfFence(ctx, h.store, localTerm, observedTerm, observedFrom, reason, h.logf) {
+		return
+	}
+	h.peerComponent().FencePeerLinks()
+	h.forceAssistantUpdated()
+	h.devicesConfigChanged()
+	h.dropAppConnections("dr_self_fenced")
+	h.fleetRegroup()
+}
+
+func (h *Hub) checkDRPeerHello(peerHubID string, hello federation.Hello) error {
+	if h.drSelfFenced() {
+		return federation.ErrDRSelfFenced
+	}
+	if res := federation.EvaluateDRFence(h.hubID(), h.drInstance(), h.group(), false, peerHubID, string(hello.Center), hello.Term, hello.Instance); res.Action() == federation.DRFenceSelfFence {
+		h.enterDRSelfFence(context.Background(), res.LocalTerm(), res.ObservedTerm(), res.ObservedFrom(), res.Reason())
+		return federation.ErrDRSelfFenced
+	}
+	return nil
+}
+
+func (h *Hub) applyDRPeerHello(l *federation.Link) error {
+	if h.drSelfFenced() {
+		return federation.ErrDRSelfFenced
+	}
+	if l == nil {
+		return nil
+	}
+	if l.Info.Center != "" && l.Info.Instance != "" {
+		h.admin.dr.RememberInstance(string(l.Info.Center), l.Info.Instance)
+	}
+	res := federation.EvaluateDRFence(h.hubID(), h.drInstance(), h.group(), h.drSelfFenced(), l.HubID, string(l.Info.Center), l.Info.Term, l.Info.Instance)
+	switch res.Action() {
+	case federation.DRFenceSelfFence:
+		h.enterDRSelfFence(context.Background(), res.LocalTerm(), res.ObservedTerm(), res.ObservedFrom(), res.Reason())
+		return federation.ErrDRSelfFenced
+	case federation.DRFenceDemote, federation.DRFenceAdopt:
+		h.adoptPeerGroupInstance(l, meshGroup{Center: string(l.Info.Center), Term: l.Info.Term}, l.Info.Instance, "peer hello from "+shortID(l.HubID))
+	}
+	return nil
+}
+
+func (h *Hub) drHandlerDeps() httpauth.DRHandlerDeps {
+	var dir, dbURL string
+	var externalMgr bool
+	if h.cfg != nil {
+		dir, dbURL, externalMgr = h.cfg.dir, h.cfg.DatabaseURL, h.cfg.Assistant.External
+	}
+	return httpauth.DRHandlerDeps{
+		Runtime: &h.admin.dr, Store: h.store, Dir: dir, HubDatabaseURL: dbURL, ExternalManager: externalMgr, Logf: h.logf,
+		OnUnquarantine: func() {
+			h.forceAssistantUpdated()
+			h.devicesConfigChanged()
+			h.fleetRegroup()
+			h.peerComponent().ResumePeerDialers()
+			h.meshTouch()
+		},
+	}
+}
+
+func (h *Hub) adminDRRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/admin/dr/status", func(w http.ResponseWriter, r *http.Request) {
+		httpauth.ServeDRStatus(w, r, h.drHandlerDeps())
+	})
+	mux.HandleFunc("GET /api/v1/admin/dr/uncertain", func(w http.ResponseWriter, r *http.Request) {
+		httpauth.ServeDRUncertainList(w, r, h.drHandlerDeps())
+	})
+	mux.HandleFunc("POST /api/v1/admin/dr/uncertain/{seq}/resolve", func(w http.ResponseWriter, r *http.Request) {
+		httpauth.ServeDRUncertainResolve(w, r, h.drHandlerDeps())
+	})
+	mux.HandleFunc("POST /api/v1/admin/dr/unquarantine", func(w http.ResponseWriter, r *http.Request) {
+		httpauth.ServeDRUnquarantine(w, r, h.drHandlerDeps())
+	})
+}
+
+func (h *Hub) adminTLSRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/admin/tls/status", func(w http.ResponseWriter, r *http.Request) {
+		httpauth.ServeTLSStatus(w, r, h.tlsHandlerDeps())
+	})
+	mux.HandleFunc("POST /api/v1/admin/tls/rotate", func(w http.ResponseWriter, r *http.Request) {
+		httpauth.ServeTLSRotate(w, r, h.tlsHandlerDeps())
+	})
 }
 
 // adminScopeHTTP converts the root effective scope (lowercase fields) to the httpauth alias shape.

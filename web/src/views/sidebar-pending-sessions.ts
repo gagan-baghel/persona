@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { t } from "../i18n";
-import { api } from "../lib/api";
+import { api, isAppTooOld } from "../lib/api";
 import { PAGE_SIZE, type ListPage } from "../lib/session-list";
 import { onHubEvent } from "../lib/store";
 import type { Session } from "../lib/types";
@@ -46,12 +46,13 @@ export function usePendingWorkSessions(manager: string | undefined) {
     let reading = false, dirty = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const schedule = (delay = REFRESH_DELAY) => {
+      if (isAppTooOld()) return;
       dirty = true;
       if (!reading && timer === undefined && document.visibilityState !== "hidden") timer = setTimeout(() => void refresh(), delay);
     };
     const refresh = async () => {
       timer = undefined;
-      if (abort.signal.aborted || !dirty || document.visibilityState === "hidden") return;
+      if (abort.signal.aborted || !dirty || document.visibilityState === "hidden" || isAppTooOld()) return;
       reading = true;
       dirty = false;
       let delay = REFRESH_DELAY;
@@ -60,11 +61,13 @@ export function usePendingWorkSessions(manager: string | undefined) {
         revision = next.revision;
         setSnapshot({ manager, sessions: next.sessions });
       } catch {
-        dirty = true;
-        delay = RETRY_DELAY;
+        if (!isAppTooOld()) {
+          dirty = true;
+          delay = RETRY_DELAY;
+        }
       } finally {
         reading = false;
-        if (dirty && !abort.signal.aborted) schedule(delay);
+        if (dirty && !abort.signal.aborted && !isAppTooOld()) schedule(delay);
       }
     };
     const offList = onHubEvent("sessions_list", (msg) => { if (revision === undefined || revision !== msg?.revision) schedule(); });

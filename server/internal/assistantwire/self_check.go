@@ -400,6 +400,7 @@ type SelfCheckInstructionBloat struct {
 
 // SelfCheckReport is the structured daily self-check payload and its localized summary lines.
 type SelfCheckReport struct {
+	RuleAudit        *RuleAuditSummary          `json:"rule_audit,omitempty"`
 	WindowHours      int                        `json:"window_hours"`
 	Since            time.Time                  `json:"since"`
 	Until            time.Time                  `json:"until"`
@@ -428,4 +429,21 @@ func (r SelfCheckReport) Actionable() bool {
 		}
 	}
 	return false
+}
+
+// RuleAuditSummary counts unique sampled replies and their distinct rule violations in one window.
+type RuleAuditSummary struct {
+	Uncertain   int                `json:"uncertain,omitempty"`
+	Sampled     int                `json:"sampled,omitempty"`
+	Compliant   int                `json:"compliant,omitempty"`
+	Violations  int                `json:"violations,omitempty"`
+	TopRepeated []RuleAuditExample `json:"top_repeated,omitempty"`
+	Examples    []RuleAuditExample `json:"examples,omitempty"`
+}
+
+// RuleAuditExample is the latest short explanation for one rule in the window.
+type RuleAuditExample struct {
+	RuleID  LedgerEntryID `json:"rule_id,omitempty"`
+	Count   int           `json:"count,omitempty"`
+	Summary string        `json:"summary,omitempty"`
 }

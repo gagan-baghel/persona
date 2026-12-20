@@ -644,7 +644,12 @@ func (s *Service) retractStaleSupervisePending(id string) (superviseSignal, bool
 func (s *Service) restoreDeferred(signals []superviseSignal, now, prev time.Time, busyTo string) (notable bool) {
 	signals = slices.Clone(signals)
 	for i := range signals {
-		signals[i].hold = signals[i].hold.Defer(now, time.Time{}, busyTo)
+		g := &signals[i]
+		if g.deadlineWake() {
+			g.hold, g.NotBefore = g.hold.DeferDeadline(now, g.NotBefore, busyTo)
+		} else {
+			g.hold = g.hold.Defer(now, time.Time{}, busyTo)
+		}
 		notable = notable || signals[i].hold.Notable()
 	}
 	s.restoreDigest(signals, now, prev)
@@ -690,6 +695,9 @@ func (s *Service) restoreDigest(signals []superviseSignal, at, prev time.Time) {
 			b.pending[g.id()] = joinOutageRecovery(g, cur)
 		}
 		if p := b.pending[g.id()]; newer && p.Key == g.Key {
+			if p.deadlineWake() && g.NotBefore.After(p.NotBefore) {
+				p.NotBefore = g.NotBefore
+			}
 			p.hold = p.hold.Later(g.hold) // the same stretch raised meanwhile keeps the longer hold
 			b.pending[g.id()] = p
 		}

@@ -155,8 +155,8 @@ import PersonaWire
         #expect(plan.hasDeferredTasks)
         #expect(plan.isPendingStart)
         #expect(plan.pendingTaskCount == 1)
-        #expect(plan.tasks[1].permissionConfirmation?.roleLabel == "Builder")
-        #expect(plan.tasks[1].permissionConfirmation?.roleHandle == "worker")
+        #expect(plan.tasks[1].permissionConfirmation?.role == "Builder")
+        #expect(plan.tasks[1].permissionConfirmation?.roleId == "worker")
 
         let hub = FakeHub()
         var hitPermissionStart = false
@@ -311,10 +311,10 @@ import PersonaWire
         planChoices.preview = PlanPermissionReview(
             permissions: [
                 TaskPermissionPreview(requested: "auto", effective: "auto", source: "agent", revision: "rev-1",
-                                      allowedModes: ["default", "auto"], machine: "studio", roleLabel: "Builder",
+                                      allowedModes: ["default", "auto"], machine: "studio", role: "Builder",
                                       workspace: "/Users/me/persona", agent: "claude"),
                 TaskPermissionPreview(requested: "auto", effective: "", source: "agent", reason: "unsupported",
-                                      revision: "", allowedModes: ["default"], machine: "laptop", roleLabel: "Builder",
+                                      revision: "", allowedModes: ["default"], machine: "laptop", role: "Builder",
                                       workspace: "/Users/me/persona", agent: "codex"),
             ],
             readyCount: 1,

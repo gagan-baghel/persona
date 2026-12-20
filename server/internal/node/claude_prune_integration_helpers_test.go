@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -6,23 +8,6 @@ import (
 	"strings"
 	"testing"
 )
-
-// overflowFixtureText is the exact production gateway fixture (#24951), used verbatim as a positive.
-const overflowFixtureText = "prompt length 1202961 exceeds max length 1040384"
-
-func pruningLine(typ string, extra ...string) string {
-	parts := []string{`"type":"` + typ + `"`}
-	for _, e := range extra {
-		if e = strings.TrimSuffix(e, ","); e != "" {
-			parts = append(parts, e)
-		}
-	}
-	return "{" + strings.Join(parts, ",") + "}"
-}
-
-func prunePrompt(uuid, text string) string {
-	return pruningLine("user", `"uuid":"`+uuid+`"`, `"message":{"role":"user","content":`+quote(text)+`}`)
-}
 
 func pruneToolResult(uuid string) string {
 	return pruningLine("user", `"uuid":"`+uuid+`"`,
@@ -34,50 +19,8 @@ func pruneAssistant(uuid, stopReason, content string) string {
 		stopReason+`"content":`+content+`}`)
 }
 
-func pruneSynthetic(uuid, extra, content string) string {
-	return pruningLine("assistant", `"uuid":"`+uuid+`"`, extra,
-		`"message":{"role":"assistant","model":"<synthetic>","content":`+content+`}`)
-}
-
-func pruneText(s string) string { return `[{"type":"text","text":` + quote(s) + `}]` }
-
-func quote(s string) string {
-	var b strings.Builder
-	b.WriteByte('"')
-	for _, r := range s {
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	b.WriteByte('"')
-	return b.String()
-}
-
 func cleanTurn(text string) []string {
 	return []string{prunePrompt("u-"+text, text), pruneAssistant("a-"+text, `"stop_reason":"end_turn",`, pruneText("done "+text))}
-}
-
-func refusalTurnLines(text string) []string {
-	return []string{
-		prunePrompt("u-r-"+text, text),
-		pruningLine("system", `"subtype":"model_refusal_no_fallback"`),
-		pruneSynthetic("e-r-"+text, `"error":"invalid_request",`,
-			pruneText("API Error: Opus 5.5 can't help with this. Start a new session to continue.")),
-	}
-}
-
-func writePruneFile(t *testing.T, lines []string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), pruneID+".jsonl")
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func readPruneFile(t *testing.T, path string) string {

@@ -166,7 +166,7 @@ private struct ReplySpeechTurnObserver: View {
                     confirmed = page?.items.last(where: { $0.role == "assistant" && $0.kind == .text && $0.narration != true })?.id
                     guard !Task.isCancelled, model.replySpeech === turns, confirmed == pending.id else { return }
                 }
-                guard let item = turns.take(from: store, foldBackground: model.mainBackgroundFolded,
+                guard let item = turns.take(from: store, foldBackground: model.backgroundFolded(for: key.group),
                                             foldRelay: model.assistantConfig?.foldRoutineRelayReplies == true,
                                             needsAttention: ChatLines.needsReplyAttention(model.session(key)),
                                             confirmed: confirmed) else { return }

@@ -71,8 +71,8 @@ import everyday_copy_ratchet  # noqa: E402
 import docs_english_ratchet  # noqa: E402
 import wire_types_ratchet  # noqa: E402
 import ui_placement_ratchet as placement
-from ui_governance import (approvals, discovery, gates, integrity, native_host_guard, pages, policy, registry, slots,
-                           system_surfaces, web_host_guard)
+from ui_governance import (budgets, discovery, gates, integrity, native_host_guard, pages, policy,
+                           registry, slots, system_surfaces, web_host_guard)
 
 GIT_TIMEOUT = 120  # seconds for one git command; a large change lists and reads its files in a few
 LS_TREE_CHUNK = 500  # paths per git ls-tree call, well under any command-line limit
@@ -86,8 +86,8 @@ UI_GUARDS = {
     "scripts/test/core_paths.py", "scripts/test/module_classification.py",
     "scripts/operations/pr_watch_verify.py", "scripts/operations/pr_watch_review.py",
     ".github/workflows/ui-governance.yml", ".claude/skills/pr-review-merge-loop/SKILL.md",
-    "spec/ui-governance/slots.json", "spec/ui-governance/page-exemptions.json", "spec/ui-governance/approved-defaults.json",
-    "spec/ui-governance/parent-gates.json",
+    "spec/ui-governance/slots.json", "spec/ui-governance/page-exemptions.json",
+    "spec/ui-governance/parent-gates.json", "spec/ui-governance/region-budgets.json",
 }
 
 
@@ -761,7 +761,7 @@ def ui_parity_failures(change, migrating):
     tree = change.repo.run(["ls-tree", "-r", "--name-only", "-z", change.base, "--", parity.WEB_VIEWS, parity.CATALOG])
     candidates = tree.decode("utf-8", "surrogateescape").split("\0") + change.touched
     bindings = {path for path in candidates if parity.web_binding(path) or parity.catalog_source(path)}
-    paths = parity.SOURCES | bindings
+    paths = parity.SOURCES | bindings | {budgets.PATH}
     merged = ui_merged(change, paths)
     base = change.repo.blobs(change.base, paths)
     missing = parity.SOURCES - base.keys()
@@ -777,16 +777,24 @@ def ui_parity_failures(change, migrating):
 
     before, after = snapshot(base), snapshot(merged)
     problems = Counter(after.problems) - Counter(before.problems)
-    # Owner-approved defaults come from the trusted base only: a change cannot approve its own (approvals.py).
-    approved = approvals.parse(change.repo.blobs(change.base, [approvals.PATH]).get(approvals.PATH))
+    # Region pinned budgets are trusted-base only for the allow/graduation rules; the candidate table is used
+    # solely for completeness/truthfulness of the manifest this change proposes.
+    base_budgets = budgets.parse(change.repo.blobs(change.base, [budgets.PATH]).get(budgets.PATH))
+    candidate_budgets = budgets.parse(merged.get(budgets.PATH))
     # Parent gates: the binding may be the change's own, but whether the gate is off by default is read from the
     # trusted base features.yaml / opt-in module list (gates.py). A graduation transition is reported separately.
     gate_context = gates.context_from_change(change)
     gate_evaluation = gates.evaluate(*gate_context)
-    failures = list(problems.elements()) + policy.failures(before.defaults, after.defaults, approved, gate_evaluation)
+    failures = list(problems.elements()) + policy.failures(before.defaults, after.defaults, gate_evaluation,
+                                                           base_budgets)
     failures.extend(gate_evaluation.problems)
-    # The exemption table is the trusted base copy parsed above; a row the graduation change itself adds is absent.
-    failures.extend(gates.graduation_failures(gate_evaluation.graduations, after.defaults, approved))
+    # Graduation is exempt only by a fitting trusted-base pinned budget; the caller passes the base copy.
+    failures.extend(gates.graduation_failures(gate_evaluation.graduations, after.defaults, base_budgets))
+    # The proposed budget manifest must cover every pinned region/scope in the merged tree and never under-count it.
+    failures.extend(budgets.coverage_problems(candidate_budgets, after.defaults))
+    # Its base->head diff must not raise/freeze-high-density or reserve unearned headroom for a new high-density row or
+    # scope; the merged defaults supply the actual pinned count for the zero-free-slot rule.
+    failures.extend(budgets.change_problems(base_budgets, candidate_budgets, after.defaults))
     if migrating:
         for key in sorted(before.defaults.keys() | after.defaults.keys()):
             if before.defaults.get(key) != after.defaults.get(key):
@@ -813,26 +821,23 @@ def ui_placement_failures(change, *, migrating=False):
     if baseline not in original:
         raise CheckError(f"{baseline}: missing base UI placement configuration; restore it and retry")
     config = ui_merged(change, {baseline} | guards)
-    missing = [path for path, data in config.items() if data is None or not data.strip()
+    missing = [path for path, data in config.items()
+               if data is None or not data.strip()
                or (change.head, path) in change.repo.symlinks]
     if missing:
         return [f"{path}: the merge removes UI placement configuration or a guard" for path in missing], []
-    freeze_problems = []
     try:
         if guards:
             print("Core UI Governance: checking guard edits with trusted rules: " + ", ".join(sorted(guards)))
-        if approvals.PATH in guards:
-            # The rows this change adds or removes take effect for the changes after it; show them, and read the
-            # merged table now so a malformed row fails here rather than in the next change.
-            base_rows = approvals.parse(change.repo.blobs(change.base, [approvals.PATH]).get(approvals.PATH))
-            candidate_rows = approvals.parse(config[approvals.PATH])
-            for line in approvals.changes(base_rows, candidate_rows):
+        if budgets.PATH in guards:
+            # Show the manifest's base->head diff; the objective diff rules (high-density freeze, low cap, and the
+            # zero-headroom check against merged counts) run in ui_parity_failures, which has the merged defaults.
+            base_budget_rows = budgets.parse(change.repo.blobs(change.base, [budgets.PATH]).get(budgets.PATH))
+            candidate_budget_rows = budgets.parse(config[budgets.PATH])
+            for line in budgets.changes(base_budget_rows, candidate_budget_rows):
                 print("Core UI Governance: " + line)
-            # The table is frozen (#36134): added or changed rows need a public approval permalink, while the single
-            # grandfathered base row keeps its legacy shape.
-            freeze_problems = approvals.freeze_problems(base_rows, candidate_rows)
-        failures = [error for path in sorted(guards) for error in integrity.failures(path, config[path], UI_GUARDS)]
-        failures.extend(freeze_problems)
+        failures = [error for path in sorted(guards)
+                    for error in integrity.failures(path, config[path], UI_GUARDS)]
         before = placement.parse_baseline(original[baseline])
         allowed = placement.parse_baseline(config[baseline])
         failures.extend(placement.baseline_raises(before, allowed))

@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/spendcap"
 )
 
 // Run runs what the assistant does on its own until ctx ends: the scheduled tasks, closing finished tasks' agents, the
@@ -101,6 +102,7 @@ func (s *Service) Close() {
 	s.todoViewsStop()
 	s.stopIdleArchiveAuditRetry()
 	s.drainInflight(2 * time.Second)
+	_ = spendcap.Default().FlushWithTimeout(2 * time.Second)
 }
 
 // runSuperviseLoop executes one catch-up sweep immediately on startup so a newly promoted slot does not wait a full

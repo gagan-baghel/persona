@@ -118,12 +118,7 @@ func (c *client) writeWS(ctx context.Context, conn wsWriter, keepAlive func(hear
 	defer pong.Stop()
 	var pongDeadline <-chan time.Time
 	var pingStarted time.Time
-	var pingCancel context.CancelFunc
-	defer func() {
-		if pingCancel != nil {
-			pingCancel()
-		}
-	}()
+	var pingCancel context.CancelFunc // a child of ctx: the deferred cancel above ends an outstanding ping too
 	result := make(chan error, 1)
 	startPing := func() error {
 		if c.hub.rejectDisabledReadOnly(c) {
@@ -261,9 +256,11 @@ func (c *client) writeWS(ctx context.Context, conn wsWriter, keepAlive func(hear
 			continue
 		}
 		b = c.boundedSocketFrame(b)
+		c.frameMu.Lock() // rejectClientHello holds it from its error frame through its close
 		writeCtx, stopWrite := context.WithTimeout(ctx, 20*time.Second)
 		err := conn.Write(writeCtx, websocket.MessageText, b)
 		stopWrite()
+		c.frameMu.Unlock()
 		if err != nil {
 			return err
 		}

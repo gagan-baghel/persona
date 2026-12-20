@@ -738,3 +738,92 @@ describe("BackgroundFoldGroup server KindFold(scope='background') lazy expansion
     expect(host.textContent).toContain("Continued lazy patrol report.");
   });
 });
+
+describe("groupAssistantLines Plan A settled dispatched task/plan coalescing (#36137)", () => {
+  const startedPlanFeed = (id: string, ts: string, planId = `plan-${id}`): FeedItem => ({
+    id,
+    conversation: "s1",
+    at: ts,
+    kind: "plan",
+    ref: planId,
+    body: {
+      plan: {
+        id: planId,
+        conversation: "s1",
+        state: "started",
+        tasks: [{ title: "Run verification", prompt: "", machine: "m1", cwd: "/repo" }],
+      },
+    },
+  });
+  const openPlanFeed = (id: string, ts: string, planId = `plan-${id}`): FeedItem => ({
+    id,
+    conversation: "s1",
+    at: ts,
+    kind: "plan",
+    ref: planId,
+    body: {
+      plan: {
+        id: planId,
+        conversation: "s1",
+        state: "open",
+        tasks: [{ title: "Need Start", prompt: "", machine: "m1", cwd: "/repo" }],
+      },
+    },
+  });
+  const dispatchedTaskFeed = (id: string, ts: string): FeedItem => ({
+    id,
+    conversation: "s1",
+    at: ts,
+    kind: "task",
+    ref: `todo-${id}`,
+    body: { title: "Completed task" },
+  });
+
+  it("merges settled dispatched plan/task strips between and after background rounds without splitting, while keeping open Start cards and owner dispatches visible", () => {
+    const items: Item[] = [
+      ownerMsg("u1#0", 1, at("2026-12-10T09:00:00Z"), "Kick off work."),
+      answer("a1#0", 2, at("2026-12-10T09:00:05Z"), "Started."),
+      supervisionInput("bg1#0", 3, at("2026-12-10T09:10:00Z")),
+      answer("bg1-a#0", 4, at("2026-12-10T09:10:05Z"), "Bg 1"),
+      relayInput("bg2#0", 5, at("2026-12-10T09:20:00Z")),
+      answer("bg2-a#0", 6, at("2026-12-10T09:20:05Z"), "Bg 2"),
+      ownerMsg("u2#0", 7, at("2026-12-10T10:00:00Z"), "Status?"),
+      answer("a2#0", 8, at("2026-12-10T10:00:05Z"), "All done."),
+    ];
+    const lines = chatLines(items, { background: true, main: true, pushGrading: true });
+    // 1. Owner turn's own dispatched plan stays standalone; settled plan + task after bg1/bg2 coalesce into one group.
+    const ownerPlan = startedPlanFeed("p-owner", at("2026-12-10T09:00:06Z"));
+    const bgMidPlan = startedPlanFeed("p-mid", at("2026-12-10T09:15:00Z"));
+    const bgTailTask = dispatchedTaskFeed("t-tail", at("2026-12-10T09:25:00Z"));
+    const grouped = groupAssistantLines(displayLines(lines, [ownerPlan, bgMidPlan, bgTailTask]), { coalesceBackground: true });
+    expect(grouped.map((g) => g.kind)).toEqual(["day", "chat", "feed", "background_group", "chat"]);
+    const group = grouped[3]!;
+    expect(group.kind === "background_group" && group.entries?.map((e) => e.id)).toEqual([
+      "seg:bg1#0",
+      "feed-p-mid",
+      "seg:bg2#0",
+      "feed-t-tail",
+    ]);
+
+    // 2. An open Start plan card between bg1 and bg2 stays fail-visible and splits the run.
+    const openPlan = openPlanFeed("p-open", at("2026-12-10T09:15:00Z"));
+    const splitByOpen = groupAssistantLines(displayLines(lines, [openPlan]), { coalesceBackground: true });
+    expect(splitByOpen.filter((g) => g.kind === "background_group")).toHaveLength(2);
+    expect(splitByOpen.some((g) => g.kind === "feed" && g.item.id === "p-open")).toBe(true);
+
+    // 3. A live plans override marking a started plan as still open also stays fail-visible.
+    const openOverride = {
+      "plan-p-mid": {
+        id: "plan-p-mid",
+        conversation: "s1",
+        state: "open" as const,
+        tasks: [{ title: "Need Start", prompt: "", machine: "m1", cwd: "/repo" }],
+      },
+    };
+    const splitByLivePlan = groupAssistantLines(displayLines(lines, [bgMidPlan]), {
+      coalesceBackground: true,
+      plans: openOverride,
+    });
+    expect(splitByLivePlan.filter((g) => g.kind === "background_group")).toHaveLength(2);
+  });
+});

@@ -1,9 +1,9 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
 	"context"
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/proto"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +12,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestLarkCardContextGateSafetyBoundaries(t *testing.T) {

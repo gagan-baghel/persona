@@ -703,6 +703,16 @@ fun DetachedAgentWindow(
                         onRetryItems = { key ->
                             activeAttachGen?.let { gen -> controller.retrySessionItems(key, expectedHubGen = gen) }
                         },
+                        transcriptPagingActions = remember(controller, activeAttachGen) {
+                            TranscriptPagingActions(
+                                onLoadOlder = { key ->
+                                    activeAttachGen?.let { gen -> controller.loadOlderSessionItems(key, expectedHubGen = gen) }
+                                },
+                                onExpandFullItem = { key, itemId ->
+                                    activeAttachGen?.let { gen -> controller.expandFullItem(key, itemId, expectedHubGen = gen) }
+                                },
+                            )
+                        },
                         onLoadChatImage = { key, itemId ->
                             activeAttachGen?.let { gen -> controller.loadChatImage(key, itemId, expectedHubGen = gen) }
                         },

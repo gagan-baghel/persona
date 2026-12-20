@@ -913,7 +913,7 @@
         "where": {"type": "string"},
         "attendees": {"type": "array", "items": {"type": "string"}, "maxItems": 200},
         "points": {"type": "array", "items": {"$ref": "#/$defs/KBMinutesPoint"}, "maxItems": 200},
-        "decisions": {"type": "array", "items": {"$ref": "#/$defs/KBMinutesItem"}, "maxItems": 200},
+        "decisions": {"type": "array", "items": {"$ref": "#/$defs/KBMinutesPoint"}, "maxItems": 200},
         "actions": {"type": "array", "items": {"$ref": "#/$defs/KBMinutesAction"}, "maxItems": 200},
         "open": {"type": "array", "items": {"$ref": "#/$defs/KBMinutesItem"}, "maxItems": 200},
         "language": {"type": "string", "description": "An i18n code: what the minutes are written in."},
@@ -922,8 +922,9 @@
       "required": ["markdown"]
     },
     "KBMinutesItem": {
-      "description": "A decision or an open question of the minutes.",
+      "description": "An open question of the minutes.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "text": {"type": "string"},
         "at": {"type": "number", "description": "Seconds from the recording's start."},
@@ -933,8 +934,9 @@
       "required": ["text", "at"]
     },
     "KBMinutesPoint": {
-      "description": "A point discussed; who only when the source names the person.",
+      "description": "A point or decision. Include who only when the source names the person.",
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "text": {"type": "string"},
         "at": {"type": "number", "description": "Seconds from the recording's start."},

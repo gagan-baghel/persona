@@ -114,6 +114,7 @@ func (f ResolveFlow) ResolvePreparedAnswerAt(p ResolvePort, ctx context.Context,
 	}
 	r.Values = DeclaredValues(ix, r.Values)
 	r = cardanswer.Honest(ix, r)
+	drQuarantined := r.UserAllowed() && p.Hello(ctx).Assistant.DRQuarantine
 
 	p.FleetLock()
 	ix = *card.IxPtr()
@@ -166,6 +167,10 @@ func (f ResolveFlow) ResolvePreparedAnswerAt(p ResolvePort, ctx context.Context,
 		p.FleetUnlock()
 		ClarifyFlow{}.ExpirePreparedGen(p, card, gen)
 		return fmt.Errorf("interaction %s is %w", ix.ID, ErrNotPending)
+	}
+	if drQuarantined {
+		p.FleetUnlock()
+		return ErrDRQuarantined
 	}
 	card.SetClaimed(true)
 	rCopy := r

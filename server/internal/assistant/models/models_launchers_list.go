@@ -1141,7 +1141,14 @@ func (h launcherListHost) ConnectedAt(machine string) time.Time {
 }
 func (h launcherListHost) SyncTimeout() time.Duration { return LauncherSyncTimeout }
 func (h launcherListHost) Fetch(ctx context.Context, machine, host string, refresh bool) (json.RawMessage, error) {
-	return h.s.fetchLauncherListRaw(ctx, machine, host, refresh)
+	raw, err := h.s.fetchLauncherListRaw(ctx, machine, host, refresh)
+	if err == nil && host == "" {
+		var res MachineLauncherListing
+		if json.Unmarshal(raw, &res) == nil {
+			h.s.forgetPreviousAgyAccountQuota(ctx, machine, res.Launchers)
+		}
+	}
+	return raw, err
 }
 
 func (c *Component) InvalidateLauncherListCache(machine string) {

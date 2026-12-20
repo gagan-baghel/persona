@@ -214,7 +214,7 @@ func (h *Hub) auth(next http.Handler) http.Handler {
 		}
 		public := h.sourceOf(r) == sourcePublic
 		tok, signedAuth, r := httpauth.Credential(r)
-		if tok == "" && isReadOnlySessionsRoute(r.URL.Path) {
+		if tok == "" && httpauth.ReadOnlySessionRoute(r.URL.Path) {
 			if r2, handled, authorized := h.tryAdminReadOnlyAuth(w, r); handled {
 				if !authorized {
 					return
@@ -1763,6 +1763,7 @@ type client struct {
 
 	hub            *Hub
 	conn           *websocket.Conn
+	frameMu        sync.Mutex // held for each data frame writeWS writes (rejectClientHello: client_admission.go)
 	out            chan []byte
 	bootstrap      *socketBootstrap
 	mu             sync.Mutex
@@ -2592,7 +2593,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 	if c.role == roleScoped && !scopedSocketCommand(msg.Type) || c.role == roleExtension && !extsocket.Command(msg.Type) {
 		return
 	}
-	if c.role == roleReadOnly && (h.rejectDisabledReadOnly(c) || !readOnlySocketCommand(msg.Type)) {
+	if c.role == roleReadOnly && (h.rejectDisabledReadOnly(c) || !httpauth.ReadOnlySocketCommand(msg.Type)) {
 		return
 	}
 	h.mu.Lock()

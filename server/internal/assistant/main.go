@@ -52,7 +52,9 @@ import (
 	"github.com/nwverse/persona/server/internal/managerupdate"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/spendcap"
 	"github.com/nwverse/persona/server/internal/update"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Main is `personad assistant`: the assistant as its own process, on the hub's bus. The hub starts one beside itself
@@ -67,7 +69,7 @@ func Main(ctx context.Context, build update.Build, stdin io.Reader) error {
 // MainHooks are what a caller of MainWith / RunManagerWith gets of the running manager besides.
 type MainHooks struct {
 	// PrepareDatabase admits and provisions the standalone Manager database before configuration can move.
-	PrepareDatabase func(context.Context, string, *ManagerConfig) error
+	PrepareDatabase func(context.Context, string, *managerconf.ManagerConfig) error
 	// BeforeDatabaseClose observes the active store after shutdown writes and before the pool closes.
 	BeforeDatabaseClose func(*db.DB)
 	// Ready is given the manager's Idle once it is made (before it connects to the hub).
@@ -371,10 +373,14 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	if err != nil {
 		return fmt.Errorf("writer lease: %w", err)
 	}
-	stopWriterLease := startWriterLeaseRenewal(ctx, database, writerLease, defaultWriterLeaseTTL, stop, logf)
+	stopWriterLease, leaseFence := startWriterLeaseRenewal(ctx, database, writerLease, defaultWriterLeaseTTL, stop, logf)
 	defer func() {
 		stopWriterLease()
 		releaseManagerWriterLease(database, writerLease, logf)
+	}()
+	defer func() {
+		_ = spendcap.Default().ShutdownWithTimeout(3 * time.Second)
+		spendcap.Default().Configure(spendcap.WithWindowStore(nil))
 	}()
 	// Its own secret.key (keyrotate.go), before anything of it reads a secret; the old key's watcher, if any, stops
 	// before the database closes.
@@ -411,8 +417,11 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	peers, devs := managerhost.New(devices.Options{Edition: build.Edition, PackageHub: func() *bus.Client { return bh.Client() }, Store: database, ConfigFile: o.ConfigFile, SecretKey: o.SecretKey, TailcatKey: o.TailcatKey, ManagerID: o.ID,
 		MachineAliases: machineAliases,
 		UsageOwners:    func(ctx context.Context) (devices.UsageOwnerLookup, error) { return svc.usageOwners(ctx) },
-		Logf:           log.New(stderr, "devices: ", log.LstdFlags).Printf,
-		ProjectState:   func(st devicewire.States) devicewire.States { return svc.logicalHistory().LogicalProjectStates(st) },
+		OnSessionUsage: func(ctx context.Context, machine wireids.MachineID, session wireids.SessionID, _ string, byModel map[string]proto.UsageCounts, incremental bool) {
+			budgetRuntime(svc).RecordSessionUsage(ctx, machine, session, byModel, incremental)
+		},
+		Logf:         log.New(stderr, "devices: ", log.LstdFlags).Printf,
+		ProjectState: func(st devicewire.States) devicewire.States { return svc.logicalHistory().LogicalProjectStates(st) },
 		Answer: func(ctx context.Context, machine, method string, params json.RawMessage) (any, bool, error) {
 			if !waitsOnPerson(method) && method != "mcp.tools" { // discovery watches reconnect after restart; actual tool calls hold idle
 				svc.nodeAnswering.Add(1)
@@ -476,6 +485,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		HostDataDir: o.HostDataDir, ConfigFile: o.ConfigFile, Outbox: database,
 		Logf: logf, Devices: devs, StopWhenRevoked: o.StopWhenRevoked, StopWhenRejected: o.TokenFirst,
 		StopForRestart: stopForRestart})
+	bh.initDRQuarantine(ctx)
 	svc = New(Options{Hub: bh, Store: func() Store { return assistantStore }, Logf: logf, Devices: devs,
 		ModulesOff: modulesOff,
 		KB:         &knowledge.Options{Dir: o.KBDir, KeyDir: o.HandlesDir}, SecretKey: o.SecretKey,
@@ -520,10 +530,11 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 			}
 			return nil
 		},
-		Lang:       func() i18n.Lang { return svc.lang(context.Background()) },
-		Timezone:   svc.userTZ,
-		OnSendFact: svc.approvalDurable().NotifySentRow,
-		Pages:      pages, LegacyUIPlaces: legacyUIPlacementFeed, PublicURL: func() string { return svc.hello(context.Background()).PublicURL }}, bh, svc)
+		Lang:         func() i18n.Lang { return svc.lang(context.Background()) },
+		Timezone:     svc.userTZ,
+		OnSendFact:   svc.approvalDurable().NotifySentRow,
+		DRQuarantine: bh.drQuarantined,
+		Pages:        pages, LegacyUIPlaces: legacyUIPlacementFeed, PublicURL: func() string { return svc.hello(context.Background()).PublicURL }}, bh, svc)
 	bh.opts.Extensions = ext.SocketRelay(extmgr.Options{DialRelay: dialRelay, AssistantSocket: svc.ServeSocket, Logf: logf})
 	if ext != nil {
 		svc.SetExtensions(ext)
@@ -544,6 +555,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	}
 	svc.running.Store(&ctx)
 	svc.setWriterLeaseLostHandler(stop)
+	svc.writerLease.SetFence(leaseFence) // its sends stop when the lease is no longer certainly its own
 	// When the north star's recording began (northstar/north_star.go).
 	go svc.northStar().RecordingStarted(ctx)
 	if o.Ready != nil {

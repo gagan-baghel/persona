@@ -871,10 +871,14 @@ func (s *Service) digestDirectBlocked(ctx context.Context, machine, to string, k
 	return s.directRelayBlocked(ctx, machine, c, listed, to, msg)
 }
 
+func (g superviseSignal) deadlineWake() bool {
+	return (g.Kind == sigStuck || g.Kind == sigStuckEscalated) && supervisequeue.OverdueSignal(g.Key)
+}
+
 // supervisionSignalNeedsRevalidation reports whether an untried signal must stay in pending for delivery-time
 // revalidation rather than being persisted into a rendered queued relay.
 func supervisionSignalNeedsRevalidation(g superviseSignal) bool {
-	return g.matterWake() || g.Kind == sigAdmissionWait || g.Kind == sigParkContactDue || g.Kind == sigParkPRReviewDue || g.Kind == sigPRConflict || g.Kind == sigDraftPR || g.Kind == sigPREvent || g.Kind == sigDecisionReply || g.Kind == sigTopicFollowup ||
+	return g.deadlineWake() || g.matterWake() || g.Kind == sigAdmissionWait || g.Kind == sigParkContactDue || g.Kind == sigParkPRReviewDue || g.Kind == sigPRConflict || g.Kind == sigDraftPR || g.Kind == sigPREvent || g.Kind == sigDecisionReply || g.Kind == sigTopicFollowup ||
 		g.Kind == sigAgentSendReplies ||
 		g.Kind == sigNeedsUserExternalInfo && g.PREventID != "" ||
 		g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled"

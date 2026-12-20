@@ -257,6 +257,15 @@ the fix and 448 KB after; the Assistant page went from 906 to 573 KB and a conve
   and the shell, which draws it in its drawer, from 619 to 716 KB; its run had no `MainPagesStackTests`. The row as a
   view of its own (it holds only its two values in the list's chain) and the section ending its segment brought them to
   669 and 622 KB (#28975).
+- Growth spread over many changes has no culprit commit to bisect (#36129: the session page crept from 511 to 574 KB
+  and the sidebar from 670 to 688 KB). Measure the frames instead: re-arm the guard page one step deeper on every hit
+  and keep the last walk, which is the deepest path. The sidebar's list held every section unerased (its `body`,
+  `whole` and their builders 55–157 KB each); `ChatView.mainFooter`'s column read `session` about twenty times, and
+  unoptimized each read of a property returning a big struct (`Session` has some 150 fields) keeps its own copy.
+  Reading it once, with two closure-making items moved out, took that frame from 224 to 153 KB. Ending each list
+  section's segment, reading the session once and moving the footer's closure-making branches into functions of their
+  own brought the sidebar to 252, the shell to 498 and the session to 496 KB. The
+  deepest path moves as one is cut (here to the composer's notes, then to `ChatLines.flatLines`): probe after each round.
 
 ## A closure as a lock's whole state grows on every read (2026-11-22, #12624)
 

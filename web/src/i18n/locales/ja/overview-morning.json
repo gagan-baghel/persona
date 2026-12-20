@@ -80,5 +80,9 @@
   "todo_status_can_wait": "後で対応",
   "todo_status_todo": "未着手",
   "todo_status_someday": "いつかやる",
-  "todo_chart_detail": "完了 {done} · キャンセル {cancelled}"
+  "todo_chart_detail": "完了 {done} · キャンセル {cancelled}",
+  "live_now": "リアルタイム",
+  "live_tps": "{n} tok/s",
+  "live_rpm": "約 {n} 件/分",
+  "live_sessions_other": "アクティブ {count} 件"
 }

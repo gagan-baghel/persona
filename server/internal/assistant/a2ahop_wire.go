@@ -526,6 +526,9 @@ func (d *a2aHopDeps) CallerCapabilityCeiling(ctx context.Context, machine, sessi
 func (d *a2aHopDeps) CheckDispatchCapacity(ctx context.Context, from a2ahop.Ref, now time.Time, surface string) error {
 	return d.s.checkDispatchCapacity(ctx, from, now, surface)
 }
+func (d *a2aHopDeps) AdmitA2ALaunchBudget(ctx context.Context, from a2ahop.Ref, taskID string) error {
+	return budgetRuntime(d.s).ReserveDispatch(ctx, from.Machine, from.Session, taskID)
+}
 
 func (d *a2aHopDeps) DispatchAdmitLock()   { d.s.dispatch.admit.Lock() }
 func (d *a2aHopDeps) DispatchAdmitUnlock() { d.s.dispatch.admit.Unlock() }

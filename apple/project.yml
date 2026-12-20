@@ -211,6 +211,11 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         # The commit stamp below reads the repository's .git, which the script sandbox does not let it see.
         ENABLE_USER_SCRIPT_SANDBOXING: NO
+        # Without the sandbox, Xcode also turns this off by default, and every target that imports Persona (PersonaTests)
+        # waits for the whole app to compile, link and run these scripts before compiling a single file. The two scripts
+        # below only edit the built Info.plist after linking and make nothing another target compiles against, so the
+        # dependents may start as soon as Persona's module exists (#34374).
+        EAGER_COMPILATION_ALLOW_SCRIPTS: YES
         # The in-app tunnel core, device builds only and only when config.json app.tunnel_core names one
         # (scripts/persona_config.py, docs/operations/network.md「Connecting to hub through an in-app tunnel」); empty otherwise.
         "SWIFT_INCLUDE_PATHS[sdk=iphoneos*]": "$(inherited) $(PERSONA_TUNNEL_INCLUDE)"

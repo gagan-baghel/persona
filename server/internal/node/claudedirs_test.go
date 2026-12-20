@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -187,23 +189,6 @@ func TestInferLauncherPrefersManagedMatchOverCachedConfigDir(t *testing.T) {
 	}
 }
 
-// claudeHome lays out a home with the default ~/.claude and a profile directory, each with a transcript.
-func claudeHome(t *testing.T) (*Node, string) {
-	t.Helper()
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
-	home := t.TempDir()
-	profile := filepath.Join(home, ".config", "cc", "work")
-	for dir, id := range map[string]string{filepath.Join(home, ".claude"): "aaaaaaaa-0000-0000-0000-000000000001", profile: "bbbbbbbb-0000-0000-0000-000000000002"} {
-		p := filepath.Join(dir, "projects", "-src-app")
-		_ = os.MkdirAll(p, 0o700)
-		_ = os.WriteFile(filepath.Join(p, id+".jsonl"), []byte("{}\n"), 0o600)
-		_ = os.MkdirAll(filepath.Join(dir, "sessions"), 0o700)
-	}
-	n := &Node{home: home, paths: map[string]string{}, cdirs: newClaudeDirs()}
-	n.cdirs.scan = func() map[int]procEnv { return map[int]procEnv{4242: {ConfigDir: profile}} }
-	return n, profile
-}
-
 func TestTranscriptsInProfileDirs(t *testing.T) {
 	n, profile := claudeHome(t)
 	var reported []string
@@ -276,15 +261,6 @@ func TestSettingsWrittenToEveryDir(t *testing.T) {
 			t.Fatalf("settings shown from %q", p)
 		}
 	}
-}
-
-func mustRel(t *testing.T, base, p string) string {
-	t.Helper()
-	r, err := filepath.Rel(base, p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return r
 }
 
 // A session resumed under another profile has a file in both config directories: the old one stops, the new one

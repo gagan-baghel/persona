@@ -1,7 +1,8 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -9,18 +10,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// attended has the desktop app in front with someone at it (true) or not, for the test.
-func attended(t *testing.T, v *bool) {
-	t.Helper()
-	old := claudeAppAttended
-	claudeAppAttended = func() bool { return *v }
-	t.Cleanup(func() { claudeAppAttended = old })
-}
-
-func desktopTimes(focused, turnEdge int64) string {
-	return fmt.Sprintf(`,"lastFocusedAt":%d,"lastTurnEdgeAt":%d`, focused, turnEdge)
-}
 
 // The desktop app's resting session is listed done (Unread) when its last turn ended unseen, idle once seen; a working
 // one stays working, and a claude in another terminal stays idle, even one the app's index names.

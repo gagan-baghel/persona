@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -34,12 +36,6 @@ func askScreen(question, body string, cursor int, choices ...string) string {
 
 func theAsk() string {
 	return askScreen("Turn on the plugin persona@persona?", pluginAskBody, 1, "Not now", "Turn it on")
-}
-
-// screenFixtureText is a permission prompt drawn under conversation rows.
-func screenFixtureText(string) string {
-	return "────────────────────────────────────────────────\n Bash command\n\n   git push origin main\n   Push the release commit\n\n" +
-		" Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for git push commands in /code/app\n   3. No, and tell Claude what to do differently (esc)"
 }
 
 // fakeAskKeeper is the resident keeper as the answer sees it: this build's plugin id and what Owns says for each

@@ -252,10 +252,45 @@ func TestReadonlyStopUnsupportedMatchesLegacyManagerErrors(t *testing.T) {
 	if !ReadonlyStopUnsupported(ReadonlyStopReport, &rpc.Error{Code: "method_not_found"}) {
 		t.Fatal("expected method_not_found to match")
 	}
+	if !ReadonlyStopUnsupported(ReadonlyStopReport, &rpc.Error{Code: "unknown_method"}) {
+		t.Fatal("expected unknown_method to match")
+	}
 	if !ReadonlyStopUnsupported(ReadonlyStopReport, &rpc.Error{Message: "unknown method agent.readonly_stop"}) {
 		t.Fatal("expected unknown method message to match")
 	}
 	if ReadonlyStopUnsupported(BoundReport, &rpc.Error{Code: "method_not_found"}) {
 		t.Fatal("ordinary BoundReport must not match ReadonlyStopUnsupported")
+	}
+}
+
+func TestReplayReportsAdmitsReadonlyStopReport(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	req := Request{
+		Kind:      ReadonlyStopReport,
+		Name:      "report_to_supervisor",
+		SessionID: "sess-1",
+		Args:      json.RawMessage(`{"readonly_tool":"PowerShell","readonly_reason":"write_denied","report_id":"11111111-1111-4111-8111-111111111111","report_todo_id":"todo_1"}`),
+	}
+	// First send fails transiently so the record stays in the outbox.
+	res := DeliverBoundReport(context.Background(), req, func(context.Context, any) ([]byte, error) {
+		return nil, errors.New("temporary offline")
+	})
+	if res.IsError {
+		t.Fatalf("expected queued delivery result, got error %+v", res)
+	}
+	replayed := 0
+	err := ReplayReports(context.Background(), func(_ context.Context, raw any) ([]byte, error) {
+		got := raw.(Request)
+		if got.Kind != ReadonlyStopReport {
+			t.Fatalf("unexpected replayed kind %q", got.Kind)
+		}
+		replayed++
+		return json.Marshal(proto.TextResult("delivered", false))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed != 1 {
+		t.Fatalf("replayed = %d, want 1", replayed)
 	}
 }

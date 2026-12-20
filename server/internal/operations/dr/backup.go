@@ -76,6 +76,7 @@ type drFileEntry struct {
 
 type targetOpts struct {
 	home, databaseURL, managerDatabaseURL, hubContainer, managerContainer, bundleHome string
+	homeExplicit                                                                      bool
 }
 
 type backupOpts struct {

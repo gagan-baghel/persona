@@ -1,8 +1,9 @@
+//go:build !node_shard || node_cursoracp
+
 package node
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,24 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func setupCursorACPQueueTest(t *testing.T, uuid string) (*Node, string) {
-	t.Helper()
-	home := t.TempDir()
-	cursorHome := filepath.Join(home, ".cursor")
-	t.Setenv("PERSONA_CURSOR_HOME", cursorHome)
-	if err := os.MkdirAll(cursorHome, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	workDir := filepath.Join(t.TempDir(), "repo")
-	if err := os.MkdirAll(workDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	traceFile := filepath.Join(t.TempDir(), "trace.jsonl")
-	useFakeCursorACP(t, cursorHome, "normal", uuid, traceFile)
-	n, _, _, _ := setupCursorACPTestNode(t, home, nil)
-	return n, workDir
-}
 
 func findCursorACPSessionRow(t *testing.T, n *Node, sid string) *proto.Session {
 	t.Helper()
@@ -66,30 +49,6 @@ func fetchCursorACPSessionItems(t *testing.T, n *Node, sid string) []proto.Item 
 		t.Fatalf("unmarshal session.items: %v", err)
 	}
 	return res.Items
-}
-
-func pollCursorACPCondition(t *testing.T, timeout, interval time.Duration, cond func() bool) {
-	t.Helper()
-	if cond() {
-		return
-	}
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ticker.C:
-			if cond() {
-				return
-			}
-		case <-timer.C:
-			if cond() {
-				return
-			}
-			t.Fatalf("condition not met within %s", timeout)
-		}
-	}
 }
 
 func waitCursorACPCondition(t *testing.T, timeout time.Duration, cond func() bool) {

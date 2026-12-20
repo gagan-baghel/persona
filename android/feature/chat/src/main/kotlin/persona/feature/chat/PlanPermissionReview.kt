@@ -17,9 +17,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.CancellationException
-import persona.core.contracts.PlanPermissionReview
+import persona.core.contracts.generated.PlanPermissionReview
 import persona.core.contracts.PlanTask
-import persona.core.contracts.TaskPermissionPreview
+import persona.core.contracts.generated.TaskPermissionPreview
 import persona.core.contracts.TaskPlan
 import persona.core.designsystem.ExecutionPermissionBox
 import persona.core.designsystem.ExecutionPermissionChoice
@@ -88,7 +88,7 @@ internal class PlanPermissionController(
         return ExecutionPermissionChoice(
             effectiveMode = preview.effective,
             source = preview.source,
-            roleLabel = preview.roleLabel?.takeIf(String::isNotBlank) ?: preview.roleHandle?.takeIf(String::isNotBlank),
+            roleLabel = preview.role?.takeIf(String::isNotBlank) ?: preview.roleId?.takeIf(String::isNotBlank),
             runtimeLine = formatExecutionRuntimeLine(
                 machineName = preview.machine.takeIf(String::isNotBlank)?.let(host.machineName),
                 host = preview.host,

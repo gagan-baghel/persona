@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -201,10 +203,6 @@ func startLive(t *testing.T, n *Node) (stop func()) {
 	return func() { cancel(); <-done }
 }
 
-func workingClaude() map[string]any {
-	return claudeAgent(sidA, proto.StatusWorking, "w1:p1", "w1:t1", "w1", "/tmp/s", "")
-}
-
 // nextLive is the next session.live's live (nil for null), failing after a second.
 func nextLive(t *testing.T, ch <-chan json.RawMessage) *proto.SessionLive {
 	t.Helper()
@@ -231,14 +229,6 @@ func noLive(t *testing.T, ch <-chan json.RawMessage, within time.Duration) {
 		t.Fatalf("unexpected session.live %s", raw)
 	case <-time.After(within):
 	}
-}
-
-func setAgentStatus(n *Node, id, status string) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	a := n.agents[id]
-	a.AgentStatus = status
-	n.agents[id] = a
 }
 
 // A working Claude's line goes out when it changes (not when only the read time does), and null once it stops.

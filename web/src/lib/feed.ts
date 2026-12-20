@@ -138,28 +138,9 @@ export interface PlanStartOptions {
   startReadyOnly?: boolean;
 }
 
-export interface TaskPermissionPreview {
-  requested?: string;
-  effective?: string;
-  source?: string;
-  reason?: string;
-  allowed_modes?: string[];
-  revision?: string;
-  machine?: string;
-  role_id?: string;
-  role?: string;
-  workspace?: string;
-  launcher?: string;
-  host?: string;
-  agent?: string;
-  model?: string;
-}
-
-export interface PlanPermissionPreview {
-  permissions: TaskPermissionPreview[];
-  ready_count: number;
-  blocked_count: number;
-}
+import type { PlanPermissionReview, TaskPermissionPreview } from "./plan-permissions-wire";
+export type { PlanPermissionReview, TaskPermissionPreview };
+export type PlanPermissionPreview = PlanPermissionReview;
 
 export function hasDeferredPlanTasks(plan: TaskPlan): boolean {
   return plan.state === "started" && plan.tasks.some((task) => task.permission_deferred);

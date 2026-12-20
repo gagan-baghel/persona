@@ -208,7 +208,7 @@ func (a ledgerQueryAdapter) First(ctx context.Context, _ usageledger.QueryEnv) t
 func (a ledgerQueryAdapter) Dir(session string) string { return a.q.dir(session) }
 
 func (n *Node) usageScanHorizon(ctx context.Context, files []backfillFile, queries []usageQuery, start, end, horizon time.Time, lim *readLimiter, step int64) ([]proto.UsageBucket, error) {
-	m := newUsageMeter()
+	m := usageledger.NewMeter()
 	m.LauncherOf = func(session string) string {
 		st, _ := n.state.get(session)
 		return st.Launcher

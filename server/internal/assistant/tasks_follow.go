@@ -968,8 +968,8 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		if res := s.unheardPeersSettled(ctx, agents, provenStopped, last); res != settleTaken {
 			return res
 		}
-		if !heard && taskapp.TurnEndInterrupted(items) && (taskapp.IsLateNativeAbortAfterTurnEnd(items) || s.taskHasNoOpenRound(t.ID)) {
-			return settleRefused // a late native abort after a round already closed or was judged never reopens the task
+		if taskapp.TurnEndInterrupted(items) && (taskapp.IsLateNativeAbortAfterTurnEnd(items) || !heard && s.taskHasNoOpenRound(t.ID)) {
+			return settleRefused // a late native abort never reopens the task, nor ends a heard start whose prompt is not in yet
 		}
 		if !heard {
 			s.logf("task %s: its agent %s/%s ended a turn with no start heard: taken up", t.ID, last.MachineID, short(last.SessionID))
@@ -1055,6 +1055,11 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	if read {
 		quiet = quietTurnKind(items, stopped)
 	}
+	reconcileBudget := func() {
+		if read {
+			budgetRuntime(s).ReconcileTranscript(cctx, t.ID, t.Origin, last.MachineID, last.SessionID, items)
+		}
+	}
 	if cut.SessionID != "" {
 		s.forgetStop(last.MachineID, last.SessionID, stop)
 		if _, again := s.takeTurn(cctx, t, last, items, end, named, since, turnInterrupted); again {
@@ -1063,6 +1068,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 			}
 			return settleTaken // this very turn was taken up before: no second receipt
 		}
+		reconcileBudget()
 		// A turn cut off by the model service is no end of the work: an interrupted receipt (with "Continue" on the card),
 		// and nothing to judge or close (#1516).
 		s.observeTaskSoftFail(cctx, t, cut, taskapp.SameSessionItems(s.canonical(cut.MachineID), cut.SessionID, s.canonical(last.MachineID), last.SessionID, items), true, true)
@@ -1112,6 +1118,9 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 				s.taskInboxTurnEnded(cctx, t, last, items, true)
 			}
 			return settleTaken
+		}
+		if !again {
+			reconcileBudget()
 		}
 		s.emitNativeInterruptedTurn(cctx, t, last, name, items, read)
 		return settleTaken
@@ -1166,6 +1175,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 			}
 			return settleTaken
 		}
+		reconcileBudget()
 		// The Agent's row says so too, not "done" (#10187).
 		s.markQuietTurn(last, quiet)
 		l := s.lang(cctx)
@@ -1217,7 +1227,9 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	}
 	fire := nativeLoopStart(items)
 	if evidence := nativeLoopNoopEvidence(current, fire, text); current.DoneAt == nil && named && !stopped && evidence != "" {
-		s.takeTurnAs(cctx, t, last, items, end, true, since, turnLoopNoop, "", evidence)
+		if _, again := s.takeTurnAs(cctx, t, last, items, end, true, since, turnLoopNoop, "", evidence); !again {
+			reconcileBudget()
+		}
 		s.signalNativeLoopNoop(cctx, t)
 		return settleTaken
 	}
@@ -1259,6 +1271,9 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	turn, again := s.takeTurn(cctx, t, last, items, end, named, since, turnDone)
 	if again && turn.State != turnDone {
 		return settleTaken // it had an interrupted receipt
+	}
+	if !again {
+		reconcileBudget()
 	}
 	handledDecision := read && !stopped && answer != "" && s.decisionReplyTurnEnded(cctx, t, last, items, text)
 	switch id := receiptID(t.ID, turn); {

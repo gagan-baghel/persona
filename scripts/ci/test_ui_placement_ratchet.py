@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import changed_ratchets
 import ui_placement_parity as parity
 import ui_placement_ratchet as ratchet
-from ui_governance import approvals, discovery, gates, pages, policy, registry, slots
+from ui_governance import budgets, discovery, gates, pages, policy, registry, slots
 from ui_governance.parity import Default, Key
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -242,7 +242,7 @@ class GuardTests(unittest.TestCase):
         self.git("init", "-qb", "main")
         base = self.commit("Register the current public placements")
         self.replace(parity.WEB, '"core/conversation.nav-rail",', '/* "core/conversation.nav-rail", */')
-        self.replace(parity.APPLE_PROCESS, '[.answer]', '[.answer, .workSteps]')
+        self.replace(parity.APPLE_PROCESS, '[.backgroundActivity, .answer]', '[.backgroundActivity, .answer, .workSteps]')
         self.replace(parity.APPLE_ACTIONS, 'entries: [messages]', 'entries: []')
         self.replace(parity.ANDROID_HEADER, 'Find("find",', 'Find("findd",')
         self.replace(parity.HARMONY_CHAT, "{ id: TOPICS_PLACEMENT,", "{ id: 'core/conversation.extra',")
@@ -346,7 +346,7 @@ class GuardTests(unittest.TestCase):
         self.git("init", "-qb", "main")
         self.commit("Register the current public placements")
         self.git("switch", "-qc", "change")
-        self.replace(parity.APPLE_PROCESS, '[.answer]', '[.answer, .workSteps]')
+        self.replace(parity.APPLE_PROCESS, '[.backgroundActivity, .answer]', '[.backgroundActivity, .answer, .workSteps]')
         head = self.commit("Register work steps on Mac")
         self.git("switch", "-q", "main")
         self.replace_catalog('"core/message.work-steps", pinned, "web", "ios"',
@@ -632,117 +632,6 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(policy.failures({}, project("hidden", "hidden")), [])
         self.assertEqual(policy.failures(project("hidden", "hidden"), project("hidden", "hidden", '"web", "ios"')), [])
 
-    APPROVED_ROW = {"entry": "core/shell.example-entry", "region": "core/shell.example",
-                    "scopes": ["web:compact", "web:regular"], "default": "pinned",
-                    "approval": {"source": "#1", "date": "2026-12-20", "words": "Show it by default."}}
-
-    def test_an_approved_default_admits_only_its_own_scope_entry_and_value(self):
-        def project(value, hosts='"web"'):
-            return parity.server_projection({CATALOG + "recommendation.go": f'''
-                func publicRecommendation() assistantwire.UIPlacementRecommendation {{
-                    return recommendation([]assistantwire.UIPlacementBucket{{
-                        {{Scope: "global", RegionID: "core/shell.example", Entries: []assistantwire.UIPlacementEntry{{
-                            hostedPlacement("core/shell.example-entry", {value}, {hosts}),
-                        }}}},
-                    }})
-                }}'''})
-
-        approved = approvals.parse(json.dumps({"approved": [self.APPROVED_ROW]}))
-        self.assertEqual(policy.failures({}, project("pinned"), approved), [])
-        # Without the table the same default is refused at both sizes, as before.
-        self.assertEqual(len(policy.failures({}, project("pinned"))), 2)
-        # Another value is refused and names the approval it missed.
-        problems = policy.failures({}, project("more"), approved)
-        self.assertEqual(len(problems), 2, problems)
-        self.assertTrue(all("must be hidden, not more (approved: pinned, #1)" in p for p in problems), problems)
-        # Another host is not approved.
-        problems = policy.failures({}, project("pinned", '"web", "android"'), approved)
-        self.assertEqual(sorted(p.split()[0] for p in problems), ["android:compact", "android:regular"], problems)
-        # It approves where an entry starts, not raising one that exists.
-        problems = policy.failures(project("hidden"), project("pinned"), approved)
-        self.assertEqual(len(problems), 2, problems)
-        self.assertTrue(all("increases exposure: hidden -> pinned" in p for p in problems), problems)
-
-    def test_the_approved_defaults_table_names_each_row_exactly(self):
-        row = self.APPROVED_ROW
-        self.assertEqual(approvals.parse(None), {})
-        self.assertEqual(approvals.parse('{"approved": []}'), {})
-        parsed = approvals.parse(json.dumps({"approved": [row]}).encode())
-        self.assertEqual({str(key) for key in parsed}, {"web:compact core/shell.example: core/shell.example-entry",
-                                                         "web:regular core/shell.example: core/shell.example-entry"})
-        self.assertEqual(set(parsed.values()), {approvals.Approval("pinned", "#1", "2026-12-20")})
-        approval = row["approval"]
-        for name, edit in (
-            ("hidden needs no row", {"default": "hidden"}),
-            ("unknown value", {"default": "shown"}),
-            ("scope without a size", {"scopes": ["web"]}),
-            ("no scopes", {"scopes": []}),
-            ("a scope twice", {"scopes": ["web:regular", "web:regular"]}),
-            ("not a placement ID", {"entry": "shell.example-entry"}),
-            ("source without #", {"approval": {**approval, "source": "1"}}),
-            ("date out of shape", {"approval": {**approval, "date": "20-12-2026"}}),
-            ("no words", {"approval": {**approval, "words": " "}}),
-            ("approval field missing", {"approval": {"source": "#1", "date": "2026-12-20"}}),
-            ("extra field", {"note": "x"}),
-        ):
-            with self.subTest(name), self.assertRaises(ValueError):
-                approvals.parse(json.dumps({"approved": [{**row, **edit}]}))
-        for table in ('[]', '{"rows": []}', json.dumps({"approved": [row, row]})):
-            with self.subTest(table=table[:20]), self.assertRaises(ValueError):
-                approvals.parse(table)
-        # The repository's own table reads, and every row names a source and the owner's words.
-        own = approvals.parse((ROOT / approvals.PATH).read_bytes())
-        self.assertTrue(all(value.source.startswith("#") for value in own.values()))
-        before, after = approvals.parse(json.dumps({"approved": [row]})), approvals.parse(json.dumps({"approved": [
-            {**row, "scopes": ["web:regular"], "default": "more"}]}))
-        self.assertEqual(approvals.changes(before, after), [
-            "approved default removed: web:compact core/shell.example: core/shell.example-entry = pinned (#1, 2026-12-20)",
-            "approved default changed: web:regular core/shell.example: core/shell.example-entry = pinned -> more (#1, 2026-12-20)",
-        ])
-
-    APPROVAL_URL = "https://github.com/nwverse/persona/issues/35887#issuecomment-2600000000"
-
-    def test_freeze_requires_a_public_link_only_for_added_or_changed_rows(self):
-        row = {**self.APPROVED_ROW, "approval": {**self.APPROVED_ROW["approval"], "url": self.APPROVAL_URL}}
-        base = approvals.parse(json.dumps({"approved": [self.APPROVED_ROW]}))
-        # A brand-new row without a verifiable permalink is refused, once per named scope.
-        new_without_link = approvals.parse(json.dumps({"approved": [self.APPROVED_ROW,
-                                                                     {**self.APPROVED_ROW, "entry": "core/shell.new-entry"}]}))
-        problems = approvals.freeze_problems(base, new_without_link)
-        self.assertEqual(len(problems), 2, problems)
-        self.assertTrue(all("needs approval.url" in p and "core/shell.new-entry" in p for p in problems))
-        self.assertTrue(all("github.com/nwverse/persona" in p for p in problems))
-        # The same row with a public issue/PR comment permalink passes.
-        new_with_link = approvals.parse(json.dumps({"approved": [self.APPROVED_ROW,
-                                                                  {**self.APPROVED_ROW, "entry": "core/shell.new-entry",
-                                                                   "approval": {**self.APPROVED_ROW["approval"],
-                                                                                "url": self.APPROVAL_URL}}]}))
-        self.assertEqual(approvals.freeze_problems(base, new_with_link), [])
-        # Editing a grandfathered row's default without a link is a changed row and is refused.
-        changed = approvals.parse(json.dumps({"approved": [{**self.APPROVED_ROW, "default": "more"}]}))
-        self.assertTrue(any("changed frozen transition row" in p for p in approvals.freeze_problems(base, changed)))
-        # Adding the missing link to the unchanged grandfathered row is the allowed upgrade.
-        linked = approvals.parse(json.dumps({"approved": [row]}))
-        self.assertEqual(approvals.freeze_problems(base, linked), [])
-        # A malformed link is rejected at parse time.
-        for bad in ("https://example.com/nwverse/persona/issues/1",
-                    "https://github.com/other/repo/issues/1",
-                    "https://github.com/nwverse/persona/issues/1#issuecomment-not-a-number",
-                    "#35887"):
-            with self.subTest(url=bad), self.assertRaises(ValueError):
-                approvals.parse(json.dumps({"approved": [{**row, "approval": {**row["approval"], "url": bad}}]}))
-
-    def test_the_real_frozen_table_and_its_grandfathered_row_stay_compatible(self):
-        table = json.loads((ROOT / approvals.PATH).read_text(encoding="utf-8"))
-        self.assertEqual(table["status"], "frozen-transitional")
-        self.assertIn("frozen", table["about"].lower())
-        self.assertIn("#36134", table["about"])
-        parsed = approvals.parse((ROOT / approvals.PATH).read_bytes())
-        # The single freeze-era row has no url and must still parse and be identical to the base itself.
-        self.assertEqual(len(parsed), 2)
-        self.assertTrue(all(value.url is None for value in parsed.values()))
-        self.assertEqual(approvals.freeze_problems(parsed, parsed), [])
-
     GATE_MANIFEST = {"gates": [
         {"region": "core/shell.gate-demo", "parent_gate": "feature:gate_lab"},
         {"region": "core/shell.entry-gate", "entry": "core/shell.entry-gate-new",
@@ -992,47 +881,6 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(evaluation.graduations, [])
         self.assertEqual(gates.graduation_failures(evaluation.graduations, {}), [])
 
-    def _graduation_event(self):
-        binding = gates.Binding("core/shell.gate-demo", None, gates.Gate("feature", "gate_lab"))
-        return gates.Graduation(binding, "parent gate feature:gate_lab graduated")
-
-    def test_graduation_accepts_a_trusted_base_approval_matching_scope_and_value(self):
-        event = self._graduation_event()
-        key = Key("core/shell.gate-demo", "core/shell.gate-demo-a", "web", "regular")
-        defaults = {key: Default(True, "pinned")}
-        approved = {key: approvals.Approval("pinned", "#36134", "2026-12-20",
-                                           "https://github.com/nwverse/persona/issues/36134")}
-        self.assertEqual(gates.graduation_failures([event], defaults, approved), [])
-
-    def test_graduation_rejects_an_approval_that_misses_scope_entry_or_value(self):
-        event = self._graduation_event()
-        key = Key("core/shell.gate-demo", "core/shell.gate-demo-a", "web", "regular")
-        defaults = {key: Default(True, "pinned")}
-        exact = approvals.Approval("pinned", "#36134", "2026-12-20")
-        cases = {
-            "another scope": {Key("core/shell.gate-demo", "core/shell.gate-demo-a", "web", "compact"): exact},
-            "another entry": {Key("core/shell.gate-demo", "core/shell.gate-demo-b", "web", "regular"): exact},
-            "another value": {key: approvals.Approval("more", "#36134", "2026-12-20")},
-        }
-        for label, approved in cases.items():
-            with self.subTest(label=label):
-                lines = gates.graduation_failures([event], defaults, approved)
-                self.assertEqual(len(lines), 1, lines)
-                self.assertIn("core/shell.gate-demo-a", lines[0])
-
-    def test_graduation_does_not_use_a_row_absent_from_the_trusted_base_map(self):
-        # The caller supplies only the base-parsed table. A row the graduating PR adds to its own head copy is not in
-        # this map, so it cannot exempt the exposure even though the head table contains the exact matching row.
-        event = self._graduation_event()
-        key = Key("core/shell.gate-demo", "core/shell.gate-demo-a", "web", "regular")
-        defaults = {key: Default(True, "pinned")}
-        head_only = {key: approvals.Approval("pinned", "#36134", "2026-12-20")}
-        self.assertEqual(gates.graduation_failures([event], defaults, {}),
-                         gates.graduation_failures([event], defaults))
-        self.assertEqual(len(gates.graduation_failures([event], defaults, {})), 1)
-        # Passing the head-only map would exempt it; the wiring must therefore pass the base map (covered e2e).
-        self.assertEqual(gates.graduation_failures([event], defaults, head_only), [])
-
     def test_policy_tracks_host_protection_and_removal_in_each_scope(self):
         sources = {path: (ROOT / path).read_text(encoding="utf-8") for path in ratchet.parity_paths(ROOT)}
         before = parity.snapshot(sources).defaults
@@ -1131,6 +979,326 @@ class InventoryTests(unittest.TestCase):
     def test_real_tree_passes(self):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(ratchet.check(ROOT), [])
+
+
+def _k(region, entry, host="web", form="compact"):
+    return Key(region, entry, host, form)
+
+
+def _d(visibility, supported=True, protected=False):
+    return Default(supported, visibility, protected)
+
+
+class RegionBudgetTests(unittest.TestCase):
+    """Objective pinned_budget capacity contract (#36134)."""
+
+    REGION = "core/conversation.header"
+    LOW_REGION = "core/shell.side-workspace"
+
+    def _table(self, rows):
+        return budgets.parse(json.dumps({"regions": rows}))
+
+    def _row(self, region, tier, scopes):
+        return {"region": region, "tier": tier, "pinned_budget": scopes}
+
+    def test_the_real_manifest_covers_the_real_tree_without_slack_on_high_regions(self):
+        table = budgets.parse((ROOT / budgets.PATH).read_bytes())
+        sources = {path: (ROOT / path).read_text(encoding="utf-8") for path in ratchet.parity_paths(ROOT)}
+        defaults = parity.snapshot(sources).defaults
+        # Completeness + truthfulness: every pinned scope is declared and within budget.
+        self.assertEqual(budgets.coverage_problems(table, defaults), [])
+        totals = budgets.pinned_totals(defaults)
+        high = 0
+        for row in table.regions.values():
+            for scope, limit in row.scopes.items():
+                count = totals.get((row.region, scope), 0)
+                self.assertLessEqual(count, limit, (row.region, scope))
+                if row.tier == budgets.TIER_HIGH:
+                    # A high-density budget is frozen at the baseline count: no free slot.
+                    self.assertEqual(limit, count, (row.region, scope))
+                    high += 1
+        self.assertGreater(high, 50)  # the contract covers the whole managed tree
+        # The named low-density standalone region keeps the bounded web capacity.
+        low = table.regions[self.LOW_REGION]
+        self.assertEqual(low.tier, budgets.TIER_LOW)
+        self.assertEqual(low.scopes["web:compact"], 1)
+        self.assertEqual(low.scopes["web:regular"], 1)
+
+    def test_parse_accepts_the_repository_manifest(self):
+        table = budgets.parse((ROOT / budgets.PATH).read_bytes())
+        self.assertEqual(len(table.regions), 66)
+        self.assertIsNone(budgets.parse(None).budget_for("core/x", "web:compact"))
+
+    def test_parse_rejects_malformed_and_illegal_manifests(self):
+        good = self._row(self.REGION, budgets.TIER_HIGH, {"web:compact": 2})
+        for name, data in (
+            ("malformed json", "{not json"),
+            ("not an object", "[]"),
+            ("missing regions", json.dumps({"about": "x"})),
+            ("regions not a list", json.dumps({"regions": {}})),
+            ("row not object", json.dumps({"regions": ["x"]})),
+            ("extra row field", json.dumps({"regions": [{**good, "note": "x"}]})),
+            ("bad region id", json.dumps({"regions": [self._row("conversation.header", budgets.TIER_HIGH,
+                                                            {"web:compact": 1})]})),
+            ("bad tier", json.dumps({"regions": [self._row(self.REGION, "density", {"web:compact": 1})]})),
+            ("bad scope", json.dumps({"regions": [self._row(self.REGION, budgets.TIER_HIGH, {"web": 1})]})),
+            ("negative budget", json.dumps({"regions": [self._row(self.REGION, budgets.TIER_HIGH,
+                                                                   {"web:compact": -1})]})),
+            ("float budget", json.dumps({"regions": [self._row(self.REGION, budgets.TIER_HIGH,
+                                                                {"web:compact": 1.5})]})),
+            ("boolean budget", json.dumps({"regions": [self._row(self.REGION, budgets.TIER_HIGH,
+                                                                  {"web:compact": True})]})),
+            ("empty budgets", json.dumps({"regions": [self._row(self.REGION, budgets.TIER_HIGH, {})]})),
+            ("duplicate region", json.dumps({"regions": [good, good]})),
+            ("low over cap", json.dumps({"regions": [self._row(self.LOW_REGION, budgets.TIER_LOW,
+                                                                {"web:compact": 3})]})),
+        ):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                budgets.parse(data if isinstance(data, str) else json.dumps(data))
+        # Duplicate JSON scope key is rejected even though json.loads would silently keep the last.
+        with self.assertRaises(ValueError):
+            budgets.parse('{"regions":[{"region":"core/x","tier":"core-high-density",'
+                          '"pinned_budget":{"web:compact":1,"web:compact":2}}]}')
+
+    def test_high_density_net_pinned_increase_is_blocked_with_the_capacity_line(self):
+        table = self._table([self._row(self.REGION, budgets.TIER_HIGH, {"web:compact": 2})])
+        before = {_k(self.REGION, "core/a"): _d("pinned"), _k(self.REGION, "core/b"): _d("pinned")}
+        after = {**before, _k(self.REGION, "core/c"): _d("pinned")}
+        problems = policy.failures(before, after, budget_table=table)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("exceed the trusted-base pinned_budget 2", problems[0])
+        self.assertIn("web:compact", problems[0])
+        self.assertIn("3 pinned entries", problems[0])
+        self.assertIn("core/c", problems[0])
+
+    def test_high_density_one_in_one_out_swap_is_allowed(self):
+        table = self._table([self._row(self.REGION, budgets.TIER_HIGH, {"web:compact": 2})])
+        before = {_k(self.REGION, "core/a"): _d("pinned"), _k(self.REGION, "core/b"): _d("pinned")}
+        after = {
+            _k(self.REGION, "core/a"): _d("pinned"),
+            _k(self.REGION, "core/b"): _d("more"),       # one pinned slot freed
+            _k(self.REGION, "core/c"): _d("pinned"),     # and filled
+        }
+        self.assertEqual(policy.failures(before, after, budget_table=table), [])
+
+    def test_low_density_region_can_fill_a_free_slot(self):
+        table = self._table([self._row(self.LOW_REGION, budgets.TIER_LOW, {"web:compact": 1, "web:regular": 1})])
+        before = {}
+        after = {_k(self.LOW_REGION, "core/workspace-new-tab"): _d("pinned")}
+        # A newly supported entry on the free compact slot is objectively admitted.
+        self.assertEqual(policy.failures(before, after, budget_table=table), [])
+
+    def test_low_density_promotion_within_cap_is_allowed_but_a_net_add_is_not(self):
+        table = self._table([self._row(self.LOW_REGION, budgets.TIER_LOW, {"web:compact": 2})])
+        before = {_k(self.LOW_REGION, "core/a"): _d("pinned"),
+                  _k(self.LOW_REGION, "core/b"): _d("more")}
+        after = {_k(self.LOW_REGION, "core/a"): _d("pinned"),
+                  _k(self.LOW_REGION, "core/b"): _d("pinned")}
+        self.assertEqual(policy.failures(before, after, budget_table=table), [])
+        # A third pinned would exceed the bounded cap even though the tier allows up to 2.
+        over = {**after, _k(self.LOW_REGION, "core/c"): _d("pinned")}
+        problems = policy.failures(before, over, budget_table=table)
+        self.assertTrue(any("pinned_budget 2" in p for p in problems), problems)
+
+    def test_budget_does_not_relax_the_conservative_more_rule(self):
+        table = self._table([self._row(self.REGION, budgets.TIER_HIGH, {"web:compact": 5})])
+        before = {_k(self.REGION, "core/a"): _d("hidden")}
+        after = {_k(self.REGION, "core/a"): _d("more")}
+        problems = policy.failures(before, after, budget_table=table)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("increases exposure: hidden -> more", problems[0])
+
+    def test_budget_never_relaxes_protected_defaults(self):
+        table = self._table([self._row(self.REGION, budgets.TIER_HIGH, {"web:compact": 9})])
+        key = _k(self.REGION, "core/answer-body")
+        before = {key: _d("pinned", protected=True)}
+        after = {key: _d("more", protected=True)}
+        problems = policy.failures(before, after, budget_table=table)
+        self.assertTrue(any("changes a protected default" in p for p in problems), problems)
+        after_unprotected = {key: _d("pinned", protected=False)}
+        problems = policy.failures(before, after_unprotected, budget_table=table)
+        self.assertTrue(any("loses a protected entry or its protection" in p for p in problems), problems)
+
+    def test_without_a_budget_table_legacy_policy_is_unchanged(self):
+        before, after = {}, {_k(self.REGION, "core/a"): _d("pinned")}
+        problems = policy.failures(before, after)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("newly supported: default must be hidden, not pinned", problems[0])
+        self.assertTrue(all("pinned_budget" not in p for p in problems))
+
+    def test_change_problems_lock_high_regions_and_bound_low_ones(self):
+        high = self._row(self.REGION, budgets.TIER_HIGH, {"web:compact": 2, "web:regular": 5})
+        low = self._row(self.LOW_REGION, budgets.TIER_LOW, {"web:compact": 1, "web:regular": 1})
+        base = self._table([high, low])
+
+        def diff(new_rows):
+            return budgets.change_problems(base, self._table(new_rows))
+
+        # High budget raise is rejected.
+        raised = {**high, "pinned_budget": {"web:compact": 3, "web:regular": 5}}
+        self.assertTrue(any("cannot rise 2 -> 3" in p for p in diff([raised, low])))
+        # High tier downgrade is rejected even when the small budgets would pass the low cap: build the candidate
+        # table directly so parse's low-cap rule is not the thing being tested here.
+        small_high = budgets.RegionBudget("core/navigation.mobile-tab-bar", budgets.TIER_HIGH, {"web:compact": 1})
+        small_base = budgets.BudgetTable({small_high.region: small_high})
+        downgraded = budgets.BudgetTable({small_high.region: budgets.RegionBudget(
+            small_high.region, budgets.TIER_LOW, {"web:compact": 1})})
+        self.assertTrue(any("cannot be re-tiered" in p
+                            for p in budgets.change_problems(small_base, downgraded)))
+        # Removing a high row or scope is rejected.
+        self.assertTrue(any("budget row cannot be removed" in p
+                            for p in diff([low])))  # high row absent
+        missing_scope = {**high, "pinned_budget": {"web:regular": 5}}
+        self.assertTrue(any("scope budget cannot be removed" in p for p in diff([missing_scope, low])))
+        # A low region may grow within the hard cap.
+        grown_low = {**low, "pinned_budget": {"web:compact": 2, "web:regular": 1}}
+        self.assertEqual(diff([high, grown_low]), [])
+        # Promoting low -> high without raising is allowed; raising during promotion is rejected.
+        promoted = {**low, "tier": budgets.TIER_HIGH}
+        self.assertEqual(diff([high, promoted]), [])
+        promoted_raise = {**low, "tier": budgets.TIER_HIGH,
+                          "pinned_budget": {"web:compact": 2, "web:regular": 1}}
+        self.assertTrue(any("cannot raise its pinned_budget" in p
+                            for p in diff([high, promoted_raise])))
+
+    def test_new_high_density_rows_and_scopes_cannot_reserve_headroom(self):
+        region = "core/new.dense-surface"
+        empty = self._table([])
+
+        def problems(new_rows, defaults):
+            return budgets.change_problems(empty, self._table(new_rows), defaults)
+
+        # A brand-new high-density row may declare exactly the merged pinned count: zero or one both pass.
+        self.assertEqual(problems([self._row(region, budgets.TIER_HIGH, {"web:compact": 0})], {}), [])
+        one_pinned = {_k(region, "core/a"): _d("pinned")}
+        self.assertEqual(problems([self._row(region, budgets.TIER_HIGH, {"web:compact": 1})], one_pinned), [])
+        # Declaring more free slots than the merged tree actually has reserves unearned headroom and is blocked.
+        for limit, defaults in ((1, {}), (2, one_pinned)):
+            with self.subTest(limit=limit, count=len(defaults)):
+                found = problems([self._row(region, budgets.TIER_HIGH, {"web:compact": limit})], defaults)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("zero free slots", found[0])
+                self.assertIn(f"pinned_budget {limit}", found[0])
+
+        # A scope newly added to an existing high-density row obeys the same rule.
+        base = self._table([self._row(self.REGION, budgets.TIER_HIGH, {"web:compact": 1})])
+
+        def scope_diff(regular_limit, regular_defaults=None):
+            candidate = self._table([self._row(
+                self.REGION, budgets.TIER_HIGH, {"web:compact": 1, "web:regular": regular_limit})])
+            return budgets.change_problems(base, candidate, regular_defaults or {})
+
+        self.assertEqual(scope_diff(0, {}), [])
+        regular_one = {_k(self.REGION, "core/a", "web", "regular"): _d("pinned")}
+        self.assertEqual(scope_diff(1, regular_one), [])
+        for limit, defaults in ((1, {}), (2, regular_one)):
+            with self.subTest(scope_limit=limit):
+                found = scope_diff(limit, defaults)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("newly declared core-high-density capacity", found[0])
+
+        # The low-density tier keeps its bounded growth freedom and is not held to zero headroom on a new row.
+        low = self._row(self.LOW_REGION, budgets.TIER_LOW, {"web:compact": 2})
+        self.assertEqual(problems([low], {}), [])
+
+    def test_promoting_low_density_to_high_holds_a_new_scope_to_zero_headroom(self):
+        # P2 follow-up (#36134): promoting a standalone-low-density row to core-high-density and adding a scope that
+        # was missing in the base in the same change must apply the zero-free-slot rule under the TARGET high tier,
+        # not only when the row was already high-density in the base.
+        region = self.LOW_REGION
+        base = self._table([self._row(region, budgets.TIER_LOW, {"web:compact": 1})])
+        regular_one = {_k(region, "core/workspace-new-tab", "web", "regular"): _d("pinned")}
+
+        def diff(regular_limit, defaults):
+            candidate = self._table([self._row(
+                region, budgets.TIER_HIGH, {"web:compact": 1, "web:regular": regular_limit})])
+            return budgets.change_problems(base, candidate, defaults)
+
+        # A new scope declared at exactly the merged pinned count has zero free slots and passes.
+        self.assertEqual(diff(1, regular_one), [])
+        # A positive limit with no merged pin, or above the merged count, reserves headroom and is blocked.
+        for limit, defaults in ((1, {}), (2, regular_one)):
+            with self.subTest(limit=limit, count=len(defaults)):
+                found = diff(limit, defaults)
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("zero free slots", found[0])
+                self.assertIn("web:regular", found[0])
+                self.assertIn(f"pinned_budget {limit}", found[0])
+        # A row that stays low-density still keeps its bounded growth freedom for a newly added scope.
+        low_candidate = self._table([self._row(
+            region, budgets.TIER_LOW, {"web:compact": 1, "web:regular": 2})])
+        self.assertEqual(budgets.change_problems(base, low_candidate, {}), [])
+
+    def test_zero_headroom_and_coverage_together_force_an_exact_count(self):
+        region = "core/new.exact"
+        before = self._table([])
+        defaults = {_k(region, "core/a"): _d("pinned"), _k(region, "core/b"): _d("pinned")}
+        # A limit below the merged count is caught by coverage (count > limit); the diff rule does not duplicate it.
+        under = self._table([self._row(region, budgets.TIER_HIGH, {"web:compact": 1})])
+        self.assertTrue(any("exceed the declared pinned_budget 1" in p
+                            for p in budgets.coverage_problems(under, defaults)))
+        self.assertEqual(budgets.change_problems(before, under, defaults), [])
+        # A limit above the merged count is caught by the zero-headroom diff rule; coverage accepts it.
+        over = self._table([self._row(region, budgets.TIER_HIGH, {"web:compact": 3})])
+        self.assertEqual(budgets.coverage_problems(over, defaults), [])
+        self.assertTrue(budgets.change_problems(before, over, defaults))
+        # The truthful limit equals the count and both checks pass.
+        exact = self._table([self._row(region, budgets.TIER_HIGH, {"web:compact": 2})])
+        self.assertEqual(budgets.coverage_problems(exact, defaults), [])
+        self.assertEqual(budgets.change_problems(before, exact, defaults), [])
+
+    def test_coverage_flags_undeclared_and_under_budget_regions(self):
+        table = self._table([self._row(self.REGION, budgets.TIER_LOW, {"web:compact": 1})])
+        defaults = {_k("core/other.region", "core/x"): _d("pinned")}
+        problems = budgets.coverage_problems(table, defaults)
+        self.assertTrue(any("no region-budget entry" in p for p in problems))
+        defaults = {_k(self.REGION, "core/a"): _d("pinned"), _k(self.REGION, "core/b"): _d("pinned")}
+        problems = budgets.coverage_problems(table, defaults)
+        self.assertTrue(any("exceed the declared pinned_budget 1" in p for p in problems))
+
+    def test_graduation_budget_exempts_a_fitting_pinned_entry_but_not_more_or_over_cap(self):
+        binding = gates.Binding(self.LOW_REGION, None, gates.Gate("feature", "side_workspace"))
+        events = [gates.Graduation(binding, "feature side_workspace graduated")]
+        key = _k(self.LOW_REGION, "core/workspace-new-tab")
+        defaults = {key: _d("pinned")}
+        fitting = self._table([self._row(self.LOW_REGION, budgets.TIER_LOW, {"web:compact": 1})])
+        self.assertEqual(gates.graduation_failures(events, defaults, budgets=fitting), [])
+        # Over capacity still blocks with the graduation line.
+        tight = self._table([self._row(self.LOW_REGION, budgets.TIER_LOW, {"web:compact": 0})])
+        problems = gates.graduation_failures(events, defaults, budgets=tight)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("graduation exposure gate", problems[0])
+        # A ``more`` default is outside the pinned budget and still needs an owner decision.
+        more_defaults = {key: _d("more")}
+        self.assertTrue(gates.graduation_failures(events, more_defaults, budgets=fitting))
+
+    def test_graduation_budget_only_exempts_the_matching_scope(self):
+        binding = gates.Binding(self.LOW_REGION, None, gates.Gate("feature", "side_workspace"))
+        events = [gates.Graduation(binding, "feature side_workspace graduated")]
+        regular_key = _k(self.LOW_REGION, "core/workspace-new-tab", "web", "regular")
+        defaults = {regular_key: _d("pinned")}
+        # A budget declared only for compact does not cover the regular key.
+        compact_only = self._table([self._row(self.LOW_REGION, budgets.TIER_LOW, {"web:compact": 1})])
+        lines = gates.graduation_failures(events, defaults, budgets=compact_only)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("web:regular", lines[0])
+        # The matching regular budget within capacity exempts it.
+        matching = self._table([self._row(self.LOW_REGION, budgets.TIER_LOW, {"web:regular": 1})])
+        self.assertEqual(gates.graduation_failures(events, defaults, budgets=matching), [])
+
+    def test_covered_entries_marks_only_within_budget_web_pairs(self):
+        table = self._table([self._row(self.REGION, budgets.TIER_HIGH, {"web:compact": 1, "web:regular": 1})])
+        defaults = {
+            _k(self.REGION, "core/a", "web", "compact"): _d("pinned"),
+            _k(self.REGION, "core/a", "web", "regular"): _d("pinned"),
+        }
+        covered = budgets.covered_entries(table, defaults)
+        self.assertIn((self.REGION, "core/a"), covered)
+        # Two compact pinned against a budget of 1 withholds credit.
+        over = dict(defaults)
+        over[_k(self.REGION, "core/b", "web", "compact")] = _d("pinned")
+        covered = budgets.covered_entries(table, over)
+        self.assertNotIn((self.REGION, "core/a"), covered)
 
 
 if __name__ == "__main__":

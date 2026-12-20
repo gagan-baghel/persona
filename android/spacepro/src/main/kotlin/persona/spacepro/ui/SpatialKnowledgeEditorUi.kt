@@ -111,6 +111,10 @@ internal fun SpatialKnowledgeFeedbackBanner(
         SpatialKnowledgeNoticeKind.LessonConflict -> stringResource(R.string.spacepro_knowledge_notice_lesson_conflict)
         SpatialKnowledgeNoticeKind.TopicsCurationUpdated -> stringResource(R.string.spacepro_knowledge_notice_curation_updated)
         SpatialKnowledgeNoticeKind.InvalidTargetDate -> stringResource(R.string.spacepro_knowledge_err_target_date)
+        SpatialKnowledgeNoticeKind.LessonTooLong -> stringResource(
+            R.string.spacepro_knowledge_err_lesson_too_long,
+            SpatialKnowledgeWriteModel.MAX_LESSON_RUNES,
+        )
         null -> stringResource(R.string.spacepro_knowledge_err_failed)
     }
     val fill = if (feedback.isError) palette.dangerContainer else palette.readingInset
@@ -1045,6 +1049,7 @@ internal fun SpatialKnowledgeProjectLessonsCard(
         null
     }
     val preservedDraftText = conflictDraft?.text ?: orphanedLocalDraft
+    val anyLessonMutating = knowledge.mutatingLessonIds.isNotEmpty()
 
     val toggleLabel = if (knowledge.lessonsLoaded && knowledge.lessons.isNotEmpty()) {
         stringResource(R.string.spacepro_knowledge_lessons_toggle_count, knowledge.lessons.size)
@@ -1085,7 +1090,7 @@ internal fun SpatialKnowledgeProjectLessonsCard(
                 SpatialGitPillButton(
                     label = stringResource(R.string.spacepro_workbench_refresh),
                     onClick = onReload,
-                    enabled = !knowledge.lessonsLoading,
+                    enabled = !knowledge.lessonsLoading && !anyLessonMutating,
                 )
             }
         }
@@ -1182,7 +1187,6 @@ internal fun SpatialKnowledgeProjectLessonsCard(
         }
 
         knowledge.lessons.forEach { lesson ->
-            val busy = lesson.id in knowledge.mutatingLessonIds
             val isEditing = editingLessonId == lesson.id
             val isConfirmingDelete = confirmingDeleteId == lesson.id
             Column(
@@ -1246,23 +1250,37 @@ internal fun SpatialKnowledgeProjectLessonsCard(
                 }
 
                 if (isEditing) {
+                    val runeCount = SpatialKnowledgeWriteModel.lessonRuneCount(editLessonDraft)
+                    val tooLong = runeCount > SpatialKnowledgeWriteModel.MAX_LESSON_RUNES
                     SpatialKnowledgeTextInput(
                         value = editLessonDraft,
                         onValueChange = { editLessonDraft = it },
                         placeholder = stringResource(R.string.spacepro_knowledge_lesson_edit_placeholder),
-                        enabled = !busy,
+                        enabled = !anyLessonMutating,
                         multiline = true,
                     )
+                    if (tooLong) {
+                        Text(
+                            text = stringResource(
+                                R.string.spacepro_knowledge_err_lesson_too_long,
+                                SpatialKnowledgeWriteModel.MAX_LESSON_RUNES,
+                            ),
+                            style = spatialMetaStyle(),
+                            color = palette.dangerAccent,
+                        )
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy)) {
                         SpatialGitPillButton(
                             label = stringResource(R.string.spacepro_cancel),
                             onClick = { editingLessonId = null },
-                            enabled = !busy,
+                            enabled = !anyLessonMutating,
                         )
                         SpatialGitPillButton(
                             label = stringResource(R.string.spacepro_knowledge_lesson_save_cta),
                             onClick = { onEditLesson(lesson.id, editLessonDraft) },
-                            enabled = !busy && editLessonDraft.trim().isNotEmpty() && editLessonDraft.trim() != lesson.text.trim(),
+                            enabled = !anyLessonMutating &&
+                                runeCount in 1..SpatialKnowledgeWriteModel.MAX_LESSON_RUNES &&
+                                editLessonDraft.trim() != lesson.text.trim(),
                             tone = SpatialGitButtonTone.Primary,
                         )
                     }
@@ -1271,12 +1289,12 @@ internal fun SpatialKnowledgeProjectLessonsCard(
                         SpatialGitPillButton(
                             label = stringResource(R.string.spacepro_cancel),
                             onClick = { confirmingDeleteId = null },
-                            enabled = !busy,
+                            enabled = !anyLessonMutating,
                         )
                         SpatialGitPillButton(
                             label = stringResource(R.string.spacepro_knowledge_lesson_delete_confirm),
                             onClick = { onDeleteLesson(lesson.id) },
-                            enabled = !busy,
+                            enabled = !anyLessonMutating,
                             tone = SpatialGitButtonTone.DangerSolid,
                         )
                     }
@@ -1289,7 +1307,7 @@ internal fun SpatialKnowledgeProjectLessonsCard(
                                 editLessonDraft = lesson.text
                                 confirmingDeleteId = null
                             },
-                            enabled = !busy,
+                            enabled = !anyLessonMutating,
                         )
                         SpatialGitPillButton(
                             label = stringResource(R.string.spacepro_knowledge_lesson_delete_cta),
@@ -1297,7 +1315,7 @@ internal fun SpatialKnowledgeProjectLessonsCard(
                                 confirmingDeleteId = lesson.id
                                 editingLessonId = null
                             },
-                            enabled = !busy,
+                            enabled = !anyLessonMutating,
                             tone = SpatialGitButtonTone.DangerSubtle,
                         )
                     }

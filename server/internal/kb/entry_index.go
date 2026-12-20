@@ -230,7 +230,7 @@ func (e *Engine) ListPage(ctx context.Context, kind, tag string, untitled bool, 
 		for _, t := range en.Tags {
 			counts[t]++
 		}
-		if tag != "" && !slices.Contains(en.Tags, tag) || !since.IsZero() && en.Updated.Before(since) || !observed.IsZero() && EntryObservedAt(*en).Before(observed) {
+		if tag != "" && !slices.Contains(en.Tags, tag) || !since.IsZero() && !e.EntryInRange(*en, false, since, time.Time{}) || !observed.IsZero() && EntryObservedAt(*en).Before(observed) {
 			continue
 		}
 		if total >= offset && len(page) < limit {

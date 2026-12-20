@@ -59,26 +59,21 @@ type assistantCompaction struct {
 	originKnown bool
 }
 
-// codexLimit is the model_auto_compact_token_limit a Codex start passes: a managed launcher's declared window (capped
-// by the window the manager sent, capWindow), else none (the launcher's own -c and config.toml reach Codex as they
-// are).
+// codexLimit is the model_auto_compact_token_limit a Codex start passes. The
+// node-free value rule lives in sessionexec/assistant (W10-1d3).
 func (c assistantCompaction) codexLimit() int {
-	if !c.pin {
-		return 0
-	}
-	return c.window
+	return c.value().CodexLimit()
 }
 
 // declared is the window the launcher holds the conversation to, 0 when it declares none.
-func (c assistantCompaction) declared() int { return smallerCapacity(c.window, c.capacity) }
+func (c assistantCompaction) declared() int { return c.value().DeclaredWindow() }
 
-// idle is Persona's idle /compact threshold before the agent reports its model's window: 75% of the declared window,
-// else assistantIdleCompact (assistantProc.followWindow moves it once a window is reported).
-func (c assistantCompaction) idle() int {
-	if d := c.declared(); d > 0 {
-		return idleThreshold(d)
-	}
-	return assistantIdleCompact
+// idle is Persona's idle /compact threshold before the agent reports its model's window.
+func (c assistantCompaction) idle() int { return c.value().IdleThreshold() }
+
+// value projects the richer root policy shell onto the node-free value rule.
+func (c assistantCompaction) value() assistant.CompactPolicy {
+	return assistant.CompactPolicy{Window: c.window, Capacity: c.capacity, Pin: c.pin, PinWindow: c.pinWindow}
 }
 
 // idleThreshold: an idle conversation is compacted at 75% of its window, below where the agent compacts on its own
@@ -358,19 +353,8 @@ func (p *assistantProc) followWindow(reported int) bool {
 	return true
 }
 
-// env is the compaction and context window variables written into the process and settings: both for a managed
-// launcher (pin), or CLAUDE_CODE_AUTO_COMPACT_WINDOW alone when capWindow capped an unmanaged Claude launcher
-// (pinWindow).
-func (c assistantCompaction) env() []string {
-	var env []string
-	if (c.pin || c.pinWindow) && c.window > 0 {
-		env = append(env, "CLAUDE_CODE_AUTO_COMPACT_WINDOW="+strconv.Itoa(c.window))
-	}
-	if c.pin && c.capacity > 0 {
-		env = append(env, "CLAUDE_CODE_MAX_CONTEXT_TOKENS="+strconv.Itoa(c.capacity))
-	}
-	return env
-}
+// env delegates the pinned-window variable rule to the node-free core.
+func (c assistantCompaction) env() []string { return c.value().Env() }
 
 func (n *Node) assistantCompactionSettings(id, cwd, settings string, c assistantCompaction) (string, error) {
 	s := map[string]any{}

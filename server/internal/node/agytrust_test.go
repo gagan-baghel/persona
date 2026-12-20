@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -12,28 +14,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// agyTrustScreen is agy's folder-trust dialog as the Antigravity CLI draws it in a folder it has not trusted (#11424).
-const agyTrustScreen = "Accessing workspace:\n\n/work/example-project\n\nDo you trust the contents of this project?\n\n" +
-	"Antigravity CLI requires permission to read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n\n" +
-	"  ↑/↓ Navigate · enter Confirm\n                                                   auto · Example model · medium\n"
-
 const (
 	agyTestRule         = "────────────────────────────────────────"
 	agyStatusLineScreen = agyTestRule + "\n>\n" + agyTestRule + "\nExample model │ Ctx 12%\n"
 )
-
-// withAgyTrustWait shortens how long a start watches for agy's trust dialog.
-func withAgyTrustWait(t *testing.T, wait time.Duration) {
-	t.Helper()
-	oldWait, oldInit, oldPoll := agyTrustWait, agyInitWait, agyTrustPoll
-	agyTrustWait, agyInitWait, agyTrustPoll = wait, wait, 10*time.Millisecond
-	t.Cleanup(func() { agyTrustWait, agyInitWait, agyTrustPoll = oldWait, oldInit, oldPoll })
-}
-
-// isEnter: c is a send_keys whose keys include enter.
-func isEnter(c herdrCall) bool {
-	return c.Method == "pane.send_keys" && slices.ContainsFunc(keysOf(c), func(k string) bool { return strings.EqualFold(k, "enter") })
-}
 
 func TestAgyTrustFolderScreenReadiness(t *testing.T) {
 	withAgyTrustWait(t, 5*time.Second)
@@ -415,10 +399,6 @@ func TestAgyStartWaitsForAgyScreenBeforeTheFirstMessage(t *testing.T) {
 		t.Errorf("keys sent with no dialog: %v", got)
 	}
 }
-
-// agyNoticeScreen is agy's input box under its start notice, which swallows typed input until Esc (#11437).
-const agyNoticeScreen = " Antigravity CLI\n\n ┃ Auto is now the default agent mode\n ┃ Press Shift+Tab to switch agent modes, or change Agent Mode in /config.\n" +
-	" ┃ esc to dismiss\n────────\n> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)\n────────\n? for shortcuts\n"
 
 // The start notice is dismissed with one Esc before the first message goes in.
 func TestAgyStartDismissesTheNoticeBeforeTheFirstMessage(t *testing.T) {

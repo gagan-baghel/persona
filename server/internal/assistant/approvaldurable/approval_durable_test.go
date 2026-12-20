@@ -658,7 +658,8 @@ type drUncertainJournalPort struct {
 	finished      []JournalEntry
 }
 
-func (p *drUncertainJournalPort) DeliverResult(entry JournalEntry) error {
+func (p *drUncertainJournalPort) LeaseContext() context.Context { return context.Background() }
+func (p *drUncertainJournalPort) DeliverResult(_ context.Context, entry JournalEntry) error {
 	p.delivered <- entry
 	return nil
 }

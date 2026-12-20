@@ -212,6 +212,85 @@ func (c *Component) AgyDefaultModelExhausted(ctx context.Context, machine, launc
 	return false
 }
 
+// forgetPreviousAgyAccountQuota keeps up with the signed-in account of native Antigravity launchers on machine (#36260).
+// The node folds the account into the launcher's QuotaScope (node/quota_scope.go), so another OAuth account, or a switch
+// between OAuth and a Gemini API key, changes the scope listed launchers carry. A model's quota belongs to the account
+// that used it up: when the listed scope differs from the account a record last knew (AccountScope, else the scope its
+// evidence carried), the record takes the new account, AccountSince fences every older turn off as an earlier account's,
+// and a quota failure is dropped so the new account starts from a clean slate. Healthy records follow too, so a later
+// switch back cannot revive the turns of the account in between. Success times are kept. A record whose account is
+// unknown only learns the listed one; an unchanged account keeps its failures, and switching back does not bring an
+// earlier account's failures back.
+func (c *Component) forgetPreviousAgyAccountQuota(ctx context.Context, machine string, listed []proto.LauncherEnvelope) {
+	current := map[string]string{}
+	for _, env := range listed {
+		if l := proto.Launcher(env); nativeAgyScope(l.Name, l.QuotaScope) {
+			current[l.Name] = l.QuotaScope
+		}
+	}
+	if len(current) == 0 {
+		return
+	}
+	canon := c.host.Canonical(machine)
+	type change struct {
+		out    LauncherHealth
+		before string
+		models int
+	}
+	var changes []change
+	save := false
+	now := time.Now().UTC()
+	b := &c.health
+	b.Mu.Lock()
+	c.HealthLoadLocked(ctx)
+	for _, rec := range b.Recs {
+		scope, listed := current[rec.Launcher]
+		if !listed || (rec.Machine != machine && (canon == "" || rec.Machine != canon)) {
+			continue
+		}
+		known := rec.AccountScope
+		if known == "" && nativeAgyScope(rec.Launcher, rec.QuotaScope) {
+			known = rec.QuotaScope
+		}
+		if known == scope || known == "" {
+			if rec.AccountScope != scope {
+				rec.AccountScope, save = scope, true
+			}
+			continue
+		}
+		rec.AccountScope, rec.AccountSince, rec.QuotaScope, save = scope, now, scope, true
+		if !rec.AgyQuota() || rec.State == HealthOK {
+			continue
+		}
+		before, models := rec.State, 0
+		for _, key := range rec.LimitModels {
+			if strings.HasPrefix(key, "model:") {
+				models++
+			}
+		}
+		rec.State, rec.Kind, rec.Error, rec.Fails, rec.BlockedReason = HealthOK, "", "", 0, ""
+		rec.LimitModels, rec.LimitResets, rec.ResetsAt, rec.ModelCooldowns = nil, nil, nil, nil
+		rec.CheckedAt = now
+		b.rev++
+		rec.Rev = b.rev
+		changes = append(changes, change{out: *rec, before: before, models: models})
+	}
+	if save {
+		c.healthSaveLocked(ctx)
+	}
+	b.Mu.Unlock()
+	for _, ch := range changes {
+		c.host.Logf("launcher health: %s on %s: signed-in account changed; dropped %d model quota failures of the previous one", ch.out.Launcher, ch.out.Machine, ch.models)
+		c.healthChanged(ctx, ch.out, ch.before)
+	}
+}
+
+// nativeAgyScope: scope is the bare or account-qualified runtime quota scope of launcher on the agy runtime, the
+// node's own Antigravity sign-in (a managed agy@<id> profile has a scope of its own that no sign-in changes).
+func nativeAgyScope(launcher, scope string) bool {
+	return scope != "" && proto.MatchesRuntimeQuotaScope(scope, "agy", launcher)
+}
+
 func (c *Component) LauncherModelQuotaView(ctx context.Context, machine, launcher string, models proto.LauncherModels) (map[string]*time.Time, []string) {
 	var h LauncherHealth
 	if models.Agent == "agy" || proto.IsAgyAccountLauncher(launcher) {

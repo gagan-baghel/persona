@@ -87,6 +87,17 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
     void protectedUndo.execute();
   }, [protectedUndo]);
 
+  const handleStageSelectItem = useCallback(
+    (regionId: string, itemId: string, anchor: HTMLElement | null) => {
+      if (regionId === "core/message.process-blocks" && itemId === "core/message.background-activity") {
+        edits.handleToggleBackgroundActivity(anchor);
+        return;
+      }
+      handleSelectItem(regionId, itemId, anchor);
+    },
+    [edits, handleSelectItem],
+  );
+
   const statusBannerEl = (
     <>
       <WorkbenchStatusBanner
@@ -174,7 +185,7 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
       onPinchTransform={applyPinchTransform}
       onInteractStart={handleCanvasInteractStart}
       onSelectZone={handleSelectZone}
-      onSelectItem={handleSelectItem}
+      onSelectItem={handleStageSelectItem}
     />
   );
 

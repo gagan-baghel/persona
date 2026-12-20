@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -7,8 +9,6 @@ import (
 	"strings"
 	"testing"
 )
-
-const pruneID = "11111111-2222-3333-4444-555555555555"
 
 // pruneVirtualPrompt is a user row Claude Code writes itself (a summary line, a tool note): no turn starts there.
 

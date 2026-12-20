@@ -193,11 +193,20 @@ class SpaceProWave32WritableKnowledgeTest {
         assertNull(docDiff.aliases)
         assertNull(docDiff.removeAliases)
 
-        // Milestone target date validation & surrogate-safe truncation.
+        // Milestone target date validation (including calendar validity) & surrogate-safe truncation.
         assertTrue(SpatialKnowledgeWriteModel.isValidTargetDate(""))
         assertTrue(SpatialKnowledgeWriteModel.isValidTargetDate("2026-12-24"))
+        assertTrue(SpatialKnowledgeWriteModel.isValidTargetDate("2024-02-29"))
+        assertFalse(SpatialKnowledgeWriteModel.isValidTargetDate("2026-02-29"))
+        assertFalse(SpatialKnowledgeWriteModel.isValidTargetDate("2026-02-31"))
         assertFalse(SpatialKnowledgeWriteModel.isValidTargetDate("2026-13-01"))
         assertFalse(SpatialKnowledgeWriteModel.isValidTargetDate("next Friday"))
+
+        // 200-rune Unicode code-point lesson limit (surrogate pairs count as 1 rune each).
+        assertEquals(200, SpatialKnowledgeWriteModel.lessonRuneCount("\uD83D\uDE80".repeat(200)))
+        assertTrue(SpatialKnowledgeWriteModel.isValidLessonText("\uD83D\uDE80".repeat(200)))
+        assertFalse(SpatialKnowledgeWriteModel.isValidLessonText("\uD83D\uDE80".repeat(201)))
+        assertFalse(SpatialKnowledgeWriteModel.isValidLessonText("   "))
 
         val withEmoji = "a".repeat(319) + "\uD83D\uDE80" + "tail"
         val truncated = SpatialKnowledgeWriteModel.truncateSurrogateSafe(withEmoji, 320)
@@ -411,10 +420,35 @@ class SpaceProWave32WritableKnowledgeTest {
             awaitCondition { state.value.knowledge.mutatingLinkKeys.isEmpty() && state.value.knowledge.feedback?.noticeKind == SpatialKnowledgeNoticeKind.LinkRestored }
             assertEquals(listOf("archived-reviewer"), recordedUpdates.last().allowPeople)
 
-            // 7. Project lesson 409 lesson_changed refreshes hub list WITHOUT bumping lessonSaveEpoch
-            // and preserves the typed draft in lessonConflictDraft even though lesson-1 is superseded by lesson-remote.
+            // 7a. Over-200-rune lesson edit is rejected before hitting the wire.
+            coordinator.editProjectLesson("pico-space-pro", "lesson-1", "x".repeat(201), expectedHubGen = 1L)
+            assertEquals(SpatialKnowledgeNoticeKind.LessonTooLong, state.value.knowledge.feedback?.noticeKind)
+            assertTrue(state.value.knowledge.feedback!!.isError)
+            assertTrue(state.value.knowledge.mutatingLessonIds.isEmpty())
+
+            // 7b. Reloading lessons while a lesson mutation is in flight is suppressed so stale GET cannot clobber PUT.
+            val lessonEditStarted = CountDownLatch(1)
+            val lessonEditRelease = CompletableDeferred<Unit>()
+            val lessonsReloadCalls = AtomicInteger(0)
+            val origEdit = fakeRepo.onEditLesson
+            val origLessons = fakeRepo.onProjectLessons
+            fakeRepo.onProjectLessons = { id ->
+                lessonsReloadCalls.incrementAndGet()
+                origLessons(id)
+            }
+            fakeRepo.onEditLesson = { id, lid, text ->
+                lessonEditStarted.countDown()
+                lessonEditRelease.await()
+                origEdit(id, lid, text)
+            }
             val epochBeforeConflict = state.value.knowledge.lessonSaveEpoch
             coordinator.editProjectLesson("pico-space-pro", "lesson-1", "My unsaved revision", expectedHubGen = 1L)
+            assertTrue(lessonEditStarted.await(2, TimeUnit.SECONDS))
+            coordinator.loadProjectLessons("pico-space-pro", expectedHubGen = 1L)
+            assertEquals(0, lessonsReloadCalls.get())
+            fakeRepo.onEditLesson = origEdit
+            fakeRepo.onProjectLessons = origLessons
+            lessonEditRelease.complete(Unit)
             awaitCondition { state.value.knowledge.mutatingLessonIds.isEmpty() && state.value.knowledge.feedback?.noticeKind == SpatialKnowledgeNoticeKind.LessonConflict }
             assertEquals(epochBeforeConflict, state.value.knowledge.lessonSaveEpoch)
             assertTrue(state.value.knowledge.feedback!!.isError)
@@ -594,6 +628,7 @@ class SpaceProWave32WritableKnowledgeTest {
             "spacepro_knowledge_link_restore_cta",
             "spacepro_knowledge_notice_lesson_conflict",
             "spacepro_knowledge_err_target_date",
+            "spacepro_knowledge_err_lesson_too_long",
         )
         for (name in required) {
             val token = "name=\"$name\""

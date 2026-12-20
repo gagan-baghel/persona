@@ -2082,8 +2082,41 @@ export const ERROR_CODES = ["not_initialized", "unknown_method", "wrong_protocol
 /**
  * Methods of the base; every other method is <namespace>.<method>, the namespace an extension point's.
  */
-export type Method = "initialize" | "ping" | "manifest" | (string & {});
-export const METHODS = ["initialize", "ping", "manifest"] as const;
+export type Method = "initialize" | "ping" | "manifest" | "drain" | (string & {});
+export const METHODS = ["initialize", "ping", "manifest", "drain"] as const;
+
+export type DrainAction = "drain" | "resume" | "status";
+export const DRAIN_ACTIONS: readonly DrainAction[] = ["drain", "resume", "status"];
+
+/** A DrainAction this app does not know, kept as it came. */
+export interface UnknownDrainAction {
+  unknown: string;
+}
+
+/** A raw DrainAction: one this app knows, or UnknownDrainAction with the raw value. */
+export function parseDrainAction(raw: string): DrainAction | UnknownDrainAction {
+  const known = DRAIN_ACTIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownDrainAction = { unknown: raw };
+  return unknown;
+}
+
+export interface DrainParams {
+  action: DrainAction;
+  timeout_ms?: number;
+  reason?: string;
+}
+
+export interface DrainResult {
+  drained: boolean;
+  resumed?: boolean;
+  safe_to_cutover: boolean;
+  committing?: boolean;
+  estimated_drain_ms?: number;
+  detail?: string;
+}
 
 export type AuthState = "signed_out" | "pending" | "signed_in" | "expired" | "error" | (string & {});
 export const AUTH_STATES = ["signed_out", "pending", "signed_in", "expired", "error"] as const;
@@ -2202,8 +2235,8 @@ export interface SettingsCheckResult {
 export type HubRole = "center" | "member" | (string & {});
 export const HUB_ROLES = ["center", "member"] as const;
 
-export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | "release_entities" | "memory_applicability" | "memory_applicability_reincluded" | "assistant_session_places" | "style_cards" | "appointments" | "model_candidate_effort" | "appointment_calls" | "model_cache_system" | (string & {});
-export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system"] as const;
+export type HubCapability = "inbox_group" | "inbox_group_state" | "tool_images" | "tool_views" | "release_entities" | "memory_applicability" | "memory_applicability_reincluded" | "assistant_session_places" | "style_cards" | "appointments" | "model_candidate_effort" | "appointment_calls" | "model_cache_system" | "extension_drain" | (string & {});
+export const HUB_CAPABILITIES = ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system", "extension_drain"] as const;
 
 /**
  * What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer
@@ -10082,7 +10115,7 @@ export interface KBRecordingMinutes {
   where?: string;
   attendees?: string[];
   points?: KBMinutesPoint[];
-  decisions?: KBMinutesItem[];
+  decisions?: KBMinutesPoint[];
   actions?: KBMinutesAction[];
   open?: KBMinutesItem[];
   /** An i18n code: what the minutes are written in. */
@@ -10092,7 +10125,7 @@ export interface KBRecordingMinutes {
 }
 
 /**
- * A decision or an open question of the minutes.
+ * An open question of the minutes.
  */
 export interface KBMinutesItem {
   text: string;
@@ -10104,7 +10137,7 @@ export interface KBMinutesItem {
 }
 
 /**
- * A point discussed; who only when the source names the person.
+ * A point or decision. Include who only when the source names the person.
  */
 export interface KBMinutesPoint {
   text: string;

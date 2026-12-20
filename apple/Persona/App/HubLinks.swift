@@ -60,6 +60,20 @@ final class HubLink: Identifiable {
         placementsCredential == config.token ? uiPlacements.projection : nil
     }
 
+    /// The governed background-activity fold leaf (`core/message.background-activity`) for this hub: `true` when the
+    /// managed entry is `hidden` (folded by default), `false` when `pinned` (expanded). Nil when the hub does not
+    /// send the entry, so callers fall back to `assistant.main_background_folded`.
+    var backgroundActivityFolded: Bool? {
+        MessageProcessLayout.foldsBackgroundActivity(uiPlacementProjection(in: MessageProcessBlock.regionID),
+                                                      on: Self.placementScope)
+    }
+
+    /// Re-reads placements after a canonical settings change so a profile-side fold toggle converges with the
+    /// governed leaf on the next projection.
+    func refreshBackgroundActivityPlacement() {
+        uiPlacements.recommendationChanged()
+    }
+
     func uiPlacementProjection(in region: UIPlacementRegionID) -> UIPlacementProjection? {
         guard placementsCredential == config.token else { return nil }
         return uiPlacements.currentProjection(in: region)
@@ -823,6 +837,9 @@ extension AppModel {
     func removeHub(_ id: String) {
         guard let hub = registry.hubs.first(where: { $0.id == id }) else { return }
         guard registry.members(hub.group).count > 1 else { removeGroup(hub.group); return }
+        #if os(iOS)
+        workoutReports.forgetGroups([hub.group], model: self, removing: hub)
+        #endif
         closeTunnels(id)
         updateHeldRetryReceipts { receipts in receipts.filter { $0.target.pairing != id } }
         var r = registry

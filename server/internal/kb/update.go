@@ -541,6 +541,10 @@ func (e *Engine) Get(kind, id string, recentChars int) (*Detail, error) {
 		}
 		if recentChars > 0 {
 			raw := recording["transcript.md"]
+			if hasRecMeta && recMeta.DateOnly() != "" && len(raw) > 0 {
+				// Older transcript headers projected UTC midnight into the archive zone.
+				raw = []byte(e.Store.renderTranscript(&recMeta, d.Segments))
+			}
 			d.Recent = clip(string(raw), recentChars)
 		}
 		if e.recordings == nil { // without the recording module: what waits for it is said, never rewritten

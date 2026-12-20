@@ -19,8 +19,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// File is a manager's configuration file in its directory.
-const File = "manager.json"
+// File is a manager's configuration file in its directory. It is the same name the moved manager-identity code calls
+// ManagerFile; ManagerFile keeps the declaration's name from the assistant package.
+const File = ManagerFile
 
 // DefaultDir is the built-in manager's directory (the assistant the hub starts): managers/assistant in the data
 // directory home, where a manager made in the app has its own (managers/<id>). Its manager.json holds no identity: the

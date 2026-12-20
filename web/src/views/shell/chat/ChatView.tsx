@@ -257,7 +257,7 @@ import { FALLBACK_UNAVAILABLE, recoveryExhausted } from "../../../lib/model-fall
 import { BASE } from "../../../lib/base";
 import { usageLimitLabel } from "../../../lib/usage-limit";
 import { displayLines, feedClearFloorAt, getFeedState, loadedFrom, loadBeforeClearFeed, loadFeed, loadToday, onFeedClearFloor, preloadRoutedAnswer, retainFeedConversation, routeTodoId, sendRouted, setFeedClearFloor, setRoute, startOfDay, useEarlierFeed, useFeed, type DisplayLine, type FeedItem } from "../../../lib/feed";
-import { useMessageDisplayMode } from "./message-display-mode";
+import { useBackgroundActivityFolded, useMessageDisplayMode } from "./message-display-mode";
 import { useSessionFullLog } from "./use-session-full-log";
 import { splitBackgroundActivity } from "../../../lib/quiet-activity";
 import { CardConversation } from "../../../ui/AssistantCard";
@@ -809,7 +809,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // The #24004 opt-in detaches routine background rounds into the Background activity drawer; while detached the
   // inline fold request stays off and the drawer projects the rounds itself.
   const detachBackground = isMain && sid === assistantInfo?.main && assistantInfo.main_background_to_notifications === true;
-  const foldPolicyOn = Boolean(assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain);
+  const backgroundPlacementFolded = useBackgroundActivityFolded();
+  const foldPolicyOn = Boolean(assistantInfo ? foldsBackgroundRounds(sid, assistantInfo, backgroundPlacementFolded) : isMain && backgroundPlacementFolded !== false);
   const requestFoldBackground = Boolean(
     foldPolicyOn
       && (isMain || Boolean(assistant && assistantInfo?.leaders?.includes(sid)))
@@ -3489,11 +3490,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       ? groupAssistantLines(assistantLines, {
         internalReviews: inlineBackgroundFold,
         coalesceBackground: inlineBackgroundFold,
+        plans: assistantPlans,
         failedAnchorIds,
         blockedReviewIds,
       })
       : NO_DISPLAY_LINES),
-    [assistant, assistantLines, inlineBackgroundFold, failedAnchorIds, blockedReviewIds],
+    [assistant, assistantLines, inlineBackgroundFold, assistantPlans, failedAnchorIds, blockedReviewIds],
   );
   // Whether the replacement page paints any row on the main timeline. A page whose rounds are all unpromoted
   // background rounds is split into Background activity and leaves the timeline empty; the rewrite cascade guard
@@ -4411,7 +4413,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // their docks are one too: unbounded there, a plan with a question and a permission stood taller than the panel (#1282)
   const compactDock = narrow || Boolean(embedded) || inPanel;
   const short = useMedia(SHORT);
-  const [typing, setTyping] = useState(false);
+  const [typingKey, setTypingKey] = useState<string>();
+  const typing = typingKey === draftKey;
+  const setTyping = useCallback((focused: boolean) => setTypingKey(focused ? draftKey : undefined), [draftKey]);
   const keyboard = typing && !fine;
   // after a switch the keyboard goes to what is now shown (not on a touch screen: that would raise the keyboard)
   const termLayer = useRef<HTMLDivElement>(null);
@@ -5171,7 +5175,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       <div className="session-workspace flex min-h-0 min-w-0 flex-1 flex-col">
       <div data-chat-pane className="relative flex min-h-0 min-w-0 flex-1 flex-col">
       <ChatStageContext.Provider value={stageHost}>
-      <ViewLayer bare={!switchable} on={view === "chat"} from="start">
+      {/* A list update can change terminal availability mid-keystroke. Toggling the wrapper
+          with that capability would remount the entire transcript and focused composer. */}
+      <ViewLayer bare={!inPage || Boolean(assistant)} on={view === "chat"} from="start">
       {/* the conversation, and beside it the column a module's stage may take (a live call's avatar, Side by side); over
           it the stage's cover, under which only the dock stays (styles.css [data-chat-call]) */}
       <div data-chat-call className="relative flex min-h-0 min-w-0 flex-1">
@@ -5763,6 +5769,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               onSend={send}
               onSendNow={!followUpSafetyGuarded && session && (session.capabilities?.queue_send_now ?? (assistant || (((session.agent === "claude" || session.agent === "agy" || session.agent === "codex")) && session.source_kind !== "runtime"))) ? sendQueueNow : undefined}
               disabled={composerDisabled}
+              keepDraftFocus={typing && Boolean(offlineLine) && !sessionClearing && !session?.deleted && !session?.archived && !archivedHere}
               onEditLastMessage={onEditLastMessage}
               loadingDraft={editingLast}
               // Persona's conversations too, the main one included (#1467): the node stops their turn like an agent's

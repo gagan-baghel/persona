@@ -2,7 +2,7 @@
 
 A managed placement normally starts hidden (policy.failures). When its whole region (or one entry) belongs to a
 parent gate that is **provably off by default**, the gate's new sub-placements may declare their target visibility
-(``more`` or ``pinned``) without an approved-defaults row. The gate's default state is never taken from the change
+(``more`` or ``pinned``) without another exception row. The gate's default state is never taken from the change
 under review: feature stages are read from the trusted Git base's ``spec/features.yaml`` (``dev``/``beta`` are off on
 the default ``stable`` channel; ``stable``/``deprecated`` ship on; ``removed`` ships on only when
 ``removed.graduated`` is true, while ``removed.graduated: false`` is a withdrawal that never graduated and stays off),
@@ -303,7 +303,8 @@ def evaluate(before, after, base_stages, after_stages, base_opt_in, after_opt_in
             problems.append(
                 f"{PATH}: {binding.region}" + (f" {binding.entry}" if binding.entry else " (whole region)")
                 + f' declares parent_gate {binding.gate}, but {detail}; a gate that is on by default cannot justify '
-                "a non-hidden default (use an owner approval or keep the entry hidden)")
+                "a non-hidden default (keep the entry hidden, or keep a pinned default within the trusted-base "
+                "region pinned_budget; #36134)")
         else:
             problems.append(
                 f"{PATH}: {binding.region}" + (f" {binding.entry}" if binding.entry else " (whole region)")
@@ -352,19 +353,22 @@ def is_gated(key, evaluation):
     return key.region in evaluation.regions or (key.region, key.entry_id) in evaluation.entries
 
 
-def graduation_failures(graduations, defaults, approved=None):
+def graduation_failures(graduations, defaults, budgets=None):
     """One unified exposure-gate line per non-hidden entry under a graduating/unbound binding.
 
     ``defaults`` is the merged snapshot's ``{Key: parity.Default}``. The check is intentionally exhaustive: every
     entry with a non-hidden default under the affected region (or exact entry) is named, so a graduation cannot quietly
     promote a whole region's exposure.
 
-    ``approved`` is the **trusted-base** ``{Key: approvals.Approval}`` table. A row exempts the one exposure line only
-    when it matches the full scope key (host and form factor), region and entry and the exact non-hidden default; the
-    caller must read it from the Git base, never from the graduating change's own copy, so a row added in the same PR
-    cannot approve its own exposure.
+    ``budgets`` is the **trusted-base** ``budgets.BudgetTable``. A ``pinned`` entry is exempt when the whole
+    region/scope's merged pinned total fits the base budget (a standalone region's slot or a high-density swap); an
+    over-budget graduation still emits the line and is blocked. ``more`` is never covered by a pinned budget, so it
+    must be lowered to hidden.
     """
-    approved = approved or {}
+    totals = None
+    if budgets is not None:
+        from .budgets import pinned_totals  # local import: budgets imports parity only
+        totals = pinned_totals(defaults)
     lines = []
     for event in graduations:
         binding = event.binding
@@ -378,14 +382,16 @@ def graduation_failures(graduations, defaults, approved=None):
                 continue
             if default.default_visibility == "hidden":
                 continue
-            approval = approved.get(key)
-            if approval is not None and approval.default == default.default_visibility:
-                continue
+            if (budgets is not None and default.default_visibility == "pinned"):
+                scope = f"{key.host}:{key.form_factor}"
+                limit = budgets.budget_for(key.region, scope)
+                if limit is not None and totals.get((key.region, scope), 0) <= limit:
+                    continue
             lines.append(
                 f"{key} is {default.default_visibility} by default under a parent gate that is no longer "
                 f"default-off: {event.reason}. The graduation exposure gate requires an explicit owner decision "
-                "(lower the default to hidden, or land a public permalink approval in the trusted base before the "
-                "graduation change ships; #36134)")
+                "(lower the default to hidden, or keep a pinned default within the trusted-base region pinned_budget; "
+                "#36134)")
     return lines
 
 

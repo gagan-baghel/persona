@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -226,29 +228,6 @@ func TestAgyBridgeWakesOnExternalDisconnect(t *testing.T) {
 			t.Fatal("builtin agy did not resume within 100ms of external disconnect")
 		}
 	})
-}
-
-func startAgyHello(t *testing.T, ctx context.Context, host *RuntimeHost, instance string, metadata ...map[string]any) (net.Conn, <-chan error) {
-	t.Helper()
-	server, client := net.Pipe()
-	t.Cleanup(func() { _ = client.Close() })
-	go host.serve(ctx, server)
-	peer := rpc.New("test", client)
-	go peer.Serve(ctx, client)
-	hello := make(chan error, 1)
-	params := map[string]any{"runtime": "agy", "instance": instance}
-	if pkg, _ := runtimepkg.Load(agyPackage); pkg != nil {
-		params["companion_hash"] = pkg.Hash
-	}
-	for _, fields := range metadata {
-		for key, value := range fields {
-			params[key] = value
-		}
-	}
-	go func() {
-		hello <- peer.Call(ctx, "runtime.hello", params, nil)
-	}()
-	return client, hello
 }
 
 func TestAgyBridgeSupervisesAndYieldsToExternalRuntime(t *testing.T) {
@@ -740,21 +719,6 @@ func TestCustomAntigravityRuntimeCoexistsWithBuiltinAgy(t *testing.T) {
 	}
 	if h := n.assistantRuntime("agy-wrap"); h == nil || h.hello.Runtime != "agy-wrap" {
 		t.Fatalf("assistantRuntime(agy-wrap) = %v, want agy-wrap runtime", h)
-	}
-}
-
-// writeAgy puts a new file at path the way an installer replaces one: written beside it, then renamed over it.
-func writeAgy(t *testing.T, path, body string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	tmp := path + ".new"
-	if err := os.WriteFile(tmp, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -1358,16 +1322,6 @@ func TestAgyBridgePreemptsOutdatedExternalCompanion(t *testing.T) {
 			})
 		}
 	}
-}
-
-func dialAgyPeer(t *testing.T, ctx context.Context, host *RuntimeHost) (*rpc.Peer, net.Conn) {
-	t.Helper()
-	server, client := net.Pipe()
-	t.Cleanup(func() { _ = client.Close() })
-	go host.serve(ctx, server)
-	peer := rpc.New("test", client)
-	go peer.Serve(ctx, client)
-	return peer, client
 }
 
 func TestAgyBridgeOutdatedExternalSelfUpdate(t *testing.T) {

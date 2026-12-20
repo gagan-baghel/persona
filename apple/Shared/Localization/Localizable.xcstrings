@@ -331588,6 +331588,52 @@
           }
         }
       }
+    },
+    "Background activity is folded into one expandable line by default. Choose Expand to show every background round.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Background activity is folded into one expandable line by default. Choose Expand to show every background round."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台活动默认折叠成一条可展开的记录。选择「展开」可完整显示每一轮后台内容。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンドアクティビティはデフォルトで開閉可能な1行に折りたたまれます。「展開」を選ぶとバックグラウンドの各ラウンドをすべて表示します。"
+          }
+        }
+      }
+    },
+    "Choose whether background activity is folded or expanded.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose whether background activity is folded or expanded."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择后台活动是折叠还是展开。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンドアクティビティを折りたたむか展開するかを選びます。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

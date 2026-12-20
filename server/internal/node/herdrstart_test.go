@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -11,97 +13,16 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// The package's tests never start a real herdr: a node whose (fake) herdr is down would otherwise run `herdr server`
-// on the machine running the tests. Tests of starting replace it (withLaunchHerdr).
-func init() {
-	launchHerdr = func(context.Context, string, string) (<-chan error, error) {
-		return nil, errors.New("tests do not start a real herdr")
-	}
-	herdr.ReportSeq = func() int64 { return 7 } // traces compare reports whole
-}
-
-// fakeLaunch counts starts of herdr's server and, unless fail says why not, serves its socket like a started one.
-type fakeLaunch struct {
-	t      *testing.T
-	starts atomic.Int32
-	gate   chan struct{} // a slow server opens only once the test lets it
-	fail   error         // the server exits with it
-	bins   []string
-	mu     sync.Mutex
-}
-
-func withLaunchHerdr(t *testing.T, fl *fakeLaunch) {
-	t.Helper()
-	fl.t = t
-	prevLaunch, prevFind, prevWait := launchHerdr, findHerdr, herdrReadyWait
-	launchHerdr = fl.launch
-	findHerdr = func(context.Context, string) string { return "/opt/test/bin/herdr" }
-	herdrReadyWait = 3 * time.Second
-	t.Cleanup(func() { launchHerdr, findHerdr, herdrReadyWait = prevLaunch, prevFind, prevWait })
-}
-
-func (fl *fakeLaunch) launch(_ context.Context, bin, sock string) (<-chan error, error) {
-	fl.starts.Add(1)
-	fl.mu.Lock()
-	fl.bins = append(fl.bins, bin)
-	fl.mu.Unlock()
-	exited := make(chan error, 1)
-	if fl.fail != nil {
-		exited <- fl.fail
-		return exited, nil
-	}
-	go func() {
-		if fl.gate != nil {
-			<-fl.gate // a server takes a moment to listen: concurrent callers find it down meanwhile
-		}
-		serveSocket(fl.t, sock)
-	}()
-	return exited, nil
-}
-
-// serveSocket accepts (and closes) connections on sock until the test ends.
-func serveSocket(t *testing.T, sock string) {
-	ln, err := herdr.Listen(sock)
-	if err != nil {
-		t.Errorf("listen %s: %v", sock, err)
-		return
-	}
-	t.Cleanup(func() { ln.Close() })
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			c.Close()
-		}
-	}()
-}
-
-// downHerdrNode is a node on herdr whose socket nothing serves (herdr not running), under /tmp (socket path limit).
-func downHerdrNode(t *testing.T) (*Node, string) {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "hs")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "herdr", "herdr.sock")
-	n, _ := testNode(t)
-	// Its own state directory: a start writes its task instructions there, not into the package's source (#13393).
-	n.hosts, n.dir = herdrHosts(&herdr.Client{Socket: sock}), t.TempDir()
-	return n, sock
-}
+// The process-wide no-real-herdr default for launchHerdr and herdr.ReportSeq lives in the untagged
+// testkit_node_shard_test.go init so every shard binary gets it; tests of starting replace launchHerdr (withLaunchHerdr).
 
 // Down, installed and allowed: the server is started once, from the login shell's herdr, and the call returns once
 // its socket answers — eight requests at once (a burst from the phone) still start one server.
@@ -258,16 +179,6 @@ func TestStartWhenHerdrWillNotStart(t *testing.T) {
 	if d := refusalData(t, err); !strings.Contains(d, "parse error") {
 		t.Fatalf("detail %s", d)
 	}
-}
-
-// refusalData is a refusal's data as JSON.
-func refusalData(t *testing.T, err error) string {
-	t.Helper()
-	var re *rpc.Error
-	if !errors.As(err, &re) {
-		t.Fatalf("not a refusal: %v", err)
-	}
-	return string(re.Data)
 }
 
 // A start finds herdr down: the node starts it, then goes on to make the workspace in it — also a start into a

@@ -167,7 +167,7 @@ func stripOrFoldChatReactionRefs(raw []byte, kind string, restricted, fold bool)
 }
 
 func formatMetaJSON(kind string, d *kb.Detail, restricted, foldReactionRefs bool, priority ...[]string) (meta []byte, folded string) {
-	meta = []byte(d.Meta)
+	meta = kb.PromptMeta(kind, d.Meta)
 	if kind == kb.KindProject {
 		meta, folded = FoldPeople(meta, d.Links, filepath.Join(d.Path, "meta.json"), priority...)
 	}
@@ -630,7 +630,7 @@ func renderKBGetCompact(
 	restricted bool,
 	priority ...[]string,
 ) string {
-	meta, foldNotes := compactMetaJSON(d.Meta, kind, restricted, d.Links, priority...)
+	meta, foldNotes := compactMetaJSON(kb.PromptMeta(kind, d.Meta), kind, restricted, d.Links, priority...)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Path: %s\n\nmeta.json (compact):\n%s", d.Path, meta)
 	if foldNotes != "" {

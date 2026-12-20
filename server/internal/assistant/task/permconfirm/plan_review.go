@@ -59,6 +59,7 @@ func BuildPlanReview[T any](
 		reservedIDs[i] = reservedIDOf(task)
 		reuseIDs[i] = reuseIDOf(task)
 		if isSkipped(task) || (started && !isDeferred(task)) || skip[i] {
+			out.review.Permissions[i] = assistantwire.TaskPermissionPreview{AllowedModes: []string{}}
 			continue
 		}
 		preview, stage, err := reviewOne(i, task)
@@ -70,6 +71,9 @@ func BuildPlanReview[T any](
 				out.initialStages = make(map[int]assistantwire.RolePipelineStage)
 			}
 			out.initialStages[i] = *stage
+		}
+		if preview.AllowedModes == nil {
+			preview.AllowedModes = []string{}
 		}
 		out.review.Permissions[i] = preview
 	}

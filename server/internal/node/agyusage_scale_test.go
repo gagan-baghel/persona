@@ -1,7 +1,8 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,51 +14,6 @@ import (
 // one-second list rebuild. These fixtures reproduce that scale.
 
 const agyScaleConversations = 463
-
-func agyScaleID(i int) string { return fmt.Sprintf("%08x-0000-4000-8000-%012x", i, i) }
-
-// agyScaleTranscript is a plausible native export: planner turns with usage and tool calls, tool output, and
-// system messages, steps of them.
-func agyScaleTranscript(steps int, marker string) string {
-	var b strings.Builder
-	body := strings.Repeat("The quick brown fox jumps over the lazy dog. ", 40)
-	for i := 0; i < steps; i++ {
-		switch i % 3 {
-		case 0:
-			fmt.Fprintf(&b, `{"step_index":%d,"type":"PLANNER_RESPONSE","created_at":"2026-06-01T10:00:%02dZ","model":"gemini-3-pro","input_tokens":%d,"output_tokens":%d,"cache_read_tokens":100,"content":%q,"tool_calls":[{"name":"run_command","args":{"CommandLine":"ls -la"}}]}`+"\n",
-				i, i%60, 1000+i, 10+i, marker+body)
-		case 1:
-			fmt.Fprintf(&b, `{"step_index":%d,"type":"GENERIC","created_at":"2026-06-01T10:00:%02dZ","content":%q}`+"\n", i, i%60, body)
-		default:
-			fmt.Fprintf(&b, `{"step_index":%d,"type":"SYSTEM_MESSAGE","created_at":"2026-06-01T10:00:%02dZ","content":%q}`+"\n", i, i%60, body+body)
-		}
-	}
-	return b.String()
-}
-
-// agyScaleNode writes conversations transcripts of steps each, all last written an hour ago.
-func agyScaleNode(tb testing.TB, conversations, steps int) (*Node, []string) {
-	tb.Helper()
-	n := &Node{home: tb.TempDir()}
-	root := n.agyDataRoot()
-	old := time.Now().Add(-time.Hour)
-	ids := make([]string, conversations)
-	raw := agyScaleTranscript(steps, "A")
-	for i := range ids {
-		ids[i] = agyScaleID(i)
-		file := filepath.Join(root, "brain", ids[i], agyTranscriptPath)
-		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-			tb.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
-			tb.Fatal(err)
-		}
-		if err := os.Chtimes(file, old, old); err != nil {
-			tb.Fatal(err)
-		}
-	}
-	return n, ids
-}
 
 // TestAgyTranscriptMetaSweepStaysCached pins that a list rebuild over more conversations than the old cache held
 // reads each unchanged transcript once, not on every rebuild: the second sweep must answer from the cache. The files

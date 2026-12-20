@@ -80,5 +80,9 @@
   "todo_status_can_wait": "可以晚点",
   "todo_status_todo": "待处理",
   "todo_status_someday": "以后再做",
-  "todo_chart_detail": "已完成 {done} · 已取消 {cancelled}"
+  "todo_chart_detail": "已完成 {done} · 已取消 {cancelled}",
+  "live_now": "实时",
+  "live_tps": "{n} tok/s",
+  "live_rpm": "约 {n} 请求/分",
+  "live_sessions_other": "{count} 个活跃会话"
 }

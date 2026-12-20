@@ -11633,6 +11633,14 @@
       "value": "Hidden"
     },
     {
+      "name": "conversation_layout_background_fold",
+      "value": "Fold"
+    },
+    {
+      "name": "conversation_layout_background_activity_hint",
+      "value": "Fold background rounds into one line, or expand every round."
+    },
+    {
       "name": "conversation_layout_prompt_shortcuts",
       "value": "Saved Prompt shortcuts"
     },
@@ -14443,6 +14451,42 @@
     {
       "name": "perm_settings_save_failed",
       "value": "Could not save permission setting."
+    },
+    {
+      "name": "chat_long_image_note",
+      "value": "(Long image split into {total} parts, in order)"
+    },
+    {
+      "name": "chat_long_image_note_partial",
+      "value": "(Long image split into {total} parts, in order; only the first {attached} are attached)"
+    },
+    {
+      "name": "chat_long_image_slices_badge",
+      "value": "{count} parts"
+    },
+    {
+      "name": "main_background_to_notifications",
+      "value": "Keep routine updates in Scheduled tasks"
+    },
+    {
+      "name": "main_background_to_notifications_hint",
+      "value": "Off by default. Moves verified routine patrols, supervision, scheduled tasks, and quiet relays out of Main Chat into Background activity while keeping questions, approvals, errors, and your messages inline."
+    },
+    {
+      "name": "main_background_to_notifications_unconfirmed",
+      "value": "The Persona server did not confirm this main-chat routing setting. Reload and try again."
+    },
+    {
+      "name": "background_activity_mark_seen",
+      "value": "Mark seen"
+    },
+    {
+      "name": "background_activity_unseen_badge",
+      "value": "{count} unseen"
+    },
+    {
+      "name": "background_activity_all_seen",
+      "value": "All caught up"
     }
   ]
 }

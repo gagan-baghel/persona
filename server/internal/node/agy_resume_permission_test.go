@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -13,26 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func agyCompanionHello() map[string]any {
-	return map[string]any{
-		"runtime":  agyAgent,
-		"name":     "Antigravity",
-		"agent":    agyAgent,
-		"launcher": agyAgent,
-		"caps": map[string]any{
-			"start":     true,
-			"send":      true,
-			"interrupt": true,
-			"modes":     true,
-			"readonly":  true,
-			"assistant": true,
-		},
-		"launchers": []map[string]any{
-			{"name": agyAgent, "agent": agyAgent, "models": []proto.AgentModel{{ID: "companion-model"}}},
-		},
-	}
-}
 
 // After a node restart (in-memory n.launches cleared), backfillResume must rebuild an agy pane's resume_argv
 // with the persisted AppMode (e.g. --dangerously-skip-permissions for bypassPermissions, --mode accept-edits /

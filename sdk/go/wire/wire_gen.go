@@ -2091,10 +2091,48 @@ const (
 	MethodInitialize = "initialize"
 	MethodPing       = "ping"
 	MethodManifest   = "manifest"
+	MethodDrain      = "drain"
 )
 
 // Methods are the values of Method, in order.
-var Methods = []string{"initialize", "ping", "manifest"}
+var Methods = []string{"initialize", "ping", "manifest", "drain"}
+
+// DrainAction is a closed set of values.
+// A value this side does not know keeps its raw string and is not Valid.
+type DrainAction string
+
+const (
+	DrainActionDrain  DrainAction = "drain"
+	DrainActionResume DrainAction = "resume"
+	DrainActionStatus DrainAction = "status"
+)
+
+// DrainActions are the values of DrainAction, in order.
+var DrainActions = []DrainAction{DrainActionDrain, DrainActionResume, DrainActionStatus}
+
+// Valid reports whether v is one of DrainActions.
+func (v DrainAction) Valid() bool {
+	switch v {
+	case DrainActionDrain, DrainActionResume, DrainActionStatus:
+		return true
+	}
+	return false
+}
+
+type DrainParams struct {
+	Action    DrainAction `json:"action"`
+	TimeoutMS int         `json:"timeout_ms,omitempty"`
+	Reason    string      `json:"reason,omitempty"`
+}
+
+type DrainResult struct {
+	Drained          bool   `json:"drained"`
+	Resumed          bool   `json:"resumed,omitempty"`
+	SafeToCutover    bool   `json:"safe_to_cutover"`
+	Committing       bool   `json:"committing,omitempty"`
+	EstimatedDrainMS int    `json:"estimated_drain_ms,omitempty"`
+	Detail           string `json:"detail,omitempty"`
+}
 
 // Values of AuthState.
 const (
@@ -2228,10 +2266,11 @@ const (
 	HubCapabilityModelCandidateEffort          = "model_candidate_effort"
 	HubCapabilityAppointmentCalls              = "appointment_calls"
 	HubCapabilityModelCacheSystem              = "model_cache_system"
+	HubCapabilityExtensionDrain                = "extension_drain"
 )
 
 // HubCapabilities are the values of HubCapability, in order.
-var HubCapabilities = []string{"inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system"}
+var HubCapabilities = []string{"inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system", "extension_drain"}
 
 // InitializeParams: what the hub sends first. The extension is under extension; hubs before the rename (#1844) send
 // it as plugin, newer hubs send both.
@@ -9656,7 +9695,7 @@ type KBRecordingMinutes struct {
 	Where     string            `json:"where,omitempty"`
 	Attendees []string          `json:"attendees,omitempty"`
 	Points    []KBMinutesPoint  `json:"points,omitempty"`
-	Decisions []KBMinutesItem   `json:"decisions,omitempty"`
+	Decisions []KBMinutesPoint  `json:"decisions,omitempty"`
 	Actions   []KBMinutesAction `json:"actions,omitempty"`
 	Open      []KBMinutesItem   `json:"open,omitempty"`
 	// An i18n code: what the minutes are written in.
@@ -9665,7 +9704,7 @@ type KBRecordingMinutes struct {
 	Markdown string `json:"markdown"`
 }
 
-// KBMinutesItem: A decision or an open question of the minutes.
+// KBMinutesItem: an open question of the minutes.
 type KBMinutesItem struct {
 	Text string `json:"text"`
 	// Seconds from the recording's start.
@@ -9675,7 +9714,7 @@ type KBMinutesItem struct {
 	Artifact int `json:"artifact,omitempty"`
 }
 
-// KBMinutesPoint: A point discussed; who only when the source names the person.
+// KBMinutesPoint: A point or decision. Include who only when the source names the person.
 type KBMinutesPoint struct {
 	Text string `json:"text"`
 	// Seconds from the recording's start.
@@ -15869,6 +15908,8 @@ var newDef = map[string]func() any{
 	"ActivityMinutes":                     func() any { return new(ActivityMinutes) },
 	"Frame":                               func() any { return new(Frame) },
 	"RPCError":                            func() any { return new(RPCError) },
+	"DrainParams":                         func() any { return new(DrainParams) },
+	"DrainResult":                         func() any { return new(DrainResult) },
 	"AuthStatus":                          func() any { return new(AuthStatus) },
 	"AuthStepParams":                      func() any { return new(AuthStepParams) },
 	"AuthField":                           func() any { return new(AuthField) },

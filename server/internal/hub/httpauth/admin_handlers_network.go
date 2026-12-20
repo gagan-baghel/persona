@@ -63,9 +63,19 @@ func (a *Admin) NetworkView(r *http.Request) map[string]any {
 		}
 		publicURL = disk.PublicURL
 	}
-	port, fp := a.d.TLSPin()
+	var port int
+	var fp, fpNext string
+	if a.d.TLSPins != nil {
+		port, fp, fpNext = a.d.TLSPins()
+	} else if a.d.TLSPin != nil {
+		port, fp = a.d.TLSPin()
+	}
 	if port <= 0 {
-		port, fp = 0, ""
+		port, fp, fpNext = 0, "", ""
+	}
+	tlsView := map[string]any{"listen": public.TLSListen, "port": port, "fp": fp}
+	if fpNext != "" {
+		tlsView["fp_next"] = fpNext
 	}
 	allowed := map[string]bool{}
 	for _, access := range []string{AccessLoopback, AccessLAN, AccessCIDRs, AccessAny} {
@@ -74,7 +84,7 @@ func (a *Admin) NetworkView(r *http.Request) map[string]any {
 	}
 	return map[string]any{
 		"listen": a.d.Listen, "public_url": publicURL, "public_url_from_env": identity.Getenv("PERSONA_PUBLIC_URL") != "",
-		"tls":            map[string]any{"listen": public.TLSListen, "port": port, "fp": fp},
+		"tls":            tlsView,
 		"advertise":      NonNilSlice(public.Advertise),
 		"advertise_ipv6": (public.AdvertiseIPv6 == nil && !a.security().PrivateNetworkOnly) || (public.AdvertiseIPv6 != nil && *public.AdvertiseIPv6),
 		"advertise_lan":  public.AdvertiseLAN == nil || *public.AdvertiseLAN,

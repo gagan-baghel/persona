@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../lib/api";
-import type { PlanPermissionPreview, TaskPlan } from "../../lib/feed";
+import type { PlanPermissionPreview, TaskPermissionPreview, TaskPlan } from "../../lib/feed";
 import { loadPages } from "../../lib/lazy-page";
 import { getState } from "../../lib/store";
 
@@ -14,14 +14,29 @@ const { PlanCard } = await import("./Tasks");
 beforeAll(() => loadPages(), 60_000);
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+function makePreview(overrides: Partial<TaskPermissionPreview> = {}): TaskPermissionPreview {
+  return {
+    requested: "",
+    effective: "",
+    source: "",
+    revision: "",
+    allowed_modes: [],
+    machine: "",
+    workspace: "",
+    launcher: "",
+    agent: "",
+    ...overrides,
+  };
+}
+
 const plan: TaskPlan = { id: "plan", conversation: "conversation", state: "open", tasks: [
   { title: "Update cache", prompt: "Update cache", machine: "mac", cwd: "/project/a" },
   { title: "Check indexing", prompt: "Check indexing", machine: "linux", cwd: "/project/b" },
 ] };
 const mixed: PlanPermissionPreview = { permissions: [
-  { requested: "bypassPermissions", effective: "bypassPermissions", source: "agent", machine: "mac", host: "herdr", agent: "claude",
-    workspace: "/project/a", model: "claude-sonnet-4", revision: "mac-v1" },
-  { requested: "bypassPermissions", source: "agent", machine: "linux", reason: "unsupported", revision: "linux-v1" },
+  makePreview({ requested: "bypassPermissions", effective: "bypassPermissions", source: "agent", machine: "mac", host: "herdr", agent: "claude",
+    workspace: "/project/a", model: "claude-sonnet-4", revision: "mac-v1" }),
+  makePreview({ requested: "bypassPermissions", source: "agent", machine: "linux", reason: "unsupported", revision: "linux-v1" }),
 ], ready_count: 1, blocked_count: 1 };
 
 let root: Root;
@@ -81,7 +96,7 @@ describe("confirmed permissions for plan launch", () => {
   });
 
   it("keeps deferred tasks on the original plan with earlier work marked as submitted", async () => {
-    previewPlanPermissions.mockResolvedValue({ permissions: [{}, mixed.permissions[1]], ready_count: 0, blocked_count: 1 });
+    previewPlanPermissions.mockResolvedValue({ permissions: [makePreview(), mixed.permissions[1]], ready_count: 0, blocked_count: 1 });
     await render({ ...plan, state: "started", tasks: [{ ...plan.tasks[0], todo_id: "started" }, { ...plan.tasks[1], permission_deferred: true }] });
     expect(host.querySelector("[data-plan-task-started]")?.textContent).toContain("Update cache");
     expect(host.querySelector("[data-plan-permission-blocked]")?.textContent).toContain("Linux");
@@ -90,9 +105,9 @@ describe("confirmed permissions for plan launch", () => {
   });
 
   it("starts the remaining deferred task from the original card with its new confirmation", async () => {
-    const resumed: PlanPermissionPreview = { permissions: [{}, {
+    const resumed: PlanPermissionPreview = { permissions: [makePreview(), makePreview({
       requested: "default", effective: "default", source: "once", machine: "linux", host: "herdr", agent: "claude", revision: "linux-v2",
-    }], ready_count: 1, blocked_count: 0 };
+    })], ready_count: 1, blocked_count: 0 };
     previewPlanPermissions.mockResolvedValue(resumed);
     const partial = { ...plan, state: "started" as const, tasks: [{ ...plan.tasks[0], todo_id: "started" }, { ...plan.tasks[1], permission_deferred: true }] };
     await render(partial);
