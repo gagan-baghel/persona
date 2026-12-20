@@ -37,6 +37,7 @@ TYPESCRIPT = PARSER.resolve().parents[3] / "web/node_modules/typescript/lib/type
 EXTENSIONS = (".tsx", ".ts", ".jsx", ".js")
 MAX_DEPTH = 6
 CHAT_PREVIEW = "web/src/views/settings-v2/layout-workbench/preview/scenes/ChatScene.tsx"
+WINDOWED_ROWS = "web/src/views/WindowedRows.tsx"
 
 
 @dataclass(frozen=True)
@@ -51,6 +52,8 @@ class Entry:
     target: str = ""
     condition: str = ""
     via: tuple[str, ...] = field(default=(), compare=False)
+    moved_helper: tuple[bool, str, str] | None = field(default=None, compare=False)
+    managed: bool = field(default=False, compare=False)
 
 
 def violations(before, after, moved=(), canon=None):
@@ -66,6 +69,39 @@ def violations(before, after, moved=(), canon=None):
         moved = canon.reverse
     base, head = Counter(before), Counter(after)
     removed = base - head
+    added = head - base
+    # Pure cross-file moves of unchanged, non-UI helper functions stay neutral: pair unmatched
+    # entries across unregistered "Core UI in <path>" surfaces only when both carry the exact same
+    # enclosing helper fingerprint and entry fields, never from or into a managed host and never
+    # across ownership tiers.
+    if added and removed:
+        base_pool = Counter((entry, entry.moved_helper) for entry in before if entry.moved_helper is not None)
+        head_pool = Counter((entry, entry.moved_helper) for entry in after if entry.moved_helper is not None)
+        common = base_pool & head_pool
+        base_left = base_pool - common
+        head_left = head_pool - common
+        removed_by_sig = {}
+        for old_entry, helper in base_left:
+            if removed[old_entry] <= 0 or old_entry.managed or old_entry.surface != "Core UI in " + old_entry.path:
+                continue
+            sig = (helper, old_entry.identity, old_entry.guarded, old_entry.target, old_entry.condition)
+            removed_by_sig.setdefault(sig, []).append((old_entry, helper))
+        for new_entry, helper in list(head_left):
+            if added[new_entry] <= 0 or new_entry.managed or new_entry.surface != "Core UI in " + new_entry.path:
+                continue
+            sig = (helper, new_entry.identity, new_entry.guarded, new_entry.target, new_entry.condition)
+            for old_entry, old_helper in removed_by_sig.get(sig, ()):
+                if added[new_entry] <= 0 or head_left[(new_entry, helper)] <= 0:
+                    break
+                if old_entry.path == new_entry.path:
+                    continue
+                avail = min(added[new_entry], head_left[(new_entry, helper)],
+                            removed[old_entry], base_left[(old_entry, old_helper)])
+                if avail > 0:
+                    added[new_entry] -= avail
+                    head_left[(new_entry, helper)] -= avail
+                    removed[old_entry] -= avail
+                    base_left[(old_entry, old_helper)] -= avail
     offered = {entry.identity for entry in base if entry.surface == "offers"}
     mounted = {(entry.surface, entry.identity) for entry in base if entry.registered}
     failures = []
@@ -75,7 +111,9 @@ def violations(before, after, moved=(), canon=None):
                                      if e.path in moved or any(p in moved for p in e.via))
                              for entries in (before, after))
         failures.extend(f"{path}: migration loses {entry.identity} on {entry.surface}" for path, entry in previous - current)
-    for entry, count in (head - base).items():
+    for entry, count in added.items():
+        if count <= 0:
+            continue
         if entry.guarded:
             for old in removed:
                 if not count:
@@ -794,6 +832,16 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
             return previous_by_canon.get(canon.canon_path(path))
         return None
 
+    def is_windowed_rows_path(candidate):
+        return candidate == WINDOWED_ROWS or (canon is not None and canon.same_module(candidate, WINDOWED_ROWS))
+
+    def is_windowed_rows(path, module, name):
+        imported = module["imports"].get(name)
+        if not imported:
+            return False
+        specifier, symbol = imported
+        return symbol == "WindowedRows" and any(is_windowed_rows_path(p) for p in locate(path, specifier))
+
     row_ids = row_ids or {}
     # Registered managed core shell/conversation hosts (slot-role hosts plus the Web header graph)
     # use the narrow dismiss-only name rule. Ordinary unregistered pages keep the broad verb-name
@@ -826,7 +874,7 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
             continue
         for item in module["entries"]:
             local = item["local"]
-            if local in module["imports"]:
+            if local in module["imports"] and not item.get("shadowed"):
                 specifier, _ = module["imports"][local]
                 paths = locate(path, specifier)
                 child = next((p for p in paths if p in summaries), None)
@@ -894,7 +942,8 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
         prev_path = previous_key(path)
         if prev_path is not None:
             prior = parse(prev_path, previous[prev_path])
-            existing.update((item["local"], bind(prev_path, prior, item["local"], prior_locate), item["condition"])
+            existing.update((item["local"], bind(prev_path, prior, item["local"], prior_locate),
+                             item["condition"], bool(item.get("shadowed")))
                             for item in prior["entries"] if item["kind"] == "mount")
             if path == CHAT_PREVIEW and read:
                 regions = {item["preview"][0] for item in module["entries"] if item.get("preview")}
@@ -905,6 +954,11 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
         filters.update((path, value) for value in module["filters"])
         for item in module["entries"]:
             kind, local, target = item["kind"], item["local"], item["target"]
+            # WindowedRows lays out its caller's rows in slices and draws no control or feed of its own;
+            # its `items` prop is the row list, not an action/menu feed. Bind strictly to the real module.
+            feed_host = item.get("feedHost")
+            if kind == "feed items" and feed_host and not item.get("shadowed") and is_windowed_rows(path, module, feed_host):
+                continue
             # Expand and collapse on a mode switch change the timeline itself.
             switch = catalog.display_hosts.get(path, {}).get(item["owner"]) == "containers"
             if is_atomic(target or kind) and not switch:
@@ -949,7 +1003,7 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
             if local in module["imports"]:
                 specifier, symbol = module["imports"][local]
                 paths = locate(path, specifier)
-                if any(p in extracted and extracted[p][1] is item for p in paths):
+                if not item.get("shadowed") and any(p in extracted and extracted[p][1] is item for p in paths):
                     continue
                 if kind == "mount":
                     if any(p in owners.pages or owners.internal(p) for p in paths):
@@ -958,16 +1012,23 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                         kind = "slot " + local
                     elif read and paths:
                         # Only follow newly mounted direct imports, never a project-wide graph.
-                        key = local, bind(path, module, local, locate), item["condition"]
+                        key = local, bind(path, module, local, locate), item["condition"], bool(item.get("shadowed"))
                         if existing[key]:
                             existing[key] -= 1
                             continue
                         child = next(iter(read(paths).items()), None)
                         if not child:
                             continue
+                        child_path, _ = child
                         child_module = parse(*child)
                         exported = child_module["exports"].get(symbol, (None, symbol))[1]
+                        # WindowedRows builds its rendered ReactNode slice array in `out`; those target-less
+                        # `item out` entries are row layout, not controls. Any real control still counts.
+                        ignore_windowed_out = (not item.get("shadowed")
+                                               and is_windowed_rows_path(child_path)
+                                               and exported == "WindowedRows")
                         if not any(e["owner"] == exported and e["kind"] != "mount" and
+                                   not (ignore_windowed_out and e["kind"] == "item out" and not e["target"]) and
                                    not is_atomic(e["target"] or e["kind"]) for e in child_module["entries"]):
                             continue
                         kind = "control " + local
@@ -1019,8 +1080,16 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
             label = " ".join(filter(None, (kind, item["id"], target, position)))
             surface = (catalog.location(path, item["owner"]) or catalog.location(owner, mount.get("owner"))
                        or "Core UI in " + owner)
+            helper = item.get("helper")
+            moved_helper = None
+            if (helper and not helper.get("ui") and not target and not registered
+                    and path not in managed_web
+                    and kind.startswith("item ") and not item["id"].startswith("role=")
+                    and owner == path and surface == "Core UI in " + path):
+                moved_helper = (owners.internal(path), helper["name"], helper["digest"])
             entries.append(Entry(surface, label, bool(condition), path, item["line"],
-                                 registered=registered, condition=condition, via=(owner,)))
+                                 registered=registered, condition=condition, via=(owner,),
+                                 moved_helper=moved_helper, managed=path in managed_web))
     return entries, filters
 
 

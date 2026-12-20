@@ -256,6 +256,7 @@ export struct PhoneBackgroundActivity {
   accountChanged(): void { if (!this.current(this.ticket)) this.onClose(); }
 
   aboutToAppear(): void {
+    this.model.setPlacementFormFactor(this.placementFormFactor);
     this.stallTickNow = Date.now();
     if (this.stallTimer !== -1) clearInterval(this.stallTimer);
     this.stallTimer = setInterval(() => {

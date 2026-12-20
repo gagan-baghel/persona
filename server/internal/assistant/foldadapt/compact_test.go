@@ -63,12 +63,15 @@ func testSOTASurfaceBudgetAndSchemas(t *testing.T, scene toolfold.Scene) {
 					}
 					wantFields := 6
 					if tool.Name == toolfold.DispatchTool {
-						wantFields = 11
+						wantFields = 12
 					} else if tool.Name == "agent_send" {
 						wantFields = 7
 					}
 					if err := json.Unmarshal(tool.InputSchema, &schema); err != nil || len(schema.Properties) != wantFields || tool.DeferLoading {
 						t.Errorf("%s: want %d direct properties, got %d, defer=%v (%v)", tool.Name, wantFields, len(schema.Properties), tool.DeferLoading, err)
+					}
+					if tool.Name == toolfold.DispatchTool && len(schema.Properties["role_pipeline"]) == 0 {
+						t.Errorf("task_dispatch missing role_pipeline with collaboration roles on")
 					}
 				case toolfold.AdvancedSendTool:
 					if !tool.DeferLoading || !bytes.Equal(tool.InputSchema, prompts.Tool("agent_send", lang).InputSchema) {
@@ -105,5 +108,60 @@ func testSOTASurfaceBudgetAndSchemas(t *testing.T, scene toolfold.Scene) {
 				t.Fatalf("budget %d B, expected to advertise all %d B, advertised %d B: %v", toolfold.MainSOTABudget, startupBytes, selected.UsedBytes(), weights)
 			}
 		})
+	}
+}
+
+func TestSOTASurfaceOmitsRolePipelineWhenRolesOff(t *testing.T) {
+	for _, scene := range []toolfold.Scene{toolfold.SceneMain, toolfold.SceneLeader} {
+		for _, lang := range []string{"en", "zh-Hans", "ja"} {
+			core := toolfold.SOTACoreForScene(scene)
+			names := append(slices.DeleteFunc(slices.Clone(core), func(name string) bool { return name == toolfold.DispatchTool }), "task_plan", "task_review", "schedule_routine")
+			original := prompts.LocalizeWireTools(prompts.WireTools(names, false), lang)
+			for _, surface := range []struct {
+				name string
+				want prompts.MCPTool
+				list func() []byte
+			}{
+				{
+					name: "Surface",
+					want: prompts.SOTATool(toolfold.DispatchTool, lang),
+					list: func() []byte {
+						for _, tool := range Surface(scene, original, lang) {
+							if tool.Name == toolfold.DispatchTool {
+								return tool.InputSchema
+							}
+						}
+						return nil
+					},
+				},
+				{
+					name: "MainSurface",
+					want: prompts.Tool(toolfold.DispatchTool, lang),
+					list: func() []byte {
+						if scene != toolfold.SceneMain {
+							return prompts.Tool(toolfold.DispatchTool, lang).InputSchema
+						}
+						for _, tool := range MainSurface(original, lang) {
+							if tool.Name == toolfold.DispatchTool {
+								return tool.InputSchema
+							}
+						}
+						return nil
+					},
+				},
+			} {
+				raw := surface.list()
+				if !bytes.Equal(raw, surface.want.InputSchema) {
+					t.Errorf("%s/%s/%s: dispatch schema changed with collaboration roles off", scene.Name(), lang, surface.name)
+				}
+				var schema struct{ Properties map[string]json.RawMessage }
+				if err := json.Unmarshal(raw, &schema); err != nil {
+					t.Fatal(err)
+				}
+				if _, ok := schema.Properties["role_pipeline"]; ok {
+					t.Errorf("%s/%s/%s: role_pipeline leaked with collaboration roles off", scene.Name(), lang, surface.name)
+				}
+			}
+		}
 	}
 }

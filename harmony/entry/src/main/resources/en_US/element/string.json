@@ -11633,6 +11633,14 @@
       "value": "Hidden"
     },
     {
+      "name": "conversation_layout_background_fold",
+      "value": "Fold"
+    },
+    {
+      "name": "conversation_layout_background_activity_hint",
+      "value": "Fold background rounds into one line, or expand every round."
+    },
+    {
       "name": "conversation_layout_prompt_shortcuts",
       "value": "Saved Prompt shortcuts"
     },

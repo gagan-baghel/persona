@@ -580,6 +580,7 @@ internal fun SpatialInboxItemDeepControls(
     draftState: SpatialInboxItemDraftState?,
     folders: List<InboxFolder>,
     personalTodoSections: List<String>,
+    personalTodoSectionsError: String? = null,
     actionEpoch: Long,
     callbacks: InboxDeepCallbacks,
 ) {
@@ -952,6 +953,25 @@ internal fun SpatialInboxItemDeepControls(
                                     selected = selected,
                                 )
                             }
+                        }
+                    } else if (!personalTodoSectionsError.isNullOrBlank()) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = personalTodoSectionsError,
+                                style = spatialMetaStyle(),
+                                color = palette.dangerAccent,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            SpatialGitPillButton(
+                                label = stringResource(R.string.spacepro_retry),
+                                onClick = { callbacks.onLoadPersonalTodoSections(item.manager) },
+                                enabled = !busy,
+                            )
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy)) {

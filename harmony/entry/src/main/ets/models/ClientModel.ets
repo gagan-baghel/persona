@@ -188,7 +188,7 @@ import {
 import type { TraySyncDecision, TraySyncSnapshot } from './AssistantTrays';
 import type { ConversationTray } from './ConversationTrayWire';
 import { HubRepository, segment } from './HubRepository';
-import { composerModelVariantPatch, conversationHeaderPatch, conversationPlacementPatch, conversationPlacementReset } from '../core/ConversationPlacements';
+import { backgroundActivityFolded, backgroundActivityFoldPatch, composerModelVariantPatch, conversationHeaderPatch, conversationPlacementPatch, conversationPlacementReset } from '../core/ConversationPlacements';
 import type { ComposerModelChoice, ConversationHeaderAction, ConversationPlacementSection } from '../core/ConversationPlacements';
 import { savedPromptPlacementPatch, savedPromptPlacementReset } from '../core/SavedPromptPlacements';
 import { savedPromptsConcernsManager } from '../core/SavedPrompts';
@@ -522,6 +522,7 @@ export class ClientModel {
   @Trace publicPlacementEditorStatus: UIPlacementEditorStatus = 'offline';
   private readonly placementReads = new UIPlacementReads((value: UIPlacementRead | undefined) => {
     this.publicPlacementRead = value;
+    this.syncTranscriptBackgroundFold();
   }, (status: UIPlacementEditorStatus) => {
     this.publicPlacementEditorStatus = status;
   });
@@ -1063,6 +1064,10 @@ export class ClientModel {
   @Trace operationState: string = '';
   @Trace mainId: string = '';
   @Trace mainMachineId: string = '';
+  /** Legacy assistant profile fold switch; the server omits it for the default folded behavior. */
+  @Trace mainBackgroundFolded: boolean = true;
+  /** Device form factor used to resolve form-scoped placement layers; updated by the conversation shell. */
+  private backgroundFoldFormFactor: UIPlacementFormFactor = 'compact';
   private launchDisplayModels: Map<string, string> = new Map();
   @Trace launchDisplayRevision: number = 0;
   @Trace sidebarConfig: string = '';
@@ -1602,7 +1607,8 @@ export class ClientModel {
       publish(this.demoRepository.historyItems(row) as Object as TranscriptItem[], false, true);
       return undefined;
     }
-    return new TranscriptModel(row, this.repo(), this.local, this.target(row), publish, failure, undefined, undefined, false);
+    return new TranscriptModel(row, this.repo(), this.local, this.target(row), publish, failure, undefined, undefined, false,
+      { backgroundFold: this.backgroundFoldEnabled() });
   }
 
   feedInBackground(kind: string, at: number): boolean {
@@ -4026,6 +4032,71 @@ export class ClientModel {
     return this.local.put(this.agentsDisplayKey(profileId), k.length ? JSON.stringify(Wire.payload(k, v)) : '{}').catch(() => {});
   }
   dismissAgentIntroducedUnreadHint(): void { this.agentIntroducedUnreadHintDismissed = true; this.local.put('agents-introduced-unread-hint-dismissed', '1').catch(() => {}); }
+  /**
+   * Effective background-round fold default (#36137): the governed `core/message.background-activity` placement
+   * leaf wins (hidden folds, pinned expands); a Hub snapshot without the leaf falls back to
+   * `assistant.main_background_folded`, and both absent default to folded.
+   */
+  backgroundFoldEnabled(): boolean {
+    return backgroundActivityFolded(this.publicPlacementRead, this.backgroundFoldFormFactor, this.mainBackgroundFolded);
+  }
+
+  /** Update the device form factor used for placement-layer resolution and re-sync the live transcript request. */
+  setPlacementFormFactor(formFactor: UIPlacementFormFactor): void {
+    if (this.backgroundFoldFormFactor === formFactor) return;
+    this.backgroundFoldFormFactor = formFactor;
+    this.syncTranscriptBackgroundFold();
+  }
+
+  private syncTranscriptBackgroundFold(): void {
+    this.transcript?.setBackgroundFoldEnabled?.(this.backgroundFoldEnabled());
+  }
+
+  /**
+   * User-facing Fold/Expand write (#36137). A Hub that manages the governed leaf takes the placement PATCH; the
+   * server bridge persists the canonical `main_background_folded`. An older Hub without the leaf receives the legacy
+   * assistant setting PUT directly. The transcript query switches immediately on the optimistic value. The settings
+   * sheet passes its own form factor because the chat shell is at its extraction line budget and does not push it.
+   */
+  async setBackgroundFolded(folded: boolean, formFactor?: UIPlacementFormFactor): Promise<boolean> {
+    if (this.demo) {
+      this.mainBackgroundFolded = folded;
+      if (formFactor) this.backgroundFoldFormFactor = formFactor;
+      this.syncTranscriptBackgroundFold();
+      return true;
+    }
+    if (!this.connected || !this.repository || this.viewerRole !== 'full') return false;
+    if (formFactor) this.backgroundFoldFormFactor = formFactor;
+    const generation = this.generation, scope = this.scope(), repo = this.repository;
+    const previous = this.mainBackgroundFolded;
+    const read = this.publicPlacementRead;
+    const patch = read ? backgroundActivityFoldPatch(read, this.backgroundFoldFormFactor, folded) : undefined;
+    this.mainBackgroundFolded = folded;
+    this.syncTranscriptBackgroundFold();
+    try {
+      if (patch) {
+        await this.placementReads.patch(patch);
+      } else {
+        const manager = this.profile.manager;
+        const path = '/api/v1/assistant' + (manager ? '?manager=' + segment(manager) : '');
+        const result = await repo.call(path, 'PUT', Wire.payload(['main_background_folded'], [folded]),
+          '', undefined, false, undefined, false, undefined, managerHeaderMap(manager));
+        if (!this.owns(generation, scope) || this.repository !== repo) return false;
+        this.acceptAssistantSettings(result, true);
+      }
+      this.assistantSettingsRevision++;
+      if (this.demo) this.refreshDemo();
+      return true;
+    } catch (error) {
+      if (this.owns(generation, scope) && this.repository === repo) {
+        this.mainBackgroundFolded = previous;
+        this.syncTranscriptBackgroundFold();
+        this.failure(error as Error);
+      }
+      return false;
+    }
+  }
+
   async editConversationHeader(formFactor: UIPlacementFormFactor, id: ConversationHeaderAction, edit: UIPlacementChoice): Promise<void> {
     const read = this.publicPlacementRead;
     if (!read || !this.connected || this.viewerRole !== 'full') return;
@@ -5586,6 +5657,10 @@ export class ClientModel {
 
   acceptAssistantSettings(assistant: Record<string, Object>, confirmedEdit: boolean = false, fullSnapshot: boolean = false): void {
     this.acceptConversationOrder(assistant, fullSnapshot);
+    if (fullSnapshot || Wire.has(assistant, 'main_background_folded')) {
+      this.mainBackgroundFolded = Wire.bool(assistant, 'main_background_folded', true);
+      this.syncTranscriptBackgroundFold();
+    }
     const tlSupported = typeof assistant['timeline_highlights'] === 'boolean';
     const nextTimelineHighlights = tlSupported ? assistant['timeline_highlights'] === true : false;
     const nextPrefs = resolveClientTodosV2Prefs(assistant, this.todosV2Prefs);
@@ -7266,6 +7341,7 @@ export class ClientModel {
         this.renderedMessages = this.projectMessages(this.revisionItems, this.turnWorking());
         this.publishMessages();
       }, true, {
+        backgroundFold: this.backgroundFoldEnabled(),
         onLoadState: (state: TranscriptLoadState): void => {
           if (this.owns(generation, scope) && this.target() === target) this.applyTranscriptLoadState(state);
         }

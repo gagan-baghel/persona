@@ -216,6 +216,17 @@ function parsedJson(text: unknown): Record<string, unknown> | undefined {
 const INTERRUPT_MARKERS = new Set(['已中断', 'Interrupted', '中断しました']); // i18n-ignore: transcript markers
 const RETRY_SUFFIX = '（正在重试）'; // i18n-ignore: transcript.APIRetrying
 
+/**
+ * Strip leading Antigravity Created At / Completed At wrapper headers (and an immediate Output: line) from a
+ * tool receipt, mirroring the server's StripToolResultTimestampHeaders so anchored receipt rules see the body.
+ */
+const AGY_TS_HEADER = /^(?:Created At: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\r?\nCompleted At: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})(?:\r?\n|$))+/;
+
+export function stripResultTimestampHeaders(text: string): string {
+  if (!AGY_TS_HEADER.test(text)) return text;
+  return text.replace(AGY_TS_HEADER, '').replace(/^Output:\r?\n/, '');
+}
+
 /** A terminal (non-retrying) API error, interruption or refusal must stay visible. */
 export function isTerminalFailVisibleNotice(item: TranscriptItem): boolean {
   if (item.model_refusal !== undefined && item.model_refusal !== null) return true;
@@ -226,6 +237,161 @@ export function isTerminalFailVisibleNotice(item: TranscriptItem): boolean {
   if (text.endsWith(RETRY_SUFFIX)) return false;
   // A structured API error receipt is terminal unless it is a transient retry notice.
   return parsedJson(text)?.['code'] !== undefined || /api[_ ]?error|request failed|bad request|unauthorized|forbidden/i.test(text);
+}
+
+/**
+ * A failed/cut-off non-narration assistant answer is a terminal boundary (server terminalInterruptOrAPIError).
+ * Narration rows are progress, not the final answer, and stay inside their round.
+ */
+export function isTerminalAssistantText(item: TranscriptItem): boolean {
+  if (item.role !== 'assistant' || item.kind !== 'text' || item.narration === true) return false;
+  if (item.is_error === true) return true;
+  const text = typeof item.text === 'string' ? item.text.trimEnd() : '';
+  if (!text || text.endsWith(RETRY_SUFFIX)) return false;
+  return parsedJson(text)?.['code'] !== undefined || /api[_ ]?error|request failed|bad request|unauthorized|forbidden/i.test(text);
+}
+
+const PLAN_NEEDS_START_RE = /^Plan\s+([^\s]+)\s+needs the user's Start\b/;
+
+/**
+ * Plan id named by a task_plan receipt: the production plain-text Start receipt
+ * ("Plan <id> needs the user's Start ...") first, then JSON plan_id/id. Mirrors the server taskPlanReceiptID.
+ */
+export function taskPlanReceiptId(text: unknown): string | undefined {
+  if (typeof text !== 'string') return undefined;
+  const raw = stripResultTimestampHeaders(text).trim();
+  const textMatch = PLAN_NEEDS_START_RE.exec(raw);
+  if (textMatch) return textMatch[1];
+  const receipt = parsedJson(raw);
+  const planId = receipt?.['plan_id'];
+  if (typeof planId === 'string' && planId.trim()) return planId.trim();
+  const id = receipt?.['id'];
+  if (typeof id === 'string' && id.trim()) return id.trim();
+  return undefined;
+}
+
+const ESCALATED_REVIEW_MARKERS = [
+  'The owner was asked whether to postpone it',
+  'waits for the user',
+  'started on the next model candidate',
+];
+
+/**
+ * A task_review receipt the server converted into an owner decision (parked/rework escalation, a user-waiting
+ * receipt or an owner_action JSON receipt) stays visible. Mirrors fold_supervision.taskReviewEscalatedToOwner.
+ */
+export function taskReviewEscalatedToOwner(text: unknown): boolean {
+  if (typeof text !== 'string') return false;
+  const raw = stripResultTimestampHeaders(text).trim();
+  if (!raw) return false;
+  if (ESCALATED_REVIEW_MARKERS.some(marker => raw.includes(marker))) return true;
+  if (!raw.startsWith('{')) return false;
+  const receipt = parsedJson(raw);
+  return !!receipt && (receipt['needs_user'] === true || receipt['owner_action'] === true ||
+    receipt['verdict'] === 'needs_user');
+}
+
+const LEGACY_STANDALONE_ESCALATE_RE = /^The card went one level up its custody chain, to [^\s.]+\.$/;
+const LEGACY_SPACE_CHAIN_ESCALATE_RE = /^[1-9]\d* card\(s\) of task [^\s,]+ went one level up, to [^\s,]+, with your reason; the owner is not asked\. Tell the main conversation how it ends with conversation_send when that matters\.$/;
+
+/**
+ * Whether a successful ask_escalate result stayed inside the internal custody chain. New results carry the strict
+ * `{"background":true}` object (only an optional string message); historical plain-text chain climbs match exact
+ * formats. Any unrecognized or owner-bound result returns false (fail closed). Mirrors internalAskEscalateResult.
+ */
+export function isInternalAskEscalateResult(text: unknown): boolean {
+  if (typeof text !== 'string') return false;
+  const raw = stripResultTimestampHeaders(text);
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const receipt = parsedJson(trimmed);
+    if (!receipt || receipt['background'] !== true) return false;
+    return Object.keys(receipt).every(key => key === 'background' ||
+      (key === 'message' && typeof receipt[key] === 'string'));
+  }
+  return LEGACY_STANDALONE_ESCALATE_RE.test(raw) || LEGACY_SPACE_CHAIN_ESCALATE_RE.test(raw);
+}
+
+/** Parse a tool input that may arrive as an object or a JSON string. */
+function toolInputObject(raw: unknown): Record<string, unknown> | undefined {
+  const object = asObject(raw);
+  if (object) return object;
+  if (typeof raw === 'string') return parsedJson(raw);
+  return undefined;
+}
+
+export interface ResolvedToolCall {
+  readonly name: string;
+  readonly input: Record<string, unknown> | undefined;
+}
+
+/**
+ * Resolve the canonical bare tool name and inner arguments of a call, unpacking persona_call / persona_tool_call
+ * dispatch envelopes. Mirrors compat.FoldInnerCall so owner_quote/verdict checks see the real arguments.
+ */
+export function resolveToolCall(item: TranscriptItem): ResolvedToolCall {
+  const outerName = bareToolName(item.tool_name);
+  const outerInput = toolInputObject(item.tool_input);
+  if ((outerName === 'persona_call' || outerName === 'persona_tool_call') && outerInput) {
+    const innerName = typeof outerInput['name'] === 'string' ? bareToolName(outerInput['name']) : '';
+    if (innerName) {
+      return { name: innerName, input: toolInputObject(outerInput['arguments']) };
+    }
+  }
+  return { name: outerName, input: outerInput };
+}
+
+/** An explicit non-empty owner_quote in the real call arguments keeps the round owner-visible. */
+export function carriesOwnerQuote(input: Record<string, unknown> | undefined): boolean {
+  const quote = input?.['owner_quote'];
+  return typeof quote === 'string' && quote.trim().length > 0;
+}
+
+/** Explicit P1 notify_user without the owner's own words is background news that may fold. */
+export function backgroundNewsNotice(input: Record<string, unknown> | undefined): boolean {
+  return input?.['push_level'] === 'P1' && String(input?.['owner_quote'] ?? '').trim() === '';
+}
+
+/** An oversized/truncated persisted review row cannot prove an internal verdict: fail closed. */
+function taskReviewClipped(item: TranscriptItem): boolean {
+  if (typeof item['full_size'] === 'string' && item['full_size'].length > 0) return true;
+  const stored = asObject(item['stored']);
+  return !!stored && stored['complete'] === false;
+}
+
+/**
+ * Owner-facing verdict for a paired, non-error task_review outcome under Plan A: needs_user always is; accepted
+ * stays visible only with user_check; parked/rework stay visible only when the receipt escalated to the owner.
+ * Missing or non-object arguments leave the verdict unknown and fail closed.
+ */
+function taskReviewVerdictOwner(call: ResolvedToolCall, result: TranscriptItem | undefined): boolean {
+  const input = call.input;
+  if (!input) return true;
+  const verdict = input['verdict'];
+  if (verdict === 'needs_user') return true;
+  if (verdict === 'accepted') return input['user_check'] === true;
+  if (verdict === 'parked' || verdict === 'rework') {
+    return !!result && taskReviewEscalatedToOwner(result.text);
+  }
+  return false;
+}
+
+/**
+ * Canonical owner-request relay block: a leading `<persona-context kind="owner-request" message_id="…">` carrying
+ * the owner's directed words. Such a relay is the owner's own boundary even when its delivery id is automated.
+ */
+export function hasOwnerRequestContext(text: unknown): boolean {
+  if (typeof text !== 'string') return false;
+  // Attribute order is not guaranteed; match the opening context tag carrying both markers.
+  return /<persona-context\b[^>]*\bkind="owner-request"[^>]*\bmessage_id="[^"]*"/u.test(text) ||
+    /<persona-context\b[^>]*\bmessage_id="[^"]*"[^>]*\bkind="owner-request"/u.test(text);
+}
+
+/** Manager-assigned automated delivery ids for routine relays/A2A deliveries, never typed by the owner. */
+const AUTOMATED_CLIENT_ID_RE = /^(?:segment-once:relay-[a-f0-9]{24}(?:-retry)?|persona-a2a-.+)$/;
+
+export function isAutomatedDeliveryClientId(clientMsgId: unknown): boolean {
+  return typeof clientMsgId === 'string' && AUTOMATED_CLIENT_ID_RE.test(clientMsgId);
 }
 
 /** Whether an ask_user call is still actively waiting for the owner. */
@@ -244,9 +410,13 @@ export function isActiveAskUserCall(
 export type RoundSignal = 'owner' | 'settled' | false;
 
 /**
- * Single-pass scan for owner-visible signals vs settled approval/decision calls.
+ * Single-pass scan for owner-visible signals vs settled approval/decision calls (Plan A, #36137).
  * `owner` forces the round to stay expanded (fail-visible); `settled` marks a completed
  * approval/decision round that may auto-collapse as `settled_approval`.
+ *
+ * Mirrors server `roundHasHardBoundary` / `settledApprovalCategory`: every tool call without its paired result is a
+ * live boundary, owner quotes/urgent calls/active cards/terminal errors stay visible, and an autonomous accepted
+ * review or a settled dispatch/plan/relay round folds even without a receipt `background` marker.
  */
 export function roundSignal(
   items: readonly TranscriptItem[],
@@ -255,34 +425,41 @@ export function roundSignal(
 ): RoundSignal {
   let settled = false;
   for (const item of items) {
-    if (item.supervision_user === true || item.fold?.['supervision_user'] === true || isTerminalFailVisibleNotice(item)) {
+    if (item.supervision_user === true || item.fold?.['supervision_user'] === true ||
+      isTerminalFailVisibleNotice(item) || isTerminalAssistantText(item)) {
       return 'owner';
     }
+  }
+  for (const item of items) {
     if (item.kind !== 'tool_use') continue;
-    const name = bareToolName(item.tool_name);
     const id = item.tool_use_id || item.toolUseId;
     const result = id ? results.get(id) : undefined;
+    // An unpaired call is still running: a hard fold boundary regardless of tool name.
+    if (id && !result) return 'owner';
+    const call = resolveToolCall(item);
+    const name = call.name;
     if (name === 'urgent_call') return 'owner';
+    // An explicit owner quote is the owner's own demand even inside a dispatch envelope.
+    if (carriesOwnerQuote(call.input)) return 'owner';
     if (name === 'ask_user') {
       if (isActiveAskUserCall(item, result, active)) return 'owner';
       if (result && result.is_error !== true) settled = true;
       continue;
     }
-    if (result?.is_error === true) continue;
-    const input = asObject(item.tool_input) ?? {};
     if (name === 'task_plan') {
       if (!result) return 'owner';
-      const receipt = parsedJson(result.text);
-      const planId = typeof receipt?.['plan_id'] === 'string' ? receipt['plan_id']
-        : typeof receipt?.['id'] === 'string' ? receipt['id'] : undefined;
+      if (result.is_error === true) continue;
+      const planId = taskPlanReceiptId(result.text);
       if (planId && active?.activePlanIds?.has(planId)) return 'owner';
       settled = true;
       continue;
     }
+    // Clipped/truncated review arguments fail closed even when the receipt errored.
+    if (name === 'task_review' && taskReviewClipped(item)) return 'owner';
+    if (result?.is_error === true) continue;
+    const input = call.input ?? {};
     if (name === 'notify_user') {
-      const pushLevel = input['push_level'];
-      const ownerQuote = input['owner_quote'];
-      const backgroundNews = pushLevel === 'P1' && ownerQuote !== true;
+      const backgroundNews = backgroundNewsNotice(input);
       if (!backgroundNews) return 'owner';
       continue;
     }
@@ -290,13 +467,13 @@ export function roundSignal(
       const receipt = parsedJson(result?.text ?? item.text);
       if (input['visibility'] === 'user' || receipt?.['visibility'] === 'user') return 'owner';
     } else if (name === 'task_review') {
-      const verdict = input['verdict'];
-      if (verdict === 'needs_user') return 'owner';
-      const receipt = parsedJson(result?.text ?? item.text);
-      if (verdict === 'accepted' && (input['user_check'] === true || receipt?.['background'] !== true)) return 'owner';
+      // Owner-facing verdicts stay open; every other settled review is background.
+      if (taskReviewVerdictOwner(call, result)) return 'owner';
+      settled = true;
     } else if (name === 'ask_escalate') {
-      const receipt = parsedJson(result?.text ?? item.text);
-      if (receipt?.['background'] !== true) return 'owner';
+      const receiptText = result?.text ?? item.text;
+      if (!isInternalAskEscalateResult(receiptText)) return 'owner';
+      settled = true;
     }
   }
   return settled ? 'settled' : false;
@@ -344,6 +521,9 @@ export function hasOwnerSource(items: readonly TranscriptItem[]): boolean {
   for (const item of items) {
     const source = asObject(item.source);
     if (source && (source['owner_subscribed'] === true || source['owner_quoted'] === true)) return true;
+    // A canonical owner-request relay quote carries the owner's directed words even though its delivery id is
+    // manager-assigned and automated.
+    if (item.role === 'user' && item.kind === 'text' && hasOwnerRequestContext(item.text)) return true;
   }
   return false;
 }
@@ -357,6 +537,9 @@ export function isRealUserBoundary(item: TranscriptItem): boolean {
     // Automated background inputs are injected/sourced, not the owner typing.
     const source = asObject(item.source);
     if (source && (source['owner_subscribed'] === true || source['owner_quoted'] === true)) return true;
+    // Manager-assigned relay/A2A delivery ids open background rounds; an owner-request quote inside still fails
+    // visible through hasOwnerSource and must not split the run as a typed owner boundary.
+    if (isAutomatedDeliveryClientId(item.client_msg_id)) return false;
     if (item.client_msg_id) return true;
     return item.kind === 'image';
   }

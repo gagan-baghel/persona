@@ -214,12 +214,20 @@ internal object SpatialParityCodecs {
         }
         for (item in incoming) {
             val prev = merged[item.id]
-            val preservedClientMsgId = item.clientMsgId?.takeIf(String::isNotBlank)
+            // Never allow a later truncated summary page to re-truncate an item whose full text was already expanded.
+            val keepExpandedPrev = prev != null &&
+                prev.fullSize == null &&
+                item.fullSize != null &&
+                prev.seq == item.seq &&
+                prev.text.orEmpty().length >= item.text.orEmpty().length
+            val chosen = if (keepExpandedPrev) prev else item
+            val preservedClientMsgId = chosen.clientMsgId?.takeIf(String::isNotBlank)
+                ?: item.clientMsgId?.takeIf(String::isNotBlank)
                 ?: prev?.clientMsgId?.takeIf(String::isNotBlank)
-            merged[item.id] = if (preservedClientMsgId != null && preservedClientMsgId != item.clientMsgId) {
-                item.copy(clientMsgId = preservedClientMsgId)
+            merged[item.id] = if (preservedClientMsgId != null && preservedClientMsgId != chosen.clientMsgId) {
+                chosen.copy(clientMsgId = preservedClientMsgId)
             } else {
-                item
+                chosen
             }
         }
         return merged.values.sortedBy { it.seq }

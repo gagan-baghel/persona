@@ -70,6 +70,7 @@ internal class SpatialServerEventDispatcher(
     private val onFindPromotedStubTerminalsLocked: (previousSessions: List<Session>) -> List<SessionKey>,
     private val onCloseSubwindowIfInspecting: (expectedHubGen: Long, sessionKey: SessionKey) -> Unit,
     private val onCancelItemsAutoRetryLocked: (SessionKey) -> Unit,
+    private val onCancelPagingForSessionLocked: (SessionKey) -> Unit = {},
     private val onReconcileEchoedItemsLocked: (SessionKey, List<persona.core.contracts.Item>) -> Unit,
     private val onUpdatePendingInteraction: (
         interactionId: String,
@@ -230,26 +231,28 @@ internal class SpatialServerEventDispatcher(
                     if (authoritativeBacklog) {
                         onCancelItemsAutoRetryLocked(key)
                     }
+                    var epochChanged = false
                     state.update { current ->
-                        val merged = SpatialParityCodecs.mergeSessionItems(current.itemsBySession[key].orEmpty(), event.items)
-                        val nextLoads = if (authoritativeBacklog) {
-                            current.itemsLoadBySession + (
-                                key to SessionItemsLoadState(
-                                    anchored = true,
-                                    partial = false,
-                                    errorKind = null,
-                                    errorMessage = null,
-                                    retrying = false,
-                                    autoRetryPending = false,
-                                )
+                        if (authoritativeBacklog) {
+                            val result = SpatialTranscriptPagingModel.applyLiveBacklogLoadState(
+                                prev = current.itemsLoadBySession[key],
+                                existingItems = current.itemsBySession[key].orEmpty(),
+                                event = event,
+                            )
+                            epochChanged = result.historyEpochChanged
+                            current.copy(
+                                itemsBySession = current.itemsBySession + (key to result.items),
+                                itemsLoadBySession = current.itemsLoadBySession + (key to result.loadState),
                             )
                         } else {
-                            current.itemsLoadBySession
+                            val merged = SpatialParityCodecs.mergeSessionItems(current.itemsBySession[key].orEmpty(), event.items)
+                            current.copy(
+                                itemsBySession = current.itemsBySession + (key to merged),
+                            )
                         }
-                        current.copy(
-                            itemsBySession = current.itemsBySession + (key to merged),
-                            itemsLoadBySession = nextLoads,
-                        )
+                    }
+                    if (epochChanged) {
+                        onCancelPagingForSessionLocked(key)
                     }
                     onReconcileEchoedItemsLocked(key, event.items)
                 }

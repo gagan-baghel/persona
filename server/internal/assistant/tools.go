@@ -150,7 +150,7 @@ func (s *Service) tool(ctx context.Context, call ToolCall) (ret proto.ToolResult
 	}
 	ctx, record := s.fleet.telemetry.BeginTool(ctx, scene, call.Name)
 	defer func() { record(ret) }()
-	call.Name, call.Arguments, err = toolfold.AdaptSOTACall(call.Name, call.Arguments)
+	call.Name, call.Arguments, err = toolfold.AdaptSOTACallWithRoles(call.Name, call.Arguments, s.collaborationRolesEnabled(ctx))
 	if err != nil {
 		return proto.TextResult(err.Error(), true)
 	}

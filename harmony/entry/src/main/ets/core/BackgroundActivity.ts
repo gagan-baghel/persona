@@ -8,7 +8,7 @@ import type { JsonObject, JsonValue, TranscriptItem } from './Domain';
 import { legacyContextTag, legacyProduct } from './WireCompatibility.ts';
 import { sanitizeMarkdownForSpeech } from './ReplySpeechText.ts';
 import { isNoopReviewReceipt, parseInternalCardReviewItem } from './InternalCardReview.ts';
-import { projectUnifiedBackgroundGroups, summarizeUnifiedBackground } from './UnifiedBackgroundFold.ts';
+import { projectUnifiedBackgroundGroups, summarizeUnifiedBackground, resolveToolCall, taskReviewEscalatedToOwner } from './UnifiedBackgroundFold.ts';
 import type { UnifiedBackgroundGroup, UnifiedBackgroundSummaryView } from './UnifiedBackgroundFold.ts';
 export * from './InternalCardReview.ts';
 export { summarizeUnifiedBackground, summarizeServerBackgroundFold, unifiedCategoryLabelKey, isServerBackgroundFold, BackgroundExpansionGeneration, selectStandaloneServerFolds } from './UnifiedBackgroundFold.ts';
@@ -195,10 +195,20 @@ function completedSilent(items: readonly TranscriptItem[], results: ReadonlyMap<
     const result = id ? results.get(id) : undefined;
     if (!result || result.is_error === true) continue;
     const name = visibilityTool(item.tool_name);
+    const call = resolveToolCall(item);
     if (name === 'notify_user' || name === 'ask_user') return false;
-    if (name === 'task_review') {
-      const verdict = object(item.tool_input)?.verdict;
-      if (verdict === 'accepted' || verdict === 'needs_user') return false;
+    if (call.name === 'task_review') {
+      // Plan A (#36137): an autonomous accepted closeout is background even without a background marker; only an
+      // owner-confirming user_check, an explicit needs_user verdict or a server-escalated parked/rework receipt vetoes.
+      const verdict = call.input?.verdict;
+      if (verdict === 'needs_user') return false;
+      if (verdict === 'accepted') {
+        if (call.input?.user_check === true) return false;
+      } else if (verdict === 'parked' || verdict === 'rework') {
+        if (taskReviewEscalatedToOwner(result?.text)) return false;
+      } else if (!call.input) {
+        return false;
+      }
     }
     if (name === 'supervision_finish') {
       if (isNoopReviewReceipt(result)) continue;

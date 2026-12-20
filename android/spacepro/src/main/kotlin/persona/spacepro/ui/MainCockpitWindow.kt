@@ -926,6 +926,12 @@ private fun CockpitContent(
                                     },
                                     starredActions = starredActions,
                                     swarmBoardActions = swarmBoardActions,
+                                    transcriptPagingActions = remember(controller, assistantHubGen) {
+                                        TranscriptPagingActions(
+                                            onLoadOlder = { key -> controller.loadOlderSessionItems(key, expectedHubGen = assistantHubGen) },
+                                            onExpandFullItem = { key, itemId -> controller.expandFullItem(key, itemId, expectedHubGen = assistantHubGen) },
+                                        )
+                                    },
                                     onClearHighlightedMessage = controller::clearHighlightedMessage,
                                 )
                             }
@@ -1172,6 +1178,12 @@ private fun CockpitDetail(
             controller.resolveInteraction(interaction, action, draft, expectedHubGen = detailHubGen)
         },
         onRetryItems = { key -> controller.retrySessionItems(key, expectedHubGen = detailHubGen) },
+        transcriptPagingActions = remember(controller, detailHubGen) {
+            TranscriptPagingActions(
+                onLoadOlder = { key -> controller.loadOlderSessionItems(key, expectedHubGen = detailHubGen) },
+                onExpandFullItem = { key, itemId -> controller.expandFullItem(key, itemId, expectedHubGen = detailHubGen) },
+            )
+        },
         onLoadChatImage = { key, itemId -> controller.loadChatImage(key, itemId, expectedHubGen = detailHubGen) },
         onToggleSessionReviewPicker = { key -> controller.toggleSessionReviewPicker(key, expectedHubGen = detailHubGen) },
         onRefreshSessionReview = { key -> controller.refreshSessionReview(key, expectedHubGen = detailHubGen) },

@@ -43,6 +43,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -83,6 +84,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import persona.core.contracts.AgentState
 import persona.core.contracts.ImagePayload
@@ -101,6 +104,8 @@ import persona.spacepro.state.PairingStatus
 import persona.spacepro.state.ScrollTailFingerprint
 import persona.spacepro.state.SpatialBottomPinTracker
 import persona.spacepro.state.SpatialFollowBottomPolicy
+import persona.spacepro.state.SpatialTranscriptPagingModel
+import persona.spacepro.state.SpatialUnreadTailTracker
 import java.lang.ref.WeakReference
 import java.security.MessageDigest
 import persona.spacepro.state.SpatialLightboxPan
@@ -136,6 +141,7 @@ fun AssistantPane(
     savedPromptActions: SavedPromptActions? = null,
     starredActions: StarredMessageActions? = null,
     swarmBoardActions: SwarmBoardActions? = null,
+    transcriptPagingActions: TranscriptPagingActions? = null,
     onClearHighlightedMessage: (() -> Unit)? = null,
 ) {
     val activeSession = state.activeAssistantSession
@@ -168,6 +174,7 @@ fun AssistantPane(
         savedPromptActions = savedPromptActions,
         starredActions = starredActions,
         swarmBoardActions = swarmBoardActions,
+        transcriptPagingActions = transcriptPagingActions,
         onClearHighlightedMessage = onClearHighlightedMessage,
     )
 }
@@ -260,6 +267,7 @@ fun ConversationPane(
     savedPromptActions: SavedPromptActions? = null,
     starredActions: StarredMessageActions? = null,
     swarmBoardActions: SwarmBoardActions? = null,
+    transcriptPagingActions: TranscriptPagingActions? = null,
     onClearHighlightedMessage: (() -> Unit)? = null,
 ) {
     val palette = LocalSpatialPalette.current
@@ -314,6 +322,10 @@ fun ConversationPane(
         state.activeDictationOwner == dictationOwner
     val dictationLockedElsewhere = state.activeDictationSessionKey == session.key && !dictatingHere
     val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val hasOlderHeader = transcriptPagingActions != null &&
+        itemsLoad != null &&
+        (itemsLoad.hasOlder || itemsLoad.loadingOlder)
     val pinnedToBottom by remember(listState) {
         derivedStateOf {
             val layout = listState.layoutInfo
@@ -346,6 +358,7 @@ fun ConversationPane(
             is TranscriptRow.ToolGroupRow -> lastRow.steps.size
             null -> 0
         }
+        val firstItem = timelineItems.firstOrNull()
         val lastItem = timelineItems.lastOrNull()
         val tailBlocksResolved = if (lastItem is TimelineListItem.MessageSlice && !lastItem.blocks.isNullOrEmpty()) 1 else 0
         val expansionSum = chunkWarmEpoch + contentExpansionRev
@@ -355,20 +368,44 @@ fun ConversationPane(
             tailLength = tailLength,
             tailId = lastItem?.key.orEmpty(),
             tailRevision = (expansionSum shl 1) or tailBlocksResolved,
+            headId = firstItem?.key.orEmpty(),
+        )
+    }
+    val unreadTracker = remember(session.key) { SpatialUnreadTailTracker() }
+    var unreadTailCount by remember(session.key) { mutableIntStateOf(0) }
+    val initialScrollSettled = previousTail?.sessionKey == session.key
+    LaunchedEffect(session.key, rows, pinnedToBottom, initialScrollSettled) {
+        unreadTailCount = unreadTracker.onUpdate(
+            sessionKey = session.key,
+            rows = rows,
+            isPinnedToBottom = pinnedToBottom || !initialScrollSettled,
         )
     }
 
     val highlightedTarget = state.highlightedMessageTarget?.takeIf { it.sessionKey == session.key }
-    LaunchedEffect(highlightedTarget, timelineItems.size) {
-        if (highlightedTarget != null) {
-            val idx = timelineItems.indexOfFirst {
-                it is TimelineListItem.MessageSlice && highlightedTarget.matches(it.row)
-            }
-            if (idx >= 0) {
-                listState.animateScrollToItem(idx)
-            }
+    val latestTimelineForHighlight by rememberUpdatedState(timelineItems)
+    val latestHasOlderHeaderForHighlight by rememberUpdatedState(hasOlderHeader)
+    LaunchedEffect(highlightedTarget) {
+        if (highlightedTarget == null) return@LaunchedEffect
+        val clearJob = launch {
             kotlinx.coroutines.delay(3_500L)
             onClearHighlightedMessage?.invoke()
+        }
+        try {
+            val resolvedIndex = snapshotFlow {
+                val idx = latestTimelineForHighlight.indexOfFirst {
+                    it is TimelineListItem.MessageSlice && highlightedTarget.matches(it.row)
+                }
+                if (idx >= 0) {
+                    SpatialTranscriptPagingModel.listIndexForTimelineRow(idx, latestHasOlderHeaderForHighlight)
+                } else {
+                    -1
+                }
+            }.first { it >= 0 }
+            listState.animateScrollToItem(resolvedIndex)
+            clearJob.join()
+        } finally {
+            clearJob.cancel()
         }
     }
 
@@ -376,7 +413,7 @@ fun ConversationPane(
         if (highlightedTarget == null &&
             SpatialFollowBottomPolicy.shouldAutoScroll(stickToBottom || pinnedToBottom, previousTail, currentTail)
         ) {
-            val lastIdx = (timelineItems.size - 1).coerceAtLeast(0)
+            val lastIdx = SpatialTranscriptPagingModel.lastListIndex(timelineItems.size, hasOlderHeader)
             listState.scrollToItem(lastIdx)
             withFrameNanos {}
             val layout = listState.layoutInfo
@@ -475,6 +512,14 @@ fun ConversationPane(
                     state = listState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 ) {
+                    if (hasOlderHeader) {
+                        item(key = SPATIAL_OLDER_HISTORY_HEADER_KEY) {
+                            SpatialOlderHistoryHeader(
+                                loadState = itemsLoad,
+                                onLoadOlder = { transcriptPagingActions.onLoadOlder(session.key) },
+                            )
+                        }
+                    }
                     items(timelineItems, key = { it.key }) { item ->
                         val topGap = if (item.continuesPrevious) 0.dp else SpatialTokens.GapMin
                         Box(modifier = Modifier.fillMaxWidth().padding(top = topGap)) {
@@ -483,6 +528,9 @@ fun ConversationPane(
                                     val starSource = if (starredActions != null && state.starredMessages.supported) {
                                         persona.spacepro.state.SpatialStarredMessagesModel.sourceForRow(session, item.row)
                                     } else null
+                                    val itemId = item.row.itemId
+                                    val isExpandingFull = itemId != null && itemsLoad != null && itemId in itemsLoad.expandingItemIds
+                                    val expandError = itemId?.let { itemsLoad?.itemExpandErrorsById?.get(it) }
                                     ChatBubbleRow(
                                         sessionKey = session.key,
                                         row = item.row,
@@ -496,6 +544,13 @@ fun ConversationPane(
                                         starredState = state.starredMessages,
                                         onToggleStar = starredActions?.let { actions ->
                                             { actions.onToggleStar(session, item.row, speaker) }
+                                        },
+                                        expandingFullItem = isExpandingFull,
+                                        expandFullItemError = expandError,
+                                        onExpandFullItem = if (transcriptPagingActions != null && itemId != null) {
+                                            { transcriptPagingActions.onExpandFullItem(session.key, itemId) }
+                                        } else {
+                                            null
                                         },
                                         onLoadChatImage = onLoadChatImage,
                                         onOpenLightbox = { bitmap -> lightboxBitmap = bitmap },
@@ -511,6 +566,31 @@ fun ConversationPane(
                         }
                     }
                 }
+                SpatialJumpToLatestPill(
+                    visible = initialScrollSettled && !pinnedToBottom,
+                    unreadCount = unreadTailCount,
+                    onJumpToLatest = {
+                        coroutineScope.launch {
+                            val targetIdx = SpatialTranscriptPagingModel.lastListIndex(timelineItems.size, hasOlderHeader)
+                            listState.animateScrollToItem(targetIdx)
+                            withFrameNanos {}
+                            val layout = listState.layoutInfo
+                            val lastInfo = layout.visibleItemsInfo.lastOrNull { it.index == targetIdx }
+                            if (lastInfo != null) {
+                                val overflow = SpatialFollowBottomPolicy.bottomOverflowPx(
+                                    lastItemBottomPx = lastInfo.offset + lastInfo.size,
+                                    viewportEndPx = layout.viewportEndOffset,
+                                )
+                                if (overflow > 0) {
+                                    listState.scrollBy(overflow.toFloat())
+                                }
+                            }
+                            bottomPinTracker.reset(pinned = true)
+                            stickToBottom = true
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
 
             if (session.canSend) {
@@ -1405,6 +1485,9 @@ private fun ChatBubbleRow(
     starSource: persona.core.contracts.api.StarredSource? = null,
     starredState: persona.spacepro.state.SpatialStarredMessagesState = persona.spacepro.state.SpatialStarredMessagesState(),
     onToggleStar: (() -> Unit)? = null,
+    expandingFullItem: Boolean = false,
+    expandFullItemError: String? = null,
+    onExpandFullItem: (() -> Unit)? = null,
     onLoadChatImage: (suspend (SessionKey, String) -> ByteArray?)?,
     onOpenLightbox: (ImageBitmap) -> Unit,
     onAsyncLayoutExpanded: (() -> Unit)? = null,
@@ -1481,6 +1564,14 @@ private fun ChatBubbleRow(
                     text = pluralStringResource(R.plurals.spacepro_photo_count, row.imageCount, row.imageCount),
                     style = spatialMetaStyle(),
                     color = PicoTheme.colorScheme.labelSecondary,
+                )
+            }
+            if (isLastChunk && SpatialTranscriptPagingModel.isRowTruncated(row) && onExpandFullItem != null) {
+                SpatialTruncatedMessageAction(
+                    fullSizeBytes = row.fullSize ?: 0,
+                    expanding = expandingFullItem,
+                    expandError = expandFullItemError,
+                    onExpand = onExpandFullItem,
                 )
             }
             if (isLastChunk) {

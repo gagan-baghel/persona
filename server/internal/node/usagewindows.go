@@ -467,11 +467,6 @@ func containsString(list []string, s string) bool {
 	return usagequota.ContainsString(list, s)
 }
 
-// codexUsageAccount is the account a Codex home is signed in to, as its newest rollout last saw it.
-func codexUsageAccount(home string, now time.Time) (proto.UsageAccount, bool) {
-	return codexUsageAccountIn(home, now, nil)
-}
-
 func codexUsageAccountIn(home string, now time.Time, pass *codexListPass) (proto.UsageAccount, bool) {
 	list, ok := rolloutsIn(home, pass)
 	if !ok {
@@ -554,12 +549,6 @@ func appendCodexWindow(windows []proto.UsageWindow, usedPercent *float64, minute
 func clampPercent(p float64) float64 {
 	return usagequota.ClampPercent(p)
 }
-
-// claudeStatusWindows are the rate_limits keys of Claude Code's status line input and the length of each window.
-var claudeStatusWindows = []struct {
-	key     string
-	minutes int
-}{{"five_hour", 5 * 60}, {"seven_day", 7 * 24 * 60}}
 
 // parseClaudeStatusLimits reads what a status line wrapper dropped: Claude Code's status line JSON (or just its
 // rate_limits field) with five_hour / seven_day {used_percentage, resets_at}. mod is when it was written. The field

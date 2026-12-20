@@ -11633,6 +11633,14 @@
       "value": "非表示"
     },
     {
+      "name": "conversation_layout_background_fold",
+      "value": "折りたたむ"
+    },
+    {
+      "name": "conversation_layout_background_activity_hint",
+      "value": "バックグラウンドのラウンドを1行に折りたたむか、すべて展開します。"
+    },
+    {
       "name": "conversation_layout_prompt_shortcuts",
       "value": "保存済みプロンプトのショートカット"
     },
