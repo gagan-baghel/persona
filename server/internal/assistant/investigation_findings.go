@@ -229,9 +229,7 @@ func (r *investigationFindings) review(t Todo, v *Supervision, in findingReview,
 		seen[d.ID] = true
 		var explicit bool
 		var err error
-		d.FollowUp, d.FollowUps, d.WaitTarget, d.Done, d.Drop, d.NeedsUser, explicit, err = taskapp.CleanFindingDisposition(
-			d.ID, d.FollowUp, d.FollowUps, d.WaitTarget, d.Done, d.Drop, d.NeedsUser,
-		)
+		d.FollowUp, d.FollowUps, d.WaitTarget, d.Done, d.Drop, d.NeedsUser, explicit, err = taskapp.CleanFindingDisposition(d.ID, d.FollowUp, d.FollowUps, d.WaitTarget, d.Done, d.Drop, d.NeedsUser)
 		if err != nil {
 			return err
 		}
@@ -247,8 +245,7 @@ func (r *investigationFindings) review(t Todo, v *Supervision, in findingReview,
 		}
 	}
 	if len(waitIDs) > 1 {
-		return fmt.Errorf("at most one investigation finding may use wait_target at a time (got %s); give follow_up_todo_id, done_evidence, owner_drop_decision_id, or needs_user_todo_id for the others",
-			strings.Join(waitIDs, ", "))
+		return fmt.Errorf("at most one investigation finding may use wait_target at a time (got %s); give follow_up_todo_id, done_evidence, owner_drop_decision_id, or needs_user_todo_id for the others", strings.Join(waitIDs, ", "))
 	}
 	if wasStale {
 		if len(r.Items) > 0 {
@@ -259,9 +256,7 @@ func (r *investigationFindings) review(t Todo, v *Supervision, in findingReview,
 				}
 			}
 			if len(missing) > 0 {
-				return fmt.Errorf("stale investigation findings require fresh verification via rework or an explicit disposition "+
-					"(follow_up_todo_id, done_evidence, owner_drop_decision_id, needs_user_todo_id, or wait_target) for every finding: missing %s",
-					strings.Join(missing, ", "))
+				return fmt.Errorf("stale investigation findings require fresh verification via rework or an explicit disposition (follow_up_todo_id, done_evidence, owner_drop_decision_id, needs_user_todo_id, or wait_target) for every finding: missing %s", strings.Join(missing, ", "))
 			}
 		}
 		r.Stale = false
@@ -290,18 +285,14 @@ func (s *Service) todoAgentPositivelyStopped(ctx context.Context, a TodoAgent) b
 	}
 	matched := false
 	for _, c := range list {
-		if !sessionNamesID(c, a.SessionID) {
-			continue
-		}
-		matched = true
-		if !(c.Archived || switchStopped(c)) {
-			return false
+		if sessionNamesID(c, a.SessionID) {
+			if !(c.Archived || switchStopped(c)) {
+				return false
+			}
+			matched = true
 		}
 	}
-	if matched {
-		return true
-	}
-	return s.todoAgentConfirmedMissing(ctx, a)
+	return matched || s.todoAgentConfirmedMissing(ctx, a)
 }
 func orphanCoversAgent(o TodoOrphan, a TodoAgent) bool {
 	return taskapp.OrphanCoversAgent(o.key, a.MachineID, a.SessionID)
@@ -343,17 +334,10 @@ func (s *Service) todoAgentLiveListedAt(ctx context.Context, a TodoAgent, hasOrp
 			return true
 		}
 	}
-	if matched {
+	if matched || s.todoAgentConfirmedMissing(ctx, a) {
 		return false
 	}
-	if s.todoAgentConfirmedMissing(ctx, a) {
-		return false
-	}
-	if hasOrphan && (o.Reason == orphanClosed || o.Reason == orphanError) && orphanCoversAgent(o, a) &&
-		agentGone(orphanAgent{machine: a.MachineID, session: a.SessionID, reachable: true, listed: false, connected: connected}, now) == orphanClosed {
-		return false
-	}
-	return true
+	return !(hasOrphan && (o.Reason == orphanClosed || o.Reason == orphanError) && orphanCoversAgent(o, a) && agentGone(orphanAgent{machine: a.MachineID, session: a.SessionID, reachable: true, listed: false, connected: connected}, now) == orphanClosed)
 }
 
 // investigationWorkerGone reports whether open to-do t currently has no active Agent
@@ -362,17 +346,7 @@ func (s *Service) todoAgentLiveListedAt(ctx context.Context, a TodoAgent, hasOrp
 // Live or unreachable Agents stay fail-closed.
 func (s *Service) investigationWorkerGone(ctx context.Context, t Todo) ([]TodoAgent, bool) {
 	active := activeTodoAgents(t)
-	if len(active) == 0 {
-		return active, true
-	}
-	allStopped := true
-	for _, a := range active {
-		if !s.todoAgentPositivelyStopped(ctx, a) {
-			allStopped = false
-			break
-		}
-	}
-	if allStopped {
+	if len(active) == 0 || !slices.ContainsFunc(active, func(a TodoAgent) bool { return !s.todoAgentPositivelyStopped(ctx, a) }) {
 		return active, true
 	}
 	o, ok := s.orphanOf(t.ID)
@@ -756,32 +730,29 @@ func (s *Service) autoBindFindingFollowUps(ctx context.Context, parent Todo, in 
 	if in == nil || parent.Supervision == nil || parent.Supervision.Investigation == nil {
 		return
 	}
-	report := parent.Supervision.Investigation
-	bindRoot := cmp.Or(parent.PartOf, parent.ID)
+	report, bindRoot := parent.Supervision.Investigation, cmp.Or(parent.PartOf, parent.ID)
 	for _, d := range in.Dispositions {
 		idx := slices.IndexFunc(report.Items, func(x recordedFinding) bool { return x.ID == d.ID })
 		if idx < 0 {
 			continue
 		}
-		next := report.Items[idx].Next
-		for _, id := range []string{d.FollowUp} { // never a split's: each receiver must name the action itself (#17981)
-			target, ok := s.todoNow(id)
-			if !ok {
+		// never a split's: each receiver must name the action itself (#17981)
+		target, ok := s.todoNow(d.FollowUp)
+		if !ok {
+			continue
+		}
+		plan := followUpFact(parent, target).BindPlanFor(report.Items[idx].Next)
+		if plan.SetPartOf() {
+			updated, err := s.editTodo(ctx, d.FollowUp, db.TodoEdit{PartOf: &bindRoot})
+			if err != nil {
+				s.logf("closeout gate: auto-bind follow-up %s to %s: %v", d.FollowUp, bindRoot, err)
 				continue
 			}
-			plan := followUpFact(parent, target).BindPlanFor(next)
-			if plan.SetPartOf() {
-				updated, err := s.editTodo(ctx, id, db.TodoEdit{PartOf: &bindRoot})
-				if err != nil {
-					s.logf("closeout gate: auto-bind follow-up %s to %s: %v", id, bindRoot, err)
-					continue
-				}
-				target = updated
-			}
-			if notes := plan.Note(); notes != "" {
-				if _, err := s.editTodo(ctx, id, db.TodoEdit{Notes: &notes}); err != nil {
-					s.logf("closeout gate: write next action into follow-up %s: %v", id, err)
-				}
+			target = updated
+		}
+		if notes := plan.Note(); notes != "" {
+			if _, err := s.editTodo(ctx, d.FollowUp, db.TodoEdit{Notes: &notes}); err != nil {
+				s.logf("closeout gate: write next action into follow-up %s: %v", d.FollowUp, err)
 			}
 		}
 	}

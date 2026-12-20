@@ -1208,21 +1208,24 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			}
 		}
 	}
-	if a.Kind == upReportDone {
-		readonly, err := s.readonlyStage(ctx, t.ID)
-		if err != nil {
-			return "", err
-		}
-		if err := gate.RequireReport(readonly && supervised, t.Supervision != nil && !t.Supervision.Investigation.unreportedEmpty(), a.Findings != nil); err != nil {
+	var findings []investigationFinding
+	if a.Findings != nil {
+		var err error
+		if findings, err = cleanInvestigationFindings(*a.Findings); err != nil {
 			return "", err
 		}
 	}
 	if s.rolePipelineOn(ctx) && (a.Kind == upReportDone || a.Kind == upReportBlocked) {
-		// A collaboration pipeline's stage receipt (role_pipeline.go). The stage's contract decides whether this
+		// Verify active pipeline/stage/session identity before generic findings gate (role_pipeline.go).
 		out := s.rolePipelineReport(ctx, t, machine, session, a.Kind, a.Head, a.ArtifactRef, a.Verdict, text, a.Evidence, nil, now)
 		if out.Handled {
 			if out.Refused {
 				return out.Note, nil
+			}
+			if (out.WaitReview || out.Intermediate) && a.Findings != nil && t.Supervision != nil && !t.Supervision.Investigation.unreportedEmpty() && (out.WaitReview || len(findings) != 0) {
+				if _, err := s.recordInvestigationFindings(ctx, t, SessionRef{MachineID: machine, SessionID: session}, findings, now); err != nil {
+					return "", err
+				}
 			}
 			if out.Note != "" {
 				fullReport += "\n" + out.Note
@@ -1242,6 +1245,15 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 			}
 		}
 	}
+	if a.Kind == upReportDone {
+		readonly, err := s.readonlyStage(ctx, t.ID)
+		if err != nil {
+			return "", err
+		}
+		if err := gate.RequireReport(readonly && supervised, t.Supervision != nil && !t.Supervision.Investigation.unreportedEmpty(), a.Findings != nil); err != nil {
+			return "", err
+		}
+	}
 	if a.Watch != nil {
 		if a.Kind != upReportBlocked {
 			return "", errors.New("watch is allowed only on a blocked report")
@@ -1251,13 +1263,6 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	reports, err := cleanCriterionReports(a.Criteria, t.Supervision.DoneWhen)
 	if err != nil {
 		return "", err
-	}
-	var findings []investigationFinding
-	if a.Findings != nil {
-		findings, err = cleanInvestigationFindings(*a.Findings)
-		if err != nil {
-			return "", err
-		}
 	}
 	allowed, retryAfter := s.upReports.AllowRetry(machine, session, now, reportLimit, reportWindow)
 	if !allowed {

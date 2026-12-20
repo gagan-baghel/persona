@@ -108,6 +108,11 @@ func FinalPassed(p *assistantwire.RolePipeline) bool {
 	return p != nil && (p.State == assistantwire.RolePipelinePendingReview || p.State == assistantwire.RolePipelineCompleted)
 }
 
+// Active reports whether a persisted pipeline governs the task (anything except cancelled).
+func Active(p *assistantwire.RolePipeline) bool {
+	return p != nil && p.State != assistantwire.RolePipelineCancelled
+}
+
 // HasVerdictStage reports a pipeline whose own review/verify stage owns acceptance.
 func HasVerdictStage(p *assistantwire.RolePipeline) bool {
 	if p == nil || p.State == assistantwire.RolePipelineCancelled {

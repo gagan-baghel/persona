@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -19,6 +21,7 @@ import (
 // and PATCH /api/v1/todos/{id} persist closure without Postgres.
 type legacyFindingsStore struct {
 	*dispositionTestStore
+	pipelines map[string]db.TodoRolePipelineRow
 }
 
 func (s *legacyFindingsStore) AutoSeeTodo(_ context.Context, id string, _ time.Time, _ *time.Time, at time.Time) (*db.TodoRow, bool, error) {
@@ -42,6 +45,64 @@ func (s *legacyFindingsStore) DeleteTodo(_ context.Context, id string) error {
 	}
 	delete(s.todos, id)
 	delete(s.sups, id)
+	delete(s.pipelines, id)
+	return nil
+}
+
+func (s *legacyFindingsStore) TodoRolePipeline(_ context.Context, todoID string) (*db.TodoRolePipelineRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row, ok := s.pipelines[todoID]
+	if !ok {
+		return nil, db.ErrTodoRolePipelineNotFound
+	}
+	cp := row
+	cp.Pipeline = append(json.RawMessage(nil), row.Pipeline...)
+	return &cp, nil
+}
+
+func (s *legacyFindingsStore) TodoRolePipelines(_ context.Context, todoIDs []string) ([]*db.TodoRolePipelineRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]*db.TodoRolePipelineRow, 0, len(todoIDs))
+	for _, id := range todoIDs {
+		row, ok := s.pipelines[id]
+		if !ok {
+			continue
+		}
+		cp := row
+		cp.Pipeline = append(json.RawMessage(nil), row.Pipeline...)
+		out = append(out, &cp)
+	}
+	return out, nil
+}
+
+func (s *legacyFindingsStore) PutTodoRolePipeline(_ context.Context, todoID string, pipeline json.RawMessage, expectedRevision int64, at time.Time) (*db.TodoRolePipelineRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pipelines == nil {
+		s.pipelines = map[string]db.TodoRolePipelineRow{}
+	}
+	cur, exists := s.pipelines[todoID]
+	if expectedRevision == 0 && exists || expectedRevision != 0 && (!exists || cur.Revision != expectedRevision) {
+		return nil, db.ErrTodoRolePipelineConflict
+	}
+	next := db.TodoRolePipelineRow{
+		TodoID:    todoID,
+		Pipeline:  append(json.RawMessage(nil), pipeline...),
+		Revision:  expectedRevision + 1,
+		UpdatedAt: at,
+	}
+	s.pipelines[todoID] = next
+	cp := next
+	cp.Pipeline = append(json.RawMessage(nil), next.Pipeline...)
+	return &cp, nil
+}
+
+func (s *legacyFindingsStore) DeleteTodoRolePipeline(_ context.Context, todoID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.pipelines, todoID)
 	return nil
 }
 
@@ -1735,4 +1796,497 @@ func startPlanIfOpen(t *testing.T, s *assistant.Service, planOut string) {
 		t.Fatalf("open plan output missing plan id: %s", planOut)
 	}
 	requireCleanupHTTP(t, s, http.MethodPost, "/api/v1/task-plans/"+planID+"/start", map[string]any{})
+}
+
+func newRolePipelineFindingsFixture(t *testing.T, collabOn bool) (*dispositionFixture, *legacyFindingsStore) {
+	t.Helper()
+	fx, store := newLegacyFindingsFixture(t)
+	ctx := t.Context()
+	if err := store.PutSetting(ctx, "assistant", map[string]any{
+		"machine_id":          "server",
+		"main":                "conv1",
+		"tasks_kernel":        true,
+		"collaboration_roles": collabOn,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	profiles := models.ModelProfiles{
+		Revision: 1,
+		Profiles: []assistantwire.ModelProfile{{
+			ID:   "test",
+			Name: "Test",
+			Tiers: map[string]assistantwire.ModelTier{
+				"codeinsight": {Launcher: "claude", DisplayName: "Code Insight", Readonly: true, PipelineKind: assistantwire.RolePipelineStageKindInvestigate},
+				"review":      {Launcher: "claude", DisplayName: "Reviewer", Readonly: true, PipelineKind: assistantwire.RolePipelineStageKindReview},
+				"dev":         {Launcher: "claude", DisplayName: "Developer", PipelineKind: assistantwire.RolePipelineStageKindImplement, PipelineWorktree: assistantwire.OptionalBoolPtr(false)},
+			},
+		}},
+	}
+	if err := store.PutSetting(ctx, models.ModelProfilesKey, profiles); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutSetting(ctx, models.ModelProfileStateKey, models.ModelProfileState{Active: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	fx.s = assistant.New(assistant.Options{
+		Hub:     fx.hub,
+		Devices: &legacyFindingsDevices{Devices: devices.New(devices.Options{}), hub: fx.hub},
+		Store:   func() assistant.Store { return store },
+		Logf:    func(string, ...any) {},
+	})
+	return fx, store
+}
+
+func startRolePipelinePlan(t *testing.T, fx *dispositionFixture, store *legacyFindingsStore, title string, readonly, multiIssue bool, stages []map[string]any) (todoID, sessionID string) {
+	t.Helper()
+	task := map[string]any{
+		"title":              title,
+		"goal":               "Run collaboration pipeline check",
+		"role":               "worker",
+		"machine":            "box",
+		"cwd":                "/code/app",
+		"workspace":          "none",
+		"why":                "box has the repo",
+		"prompt":             "Execute the pipeline.",
+		"done_when":          []string{"Pipeline complete"},
+		"readonly":           readonly,
+		"multi_issue_report": multiIssue,
+		"role_pipeline": map[string]any{
+			"enabled": true,
+			"stages":  stages,
+		},
+	}
+	res := fx.tool("conv1", "task_plan", map[string]any{"tasks": []map[string]any{task}})
+	if res.IsError {
+		t.Fatalf("task_plan(%s) failed: %+v", title, res)
+	}
+	startPlanIfOpen(t, fx.s, res.Content[0].Text)
+	return waitPlannedTodoAgent(t, store, title)
+}
+
+func savedRolePipeline(t *testing.T, store *legacyFindingsStore, todoID string) assistantwire.RolePipeline {
+	t.Helper()
+	row, err := store.TodoRolePipeline(t.Context(), todoID)
+	if err != nil {
+		t.Fatalf("TodoRolePipeline(%s): %v", todoID, err)
+	}
+	var p assistantwire.RolePipeline
+	if err := json.Unmarshal(row.Pipeline, &p); err != nil {
+		t.Fatalf("unmarshal pipeline(%s): %v", todoID, err)
+	}
+	p.Revision = row.Revision
+	return p
+}
+
+func waitActivePipelineSession(t *testing.T, store *legacyFindingsStore, todoID string, stageIndex int, avoidSession string) string {
+	t.Helper()
+	var got string
+	waitWorkspaceCond(t, "active session for pipeline stage", func() bool {
+		p := savedRolePipeline(t, store, todoID)
+		if p.Current != stageIndex || p.Delivery != nil {
+			return false
+		}
+		agents, err := store.ListAllTodoAgents(t.Context())
+		if err != nil {
+			return false
+		}
+		for i := len(agents) - 1; i >= 0; i-- {
+			a := agents[i]
+			if a.TodoID != todoID || a.ReleasedAt != nil || a.DismissedAt != nil || a.SessionID == "" {
+				continue
+			}
+			if avoidSession != "" && a.SessionID == avoidSession {
+				return false
+			}
+			bound := false
+			for _, ss := range p.StageSessions {
+				if ss.StageIndex == stageIndex && string(ss.SessionID) == a.SessionID {
+					bound = true
+					break
+				}
+			}
+			if !bound {
+				return false
+			}
+			got = a.SessionID
+			return true
+		}
+		return false
+	})
+	return got
+}
+
+func postPipelineCancelHTTP(t *testing.T, s *assistant.Service, id string) (int, string) {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/todos/"+id+"/pipeline/cancel", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(assistant.RoleHeader, "full")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	return w.Code, w.Body.String()
+}
+
+func TestLegacyZeroInvestigationFindingsRolePipeline(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	pureStages := []map[string]any{
+		{"role": "@codeinsight", "prompt": "Inspect the repo."},
+		{"role": "@review", "prompt": "Review the result."},
+	}
+	mixedStages := []map[string]any{
+		{"role": "@codeinsight", "prompt": "Investigate first."},
+		{"role": "@dev", "prompt": "Implement the fix."},
+	}
+
+	drivePureReadonly := func(t *testing.T, fx *dispositionFixture, store *legacyFindingsStore, title string) (string, string) {
+		t.Helper()
+		todoID, s0 := startRolePipelinePlan(t, fx, store, title, true, false, pureStages)
+		setSessionState(fx.hub, "box", s0, proto.StatusWorking, false)
+		if saved := savedInvestigationJSON(t, store, todoID); saved != "" {
+			t.Fatalf("pure readonly role pipeline initialized investigation_findings: %s", saved)
+		}
+		// Early acceptance before final stage passes must remain refused.
+		early := fx.tool("conv1", "task_review", map[string]any{
+			"todo_id": todoID,
+			"verdict": "accepted",
+			"note":    "Early accept attempt.",
+			"checks":  []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "none"}},
+		})
+		if !early.IsError || !strings.Contains(early.Content[0].Text, "findings_required") {
+			t.Fatalf("early accepted before final stage = %+v, want findings_required", early)
+		}
+		// Wrong/unbound session must be refused without advancing Stage 0.
+		wrong := callAgentTool(t, fx.s, "box", "sess-wrong-worker", "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"spoof","artifact_ref":"report.md"}`))
+		if !wrong.IsError {
+			// Verify either tool error or refused text, and pipeline must remain at Stage 0.
+			if !strings.Contains(wrong.Content[0].Text, "Nobody receives") && !strings.Contains(wrong.Content[0].Text, "only the current stage worker") {
+				t.Fatalf("wrong session report unexpectedly succeeded: %+v", wrong)
+			}
+		}
+		if p := savedRolePipeline(t, store, todoID); p.Current != 0 || p.State != assistantwire.RolePipelineRunning {
+			t.Fatalf("wrong session moved pipeline: %+v", p)
+		}
+		// Linked non-current-stage session must be refused by Reporter with exact message.
+		otherSID := "sess-other-linked"
+		now := time.Now().UTC().Truncate(time.Second)
+		if _, err := store.LinkTodoAgentWithSource(t.Context(), todoID, "box", otherSID, "Other", "/code/app", "claude", "", "", "", now); err != nil {
+			t.Fatal(err)
+		}
+		setSessionState(fx.hub, "box", otherSID, proto.StatusWorking, false)
+		rebuildSvc := func() {
+			fx.s = assistant.New(assistant.Options{
+				Hub:     fx.hub,
+				Devices: &legacyFindingsDevices{Devices: devices.New(devices.Options{}), hub: fx.hub},
+				Store:   func() assistant.Store { return store },
+				Logf:    func(string, ...any) {},
+			})
+		}
+		rebuildSvc()
+		other := callAgentTool(t, fx.s, "box", otherSID, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"spoof-linked","artifact_ref":"report.md"}`))
+		if !strings.Contains(other.Content[0].Text, "only the current stage worker may report") {
+			t.Fatalf("linked non-stage session report = %+v, want only the current stage worker may report", other)
+		}
+		if p := savedRolePipeline(t, store, todoID); p.Current != 0 || p.State != assistantwire.RolePipelineRunning {
+			t.Fatalf("linked non-stage session moved pipeline: %+v", p)
+		}
+		if err := store.ReleaseTodoAgent(t.Context(), todoID, "box", otherSID, now); err != nil {
+			t.Fatal(err)
+		}
+		setSessionState(fx.hub, "box", otherSID, proto.StatusDone, true)
+		rebuildSvc()
+		// Stage 0 bound session advances without findings field (Intermediate).
+		r0 := callAgentTool(t, fx.s, "box", s0, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"stage 0 done","artifact_ref":"report.md"}`))
+		if r0.IsError || !strings.Contains(r0.Content[0].Text, "Continue with the next stage") {
+			t.Fatalf("stage 0 done failed: %+v", r0)
+		}
+		if p := savedRolePipeline(t, store, todoID); p.Current != 1 || p.State != assistantwire.RolePipelineRunning {
+			t.Fatalf("stage 0 did not advance pipeline: %+v", p)
+		}
+		s1 := waitActivePipelineSession(t, store, todoID, 1, s0)
+		setSessionState(fx.hub, "box", s1, proto.StatusWorking, false)
+		// Stage 1 bound session passes without findings field (WaitReview).
+		r1 := callAgentTool(t, fx.s, "box", s1, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"review pass","head":"`+head+`","verdict":"pass"}`))
+		if r1.IsError || !strings.Contains(r1.Content[0].Text, "pending review") {
+			t.Fatalf("stage 1 done failed: %+v", r1)
+		}
+		if p := savedRolePipeline(t, store, todoID); p.State != assistantwire.RolePipelinePendingReview {
+			t.Fatalf("stage 1 did not reach pending_review: %+v", p)
+		}
+		// Non-stage done report after PendingReview without findings must still hit findings_required.
+		nonStage := callAgentTool(t, fx.s, "box", s1, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"extra done after pipeline passed"}`))
+		if !nonStage.IsError || !strings.Contains(nonStage.Content[0].Text, "findings_required") {
+			t.Fatalf("non-stage done after pending_review = %+v, want findings_required", nonStage)
+		}
+		setSessionState(fx.hub, "box", s0, proto.StatusDone, true)
+		setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+		return todoID, s1
+	}
+
+	t.Run("pure_readonly_pipeline_lifecycle_and_closeout", func(t *testing.T) {
+		for _, mode := range []string{"accepted", "todo_complete", "patch", "cancelled", "delete"} {
+			t.Run(mode, func(t *testing.T) {
+				fx, store := newRolePipelineFindingsFixture(t, true)
+				todoID, _ := drivePureReadonly(t, fx, store, "Pure readonly pipeline "+mode)
+				switch mode {
+				case "accepted":
+					res := fx.tool("conv1", "task_review", map[string]any{
+						"todo_id": todoID,
+						"verdict": "accepted",
+						"note":    "Pipeline review passed.",
+						"checks":  []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "Stage 1 passed."}},
+					})
+					if res.IsError {
+						t.Fatalf("accepted failed: %+v", res)
+					}
+					if p := savedRolePipeline(t, store, todoID); p.State != assistantwire.RolePipelineCompleted {
+						t.Fatalf("accepted left pipeline %+v, want completed", p)
+					}
+				case "todo_complete":
+					if res := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); res.IsError {
+						t.Fatalf("todo_complete failed: %+v", res)
+					}
+				case "patch":
+					if code, body := patchTodoDone(t, fx.s, todoID); code != http.StatusOK {
+						t.Fatalf("PATCH done=true status=%d body=%s", code, body)
+					}
+				case "cancelled":
+					res := fx.tool("conv1", "task_review", map[string]any{"todo_id": todoID, "verdict": "cancelled", "note": "Cancel finished pipeline."})
+					if res.IsError {
+						t.Fatalf("cancelled failed: %+v", res)
+					}
+				case "delete":
+					if code, body := deleteTodoHTTP(t, fx.s, todoID); code != http.StatusOK {
+						t.Fatalf("DELETE status=%d body=%s", code, body)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("readonly_stage0_writable_pipeline_lifecycle_and_closeout", func(t *testing.T) {
+		for _, mode := range []string{"accepted", "todo_complete", "patch", "cancelled"} {
+			t.Run(mode, func(t *testing.T) {
+				fx, store := newRolePipelineFindingsFixture(t, true)
+				todoID, s0 := startRolePipelinePlan(t, fx, store, "Mixed pipeline "+mode, false, false, mixedStages)
+				setSessionState(fx.hub, "box", s0, proto.StatusWorking, false)
+				if saved := savedInvestigationJSON(t, store, todoID); saved != "" {
+					t.Fatalf("mixed readonly-stage0 pipeline initialized investigation_findings: %s", saved)
+				}
+				r0 := callAgentTool(t, fx.s, "box", s0, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"investigated","artifact_ref":"plan.md"}`))
+				if r0.IsError || !strings.Contains(r0.Content[0].Text, "Continue with the next stage") {
+					t.Fatalf("stage 0 done failed: %+v", r0)
+				}
+				s1 := waitActivePipelineSession(t, store, todoID, 1, s0)
+				setSessionState(fx.hub, "box", s1, proto.StatusWorking, false)
+				r1 := callAgentTool(t, fx.s, "box", s1, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"implemented","head":"`+head+`"}`))
+				if r1.IsError || !strings.Contains(r1.Content[0].Text, "pending review") {
+					t.Fatalf("stage 1 done failed: %+v", r1)
+				}
+				setSessionState(fx.hub, "box", s0, proto.StatusDone, true)
+				setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+				switch mode {
+				case "accepted":
+					res := fx.tool("conv1", "task_review", map[string]any{
+						"todo_id": todoID,
+						"verdict": "accepted",
+						"note":    "Mixed pipeline accepted.",
+						"checks":  []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "Commit " + head}},
+					})
+					if res.IsError {
+						t.Fatalf("accepted failed: %+v", res)
+					}
+					if p := savedRolePipeline(t, store, todoID); p.State != assistantwire.RolePipelineCompleted {
+						t.Fatalf("accepted left pipeline %+v, want completed", p)
+					}
+				case "todo_complete":
+					if res := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); res.IsError {
+						t.Fatalf("todo_complete failed: %+v", res)
+					}
+				case "patch":
+					if code, body := patchTodoDone(t, fx.s, todoID); code != http.StatusOK {
+						t.Fatalf("PATCH done=true status=%d body=%s", code, body)
+					}
+				case "cancelled":
+					res := fx.tool("conv1", "task_review", map[string]any{"todo_id": todoID, "verdict": "cancelled", "note": "Cancel mixed pipeline."})
+					if res.IsError {
+						t.Fatalf("cancelled failed: %+v", res)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("negative_controls_fail_closed", func(t *testing.T) {
+		t.Run("ordinary_readonly_with_collab_on", func(t *testing.T) {
+			fx, store := newRolePipelineFindingsFixture(t, true)
+			title := "Ordinary readonly with collab on"
+			res := fx.tool("conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+				"title": title, "goal": "Audit", "role": "worker", "machine": "box", "cwd": "/code/app",
+				"workspace": "none", "why": "box", "prompt": "Audit.", "done_when": []string{"Audit done"}, "readonly": true,
+			}}})
+			if res.IsError {
+				t.Fatalf("task_plan failed: %+v", res)
+			}
+			startPlanIfOpen(t, fx.s, res.Content[0].Text)
+			todoID, sid := waitPlannedTodoAgent(t, store, title)
+			setSessionState(fx.hub, "box", sid, proto.StatusWorking, false)
+			if saved := savedInvestigationJSON(t, store, todoID); !strings.Contains(saved, `"required":true`) || !strings.Contains(saved, `"items":[]`) {
+				t.Fatalf("ordinary readonly lost opt-in: %s", saved)
+			}
+			if r := callAgentTool(t, fx.s, "box", sid, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"no findings"}`)); !r.IsError || !strings.Contains(r.Content[0].Text, "findings_required") {
+				t.Fatalf("ordinary readonly done without findings = %+v, want findings_required", r)
+			}
+			if a := fx.tool("conv1", "task_review", map[string]any{"todo_id": todoID, "verdict": "accepted", "note": "x", "checks": []map[string]any{{"criterion": "Audit done", "met": true, "evidence": "none"}}}); !a.IsError || !strings.Contains(a.Content[0].Text, "findings_required") {
+				t.Fatalf("ordinary readonly accept = %+v, want findings_required", a)
+			}
+			if code, body := patchTodoDone(t, fx.s, todoID); code != http.StatusConflict {
+				t.Fatalf("ordinary readonly PATCH status=%d want=409 body=%s", code, body)
+			}
+			if c := fx.tool("conv1", "task_review", map[string]any{"todo_id": todoID, "verdict": "cancelled", "note": "x"}); !c.IsError || !strings.Contains(c.Content[0].Text, "Review the current investigation") {
+				t.Fatalf("ordinary readonly cancel = %+v", c)
+			}
+			setSessionState(fx.hub, "box", sid, proto.StatusDone, true)
+			if tc := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); !tc.IsError || !strings.Contains(tc.Content[0].Text, "Review the current investigation") {
+				t.Fatalf("ordinary readonly todo_complete = %+v", tc)
+			}
+			if code, body := deleteTodoHTTP(t, fx.s, todoID); code != http.StatusConflict {
+				t.Fatalf("ordinary readonly DELETE status=%d want=409 body=%s", code, body)
+			}
+		})
+
+		t.Run("readonly_pipeline_flag_while_collab_off", func(t *testing.T) {
+			fx, store := newRolePipelineFindingsFixture(t, false)
+			todoID, sid := startRolePipelinePlan(t, fx, store, "Collab off readonly", true, false, pureStages)
+			setSessionState(fx.hub, "box", sid, proto.StatusWorking, false)
+			if saved := savedInvestigationJSON(t, store, todoID); !strings.Contains(saved, `"required":true`) || !strings.Contains(saved, `"items":[]`) {
+				t.Fatalf("collab-off readonly lost opt-in: %s", saved)
+			}
+			if r := callAgentTool(t, fx.s, "box", sid, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"no findings"}`)); !r.IsError || !strings.Contains(r.Content[0].Text, "findings_required") {
+				t.Fatalf("collab-off done without findings = %+v", r)
+			}
+			if a := fx.tool("conv1", "task_review", map[string]any{"todo_id": todoID, "verdict": "accepted", "note": "x", "checks": []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "none"}}}); !a.IsError || !strings.Contains(a.Content[0].Text, "findings_required") {
+				t.Fatalf("collab-off accept = %+v, want findings_required", a)
+			}
+		})
+
+		t.Run("multi_issue_readonly_pipeline_still_requires_findings", func(t *testing.T) {
+			fx, store := newRolePipelineFindingsFixture(t, true)
+			todoID, s0 := startRolePipelinePlan(t, fx, store, "Multi-issue readonly pipeline", true, true, pureStages)
+			setSessionState(fx.hub, "box", s0, proto.StatusWorking, false)
+			if saved := savedInvestigationJSON(t, store, todoID); !strings.Contains(saved, `"required":true`) || !strings.Contains(saved, `"items":[]`) {
+				t.Fatalf("multi-issue pipeline lost opt-in: %s", saved)
+			}
+			if r0 := callAgentTool(t, fx.s, "box", s0, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"stage 0","artifact_ref":"report.md"}`)); r0.IsError || !strings.Contains(r0.Content[0].Text, "Continue with the next stage") {
+				t.Fatalf("stage 0 failed: %+v", r0)
+			}
+			s1 := waitActivePipelineSession(t, store, todoID, 1, s0)
+			setSessionState(fx.hub, "box", s1, proto.StatusWorking, false)
+			// Final stage with explicit findings: [] records version=1 confirmed=1 and unblocks acceptance.
+			if r1 := callAgentTool(t, fx.s, "box", s1, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"review pass","head":"`+head+`","verdict":"pass","findings":[]}`)); r1.IsError || !strings.Contains(r1.Content[0].Text, "pending review") {
+				t.Fatalf("stage 1 with findings:[] failed: %+v", r1)
+			}
+			if saved := savedInvestigationJSON(t, store, todoID); !strings.Contains(saved, `"version":1`) || !strings.Contains(saved, `"confirmed":1`) {
+				t.Fatalf("multi-issue final stage did not record findings: %s", saved)
+			}
+			setSessionState(fx.hub, "box", s0, proto.StatusDone, true)
+			setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+			if accept := fx.tool("conv1", "task_review", map[string]any{
+				"todo_id": todoID,
+				"verdict": "accepted",
+				"note":    "Accepted with findings.",
+				"checks":  []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "findings v1 confirmed"}},
+			}); accept.IsError {
+				t.Fatalf("multi-issue accept failed: %+v", accept)
+			}
+		})
+
+		t.Run("multi_issue_readonly_pipeline_without_findings_blocked_on_accept", func(t *testing.T) {
+			fx, store := newRolePipelineFindingsFixture(t, true)
+			todoID, s0 := startRolePipelinePlan(t, fx, store, "Multi-issue missing findings", true, true, pureStages)
+			setSessionState(fx.hub, "box", s0, proto.StatusWorking, false)
+			if r0 := callAgentTool(t, fx.s, "box", s0, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"stage 0","artifact_ref":"report.md"}`)); r0.IsError || !strings.Contains(r0.Content[0].Text, "Continue with the next stage") {
+				t.Fatalf("stage 0 failed: %+v", r0)
+			}
+			s1 := waitActivePipelineSession(t, store, todoID, 1, s0)
+			setSessionState(fx.hub, "box", s1, proto.StatusWorking, false)
+			if r1 := callAgentTool(t, fx.s, "box", s1, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"review pass","head":"`+head+`","verdict":"pass"}`)); r1.IsError || !strings.Contains(r1.Content[0].Text, "pending review") {
+				t.Fatalf("stage 1 failed: %+v", r1)
+			}
+			setSessionState(fx.hub, "box", s0, proto.StatusDone, true)
+			setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+			if accept := fx.tool("conv1", "task_review", map[string]any{
+				"todo_id": todoID,
+				"verdict": "accepted",
+				"note":    "Accept without findings.",
+				"checks":  []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "none"}},
+			}); !accept.IsError || !strings.Contains(accept.Content[0].Text, "Review the current investigation") {
+				t.Fatalf("multi-issue pipeline accepted without findings: %+v", accept)
+			}
+		})
+
+		t.Run("cancelled_readonly_pipeline_stays_fail_closed", func(t *testing.T) {
+			fx, store := newRolePipelineFindingsFixture(t, true)
+			todoID, s0 := startRolePipelinePlan(t, fx, store, "Cancelled readonly pipeline", true, false, pureStages)
+			setSessionState(fx.hub, "box", s0, proto.StatusWorking, false)
+			if code, body := postPipelineCancelHTTP(t, fx.s, todoID); code != http.StatusOK {
+				t.Fatalf("cancel pipeline status=%d body=%s", code, body)
+			}
+			if r := callAgentTool(t, fx.s, "box", s0, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"after cancel","artifact_ref":"report.md"}`)); !r.IsError || !strings.Contains(r.Content[0].Text, "findings_required") {
+				t.Fatalf("done after pipeline cancel = %+v, want findings_required", r)
+			}
+			if accept := fx.tool("conv1", "task_review", map[string]any{"todo_id": todoID, "verdict": "accepted", "note": "x", "checks": []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "none"}}}); !accept.IsError || !strings.Contains(accept.Content[0].Text, "findings_required") {
+				t.Fatalf("accept after pipeline cancel = %+v, want findings_required", accept)
+			}
+		})
+
+		t.Run("pipeline_with_v1_unconfirmed_or_corrupt_stays_fail_closed", func(t *testing.T) {
+			cases := []struct {
+				name string
+				raw  string
+			}{
+				{"v1_unconfirmed", `{"version":1,"round":0,"reported_at":"2026-12-19T10:00:00Z","worker":{"machine_id":"box","session_id":"s1"},"items":[]}`},
+				{"corrupt_stale", `{"version":0,"round":0,"items":{}}`},
+			}
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					fx, store := newRolePipelineFindingsFixture(t, true)
+					todoID, liveSession := drivePureReadonly(t, fx, store, "Pipeline guard "+tc.name)
+					store.mu.Lock()
+					sup := store.sups[todoID]
+					sup.InvestigationFindings = json.RawMessage(tc.raw)
+					store.sups[todoID] = sup
+					store.mu.Unlock()
+					fx.s = assistant.New(assistant.Options{
+						Hub:     fx.hub,
+						Devices: &legacyFindingsDevices{Devices: devices.New(devices.Options{}), hub: fx.hub},
+						Store:   func() assistant.Store { return store },
+						Logf:    func(string, ...any) {},
+					})
+					if accept := fx.tool("conv1", "task_review", map[string]any{
+						"todo_id": todoID,
+						"verdict": "accepted",
+						"note":    "Attempt accept.",
+						"checks":  []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "none"}},
+					}); !accept.IsError || !strings.Contains(accept.Content[0].Text, "Review the current investigation") {
+						t.Fatalf("%s accepted = %+v", tc.name, accept)
+					}
+					if comp := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); !comp.IsError || !strings.Contains(comp.Content[0].Text, "Review the current investigation") {
+						t.Fatalf("%s todo_complete = %+v", tc.name, comp)
+					}
+					if code, body := patchTodoDone(t, fx.s, todoID); code != http.StatusConflict {
+						t.Fatalf("%s PATCH status=%d want=409 body=%s", tc.name, code, body)
+					}
+					if code, body := deleteTodoHTTP(t, fx.s, todoID); code != http.StatusConflict {
+						t.Fatalf("%s DELETE status=%d want=409 body=%s", tc.name, code, body)
+					}
+					if tc.name == "corrupt_stale" {
+						// Live worker must stay blocked on corrupt Stale cancel (stopped workers follow staleInvestigationCancelAllowed).
+						setSessionState(fx.hub, "box", liveSession, proto.StatusWorking, false)
+						if c := fx.tool("conv1", "task_review", map[string]any{"todo_id": todoID, "verdict": "cancelled", "note": "x"}); !c.IsError || !strings.Contains(c.Content[0].Text, "Review the current investigation") {
+							t.Fatalf("%s cancelled = %+v", tc.name, c)
+						}
+					}
+				})
+			}
+		})
+	})
 }

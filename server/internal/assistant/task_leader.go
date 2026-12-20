@@ -879,7 +879,10 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	var readonly bool
 	if verdict == reviewAccepted {
 		var err error
-		if readonly, err = s.readonlyStage(ctx, t.ID); err != nil {
+		if readonly, err = s.readonlyStage(ctx, t.ID); err == nil {
+			readonly, err = s.readonlyNeedsFindings(ctx, t.ID, readonly, true)
+		}
+		if err != nil {
 			return "", err
 		}
 		if delivery, err = s.qualifyDelivery(ctx, t); err != nil {

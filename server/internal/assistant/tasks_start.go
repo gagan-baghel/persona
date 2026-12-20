@@ -805,13 +805,18 @@ func (s *Service) failPlanSupervision(ctx context.Context, todo Todo, t *PlanTas
 // supervisePlanTask keeps a continuation's ledger in step with its brief even
 // if the scope changed between accepting the card and preparing dispatch.
 func (s *Service) supervisePlanTask(ctx context.Context, id, supervisor string, t *PlanTask) error {
-	_, _, err := s.updateSupervision(ctx, id, func(v *Supervision) bool {
+	requireInv, err := s.readonlyNeedsFindings(ctx, id, !t.MultiIssueReport && dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability), false)
+	if err != nil {
+		return err
+	}
+	requireInv = t.MultiIssueReport || requireInv
+	_, _, err = s.updateSupervision(ctx, id, func(v *Supervision) bool {
 		if v.assigned() {
 			supervisor = v.Supervisor // a transfer that won before this write stays authoritative
 		} else if s.supervisionRoleOf(ctx, supervisor).IsLeader() || s.liveSideSupervisor(ctx, supervisor) {
 			v.SupervisorSource = "plan"
 		}
-		changed := (t.MultiIssueReport || dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability)) && v.requireInvestigation()
+		changed := requireInv && v.requireInvestigation()
 		if t.Continues == "" {
 			v.Supervisor, v.DoneWhen, v.ExpectMinutes = supervisor, cleanDoneWhen(t.DoneWhen), t.ExpectMinutes
 			return true

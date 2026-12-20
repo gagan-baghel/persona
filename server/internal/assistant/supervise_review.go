@@ -543,9 +543,11 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if coverReg.targetID != "" {
 		gapDisposition = gapDisposition.withCoveredBy(coverReg.target)
 	}
-	var readonly bool
+	var readonly, reportReadonly bool
 	if verdict == reviewAccepted {
-		readonly, err = s.readonlyStage(ctx, t.ID)
+		if readonly, err = s.readonlyStage(ctx, t.ID); err == nil {
+			reportReadonly, err = s.readonlyNeedsFindings(ctx, t.ID, readonly, true)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -842,7 +844,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 					return false
 				}
 				if verdict == reviewAccepted {
-					findingErr = cur.requireMatterReport(readonly)
+					findingErr = cur.requireMatterReport(reportReadonly)
 					if findingErr == nil {
 						findingErr = deliveryHoldAcceptError(cur, a.Outcome, a.UserCheck, withdraw, note, a.Reason)
 					}

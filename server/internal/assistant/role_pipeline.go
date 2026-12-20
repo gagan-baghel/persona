@@ -360,6 +360,15 @@ func (s *Service) rolePipelineBlocksReview(ctx context.Context, t Todo) (bool, s
 	return rolepipeline.BlocksReview(p)
 }
 
+// readonlyNeedsFindings returns false when an active (or final-passed) persisted role pipeline governs a readonly task.
+func (s *Service) readonlyNeedsFindings(ctx context.Context, todoID string, readonly, finalOnly bool) (bool, error) {
+	if !readonly || todoID == "" || !s.rolePipelineOn(ctx) {
+		return readonly, nil
+	}
+	p, err := s.loadRolePipeline(ctx, todoID)
+	return err != nil || !(finalOnly && rolepipeline.FinalPassed(p) || !finalOnly && rolepipeline.Active(p)), err
+}
+
 type rolePipelineReportOutcome = rolepipeline.ReportOutcome
 
 // syncRolePipelineTaskReview makes task_review authoritative over a pipeline that reached pending_review.
