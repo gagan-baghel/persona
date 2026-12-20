@@ -37,7 +37,7 @@ import { ultracodeMarkShown } from "../../../lib/ultracode-reads";
 import { Rolling } from "../../../ui/Rolling";
 import { BrandMark } from "../../../ui/BrandMark";
 import { OriginMark } from "../../../ui/ChannelMark";
-import { autoOrigin, type TaskChatFallback } from "../../../lib/conversation-origins";
+import { autoOrigin, type TaskChatFallback } from "../../../lib/conversation-origin-reads";
 import { InfoTip } from "../../../ui/InfoTip";
 import { Icon, type IconName } from "../../../ui/icons";
 import { UltraMark } from "../../chat/Ultracode";
@@ -538,6 +538,8 @@ type SessionRowProps = { spawned?: boolean; menuLabel?: string; /** The mark at 
   onRowClick?: (s: Session, anchor: HTMLElement) => void;
   hasPopover?: boolean;
   popoverOpen?: boolean;
+  /** When the row itself does not open the popover on click, its trailing hint acts as the keyboard-accessible opener. */
+  hintAction?: { label: string; onOpen: (anchor: HTMLElement) => void; open?: boolean };
   /** Session-pinned indicator shown alongside row trailing metadata (used by Highlights). */
   pinned?: boolean;
   /** Subtle direction lead indicator shown in orthogonal mode so direction rows stay recognizable in Pinned and Recent. */
@@ -565,7 +567,7 @@ export function isSplitStagePath(pathname: string, base?: string): boolean {
   return parse(stripBase(pathname, base)).name === "split";
 }
 
-export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, pinned = false, isDirection = false, noNativeDrag = false, background, taskChats, alignDirectionEnd = false }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, hintAction, pinned = false, isDirection = false, noNativeDrag = false, background, taskChats, alignDirectionEnd = false }: SessionRowProps) {
   // a parent of child sessions in its folded state (#5120): one of them waiting makes it need you, one working makes it
   // work; the rows of the paged list come as the hub sends them, the other lists' folded already (lib/folded-rows.ts)
   // its side sessions' part from their rows when an open chat holds them (#7944): a side seen here shows at once
@@ -784,8 +786,16 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
       }
     },
     onClick: (event: React.MouseEvent) => {
-      const plainClick = onRowClick && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
       const anchor = event.currentTarget as HTMLElement;
+      // When row clicks no longer open the derived popover, the trailing hint is the registered opener. Its activation
+      // is delegated here so the registered row link owns the action and the popover opens without navigating.
+      if (hintAction && (event.target as HTMLElement | null)?.closest?.("[data-derived-open]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        hintAction.onOpen(anchor);
+        return;
+      }
+      const plainClick = onRowClick && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
       rememberSessionRow(row);
       if (!row.assistant) recordSmartSessionFocus(row.machine_id, row.session_id);
       // While on Split Stage (/split), a plain click opens or focuses the session inside the active split pane
@@ -1024,15 +1034,36 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
           {execMachine}
         </span>
       )}
-      {/* the row's ⋯ takes the end on hover: urgent counts (#6214) glide left instead of disappearing */}
+      {/* the row's ⋯ takes the end on hover: urgent counts (#6214) glide left instead of disappearing. When the row
+          click no longer opens the derived popover, this registered secondary-hint node itself is the opener. */}
       {(!isConvRow || rowDisplay.secondaryHints) && tail && (
-        <span data-conversation-hint={compactChatHint || undefined} data-ui-placement={isConvRow ? NAV_CONVERSATION_ROW_SECONDARY_HINTS : undefined} className={cx(
-          hintFull ? "min-w-0 shrink-[20] truncate tabular-nums" : "max-w-[72px] min-w-6 shrink-[20] truncate",
-          compactChatHint && "[@media(pointer:coarse)_and_(width<64rem)]:max-w-3/5 [@media(pointer:coarse)_and_(width<64rem)]:shrink-0",
-          "text-[11px] text-ink-3",
-          hasUrgentTail ? (pendingCount === 0 ? urgentShift : undefined) : aside,
-          asideItemsGiveWay,
-        )}>{tail}</span>
+        <span
+          data-derived-open={hintAction ? "" : undefined}
+          data-conversation-hint={compactChatHint || undefined}
+          data-ui-placement={isConvRow ? NAV_CONVERSATION_ROW_SECONDARY_HINTS : undefined}
+          role={hintAction ? "button" : undefined}
+          tabIndex={hintAction ? 0 : undefined}
+          aria-haspopup={hintAction ? "dialog" : undefined}
+          aria-expanded={hintAction ? hintAction.open : undefined}
+          aria-label={hintAction?.label}
+          title={hintAction?.label}
+          onKeyDown={hintAction ? (event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            // Route through the row link's delegated click so click-detail tracking marks keyboard activation.
+            event.currentTarget.click();
+          } : undefined}
+          className={cx(
+            hintFull ? "min-w-0 shrink-[20] truncate tabular-nums" : "max-w-[72px] min-w-6 shrink-[20] truncate",
+            compactChatHint && "[@media(pointer:coarse)_and_(width<64rem)]:max-w-3/5 [@media(pointer:coarse)_and_(width<64rem)]:shrink-0",
+            "text-[11px] text-ink-3",
+            hintAction && "cursor-pointer rounded transition-colors hover:text-ink-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
+            hasUrgentTail ? (pendingCount === 0 ? urgentShift : undefined) : aside,
+            asideItemsGiveWay,
+          )}
+        >
+          {tail}
+        </span>
       )}
       {/* the row's end says one thing (S-D4): what waits on you when something does (a count, or Awaiting reply, its mark the
           same green), else when it last moved, by the one time rule (<When>, DESIGN_SYSTEM.md "5.8 Times": "Just now",

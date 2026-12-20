@@ -212,6 +212,9 @@ func (d *DB) SettingsPrefix(ctx context.Context, prefix string) (map[string]json
 
 func (d *DB) PutSetting(ctx context.Context, key string, v any) error {
 	if settingmap.Split(d.settingsTable(), key) {
+		if change, ok := v.(archiveClose); ok && key == "sessions.archived" {
+			return d.closeArchiveMember(ctx, key, change)
+		}
 		return d.PutSettings(ctx, map[string]any{key: v})
 	}
 	raw, err := marshalSettingJSONB(key, v)

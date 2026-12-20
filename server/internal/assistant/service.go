@@ -1321,19 +1321,25 @@ func (s *Service) sessions(ctx context.Context, machine string) ([]proto.Session
 // sessionsMuted is sessions, and which of them are muted (the agent or its space: pushes off), by session id, as
 // sessions.list says.
 func (s *Service) sessionsMuted(ctx context.Context, machine string) ([]proto.Session, map[string]bool, error) {
-	if list, muted, ok, err := s.localSessions(machine); ok {
-		return list, muted, err
+	list, muted, _, err := s.sessionsMutedWithCompleteness(ctx, machine)
+	return list, muted, err
+}
+
+func (s *Service) sessionsMutedWithCompleteness(ctx context.Context, machine string) ([]proto.Session, map[string]bool, bool, error) {
+	if list, muted, complete, ok, err := s.localSessionsComplete(machine); ok {
+		return list, muted, complete, err
 	}
 	var res struct {
-		Sessions []proto.Session `json:"sessions"`
-		Muted    []string        `json:"muted"`
+		Sessions   []proto.Session `json:"sessions"`
+		Muted      []string        `json:"muted"`
+		Incomplete bool            `json:"incomplete"`
 	}
 	err := s.call(ctx, machine, DeviceSessionsList, map[string]any{}, &res)
 	muted := make(map[string]bool, len(res.Muted))
 	for _, id := range res.Muted {
 		muted[id] = true
 	}
-	return res.Sessions, muted, err
+	return res.Sessions, muted, err == nil && !res.Incomplete, err
 }
 
 func fetchSession(ctx context.Context, s *Service, machine, id string) (proto.Session, bool, error) {

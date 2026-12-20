@@ -245,6 +245,8 @@ func TestBusHello(t *testing.T) {
 		}}
 	// Push grading is on unless the owner switched it off (#22529): the hello carries the switch and effective rules.
 	want.Hello.QuietPush, want.Hello.PushGradingCards, want.Hello.PushGrading = h.pushGradingForHello(t.Context(), assistantwire.AssistantID)
+	// The hub's public_url as it runs now, for the managers' task and conversation links (#36118).
+	want.Hello.PublicURL = strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/")
 	requireThat(t, want.Hello.QuietPush && want.Hello.PushGradingCards != nil, "a hub that never saved the switch should say push grading is on: %+v", want.Hello)
 	requireThat(t, jsonEqual(reply, want), "hello answer %+v, want %+v", reply, want)
 	roster := h.busRoster()

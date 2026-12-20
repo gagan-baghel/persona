@@ -211,7 +211,10 @@ func (s *Service) planBriefsFromOrigin(ctx context.Context, machine, conversatio
 			contract = contracts[i]
 		}
 		if t.Continues != "" {
-			prev, ok := s.todoNow(t.Continues)
+			prev, ok, err := s.todo(ctx, t.Continues)
+			if err != nil {
+				return fmt.Errorf("task %d: continues: %w", i+1, err)
+			}
 			if !ok {
 				return fmt.Errorf("task %d: continues: no task %q", i+1, t.Continues)
 			}
@@ -316,15 +319,18 @@ func (s *Service) briefStarted(ctx context.Context, p *TaskPlan, t *PlanTask, to
 	if current, ok := s.briefOfTodo(todo.ID); ok {
 		briefID = current.ID // a reused to-do keeps its brief and gains a new dispatch round below
 	} else if t.Continues != "" {
-		prev, ok := s.todoNow(t.Continues)
-		if ok {
-			if brief, err := s.ensureTaskBrief(ctx, prev); err == nil {
-				if err := s.linkTaskBrief(ctx, brief.ID, todo.ID, prev.ID, t.ContinuesWhy); err != nil {
-					s.logf("task %s: brief of %s: %v", todo.ID, prev.ID, err)
-					return
-				}
+		prev, ok, err := s.todo(ctx, t.Continues)
+		if err == nil && ok {
+			var brief TaskBrief
+			brief, err = s.ensureTaskBrief(ctx, prev)
+			if err == nil {
+				err = s.linkTaskBrief(ctx, brief.ID, todo.ID, prev.ID, t.ContinuesWhy)
 				briefID = brief.ID
 			}
+		}
+		if err != nil {
+			s.logf("task %s: brief of %s: %v", todo.ID, t.Continues, err)
+			return
 		}
 		if briefID == "" {
 			s.logf("task %s: the task it continues (%s) is gone: it gets a brief of its own", todo.ID, t.Continues)

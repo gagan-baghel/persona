@@ -8939,19 +8939,29 @@ export interface KBHandle {
 }
 
 /**
- * kb.list: one kind's entities, ranked; pages are not a snapshot (deduplicate, read again when needed).
+ * kb.list: one kind's entities, ranked; pages are not a snapshot (deduplicate, read again when needed). With
+ * bodyless_only, kind may be empty for docs and meetings or name docs, meetings or events; untitled link-only stubs
+ * are included, sensitive entries hidden from the caller are omitted before paging, limit defaults to 500 and may be
+ * at most 2000, and observed_since filters on max(at, seen). bodyless_only cannot be combined with body_state, tag or
+ * since; exclude_source is valid only with bodyless_only.
  */
 export interface KBListParams {
-  kind: KBKind;
+  kind?: KBKind;
   /** Match any listed body state before pagination. An empty list allows all states. */
   body_state?: string[];
   include_untitled?: boolean;
   tag?: string;
-  /** 0 is 30. */
+  /** 0 is 30, or 500 with bodyless_only. Ordinary lists reject more than 200; bodyless_only allows up to 2000. */
   limit?: number;
   offset?: number;
   /** An RFC 3339 time: only entities updated at or after it (a chat: its last message). */
   since?: string;
+  /** Return only URL-bearing items with no stored body content or body hash. */
+  bodyless_only?: boolean;
+  /** An optional RFC 3339 lower bound on max(at, seen), inclusive; empty or omitted disables it. */
+  observed_since?: string;
+  /** With bodyless_only, an optional connector/source id to skip. */
+  exclude_source?: string;
 }
 
 export interface KBListResult {
@@ -8961,6 +8971,8 @@ export interface KBListResult {
   total: number;
   /** Where the next page starts; none at the end. */
   next_offset?: number;
+  /** True when this answer is a bodyless_only request; absent from older hubs and ordinary lists. */
+  bodyless_only?: boolean;
 }
 
 export interface KBEntry {
@@ -8974,6 +8986,8 @@ export interface KBEntry {
   relevance: number;
   tags?: string[];
   updated: string;
+  /** When the source last observed the item; absent when unknown. */
+  seen?: string;
   body_state?: string;
   body_bytes?: number;
   body_fetched_at?: string;
@@ -9041,17 +9055,29 @@ export interface KBRecentResult {
 }
 
 /**
- * kb.get: one entity, with its most recent messages (recent_chars, none is 12000; 0 leaves them out). Live agents are
- * not in it.
+ * kb.get: ordered document batches by ids with optional bodies, or one entity, with its most recent messages
+ * (recent_chars, none is 12000; 0 leaves them out). Live agents are not in it.
  */
-export interface KBGetParams {
+export type KBGetParams = {
   kind: KBKind;
-  id: string;
+  include_body?: boolean;
   recent_chars?: number;
-}
+} & (
+  | { id: string; ids?: never }
+  | { id?: never; ids: KBDocID[] }
+);
 
 export interface KBGetResult {
   detail: KBDetail;
+  documents?: KBGetDocument[];
+}
+
+export interface KBGetDocument {
+  id: KBDocID;
+  status: string;
+  title?: string;
+  revision?: number;
+  body?: string;
 }
 
 export interface KBDetail {
@@ -10021,6 +10047,7 @@ export interface KBRegenerateRecapResult {
  * recording_days, its minutes until minutes_days.
  */
 export interface KBPutRecordingParams {
+  idempotency_key?: string;
   /** A UUID the extension picks; one derived from its own source id makes a retry land on the same recording. */
   id: KBRecordingID;
   title?: string;

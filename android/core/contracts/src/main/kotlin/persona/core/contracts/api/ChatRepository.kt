@@ -87,9 +87,10 @@ interface ChatRepository {
 
     /**
      * Opt this session's latest / `before_seq` list reads into `fold_background=1` (default-folded main and
-     * direction conversations, #35466). Best-effort hint: repositories without the switch ignore it.
+     * direction conversations, #35466). Best-effort hint: repositories without the switch ignore it. Suspend so
+     * multi-hub wrappers can route to the owning stack's repository like [expandFold] / [loadRange].
      */
-    fun setBackgroundFoldRequest(session: SessionKey, enabled: Boolean) = Unit
+    suspend fun setBackgroundFoldRequest(session: SessionKey, enabled: Boolean) = Unit
 
     /**
      * Items in `[fromSeq, throughSeq]` for search in chat, without opening the fold in the transcript

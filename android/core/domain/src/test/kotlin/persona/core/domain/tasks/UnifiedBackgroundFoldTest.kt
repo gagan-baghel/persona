@@ -8,9 +8,13 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import persona.core.contracts.Interaction
+import persona.core.contracts.Injected
 import persona.core.contracts.Item
 import persona.core.contracts.MessageSource
 import persona.core.contracts.ModelRefusal
+import persona.core.contracts.PlanTask
+import persona.core.contracts.TaskPlan
 import persona.core.domain.lines.ChatLine
 import persona.core.domain.lines.LineItem
 import persona.core.domain.lines.LineOptions
@@ -215,5 +219,134 @@ class UnifiedBackgroundFoldTest {
         val byMember = coalesceUnifiedGroups(listOf(member), revealId = "bg-u2")
         assertTrue(byMember.single().open)
         assertNotNull(unifiedGroupId("bg-u2"))
+    }
+
+    // #35946 follow-up P1: the unified roundSignal scan must keep the fail-visible injected supervision
+    // promotion (state="supervise", level="user") that the legacy supervisionVisible check had.
+    @Test fun userLevelSupervisionInjectionStaysOwnerVisibleInUnifiedPath() {
+        val userLevel = Item(
+            "u2", 2, role = "user", kind = "text", text = "Supervision needs the owner",
+            injected = Injected(kind = "system", state = "supervise", level = "user"),
+        )
+        val ordered = listOf(userLevel, reply(3, "Handled"))
+        assertEquals("owner", roundSignal(ordered, emptyMap(), ActivePendingSignals()))
+        assertNull(
+            unifiedRoundCategory(ordered, emptyMap(), MessageSource("supervision"), ActivePendingSignals()),
+        )
+        // A non-user supervision level still folds normally: the rule is specifically level="user".
+        val infoLevel = Item(
+            "u2", 2, role = "user", kind = "text", text = "Routine supervision note",
+            injected = Injected(kind = "system", state = "supervise", level = "info"),
+        )
+        assertEquals(
+            BackgroundFoldCategories.SUPERVISION,
+            unifiedRoundCategory(
+                listOf(infoLevel, reply(3)), emptyMap(),
+                MessageSource("supervision"), ActivePendingSignals(),
+            ),
+        )
+        // End-to-end through the chat projection (the app projects with inline=true): the user-level round is
+        // promoted verbatim instead of being absorbed into the unified summary group.
+        val items = listOf(user(1, "Go"), userLevel, reply(3, "Handled"), user(4, "Thanks"))
+        val lines = AssistantConversation.project(
+            chatLines(items.map(::LineItem), LineOptions()).lines,
+            items,
+            BackgroundFolding(unified = true),
+            inline = true,
+        ).foreground
+        assertTrue(groups(lines).isEmpty())
+        assertTrue(lines.any { it.id == "u2" })
+    }
+
+    // #35946 follow-up P2: when two consecutive folded rounds merge, a search/?at= hit inside one member
+    // sets that member round's open flag; the group must inherit it instead of staying collapsed.
+    @Test fun openMemberRoundPropagatesToCoalescedGroup() {
+        val first = UnifiedFoldMember.Round(
+            BackgroundRound("bg-u2", MessageSource("conversation", "c2"), live = false, open = false, lines = emptyList()),
+            BackgroundFoldCategories.CONVERSATION,
+        )
+        val second = UnifiedFoldMember.Round(
+            BackgroundRound("bg-u7", MessageSource("patrol"), live = false, open = true, lines = emptyList()),
+            BackgroundFoldCategories.PATROL,
+        )
+        val group = coalesceUnifiedGroups(listOf(first, second)).single()
+        assertTrue(group.open)
+        // The group id/reveal matching alone cannot see an item id inside a member; the round flag is the carrier.
+        val closed = coalesceUnifiedGroups(listOf(first, second.mapRoundOpen(false)))
+        assertFalse(closed.single().open)
+    }
+
+    private fun UnifiedFoldMember.Round.mapRoundOpen(open: Boolean): UnifiedFoldMember.Round =
+        copy(round = round.copy(open = open))
+
+    @Test fun revealHitInsideSecondRoundOpensWholeUnifiedGroupAndBody() {
+        val conv = MessageSource("conversation", "c2", "Release plan")
+        val patrol = MessageSource("patrol", title = "Daily check")
+        val items = listOf(
+            user(1, "My question"), reply(2),
+            user(3, "Check the build", conv), use(4, "Bash"), result(5, 4), reply(6, "Build green"),
+            user(7, "Daily check", patrol), reply(8, "All quiet"),
+            user(9, "Next question"), reply(10),
+        )
+        val lines = project(items, BackgroundFolding(unified = true, reveal = "a8"))
+        val group = groups(lines).single()
+        assertTrue("A reveal inside the second member opens the merged group", group.open)
+        assertTrue(rounds(lines).any { it.id == "bg-u7" && it.open })
+        assertTrue("The revealed round's body is emitted", lines.any { it.id == "a8" })
+        // Without the reveal the same run stays one collapsed summary row.
+        val collapsed = groups(project(items)).single()
+        assertFalse(collapsed.open)
+    }
+
+    // #35946 follow-up P2: open task_plan cards are live pending signals; their round must not settle into
+    // settled_approval and fold while the Start button still awaits the owner.
+    @Test fun activePendingSignalsCollectsOpenPlansScopedToSession() {
+        val interactions = listOf(
+            Interaction(id = "ia-1", toolUseId = "call-1"),
+            Interaction(id = "ia-2"),
+        )
+        val plans = mapOf(
+            "p-open" to TaskPlan(id = "p-open", conversation = "c1", state = "open"),
+            "p-blank" to TaskPlan(id = "p-blank", conversation = "", state = "open"),
+            "p-other" to TaskPlan(id = "p-other", conversation = "c2", state = "open"),
+            "p-dismissed" to TaskPlan(id = "p-dismissed", conversation = "c1", state = "dismissed"),
+            "p-deferred" to TaskPlan(
+                id = "p-deferred", conversation = "c1", state = "started",
+                tasks = listOf(PlanTask(permissionDeferred = true)),
+            ),
+        )
+        val signals = activePendingSignals("c1", interactions, plans)
+        assertEquals(setOf("call-1"), signals.activeToolUseIds)
+        assertEquals(setOf("ia-1", "ia-2"), signals.activeInteractionIds)
+        assertEquals(setOf("p-open", "p-blank", "p-deferred"), signals.activePlanIds)
+    }
+
+    @Test fun openTaskPlanRoundStaysFailVisibleAndCollapsesAfterClose() {
+        val conv = MessageSource("conversation", "c2", "Release")
+        val receipt = buildJsonObject { put("plan_id", "plan-1") }.toString()
+        val items = listOf(
+            user(1, "Go"),
+            user(2, "Plan the release", conv),
+            use(3, "task_plan"), result(4, 3, receipt),
+            reply(5, "Plan ready"),
+        )
+        val results = items.filter { it.kind == "tool_result" }.associateBy { it.toolUseId!! }
+        val ordered = items.filter { it.seq in 2..5 }
+        val openSignals = ActivePendingSignals(activePlanIds = setOf("plan-1"))
+        assertEquals("owner", roundSignal(ordered, results, openSignals))
+        assertNull(unifiedRoundCategory(ordered, results, conv, openSignals))
+        val openLines = project(items, BackgroundFolding(unified = true, active = openSignals))
+        assertTrue("An awaiting plan card is promoted, not grouped", groups(openLines).isEmpty())
+        assertTrue(openLines.any { it.id == "u2" })
+
+        // Once the plan is closed/dismissed (no active plan id), the same settled round collapses.
+        assertEquals(
+            BackgroundFoldCategories.SETTLED_APPROVAL,
+            unifiedRoundCategory(ordered, results, conv, ActivePendingSignals()),
+        )
+        val closedLines = project(items, BackgroundFolding(unified = true))
+        val closedRound = rounds(closedLines).single()
+        assertFalse(closedRound.open)
+        assertFalse("The collapsed plan round's body is hidden", closedLines.any { it.id == "u2" })
     }
 }

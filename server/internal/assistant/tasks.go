@@ -30,6 +30,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/softfail"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -542,6 +543,7 @@ type tasksState struct {
 	// keyed by (task, DoneAt, agent, start/end), guarded by mu, and capped in size.
 	closedTurnLogged map[closedTurnLogKey]struct{}
 	sendFailures     *taskapp.SendFailureWatch
+	softFail         atomic.Pointer[softfail.Tracker]
 	// retrying: the tasks whose agent is starting (again), one start at a time: a Retry after a failed start (#1396), a
 	// Continue, a new agent after all of the task's stopped (startTaskSuccessor), or a plan taking the to-do over
 	// (todo_id, takeTodoForTask: taking). A message on the card that would start another waits for that one and goes

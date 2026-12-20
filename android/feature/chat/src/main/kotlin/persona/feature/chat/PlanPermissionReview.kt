@@ -62,7 +62,19 @@ internal class PlanPermissionController(
     fun overrideFor(index: Int): String? = overrides[index]
 
     fun selectMode(index: Int, mode: String?) {
-        if (mode.isNullOrBlank()) overrides.remove(index) else overrides[index] = mode
+        if (!isTaskPending(index)) return
+        val normalized = mode?.trim()?.takeIf(String::isNotBlank)
+        val original = plan.tasks.getOrNull(index) ?: return
+        val nextList = (edits ?: plan.tasks).mapIndexed { idx, task ->
+            if (idx == index) task.copy(permission = normalized ?: original.permission) else task
+        }
+        val changed = nextList.indices.any { idx ->
+            nextList[idx].permission != plan.tasks[idx].permission || nextList[idx] != plan.tasks[idx]
+        }
+        if (normalized == null) overrides.remove(index) else overrides[index] = normalized
+        edits = if (changed) nextList else null
+        changedNotice = false
+        reloadTick++
     }
 
     fun previewFor(index: Int): TaskPermissionPreview? {
@@ -86,7 +98,7 @@ internal class PlanPermissionController(
             workspace = preview.workspace.takeIf(String::isNotBlank),
             allowedModes = preview.allowedModes,
             reason = preview.reason,
-            overrideMode = overrides[index],
+            overrideMode = null,
             revision = preview.revision,
         )
     }
@@ -103,23 +115,11 @@ internal class PlanPermissionController(
             return ready to blocked
         }
 
-    /** Effective edits carrying any user-selected one-time mode override back to preview/start. */
-    fun effectiveEdits(): List<PlanTask>? {
-        val base = edits
-        val hasOverride = overrides.isNotEmpty()
-        if (base == null && !hasOverride) return null
-        return (base ?: plan.tasks).mapIndexed { idx, task ->
-            val picked = overrides[idx]
-            if (picked != null && isTaskPending(idx)) task.copy(permission = picked) else task
-        }
-    }
+    /** Effective edits carrying any user-selected mode edits sent to preview and start. */
+    fun effectiveEdits(): List<PlanTask>? = edits
 
-    /** Snapshot sent as `permissions` to `POST /api/v1/task-plans/{id}/permission-start`. */
-    fun snapshotForStart(): List<TaskPermissionPreview> =
-        review?.permissions.orEmpty().mapIndexed { idx, item ->
-            val picked = overrides[idx]
-            if (picked != null && isTaskPending(idx)) item.copy(effective = picked) else item
-        }
+    /** Exact hub-returned preview snapshot sent as `permissions` to `POST /api/v1/task-plans/{id}/permission-start`. */
+    fun snapshotForStart(): List<TaskPermissionPreview> = review?.permissions.orEmpty()
 
     fun applyEdits(nextEdits: List<PlanTask>) {
         edits = nextEdits
@@ -129,6 +129,7 @@ internal class PlanPermissionController(
     }
 
     fun recheck() {
+        edits = null
         changedNotice = false
         overrides.clear()
         reloadTick++
@@ -141,7 +142,6 @@ internal class PlanPermissionController(
         try {
             val loaded = host.tasks.previewPlanPermissions(plan, edits, host.manager)
             review = loaded
-            overrides.clear()
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Throwable) {
@@ -157,19 +157,15 @@ internal class PlanPermissionController(
             host.tasks.startPlan(plan, remember, host.onError, overrideEdits ?: edits, host.manager)
             return
         }
+        if (loading) return
         val currentReview = review ?: return
-        val effectiveTaskEdits = overrideEdits ?: effectiveEdits()
-        val snapshot = currentReview.permissions.mapIndexed { idx, item ->
-            val picked = overrides[idx]
-            if (picked != null && isTaskPending(idx)) item.copy(effective = picked) else item
-        }
+        val effectiveTaskEdits = overrideEdits ?: edits
         changedNotice = false
         host.tasks.startPlanWithPermissions(
             plan = plan,
             remember = remember,
             onError = { err ->
                 if (isPermissionPreviewChanged(err)) {
-                    changedNotice = true
                     recheck()
                     changedNotice = true
                 } else {
@@ -177,7 +173,7 @@ internal class PlanPermissionController(
                 }
             },
             edits = effectiveTaskEdits,
-            permissions = snapshot,
+            permissions = currentReview.permissions,
             startReadyOnly = startReadyOnly,
             manager = host.manager,
         )

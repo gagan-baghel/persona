@@ -85,8 +85,8 @@ const quietReceipt = (seq: number) => {
 
 const on = { background: true, main: true, pushGrading: true } as const;
 const off = { background: true, main: true, pushGrading: false } as const;
-/** The owner opted in to folding routine relay replies (`assistant.fold_routine_relay_replies`). */
-const routine = { ...on, foldRoutineRelayReplies: true } as const;
+/** The default full fold for the main chat (push grading on); routine relays are folded by default. */
+const routine = { ...on } as const;
 const kinds = (lines: ReturnType<typeof chatLines>) => lines.map((l) => l.kind);
 const category = (lines: ReturnType<typeof chatLines>) => {
   const first = lines[0];
@@ -180,7 +180,7 @@ describe("backgroundFoldCategory", () => {
       source: { kind: "followup", ...(title === undefined ? {} : { title }) },
     });
     expect(backgroundFoldCategory({ items: [input, answer(2)], source: input.source }, { leaderFocused: true })).toBeUndefined();
-    expect(kinds(chatLines([input, answer(2)], { background: true, leaderTimelineMode: "focused" }))).toEqual(["segment"]);
+    expect(kinds(chatLines([input, answer(2)], { background: true, main: false }))).toEqual(["segment"]);
   });
 
   it.each(["limit_continue", "limit_fallback", "wake"])("keeps an own-work %s follow-up visible in leader Focused view", (state) => {
@@ -190,7 +190,7 @@ describe("backgroundFoldCategory", () => {
       source: { kind: "followup", title: "Existing request" },
     });
     expect(backgroundFoldCategory({ items: [input, answer(2)], source: input.source }, { leaderFocused: true })).toBeUndefined();
-    expect(kinds(chatLines([input, answer(2)], { background: true, leaderTimelineMode: "focused" }))).toEqual(["segment"]);
+    expect(kinds(chatLines([input, answer(2)], { background: true, main: false }))).toEqual(["segment"]);
   });
 
   it("still folds a titled scheduled follow-up that does not continue own work", () => {
@@ -401,17 +401,17 @@ describe("chatLines full-caliber folding", () => {
     }
   });
 
-  it("with pushGrading off keeps the older rules: only sourced relays fold (and only when opted in), never the new categories", () => {
-    // The older rules never fold a scheduled task, an extension event or a done task notice.
+  it("with pushGrading off keeps the older main rules: the new full-caliber categories stay visible, while routine relays are folded by default", () => {
+    // The older main rules never fold a scheduled task, an extension event or a done task notice when push grading is off.
     for (const name of ["patrol", "scheduled_task", "extension", "notice"]) {
       const build = cases.find(([n]) => n === name)![1];
-      const lines = chatLines([...build(), next(9)], { ...off, foldRoutineRelayReplies: true });
+      const lines = chatLines([...build(), next(9)], off);
       expect(lines.some((l) => l.kind === "supervision"), `${name} stays visible`).toBe(false);
     }
-    // The older rules fold a sourced supervision round already; a relay needs `foldRoutineRelayReplies` on.
+    // A sourced supervision round folds on the older path; a routine conversation relay now folds too (the retired
+    // fold_routine_relay_replies opt-in is merged into the default background fold).
     expect(kinds(chatLines([supervision(1), answer(2), next(9)], off))).toEqual(["supervision", "segment"]);
-    expect(kinds(chatLines([relayed(1), answer(2), next(9)], off))).toEqual(["segment", "segment"]);
-    expect(kinds(chatLines([relayed(1), answer(2), next(9)], { ...off, foldRoutineRelayReplies: true }))).toEqual(["supervision", "segment"]);
+    expect(kinds(chatLines([relayed(1), answer(2), next(9)], off))).toEqual(["supervision", "segment"]);
   });
 
   it("with main_background_folded off folds nothing", () => {
@@ -451,7 +451,7 @@ describe("chatLines full-caliber folding", () => {
     expect(kinds(kept)).toEqual(["segment", "segment"]);
     expect(kept.some((l) => l.kind === "supervision" && l.foldCategory !== undefined)).toBe(false);
     // Without full folding the same flag still guards the older relay path.
-    expect(kinds(chatLines([relayed(1), answer(2), next(9)], { ...off, foldRoutineRelayReplies: true, latestReplyNeedsAttention: true }))).toEqual(["segment", "segment"]);
+    expect(kinds(chatLines([relayed(1), answer(2), next(9)], { ...off, latestReplyNeedsAttention: true }))).toEqual(["segment", "segment"]);
   });
 
   it("leaves an unknown provenance kind (a meeting, a side conversation) on its own visible round", () => {
@@ -484,17 +484,23 @@ describe("quiet-activity with full-caliber rounds", () => {
 describe("a finished relay round's substantive reply with push grading on", () => {
   const delivery = "The fictional release is out: build 42 passed every check and the notes are published.";
 
-  it("stays on the main screen by default, compact relay input above the reply bubble", () => {
+  it("folds a finished substantive relay round into the conversation group by default, keeping the reply replayable", () => {
+    const relayAnswers = (lines: ReturnType<typeof chatLines>) =>
+      lines.flatMap((l) => l.kind === "supervision" ? l.lines.flatMap((c) => c.kind === "segment" ? [c.seg.answer] : []) : []);
     const lines = chatLines([relayed(1), answer(2, delivery), next(9)], on);
-    expect(kinds(lines)).toEqual(["segment", "segment"]);
-    expect(lines[0]).toMatchObject({ kind: "segment", seg: { user: { promotedRelay: true }, answer: { text: delivery } } });
-    expect(lines.some((l) => l.kind === "supervision")).toBe(false);
-    // The same with tool work before the reply.
+    // Phase 3B merged the old fold_routine_relay_replies opt-in into the default fold: the relay round collapses into
+    // a conversation background group, while the owner's separate real request stays its own visible segment.
+    expect(kinds(lines)).toEqual(["supervision", "segment"]);
+    expect(lines[0]).toMatchObject({ kind: "supervision", foldCategory: "conversation" });
+    expect(relayAnswers(lines)).toContainEqual(expect.objectContaining({ text: delivery }));
+    // The same with tool work before the reply folds as one group too.
     const look = call(2, "todo_get", { id: "t-1" });
-    expect(kinds(chatLines([relayed(1), look, result(3, look, "{}"), answer(4, delivery), next(9)], on))).toEqual(["segment", "segment"]);
+    const worked = chatLines([relayed(1), look, result(3, look, "{}"), answer(4, delivery), next(9)], on);
+    expect(kinds(worked)).toEqual(["supervision", "segment"]);
+    expect(relayAnswers(worked)).toContainEqual(expect.objectContaining({ text: delivery }));
   });
 
-  it("folds once the owner opted in to folding routine relay replies", () => {
+  it("folds routine relay replies under the default full fold without a separate opt-in", () => {
     const lines = chatLines([relayed(1), answer(2, delivery), next(9)], routine);
     expect(kinds(lines)).toEqual(["supervision", "segment"]);
     expect(category(lines)).toBe("conversation");
@@ -528,8 +534,13 @@ describe("a finished relay round's substantive reply with push grading on", () =
     expect(category(chatLines([relayed(1), finish, result(3, finish, '{"visibility":"silent"}'), answer(4, delivery), next(9)], on))).toBe("conversation");
     const news = call(2, "notify_user", { title: "Status", body: "Progress news", push_level: "P1" });
     expect(category(chatLines([relayed(1), news, result(3, news, "{}"), answer(4, delivery), next(9)], on))).toBe("conversation");
-    // A failed P1 notice graded nothing: the reply stays readable.
-    expect(kinds(chatLines([relayed(1), news, result(3, news, "boom", true), answer(4, delivery), next(9)], on))).toEqual(["segment", "segment"]);
+    // A failed P1 notice graded nothing: the round still folds under the unified default, but the failed call and the
+    // reply remain inside the group so the failure is recoverable on expand rather than dropped.
+    const failed = chatLines([relayed(1), news, result(3, news, "boom", true), answer(4, delivery), next(9)], on);
+    expect(kinds(failed)).toEqual(["supervision", "segment"]);
+    const folded = failed[0];
+    expect(folded.kind === "supervision" && JSON.stringify(folded.lines)).toContain("boom");
+    expect(folded.kind === "supervision" && folded.lines.flatMap((l) => l.kind === "segment" ? [l.seg.answer?.text] : [])).toContain(delivery);
   });
 
   it("changes no other category: supervision, asked patrol, scheduled task, extension info and done notices still fold", () => {
@@ -1025,7 +1036,7 @@ describe("shared main-chat-background fixture parity (#24004)", () => {
       { ...relayed(1, "First relay"), id: "m2#0" },
       { ...item(1, "user", "text", { text: relayEnvelope('<persona-context kind="owner-request" message_id="m-2">\nQuoted\n</persona-context>\n') }), id: "m2#1", source: { kind: "conversation", title: "Lead" } },
       answer(2, "Handled."),
-    ], { ...defaultOpts, foldRoutineRelayReplies: true }).lines;
+    ], defaultOpts).lines;
     expect(mixedDefault.some((l) => l.kind === "supervision")).toBe(true);
 
     // 21. Chained queued background inputs preserve an open owner exchange across multiple interruptions (R02).
@@ -1217,7 +1228,7 @@ describe("shared main-chat-background fixture parity (#24004)", () => {
     const parkedUse = call(2, "task_review", { verdict: "parked" });
     const parkedRes = result(3, parkedUse, "The owner was asked whether to postpone it.");
     const parkedItems = [relayed(1, "Review check"), parkedUse, parkedRes, answer(4, "Done.")];
-    const parkedDefaultOff = projectChatLines(parkedItems, { ...defaultOpts, foldRoutineRelayReplies: true }).lines;
+    const parkedDefaultOff = projectChatLines(parkedItems, defaultOpts).lines;
     expect(parkedDefaultOff.some((l) => l.kind === "supervision")).toBe(true);
     const parkedStrict = splitBackgroundActivity(projectChatLines(parkedItems, detachOpts).lines, []);
     expect(parkedStrict.activity).toHaveLength(0);
@@ -1337,7 +1348,7 @@ describe("shared main-chat-background fixture parity (#24004)", () => {
     const subMsDefaultLines = projectChatLines([
       { ...relayed(1, "Routine"), ts: "2026-12-19T10:00:00.000500Z" },
       { ...answer(2, "Done."), ts: "2026-12-19T10:00:01.000000Z" },
-    ], { ...defaultOpts, foldRoutineRelayReplies: true }).lines;
+    ], defaultOpts).lines;
     const subMsFeed: FeedItem[] = [
       { id: "same-ms-earlier-ns", conversation: "main", kind: "routed", at: "2026-12-19T10:00:00.000100Z", body: { from: "assistant", summary: "Same ms" } },
     ];
@@ -1387,13 +1398,22 @@ describe("shared main-chat-background fixture parity (#24004)", () => {
       { ...relayed(1, "Truncated quote..."), stored: { complete: false } }, answer(2, "Done."),
     ], detachOpts).lines, []).activity).toHaveLength(0);
 
-    // 45. M08: default-off multipart sourced m#0 + untagged m#1 stays one sourced segment.
+    // 45. M08: default-off multipart sourced m#0 + untagged m#1 stays one sourced segment. Under the Phase 3B
+    // unified default fold (#35466) the routine relay collapses into one supervision group (the old substantive-reply
+    // inline carve-out and fold_routine_relay_replies opt-in retired); the multipart entry remains a single segment
+    // inside that group and both parts plus the answer stay replayable.
     const multipartDefault = projectChatLines([
       { ...relayed(1, "Part 1"), id: "mp1#0" },
       { id: "mp1#1", seq: 1, ts: at(1), role: "user", kind: "text", text: "Part 2 continuation" },
       answer(2, "Handled."),
     ], defaultOpts).lines;
-    expect(multipartDefault.filter((l) => l.kind === "segment")).toHaveLength(1);
+    const multipartSupervision = multipartDefault.filter((l) => l.kind === "supervision");
+    expect(multipartSupervision).toHaveLength(1);
+    expect(multipartSupervision[0].lines.filter((l) => l.kind === "segment")).toHaveLength(1);
+    const multipartJson = JSON.stringify(multipartSupervision);
+    expect(multipartJson).toContain("Part 1");
+    expect(multipartJson).toContain("Part 2 continuation");
+    expect(multipartJson).toContain("Handled.");
 
     // 46. M10 + R9-17: owner starting an unrelated task after a completed detached relay stays in timelineFeed
     // both while open-ended AND after a subsequent owner message closes the relay's `until` interval.

@@ -1080,7 +1080,7 @@ func applyPlanEdit(t *PlanTask, e PlanTask) error {
 		&t.Machine, &t.MachinePolicy, e.Machine, e.MachinePolicy, t.workspaceLocality(e.Workspace),
 		&t.Title, &t.Prompt, &t.Cwd, &t.Launcher, &t.Model, &t.Tier, &t.Effort, &t.Speed, &t.Permission,
 		e.Title, e.Prompt, e.Cwd, e.Launcher, e.Model, e.Tier, e.Effort, e.Speed, e.Permission,
-		&t.CallerPermission, &t.ForceMachine, &t.ForceReason, e.ForceMachine, e.ForceReason,
+		&t.CallerPermission, &t.ForceMachine, &t.ForceReason, &t.Repo, e.ForceMachine, e.ForceReason,
 		func() {
 			t.Resolved, t.Reroute, t.Placement, t.schedulerForceAudited, t.schedulerWarnings = nil, nil, nil, false, nil
 		},

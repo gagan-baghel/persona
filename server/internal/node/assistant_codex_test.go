@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"io"
 	"log"
 	"maps"
@@ -919,14 +920,14 @@ func TestResolveAssistantKey(t *testing.T) {
 func TestModeFromCodex(t *testing.T) {
 	for _, mode := range []string{"default", "auto", "plan", proto.ModeBypass} {
 		a, s := codexPolicy(mode)
-		if got := modeFromCodex(a, s); got != mode {
+		if got := modelpool.ModeFromCodex(a, s); got != mode {
 			t.Errorf("%s → (%s, %s) → %s", mode, a, s, got)
 		}
 	}
-	if got := modeFromCodex("untrusted", "danger-full-access"); got != proto.ModeBypass {
+	if got := modelpool.ModeFromCodex("untrusted", "danger-full-access"); got != proto.ModeBypass {
 		t.Errorf("historical full access read as %q", got)
 	}
-	if got := modeFromCodex("untrusted", "read-only"); got != proto.ModePlan {
+	if got := modelpool.ModeFromCodex("untrusted", "read-only"); got != proto.ModePlan {
 		t.Errorf("historical plan read as %q", got)
 	}
 }

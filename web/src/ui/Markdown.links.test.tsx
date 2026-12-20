@@ -5,7 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setLinkPrefetcher } from "../lib/links";
+import { setLinkPrefetcher } from "../lib/link-more";
 import { LinkManager } from "../lib/manager-choice";
 import { closePanel, getPanel } from "../lib/panel";
 import { applyCompleteSessions, getState, updateTodoCache } from "../lib/store";

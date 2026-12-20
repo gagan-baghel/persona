@@ -785,23 +785,6 @@ func parseClaudePrintUsage(data []byte, now time.Time) (acct proto.UsageAccount,
 	return usagequota.ParseClaudePrintUsage(data, now)
 }
 
-// parseClaudeUsageText parses human-readable `/usage` lines into a Claude UsageAccount.
-func parseClaudeUsageText(text string, now time.Time) (proto.UsageAccount, bool) {
-	return usagequota.ParseClaudeUsageText(text, now)
-}
-
-// parseClaudeResetTime parses `/usage` reset strings such as "Nov 21 at 6:30pm (UTC)", "Oct 9, 2:59pm (America/New_York)",
-// "3pm (UTC)", or RFC 3339 timestamps. When no zone is named, it uses now's location.
-func parseClaudeResetTime(s string, now time.Time, span time.Duration) (time.Time, bool) {
-	return usagequota.ParseClaudeResetTime(s, now, span)
-}
-
-// dedupeClaudeUsage reconciles CLI readings (`claude-cli:*`) with status-line drops (`claude:*`) and live stream
-// readings (`claude-stream:*`, #12855) that describe the same Claude account on this machine.
-func dedupeClaudeUsage(accounts map[string]proto.UsageNodeAccount, now time.Time) {
-	usagequota.DedupeClaudeUsage(accounts, now)
-}
-
 func mergeClaudeUsageAccount(primary, secondary proto.UsageNodeAccount, now time.Time) proto.UsageNodeAccount {
 	return usagequota.MergeClaudeUsageAccount(primary, secondary, now)
 }

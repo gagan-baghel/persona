@@ -251,7 +251,6 @@ afterEach(async () => {
 describe.each([false, true])("Settings v2 reply search (narrow screen: %s)", (phone) => {
   it.each([
     ["follow-up-behavior", "automation", "settings-assistantsettings.follow_up_behavior"],
-    ["relay-replies", "automation", "settings-assistantsettings.relay_replies"],
     ["owner-reply-approval", "safety", "settings-assistantsettings.owner_approval_title"],
     ["triage-reply-reminder", "automation", "settings-triagesettings.reply_reminder"],
   ])("shows the category and scrolls to %s on %s", async (anchor, category, labelKey) => {
@@ -358,25 +357,6 @@ describe("Settings v2 prerequisites", () => {
       expect(hint.hasAttribute("data-compact-hint")).toBe(false);
     }
     expect(row("background-folded").textContent).toContain(t("settings-assistantsettings.background_folded_footer"));
-  });
-
-  it("indents routine replies next to their parent and keeps the saved choice when folding is off", async () => {
-    installApiMock();
-    await open();
-    const child = toggle("relay-replies");
-    expect(row("background-folded").nextElementSibling).toBe(row("relay-replies"));
-    expect(row("relay-replies").classList.contains("pl-7")).toBe(true);
-
-    await act(async () => toggle("background-folded").click());
-    expect(child.disabled).toBe(false);
-    expect(child.getAttribute("aria-checked")).toBe("true");
-    expect(child.classList.contains("opacity-60")).toBe(true);
-    expect(description(child)?.textContent).toBe(t("settings-assistantsettings.relay_replies_inactive_hint"));
-
-    await act(async () => toggle("background-folded").click());
-    expect(child.classList.contains("opacity-60")).toBe(false);
-    expect(child.getAttribute("aria-checked")).toBe("true");
-    expect(description(child)?.textContent).toBe(t("settings-assistantsettings.relay_replies_footer"));
   });
 
   it("updates the Inbox sync hint when AI twin changes without changing the sync choice", async () => {

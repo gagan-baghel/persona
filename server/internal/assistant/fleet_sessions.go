@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/fleetstate"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
+	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -584,11 +585,13 @@ func (s *Service) tellArchived(machine string, part archiveread.Part, hide map[[
 		return
 	}
 	rows = slices.Grow(rows, len(part.Keys))
+	release := part.Read()
 	for _, key := range part.Keys {
 		if r := archiveread.Row(part.Records[key]); !hide[[2]string{machine, r.SessionID}] {
 			rows = append(rows, r)
 		}
 	}
+	release()
 	if f.archived == nil {
 		f.archived = map[string]archivedSent{}
 	}
@@ -602,14 +605,19 @@ func (s *Service) tellArchived(machine string, part archiveread.Part, hide map[[
 
 // decoratedUnarchived returns a machine's sessions with the unified states, the pending interaction counts, what the assistant says of its conversations, the work and todos.
 func (s *Service) decoratedUnarchived(machine string, useLastGood bool, opts ...inventoryOption) ([]proto.Session, bool) {
+	list, known, _ := s.decoratedUnarchivedSnapshot(machine, useLastGood, opts...)
+	return list, known
+}
+
+func (s *Service) decoratedUnarchivedSnapshot(machine string, useLastGood bool, opts ...inventoryOption) ([]proto.Session, bool, bool) {
 	list, known, listComplete := nodeSessionsSnapshot(s, machine, nil, useLastGood)
 	if !known {
-		return nil, false
+		return nil, false, false
 	}
 	if listComplete {
 		opts = append(slices.Clip(opts), completeSessionSnapshot)
 	}
-	return s.decorateInventory(machine, list, true, opts...), true
+	return s.decorateInventory(machine, list, true, opts...), true, listComplete
 }
 
 // addHeldRows keeps held messages reachable when their Agent is absent from a complete node list. It only changes the displayed inventory: a real listed row always wins, and the placeholder goes when no message is held for it.
@@ -787,7 +795,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			}
 			clearStoppedAgentFromAssistant(&list[i])
 			s.logicalHistory().ApplyRewindSwitch(context.Background(), &list[i])
-		} else if u := held[list[i].SessionID]; len(u) > 0 {
+		} else if u := idleclose.HeldForSession(held, list[i]); len(u) > 0 {
 			kept := u // an Agent's, fresh from HeldMessages; its own variable, so only a row with some is allocated
 			list[i].Undelivered = &kept
 		}

@@ -138,8 +138,7 @@ fun CompanionSubwindowContent(
     onRefreshSessionReview: ((SessionKey) -> Unit)? = null,
     onStartSessionReview: ((SessionKey, SessionReviewRequest) -> Unit)? = null,
     onCloseSessionReviewPicker: ((SessionKey) -> Unit)? = null,
-    onRefreshSessionFiles: ((SessionKey) -> Unit)? = null,
-    onToggleSessionFileDiff: ((SessionKey, String, Boolean) -> Unit)? = null,
+    sessionFilesActions: SessionFilesActions? = null,
     agentLifecycleActions: AgentLifecycleActions? = null,
     agentModeActions: AgentModeActions? = null,
     terminalPaneCallbacks: TerminalPaneCallbacks? = null,
@@ -293,8 +292,7 @@ fun CompanionSubwindowContent(
                 onRefreshSessionReview = onRefreshSessionReview,
                 onStartSessionReview = onStartSessionReview,
                 onCloseSessionReviewPicker = onCloseSessionReviewPicker,
-                onRefreshSessionFiles = onRefreshSessionFiles,
-                onToggleSessionFileDiff = onToggleSessionFileDiff,
+                sessionFilesActions = sessionFilesActions,
                 agentLifecycleActions = agentLifecycleActions,
                 lifecycleTrayOpen = lifecycleTrayOpen,
                 swarmBoardActions = swarmBoardActions,
@@ -358,8 +356,7 @@ private fun ColumnScope.AgentInspectorSubwindow(
     onRefreshSessionReview: ((SessionKey) -> Unit)? = null,
     onStartSessionReview: ((SessionKey, SessionReviewRequest) -> Unit)? = null,
     onCloseSessionReviewPicker: ((SessionKey) -> Unit)? = null,
-    onRefreshSessionFiles: ((SessionKey) -> Unit)? = null,
-    onToggleSessionFileDiff: ((SessionKey, String, Boolean) -> Unit)? = null,
+    sessionFilesActions: SessionFilesActions? = null,
     agentLifecycleActions: AgentLifecycleActions? = null,
     lifecycleTrayOpen: Boolean = false,
     swarmBoardActions: SwarmBoardActions? = null,
@@ -474,8 +471,7 @@ private fun ColumnScope.AgentInspectorSubwindow(
                     SpatialSessionFilesPane(
                         sessionKey = mode.sessionKey,
                         filesState = state.sessionFilesBySession[mode.sessionKey],
-                        onRefresh = { onRefreshSessionFiles?.invoke(mode.sessionKey) },
-                        onToggleDiff = { path, staged -> onToggleSessionFileDiff?.invoke(mode.sessionKey, path, staged) },
+                        actions = sessionFilesActions,
                     )
                 }
             }

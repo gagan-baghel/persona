@@ -480,7 +480,7 @@ func answerOutbound(t *testing.T, s *Service, self, tool, says string, allow boo
 // answerOutboundIn is answerOutbound for a conversation in directory cwd.
 func answerOutboundIn(t *testing.T, s *Service, self, tool, says, cwd string, allow bool) {
 	t.Helper()
-	go func() {
+	testGo(t, func() {
 		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) { // sleep-ok: poll interval of a deadline loop; moved unchanged from health_test.go (#22704)
 			if qs := s.pendingQuestions(); len(qs) == 1 {
 				ix := qs[0]
@@ -500,7 +500,7 @@ func answerOutboundIn(t *testing.T, s *Service, self, tool, says, cwd string, al
 			}
 		}
 		t.Error("no card on the phone")
-	}()
+	})
 }
 
 func askRecord(t *testing.T, database *db.DB, id string) *db.InteractionRecord {

@@ -151,6 +151,10 @@ type Options struct {
 	// Lang and Timezone are the user's language and zone ("" when not known).
 	Lang     func() i18n.Lang
 	Timezone func() string
+	// PublicURL is the hub's web address as the hub runs with it now (its hello, #36081). hub.json's public_url as
+	// this process read it at its start is older when the address changed and only the hub was started again; nil,
+	// or "" (an older hub, or one with none): that copy.
+	PublicURL func() string
 	// Pages draws the assistant's pages (Dashboards, #15017) under the reserved extension id PagesExtension
 	// (pages_hook.go); nil: there are none (only the default manager has them).
 	Pages Pages
@@ -428,6 +432,20 @@ func (l logWriter) Write(p []byte) (int, error) {
 func (h *Manager) logf(format string, args ...any) { h.opts.Logf(format, args...) }
 
 // ---- what the code moved from the hub asks of the hub's parts, here ----
+
+// publicURL is the hub's web address, which its links start with: the one the hub runs with now when it says
+// (Options.PublicURL), else hub.json's public_url as this process read it at its start; "" with neither.
+func (h *Manager) publicURL() string {
+	if h.opts.PublicURL != nil {
+		if u := strings.TrimSpace(h.opts.PublicURL()); u != "" {
+			return u
+		}
+	}
+	if h.cfg == nil {
+		return ""
+	}
+	return h.cfg.PublicURL
+}
 
 // userLang is the user's language (the hub's hello says it).
 func (h *Manager) userLang() i18n.Lang {

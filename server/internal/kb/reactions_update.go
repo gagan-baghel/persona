@@ -605,7 +605,6 @@ func (e *Engine) updateMessageReactions(src Source, sc SourceChat, cut time.Time
 	}
 	if modifiedCount > 0 {
 		s.notify(KindChat, id, "messages")
-		s.SearchIndexPurge()
 	}
 	s.notify(KindChat, id, "metadata")
 	if finalChat.ID != "" {

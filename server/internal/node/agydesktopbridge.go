@@ -177,44 +177,8 @@ func readAgyDesktopHubFile(path string, linfo os.FileInfo) ([]byte, bool) {
 // readLiveAgyDesktopHub reads <dir>/daemon/hub_<port>.json using the same ownership, permission, size, and filename
 // invariants as the desktop companion, selecting the newest live descriptor, then the highest HTTP port for equal mtimes.
 func readLiveAgyDesktopHub(dir string) (agyDesktopHub, bool) {
-	if dir == "" {
-		return agyDesktopHub{}, false
-	}
-	daemonDir := filepath.Join(dir, "daemon")
-	entries, err := os.ReadDir(daemonDir)
-	if err != nil {
-		return agyDesktopHub{}, false
-	}
-	var selected agyDesktopHub
-	var modified time.Time
-	for _, entry := range entries {
-		name := entry.Name()
-		if !panebind.HubFileName(name) {
-			continue
-		}
-		path := filepath.Join(daemonDir, name)
-		linfo, err := os.Lstat(path)
-		if err != nil || !linfo.Mode().IsRegular() || linfo.Size() <= 0 || linfo.Size() > 16384 {
-			continue
-		}
-		if !agyDesktopFileOwnedByCurrentUser(linfo) {
-			continue
-		}
-		raw, ok := readAgyDesktopHubFile(path, linfo)
-		if !ok {
-			continue
-		}
-		live, ok := panebind.ParseHubDescriptor(raw, name, agyDesktopHubAlive)
-		if !ok {
-			continue
-		}
-		mtime := linfo.ModTime()
-		chosen, at := panebind.SelectHub(
-			panebind.DesktopHub{PID: selected.PID, HTTPPort: selected.HTTPPort}, modified,
-			panebind.DesktopHub{PID: live.PID, HTTPPort: live.HTTPPort}, mtime)
-		selected, modified = agyDesktopHub{Dir: dir, PID: chosen.PID, HTTPPort: chosen.HTTPPort}, at
-	}
-	return selected, selected.HTTPPort != 0
+	h, ok := panebind.ReadLiveDesktopHub(dir, agyDesktopFileOwnedByCurrentUser, agyDesktopHubAlive)
+	return agyDesktopHub{Dir: h.Dir, PID: h.PID, HTTPPort: h.HTTPPort}, ok
 }
 
 var agyDesktopBridgeCommand = func(ctx context.Context, rh *RuntimeHost, hub agyDesktopHub, instance string) (*exec.Cmd, error) {
@@ -262,6 +226,24 @@ func (h *runtimeConn) isAgyDesktopRuntime() bool {
 func (rh *RuntimeHost) agyDesktopConnected() bool {
 	_, external := rh.agyDesktopPeers("")
 	return external || rh.reservedID(agyDesktopRuntimeID)
+}
+
+func (rh *RuntimeHost) agyDesktopStarting() bool {
+	if rh == nil {
+		return false
+	}
+	b := rh.agyDesktop()
+	b.mu.Lock()
+	inst, gotHello, active := b.instance, b.hello.received, b.cancel != nil
+	b.mu.Unlock()
+	if inst != "" && !gotHello {
+		return true
+	}
+	if active && !rh.agyDesktopConnected() {
+		_, ok := findAgyDesktopHub()
+		return ok
+	}
+	return false
 }
 
 func (rh *RuntimeHost) waitAgyDesktopStartSettle(ctx context.Context, wake <-chan struct{}) bool {

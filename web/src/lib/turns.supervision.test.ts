@@ -128,7 +128,7 @@ describe("supervision rounds", () => {
     const relay = user(4, "Check the fictional release notes.", { queued: true, source: { kind: "conversation", conversation_id: "side-1", title: "Release desk" } });
     const relayed = [owner, read, result(3, read), relay, reply];
     const cases: [Item[], Parameters<typeof chatLines>[1]][] = [[items, {}], [items, { background: true, main: true }], [silent, { background: true, main: true }],
-      [relayed, { background: true, main: true, foldRoutineRelayReplies: true }]];
+      [relayed, { background: true, main: true }]];
     for (const [feed, opts] of cases) {
       const lines = chatLines(feed, opts);
       expect(lines.map((l) => l.kind)).toEqual(["segment", "segment"]);

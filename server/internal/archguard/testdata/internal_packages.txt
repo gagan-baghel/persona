@@ -382,6 +382,7 @@ internal/buswire legacy
 internal/cachewarm legacy
 internal/captureswire core-capability domain-neutral quick-capture persistence contract (strong ids/enums, Reader/Writer/Store) split from internal/assistant/captures so the capture component can stop importing internal/db ahead of the Phase-A module move in tracking issue #35361 (preceding store-interface split PR-C1 #35372)
 internal/carrier legacy
+internal/causaltrace core-capability bounded per-process causal trace ring buffer, W3C traceparent/lineage context helpers, sanitized slog bridge, and native atomic bus counters (issue-35984 / PR-35985)
 internal/changelogwire legacy
 internal/channel legacy
 internal/chatexport legacy
@@ -594,6 +595,7 @@ internal/shareproxy legacy
 internal/shellcmd legacy
 internal/shellread legacy
 internal/slowlinksoak legacy
+internal/softfail core-capability deterministic progress soft-failure observation (tool-loop, zero-progress, protocol-error) and breakerreg visibility (issue-36095)
 internal/spacedoc legacy
 internal/spendcap legacy
 internal/sqlitecli legacy
@@ -631,6 +633,7 @@ internal/voicelint legacy
 internal/webasset legacy
 internal/webpush legacy
 internal/wireids legacy
+internal/workflowbudget core-capability durable workflow/lineage budget ledger, atomic pre-dispatch reservation, narrowing-only inheritance, hourly digest, and shadow/enforce pause controller (PR-W6-1a)
 internal/workspaceboard legacy
 internal/workspacenaming legacy
 internal/writeboundary legacy

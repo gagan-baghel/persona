@@ -11,7 +11,8 @@ import { reviewReportLab, subscribeReviewReportLab, useSidebarDerivedNav } from 
 import { decisionLaterKey } from "../../lib/assistant-entries";
 import { statusWord } from "../../lib/todo-wait-reason";
 import { TodoAskLine } from "../TodoAsk";
-import { decisionDismissed, progressLine, reportText, reviewState } from "../../lib/supervision";
+import { decisionDismissed, reviewState } from "../../lib/supervision";
+import { progressLine, reportText } from "../../lib/supervision-more";
 import { VerificationReport } from "./VerificationReport";
 import { getPanel, openPanel, useSidePanelHeader, type TaskPanelAgent } from "../../lib/panel";
 import { leaveChat } from "../../lib/handoff";

@@ -10,6 +10,9 @@ import persona.core.contracts.api.AssistantConfig
 import persona.core.contracts.api.AssistantConfigUpdate
 import persona.core.contracts.api.ModelPurpose
 import persona.core.contracts.api.ModelRole
+import persona.core.contracts.generated.CollaborationRoleSlug
+import persona.core.contracts.generated.RolePipelineStageKind
+import persona.core.contracts.generated.TaskCoreWireDefects
 
 class PlanPermissionContractTest {
     @Test fun decodesPlanPermissionReviewAndStripsReadOnlyTaskFields() {
@@ -60,6 +63,48 @@ class PlanPermissionContractTest {
         assertFalse(encoded.contains("permission_deferred"))
         assertFalse(encoded.contains("permission_confirmation"))
         assertFalse(encoded.contains("native_permission"))
+
+        val pipedJson = """
+            {
+              "title": "Ship feature",
+              "prompt": "Build it",
+              "machine": "m-studio",
+              "cwd": "/app",
+              "role_pipeline": {
+                "enabled": true,
+                "stages": [
+                  {"kind": "investigate", "role": "@codeinsight"},
+                  {"kind": "implement", "role": "@dev"},
+                  {"kind": "review", "role": "@review"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val piped = JsonCodec.decodeFromString<PlanTask>(pipedJson)
+        assertTrue(piped.rolePipeline?.enabled == true)
+        assertEquals(
+            listOf(RolePipelineStageKind.Investigate, RolePipelineStageKind.Implement, RolePipelineStageKind.Review),
+            piped.rolePipeline?.stages?.map { it.kind },
+        )
+        assertEquals(
+            listOf(CollaborationRoleSlug("@codeinsight"), CollaborationRoleSlug("@dev"), CollaborationRoleSlug("@review")),
+            piped.rolePipeline?.stages?.map { it.role },
+        )
+        assertFalse(JsonCodec.encodeToString(piped).contains("role_pipeline"))
+
+        val unknownEvents = mutableListOf<Pair<String, String>>()
+        val prevHook = TaskCoreWireDefects.unknownEnum
+        TaskCoreWireDefects.unknownEnum = { enumName, rawValue -> unknownEvents.add(enumName to rawValue) }
+        try {
+            val future = JsonCodec.decodeFromString<PlanTask>(
+                """{"title":"Ship","prompt":"Build","machine":"m","cwd":"/app","role_pipeline":{"enabled":true,"stages":[{"kind":"future_stage","role":"@scout"}]}}""",
+            )
+            assertEquals(RolePipelineStageKind.Unknown("future_stage"), future.rolePipeline?.stages?.single()?.kind)
+            assertEquals(CollaborationRoleSlug("@scout"), future.rolePipeline?.stages?.single()?.role)
+            assertEquals(listOf("RolePipelineStageKind" to "future_stage"), unknownEvents)
+        } finally {
+            TaskCoreWireDefects.unknownEnum = prevHook
+        }
     }
 
     @Test fun taskPlanTracksDeferredTasksAsPendingStart() {

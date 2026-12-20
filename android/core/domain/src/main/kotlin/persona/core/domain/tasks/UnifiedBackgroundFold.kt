@@ -1,6 +1,27 @@
 package persona.core.domain.tasks
 
+import persona.core.contracts.Interaction
 import persona.core.contracts.Item
+import persona.core.contracts.TaskPlan
+
+/**
+ * Live pending signals for one chat's unified fold classification (#35466). Pending interactions keep their ask /
+ * permission cards fail-visible; open plan cards (and plans with deferred confirmation tasks) keep their `task_plan`
+ * round from settling into [BackgroundFoldCategories.SETTLED_APPROVAL]. Plans are scoped to [sessionId] like the web
+ * (`plan.conversation === sid`); a plan with a blank conversation (older hub) still counts.
+ */
+fun activePendingSignals(
+    sessionId: String,
+    interactions: List<Interaction>,
+    plans: Map<String, TaskPlan>,
+): ActivePendingSignals = ActivePendingSignals(
+    activeToolUseIds = interactions.mapNotNull { it.toolUseId?.takeIf(String::isNotBlank) }.toSet(),
+    activeInteractionIds = interactions.map { it.id }.toSet(),
+    activePlanIds = plans.values
+        .filter { it.isPendingStart && (it.conversation.isBlank() || it.conversation == sessionId) }
+        .map { it.id }
+        .toSet(),
+)
 
 /**
  * Category vocabulary for the unified heterogeneous background fold (#35466), mirroring the web
@@ -179,7 +200,11 @@ fun coalesceUnifiedGroups(
     if (members.isEmpty()) return emptyList()
     // A run is the whole consecutive list; the projection splits runs on real user boundaries before calling.
     val id = unifiedGroupId(members.first().id)
-    val open = id in openIds || members.any { it.id == revealId || it.id in openIds }
+    // The projection already resolved each member round's own open state from the open set and a search/?at= reveal
+    // matched against that round's item ids; propagate it so a hit inside one member opens the whole group (#35946).
+    val open = id in openIds || members.any {
+        it.id == revealId || it.id in openIds || (it as? UnifiedFoldMember.Round)?.round?.open == true
+    }
     return listOf(
         UnifiedBackgroundGroup(
             id = id,

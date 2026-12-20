@@ -541,6 +541,19 @@ internal fun PlanCard(given: TaskPlan, host: AssistantTaskHost) {
                                 JChip(stringResource(R.string.chat_plan_perm_deferred_badge), status = Status.NeedsYou)
                             }
                         }
+                        if (t.readonly != true) {
+                            val pipelineSummary = planPipelineSummary(t.rolePipeline)
+                            if (pipelineSummary.isNotEmpty()) {
+                                Text(
+                                    pipelineSummary,
+                                    style = PersonaTheme.type.caption,
+                                    color = PersonaTheme.palette.ink2,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("plan-task-pipeline-$n"),
+                                )
+                            }
+                        }
                         t.why?.takeIf(String::isNotBlank)?.let { Text(it, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2) }
                         t.brief?.let { PlanTaskBrief(it, t.title) }
                         PlanTaskPermissionSection(perm, n, enabled = !isBusy)

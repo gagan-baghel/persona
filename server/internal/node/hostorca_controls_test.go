@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"strings"
 	"testing"
 	"time"
@@ -127,7 +128,7 @@ func orcaEffortScreens(o *orcarttest.Fake, suggestion, typed string) {
 // the session-only key.
 func orcaEffortKeys() []string {
 	want := []string{"/effort", "\r"}
-	for _, k := range effortPickerKeys("medium") {
+	for _, k := range modelpool.EffortPickerKeys("medium") {
 		b, _ := orcaKeyBytes(k)
 		want = append(want, b)
 	}

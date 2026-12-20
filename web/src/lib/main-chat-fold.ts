@@ -35,38 +35,9 @@ export interface MainChatFoldSwitches {
   pushGrading?: boolean;
 }
 
-/** Effective timeline mode for direction leader conversations (`"legacy"` restores pre-#33055 behavior). */
-export type LeaderTimelineMode = "legacy" | "focused" | "full";
-
-export interface LeaderTimelineModeInputs {
-  /** Effective `core/conversation.leader-timeline` placement is explicitly enabled (`pinned`). */
-  enabled: boolean;
-  /** Conversation is a direction leader (and not the main conversation). */
-  isDirectionLeader: boolean;
-  /** Saved per-conversation view preference (`persona.leaderTimelineMode:<sessionKey>` === `"full"`). */
-  preferredFullLog: boolean;
-}
-
-/** Derive one single timeline mode from placement opt-in, direction-leader identity, and per-conversation view choice. */
-export function resolveLeaderTimelineMode({ enabled, isDirectionLeader, preferredFullLog }: LeaderTimelineModeInputs): LeaderTimelineMode {
-  if (!enabled || !isDirectionLeader) return "legacy";
-  return preferredFullLog ? "full" : "focused";
-}
-
-export interface LeaderChatFoldSwitches {
-  mode?: LeaderTimelineMode;
-  /** `AssistantInfo.main_background_folded` is not off (lib/background-fold.ts). */
-  foldBackground?: boolean;
-}
-
 /** Full-caliber folding runs only in the main conversation with both switches on; anything else keeps the old rules. */
 export function foldsMainChatBackground(s: MainChatFoldSwitches): boolean {
   return s.isMain === true && s.foldBackground === true && s.pushGrading === true;
-}
-
-/** Direction leader conversations fold routine automated rounds inline only in Focused view while background folding is on. */
-export function foldsLeaderChatBackground(s: LeaderChatFoldSwitches): boolean {
-  return s.mode === "focused" && s.foldBackground === true;
 }
 
 /** A receipt as JSON, tolerating a runtime's leading timestamp headers (`{` … `}` taken as written). */

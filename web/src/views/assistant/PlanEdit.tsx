@@ -1,5 +1,5 @@
 // "Edit" on an open plan card (iOS PlanEditSheet): the task comes first; engineering choices stay under Advanced options.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { agentApprovalModeTitle } from "../../lib/agent-permission-copy";
 import { conversationHeaders, type PlanPermissionPreview, type PlanTask, type PlanTaskEdit, type TaskPlan } from "../../lib/feed";
 import { AUTO_MACHINE, isAutoMachineValue, PLAN_PERMISSIONS, planEditsChanged, planEditsOf, planEditsToSend } from "../../lib/plan-edits";
@@ -19,6 +19,8 @@ import { askConfirm } from "../../ui/confirm";
 import { UltracodeStartRow } from "../chat/UltracodeControls";
 import { t } from "../../i18n";
 import { TaskWorkspaceEditor } from "./TaskWorkspace";
+
+const PlanPipelineChoice = lazy(() => import("./PlanPipelineChoice"));
 
 const FIELD = "w-full rounded-control border border-line bg-canvas px-3 py-1.5 text-[13.5px] text-ink outline-none focus:border-accent";
 const LABEL = "mb-1 block text-[12px] font-medium text-ink-2";
@@ -45,7 +47,7 @@ export function modelPlaceholder(planned?: string, tier?: string): string {
 /** `ultracode`: each task's choice on the card, where "Edit" starts from: kept while its computer can't (the switch is
  *  drawn off, and what Start sends turns it off there), so moving the task to one that can turns it back on.
  *  Keep the submit-only normalization here, off the first screen, and compare against the unedited plan. */
-export function PlanEditDialog({ plan, original, coveredIndices, ultracode, permissionPreview, reviewPermissions, onClose, onStart }: { plan: TaskPlan; original: TaskPlan; coveredIndices?: ReadonlySet<number>; ultracode?: readonly boolean[]; permissionPreview?: PlanPermissionPreview; reviewPermissions?: boolean; onClose: () => void; onStart: (edits: Partial<PlanTask>[]) => void }) {
+export function PlanEditDialog({ plan, original, manager, coveredIndices, ultracode, permissionPreview, reviewPermissions, onClose, onStart }: { plan: TaskPlan; original: TaskPlan; manager?: string; coveredIndices?: ReadonlySet<number>; ultracode?: readonly boolean[]; permissionPreview?: PlanPermissionPreview; reviewPermissions?: boolean; onClose: () => void; onStart: (edits: Partial<PlanTask>[]) => void }) {
   const machines = useStore((s) => s.machines);
   const features = useStore((s) => s.features);
   const ultracodeOffered = hubHas(features, ULTRACODE_FEATURE);
@@ -172,6 +174,7 @@ export function PlanEditDialog({ plan, original, coveredIndices, ultracode, perm
             task.model?.trim() || "",
             task.permission && (task.permission !== "default" || plan.tasks[i]?.permission) ? permissionLabel(task.permission) : "",
             task.workspace ? t("assistant-tasks.workspace") : "",
+            task.role_pipeline?.enabled ? t("role-pipeline.role_pipeline") : "",
           ].filter(Boolean).join(" · ");
           const permissionBlocked = Boolean(permissionPreview?.permissions[i]?.reason);
           const permissionField = !origTask.readonly && (
@@ -304,6 +307,11 @@ export function PlanEditDialog({ plan, original, coveredIndices, ultracode, perm
                     <input id={`${id}-model`} value={task.model ?? ""} spellCheck={false} autoCapitalize="off" autoCorrect="off" placeholder={modelPlaceholder(plan.tasks[i]?.model, plan.tasks[i]?.tier)} onChange={(e) => set(i, { model: e.target.value })} className={FIELD} />
                   </div>
                   {!permissionBlocked && permissionField}
+                  {!origTask.readonly && (
+                    <Suspense fallback={null}>
+                      <PlanPipelineChoice manager={manager} value={task.role_pipeline} onChange={(role_pipeline) => set(i, { role_pipeline })} />
+                    </Suspense>
+                  )}
                   {ultracodeOffered && planOffersUltracode(plan.tasks[i]!) && (
                     <div data-testid="plan-edit-ultracode">
                       <UltracodeStartRow on={task.ultracode} blocked={machineStartBlocked({ features, machines }, task.machine)} onChange={(on) => set(i, { ultracode: on })} />

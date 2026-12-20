@@ -247,7 +247,10 @@ type Params struct {
 	MetaOnly          bool     `json:"meta_only"`
 	Highlights        bool     `json:"highlights"`
 	PendingToolUseIDs []string `json:"pending_tool_use_ids,omitempty"`
-	StarredItemIDs    []string `json:"starred_item_ids,omitempty"`
+	// ActivePlanIDs are task_plan receipt ids whose plan is still open and awaiting the owner's Start. The manager
+	// injects them from its live plan state; a client-supplied set can only make folding more conservative.
+	ActivePlanIDs  []string `json:"active_plan_ids,omitempty"`
+	StarredItemIDs []string `json:"starred_item_ids,omitempty"`
 }
 
 // Page is a session.items page, as the source answers it and as durable history serves it.
@@ -304,6 +307,15 @@ func (s *Component) backgroundPendingIDs(machine, sid string) []string {
 	return transcript.PendingToolUseIDsFromInteractions(s.pendingInteractions(machine, sid))
 }
 
+// backgroundOpenPlanIDs resolves the open plan-id set for a background fold from the root-injected plan reader. A nil
+// injection leaves the fold with transcript-intrinsic boundaries only.
+func (s *Component) backgroundOpenPlanIDs(ctx context.Context, machine, sid string) []string {
+	if s.openPlanIDs == nil {
+		return nil
+	}
+	return s.openPlanIDs(ctx, machine, sid)
+}
+
 // Answer covers both manager-internal reads and hub-proxied node calls. It
 // leaves live execution and strict source exports on the runtime, and serves
 // user-input indexes from durable history only when coverage is complete and fresh.
@@ -326,6 +338,12 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 		// The manager knows the live fleet cards; pass them O(1) into the pure fold so an active approval/decision
 		// round can never be compressed. No extra database scan.
 		p.PendingToolUseIDs = s.backgroundPendingIDs(machine, p.SessionID)
+	}
+	if p.FoldBackground {
+		// Open task plans awaiting the owner's Start stay protected by their plan_id, the same O(1) projection. Always
+		// union the authoritative server set: a caller-supplied list can only add protection, never suppress a real
+		// open plan (the fold's id set deduplicates).
+		p.ActivePlanIDs = append(p.ActivePlanIDs, s.backgroundOpenPlanIDs(ctx, machine, p.SessionID)...)
 	}
 	defer func() {
 		if handled && err == nil {
@@ -543,8 +561,10 @@ func (s *Component) Answer(ctx context.Context, machine, method string, raw json
 func FinalizeItems(items []proto.Item, p Params) []proto.Item {
 	latest := p.Before == nil || *p.Before <= 0
 	if p.FoldBackground && p.After == nil && p.Through == nil && !p.Strict {
-		items = transcript.FoldBackground(items, transcript.NewBackgroundFoldOptions(
-			p.PendingToolUseIDs, transcript.TailRoundLive(items)))
+		opts := transcript.NewBackgroundFoldOptions(
+			p.PendingToolUseIDs, transcript.TailRoundLive(items)).
+			WithActivePlanIDs(p.ActivePlanIDs)
+		items = transcript.FoldBackground(items, opts)
 	}
 	if p.FoldWork && p.After == nil && p.Through == nil {
 		if latest {
@@ -1265,8 +1285,22 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 	// PutConversationPage so the new history atomically replaces the old generation's coverage/items/navigation
 	// (the transaction deletes the old rows). Returning early would leave the previous generation's state live.
 	generationSwitch := previous != nil && page.History != expected
-	if page.CommittedToSeq != nil && (len(items) == 0 || persistThrough <= from) && !generationSwitch {
-		return nil
+	if page.CommittedToSeq != nil && (len(items) == 0 || persistThrough <= from) {
+		if !generationSwitch {
+			return nil
+		}
+		probeCtx, cancelProbe := context.WithTimeout(persistCtx, historyUpgradeTimeout)
+		generation, err := c.Generation(probeCtx, machine, sid, persistThrough)
+		cancelProbe()
+		if err != nil {
+			return err
+		}
+		if generation == "" {
+			return ErrGenerationUnavailable
+		}
+		if generation != page.History {
+			return db.ErrConversationHistoryChanged
+		}
 	}
 	through = persistThrough
 	upgradeCtx, cancelUpgrades := context.WithTimeout(persistCtx, historyUpgradeTimeout)

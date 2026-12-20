@@ -95,11 +95,14 @@ internal class SpatialConnectionCoordinator(
     private val terminalCoordinator: SpatialTerminalCoordinator,
     private val parityCoordinator: SpatialParityCoordinator,
     private val knowledgeAndFilesCoordinator: SpatialKnowledgeAndFilesCoordinator,
+    private val knowledgeCoordinator: SpatialKnowledgeCoordinator? = null,
+    private val sessionGitWriteCoordinator: SpatialSessionGitWriteCoordinator? = null,
     private val savedPromptsCoordinator: SpatialSavedPromptsCoordinator,
     private val starredMessagesCoordinator: SpatialStarredMessagesCoordinator,
     private val agentLifecycleCoordinator: SpatialAgentLifecycleCoordinator,
     private val agentModesCoordinator: SpatialAgentModesCoordinator,
     private val terminalPanesCoordinator: SpatialTerminalPanesCoordinator,
+    private val worktreesCoordinator: SpatialWorktreesCoordinator? = null,
     private val swarmBoardCoordinator: SpatialSwarmBoardCoordinator,
     private val machineMetricsCoordinator: SpatialMachineMetricsCoordinator,
     private val serverSettingsCoordinator: SpatialServerSettingsCoordinator,
@@ -178,6 +181,7 @@ internal class SpatialConnectionCoordinator(
     )
 
     fun reconnectHub() {
+        refreshSystemNetwork()
         runtime.activeLiveConnection?.reconnect()
     }
 
@@ -618,10 +622,13 @@ internal class SpatialConnectionCoordinator(
                             machineMetrics = demoMachineMetrics,
                         ),
                         machineTelemetry = SpatialMachineTelemetryState(hubGeneration = demoGen),
-                        knowledge = SpatialKnowledgeState(
-                            selectedKind = KnowledgeKind.Projects,
-                            entries = SpatialKnowledgeFilesModel.demoEntries(KnowledgeKind.Projects),
-                        ),
+                        knowledge = SpatialKnowledgeWriteModel.demoEntries(KnowledgeKind.Projects).let { demoProjects ->
+                            SpatialKnowledgeState(
+                                selectedKind = KnowledgeKind.Projects,
+                                entries = demoProjects,
+                                availableTags = SpatialKnowledgeWriteModel.demoTags(demoProjects),
+                            )
+                        },
                         savedPrompts = SpatialSavedPromptsState(
                             prompts = SpatialSavedPromptsModel.demoPrompts(localizedContext),
                             supported = true,
@@ -1494,11 +1501,14 @@ internal class SpatialConnectionCoordinator(
         val previousResources = runtime.clearHandlesForTeardownLocked(preserveFocusEpochs = preserveFocusEpochs)
         approvalCoordinator.clearForTeardownLocked()
         knowledgeAndFilesCoordinator.clearLocked()
+        knowledgeCoordinator?.clearLocked()
+        sessionGitWriteCoordinator?.clearLocked()
         savedPromptsCoordinator.clearLocked()
         starredMessagesCoordinator.clearLocked()
         agentLifecycleCoordinator.clearLocked()
         agentModesCoordinator.clearLocked()
         terminalPanesCoordinator.clearLocked()
+        worktreesCoordinator?.clearLocked()
         swarmBoardCoordinator.clearLocked()
         machineMetricsCoordinator.clearLocked()
         serverSettingsCoordinator.clearLocked()
@@ -1534,6 +1544,7 @@ internal class SpatialConnectionCoordinator(
                 agentLifecycle = SpatialAgentLifecycleState(),
                 agentModes = SpatialAgentModesState(),
                 terminalPanes = SpatialTerminalPanesState(),
+                worktrees = SpatialWorktreesState(),
                 swarmBoard = SpatialSwarmBoardState(hubGeneration = runtime.lifecycleGen),
                 machineTelemetry = SpatialMachineTelemetryState(hubGeneration = runtime.lifecycleGen),
                 activeDeskPreset = null,

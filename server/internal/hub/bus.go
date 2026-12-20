@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -122,6 +124,7 @@ type busState struct {
 	pingEvery, pingTimeout, helloTimeout time.Duration
 	maxMessage                           int
 	stats                                *busStats
+	counters                             causaltrace.BusCounters
 	// idents keeps the identities instead of h.store (tests without Postgres).
 	idents busStore
 	// A failed lookup backs off new dials until storeDown (UnixNano).
@@ -299,7 +302,7 @@ func (h *Hub) busCaller(w http.ResponseWriter, r *http.Request, roles ...string)
 	if err != nil {
 		// A store outage is retryable and must never count as a bad credential.
 		if h.bus.storeErrLog.Allow(time.Now()) {
-			h.logf("bus: looking the token up: %v", err)
+			h.busSlog().Error("bus: looking the token up", slog.String("event", "token_lookup_failed"), slog.Any("reason", err))
 		}
 		h.bus.storeDown.Store(time.Now().Add(storeDownFor).UnixNano())
 		writeErrCode(w, http.StatusServiceUnavailable, bus.CodeStoreUnavailable, errors.New("the hub cannot check tokens right now"))
@@ -349,6 +352,7 @@ func (h *Hub) serveBus(w http.ResponseWriter, r *http.Request) {
 	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ") // the one busCaller took
 	c := &busConn{ctx: ctx, ident: ident, instanceTag: bus.SanitizeInstanceTag(r.Header.Get(bus.HeaderBusInstance)), proofKey: extwire.ProofKey(tok), ws: ws, peer: rpc.New("h", conn), helloed: make(chan struct{})}
 	h.observeBus(c)
+	c.peer.AcceptTrace = true
 	bus.EnableManagerLanes(c.peer)
 	c.peer.AcceptLanes = func() bool { return c.lanesAllowed.Load() && h.busCurrent(c) }
 	bus.ApplyLimits(c.peer, limit, ident.ID, h.logf)
@@ -357,7 +361,9 @@ func (h *Hub) serveBus(w http.ResponseWriter, r *http.Request) {
 	c.peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		return h.busRequest(ctx, c, method, params)
 	}
-	c.peer.OnEvent = func(event string, params json.RawMessage) { h.busEvent(c, event, params) }
+	c.peer.OnEventContext = func(ctx context.Context, event string, params json.RawMessage) {
+		h.busEventContext(ctx, c, event, params)
+	}
 	if code, reason := h.busAdd(c, beforeAuth); code != 0 {
 		_ = ws.Close(code, reason)
 		return
@@ -374,7 +380,7 @@ func (h *Hub) serveBus(w http.ResponseWriter, r *http.Request) {
 	workers.Go(func() {
 		err := conn.Keepalive(ctx, c.peer, durationOr(h.bus.pingEvery, bus.PingEvery), durationOr(h.bus.pingTimeout, bus.PingTimeout))
 		if ctx.Err() == nil {
-			h.logf("bus: [%s] %v: hanging up", ident.ID, err)
+			h.busSlog().Warn("bus: hanging up", slog.String("event", "keepalive_hangup"), slog.String("manager", ident.ID), slog.Any("reason", err))
 			_ = ws.CloseNow()
 		}
 	})
@@ -386,7 +392,7 @@ func (h *Hub) serveBus(w http.ResponseWriter, r *http.Request) {
 		case <-c.helloed:
 		case <-ctx.Done():
 		case <-timer.C:
-			h.logf("bus: [%s] no %s within %s: hanging up", ident.ID, busHello, limit)
+			h.busSlog().Warn("bus: no handshake in time; hanging up", slog.String("event", "hello_timeout"), slog.String("manager", ident.ID), slog.Duration("limit", limit))
 			c.close(bus.CloseRefused, "no handshake in time")
 		}
 	})
@@ -429,14 +435,21 @@ func (h *Hub) settleBus(c *busConn) {
 	h.clientsSettle(c)
 }
 
+func (h *Hub) busSlog() *slog.Logger { return causaltrace.NewLogfAdapter(h.logf, "bus") }
+
 func (h *Hub) busEvent(c *busConn, event string, params json.RawMessage) {
-	if !h.busCurrent(c) {
-		return // before the handshake, or replaced: not heard
-	}
-	if c.ident.Role == bus.RoleComponent && event != assistantwire.EventBroadcast {
+	h.busEventContext(context.Background(), c, event, params)
+}
+
+func (h *Hub) busEventContext(ctx context.Context, c *busConn, event string, params json.RawMessage) {
+	if !h.busCurrent(c) || (c.ident.Role == bus.RoleComponent && event != assistantwire.EventBroadcast) {
 		return
 	}
 	h.settleBus(c)
+	if event == assistantwire.EventBroadcast {
+		h.busBroadcastContext(ctx, c, params)
+		return
+	}
 	if f := busEvents[event]; f != nil {
 		f(h, c, params)
 	}
@@ -444,7 +457,7 @@ func (h *Hub) busEvent(c *busConn, event string, params json.RawMessage) {
 
 // refuse answers a handshake it will not take and hangs up a moment later, once the answer went out.
 func (c *busConn) refuse(h *Hub, err error) (any, error) {
-	h.logf("bus: [%s] %v: hanging up", c.ident.ID, err)
+	h.busSlog().Warn("bus: hanging up", slog.String("event", "hello_refused"), slog.String("manager", c.ident.ID), slog.Any("reason", err))
 	time.AfterFunc(200*time.Millisecond, func() { c.close(bus.CloseRefused, "wrong identity") })
 	return nil, &rpc.Error{Code: bus.CodeWrongIdentity, Message: err.Error()}
 }
@@ -702,7 +715,7 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 		}
 		return nil // a second handshake on the same connection
 	}
-	h.logf("bus: [%s] connected: host %q %s/%s, version %q", p.ID, p.Host, p.OS, p.Arch, p.Version)
+	h.busSlog().Info("bus: connected", slog.String("event", "connected"), slog.String("manager", p.ID), slog.String("host", p.Host), slog.String("os", p.OS), slog.String("arch", p.Arch), slog.String("version", p.Version))
 	h.busSeen(ctx, c.ident.ID, p.where())
 	h.busRosterChanged(ctx, c)
 	if c.ident.ID == assistantwire.AssistantID {
@@ -763,7 +776,7 @@ func (h *Hub) busEnded(c *busConn) {
 	h.forgetDevicesSentConn(c)
 	h.retireRelays(c.ident.ID, c) // its idle relay streams (extensions_relays.go)
 	if current {
-		h.logf("bus: [%s] disconnected", c.ident.ID)
+		h.busSlog().Info("bus: disconnected", slog.String("event", "disconnected"), slog.String("manager", c.ident.ID))
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if c.ident.Role == bus.RoleComponent {
@@ -930,6 +943,8 @@ func (c *busConn) callWithFrameDetail(ctx context.Context, method string, params
 	if params == nil {
 		params = map[string]any{}
 	}
+	ctx = rpc.WithTraceIfUnset(ctx, causaltrace.TraceparentOf(ctx))
+	ctx = rpc.WithLineageIfUnset(ctx, rpc.LineageID(causaltrace.LineageOf(ctx)))
 	err := c.peer.CallWithFrameDetail(ctx, method, params, out, detail)
 	switch {
 	case errors.Is(err, rpc.ErrDropped):
@@ -1221,7 +1236,7 @@ func (h *Hub) httpCaller(ctx context.Context, id string, large bool) (buswire.Ca
 }
 
 func (h *Hub) logBodyRefusal(id string, req assistantwire.HTTPRequest, code string) {
-	h.logf("bus: [%s] %s %s: the body stream was turned down (%s), sent inline", id, req.Method, req.Path, code)
+	h.busSlog().Warn("bus: body stream turned down, sent inline", slog.String("event", "body_stream_refused"), slog.String("manager", id), slog.String("method", req.Method), slog.String("path", loggedPath(req.Path)), slog.String("code", code))
 }
 
 // managerCan: manager id's current connection named capability in its manager.hello.

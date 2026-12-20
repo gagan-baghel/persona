@@ -2,6 +2,7 @@ package personaltodos
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -105,5 +106,47 @@ func TestListItemsWithoutMarkerStaysOwnerScope(t *testing.T) {
 	}
 	if modapi.PersonalTodoExtensionScope(port.seenCtx) {
 		t.Fatal("listItems must not mark its own context; the HTTP route owns the extension marker")
+	}
+}
+
+// P2: the list projection drops ScheduleOnly rows before responding, for every role. The
+// extension verdict path already excludes them too, so an undecidable schedule row cannot 503 the
+// collection and the row itself never reaches the caller.
+func TestListItemsDropsScheduleOnlyRows(t *testing.T) {
+	port := &scopeProbePort{items: []modapi.PersonalTodo{
+		{ID: "real", Title: "Real"},
+		{ID: "schedule", Title: "Scheduled task", ScheduleOnly: true},
+	}}
+	s := service{port: port, now: func() time.Time { return time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC) }}
+	out, err := s.listItems(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Items) != 1 || out.Items[0].ID != "real" {
+		t.Fatalf("items = %+v, want only the non-schedule row", out.Items)
+	}
+}
+
+// Full role keeps the raw port payload (linked tasks and hand-off receipts included); the privacy
+// filters are owned by the extension-scoped assistant path, not the module route.
+func TestListFullRolePassesPortPayloadUnfiltered(t *testing.T) {
+	port := &scopeProbePort{items: []modapi.PersonalTodo{{
+		ID: "t1", Title: "one",
+		LinkedTasks: []modapi.PersonalTodoLinkedTask{{ID: "task-1", Title: "linked"}},
+		Handoffs:    []modapi.PersonalTodoHandoff{{Kind: modapi.PersonalTodoHandoffConversation, Title: "handoff"}},
+	}}}
+	_, mux := newScopeProbeHost(t, port)
+	rec := getItems(t, mux, "full")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Items []modapi.PersonalTodo `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Items) != 1 || len(body.Items[0].LinkedTasks) != 1 || len(body.Items[0].Handoffs) != 1 {
+		t.Fatalf("full-role payload was filtered: %+v", body.Items)
 	}
 }

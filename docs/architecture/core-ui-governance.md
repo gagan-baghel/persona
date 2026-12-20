@@ -232,6 +232,63 @@ extension commands use their host's existing registration and enablement mechani
 project a placement, require explicit enablement before exposing a new optional entry. Do not add a
 parallel preferences store, protocol or client state machine.
 
+### Approved defaults (frozen transitional mechanism)
+
+A newly supported entry starts hidden unless the owner approved another default for that exact entry.
+[`approved-defaults.json`](../../spec/ui-governance/approved-defaults.json) lists each approval as a row: the entry,
+its region, the scopes it covers (`web:regular`, `web:compact`, …), the default (`more` or `pinned`) and the approval
+(source `#<PR or issue>`, date and the owner's words). [`approvals.py`](../../scripts/ci/ui_governance/approvals.py)
+reads it.
+
+> **Frozen as a transitional mechanism (#36134, part of #28869).** The table is closed to new stacking in principle:
+> new default-off surfaces should use a [parent gate](#parent-gates) instead, and the table is removed after the
+> parent-gate work (step 1) and region pinned budgets (step 2) migrate its rows. The single row present at the freeze
+> (`core/shell.side-workspace-new-tab`, #35887) is grandfathered and keeps its legacy shape; the base-diff check only
+> validates rows the change adds or modifies.
+
+- The checker reads the table from the trusted Git base, like the two manifests. A row counts only for changes after
+  the one that adds it, so a change cannot approve its own default. Add the row in a change of its own; the checker
+  prints each row a change adds, changes or removes (`approved default added: …`).
+- Every row a change **adds or changes** must carry `approval.url`: a verifiable public permalink to the owner's
+  approval on `github.com/nwverse/persona` — an issue/PR page or a specific `#issuecomment-<id>` anchor. A bare
+  `#<number>` plus relayed words is no longer enough, because a number alone does not prove the owner decision. A row
+  that only supplies the missing link to an unchanged grandfathered row is accepted as the intended upgrade.
+- A row lets that scope, region, entry and value pass as a newly supported default (`policy.failures()`), and lets
+  projection credit accept that value in place of `hidden` when the Go catalog and the typed binding both declare it.
+- It never allows raising an existing entry's default, changing a protected entry, or a scope or value it does not
+  name: those fail as before, and a different value names the approval it missed.
+- Deleting the table fails like deleting a manifest. With no rows, every new entry must start hidden.
+
+### Parent gates
+
+A managed region, or one entry in a region, may declare the feature or optional module that currently keeps it
+hidden in [`parent-gates.json`](../../spec/ui-governance/parent-gates.json). The manifest maps a
+`region` (and an optional `entry`) to a `parent_gate`, written as `"feature:<id>"` / `"module:<id>"` or as
+`{"kind": "feature", "id": "<id>"}`. [`gates.py`](../../scripts/ci/ui_governance/gates.py) resolves it.
+
+When the parent gate is **provably off by default**, the gate's new sub-placements may declare their target
+visibility (`more` or `pinned`) for the target form factor in both `policy.failures()` and the Web projection credit
+(`projection_credit()`), without an approved-defaults row. A region binding covers every entry in the region; an
+entry binding covers only the named entry. This is the supported path for a default-off Labs surface such as
+`side_workspace` (`stage: beta`).
+
+- **The gate state is read from the trusted Git base, never from the change under review.** Feature stages come from
+  the base's [`spec/features.yaml`](../../spec/features.yaml): `dev` and `beta` are off on the default stable
+  channel, while `stable` and `deprecated` ship on and `removed` means the switch has graduated. Optional-module
+  state comes from the base's `OptInModules()` list in `server/internal/modapi/modapi.go`; every other module is on
+  by default. A PR cannot add a fake feature to its own copy of `features.yaml`, reclassify a stable feature as beta
+  in the same change, or point at a gate the base does not know: each resolves to `on` or `unknown` and fails closed.
+- **Graduation gate.** When a referenced gate moves off→on in the merge (a stage upgrade to stable/deprecated, the id
+  disappearing, or an opt-in module leaving the list), or a binding is removed while the gate stays off, the checker
+  enumerates **every** supported, non-hidden default under the bound region or entry and fires one unified exposure-gate
+  block per entry. The owner must explicitly lower the default to hidden or land a public permalink approval before the
+  exposure ships. A simultaneous "add the pinned entry and flip the feature to stable" is caught, because graduation is
+  evaluated for gates referenced on either side.
+- A graduating gate also withholds the Web projection credit for its non-hidden controls, so the host guard cannot
+  keep crediting them while the exposure gate is open.
+- Parent gates do not weaken any other rule: existing entries still cannot increase exposure, protected entries stay
+  immutable, and a gate that is on or unreadable in the trusted base is a verification failure.
+
 ### Apple system hosts
 
 People who have already chosen a watch face, widget, shortcut or notification action should be able
@@ -327,8 +384,11 @@ remains a finding. Credit never erases a duplicate mount of the same identity.
    and `defaultVisibility: hidden`; the control's positive gate reads the exact projection field the binding maps to
    that same constant (a negated gate or an unknown field fails); the project function is imported from the same
    binding and is one of its declared projection builders; and the trusted facts (the Go catalog defaults plus the Web
-   registry `migratedHosts`) confirm the entry is hidden and this file is an approved consumer host. The control is
-   then bound to the stable entry id.
+   registry `migratedHosts`) confirm the entry is hidden and this file is an approved consumer host. An entry with an
+   [approved default](#approved-defaults) may declare that value instead of `hidden` when the Go catalog and the
+   binding agree on it. An entry under a [parent gate](#parent-gates) proven default-off in the trusted base may
+   likewise declare its matching `more`/`pinned` value; a gate that graduates in the change withholds the credit. The
+   control is then bound to the stable entry id.
 2. **Stable `.map` data instances** (`dataInstance` extracted by
    [`web_ast.mjs`](../../scripts/ci/ui_governance/web_ast.mjs)). A `.map()` mount of a component whose own definition
    carries a fully credited projection control is data repetition of that one authored definition when the key is
@@ -440,10 +500,11 @@ the sparse checkout. The parent reads candidate sources and policy as Git data. 
 candidate guards. A parent predating the page manifest grants zero exemptions.
 
 The [change checker](../../scripts/ci/changed_ratchets.py) protects itself, the whole
-[governance package](../../scripts/ci/ui_governance/), placement scripts and baseline, the two
-manifests, classification readers, ratchet helper, CI and merge entry points, review guidance, verifier
-and workflow. Guard edits trigger trusted placement parity. The manifests also have dedicated checks
-for slot losses, host moves and page eligibility. Deleting, blanking or redirecting a guard fails.
+[governance package](../../scripts/ci/ui_governance/), placement scripts and baseline, the slot and page
+manifests, the approved-defaults table and the parent-gates manifest, classification readers, ratchet helper, CI and
+merge entry points, review guidance, verifier and workflow. Guard edits trigger trusted placement parity. The
+manifests also have dedicated checks for slot losses, host moves and page eligibility. Deleting, blanking or
+redirecting a guard fails.
 The [integrity checks](../../scripts/ci/ui_governance/integrity.py) reject a smaller protection list,
 missing enforcement calls and lost runner steps. These structural checks cannot prove arbitrary code
 equivalent. Core owners review the behavior of the proposed checker and each new page audit.

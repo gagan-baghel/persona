@@ -128,7 +128,6 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       "core/conversation.goal-bar",
       "core/conversation.running-status-bar",
       "core/conversation.queue-strip",
-      "core/conversation.leader-timeline",
     ),
     {
       ...items(
@@ -675,6 +674,10 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   ],
   "shell.overlays-panels-and-widget-surfaces": [
     surface("core/shell.side-panel"),
+    {
+      ...items("core/shell.side-workspace", "core/shell.side-workspace-new-tab"),
+      migratedHosts: ["web/src/views/WorkspaceRow.tsx"],
+    },
     surface("core/shell.split-stage"),
     surface("core/shell.assistant-tray"),
     surface("core/shell.usage-popover"),

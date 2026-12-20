@@ -24,7 +24,8 @@ import sleep_ratchet  # noqa: E402
 import ui_placement_ratchet as placement
 import web_font_ratchet  # noqa: E402
 import wire_types_ratchet  # noqa: E402
-from ui_governance import discovery, native_host_guard as native, pages, registry, slots, web_host_guard as web
+from ui_governance import (approvals, discovery, gates, native_host_guard as native, pages, registry, slots,
+                           web_host_guard as web)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
 import host_bash  # noqa: E402
@@ -55,6 +56,36 @@ SHELL_CHAT_HOSTS = frozenset({
 
 def chat_host_path(file):
     return (SHELL_CHAT_DIR if file in SHELL_CHAT_HOSTS else CHAT_DIR) + file
+
+
+# The LeaderTimelineBar was the last real hidden-default core/conversation.chrome entry and retired in
+# #35466. Banner governance is generic, so the banner tests inject this synthetic hidden leaf into copies
+# of the real chrome projection and Web registry instead of resurrecting the deleted production id.
+DEMO_BANNER_ID = "core/conversation.demo-banner"
+DEMO_BANNER_CONST = "CONVERSATION_DEMO_BANNER"
+DEMO_BANNER_SWITCH = "showDemoBanner"
+
+
+def inject_hidden_demo_banner(chrome_text, registry_text):
+    chrome_text = chrome_text.replace(
+        'export const CONVERSATION_QUEUE_STRIP = "core/conversation.queue-strip" satisfies Banner["id"];',
+        'export const CONVERSATION_QUEUE_STRIP = "core/conversation.queue-strip" satisfies Banner["id"];\n'
+        f'export const {DEMO_BANNER_CONST} = "{DEMO_BANNER_ID}" satisfies Banner["id"];')
+    chrome_text = chrome_text.replace(
+        '[CONVERSATION_QUEUE_STRIP]: { defaultVisibility: "pinned" as UIPlacementVisibility },',
+        '[CONVERSATION_QUEUE_STRIP]: { defaultVisibility: "pinned" as UIPlacementVisibility },\n'
+        f'    [{DEMO_BANNER_CONST}]: {{ defaultVisibility: "hidden" as UIPlacementVisibility }},')
+    chrome_text = chrome_text.replace("  showQueueStrip: boolean;",
+                                      f"  showQueueStrip: boolean;\n  {DEMO_BANNER_SWITCH}: boolean;")
+    chrome_text = chrome_text.replace("  showQueueStrip: true,\n}",
+                                      f"  showQueueStrip: true,\n  {DEMO_BANNER_SWITCH}: false,\n}}")
+    chrome_text = chrome_text.replace("    showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),",
+                                      "    showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),\n"
+                                      f"    {DEMO_BANNER_SWITCH}: shown({DEMO_BANNER_CONST}),")
+    registry_text = registry_text.replace('      "core/conversation.queue-strip",\n    ),',
+                                          '      "core/conversation.queue-strip",\n'
+                                          f'      "{DEMO_BANNER_ID}",\n    ),')
+    return chrome_text, registry_text
 
 
 def go(first, second=0, note=False):
@@ -1197,33 +1228,33 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_message_display_mode_requires_projected_switches_and_history(self):
-        model, bar = (SHELL_CHAT_DIR + name for name in (
-            "message-display-mode.ts", "LeaderTimelineBar.tsx"))
+        # Phase 3B (#35466) retired the top timeline bar and the dual leader/relay switches. The surviving
+        # invariants are: foldBackground stays a derived expression of the hub policy plus the session
+        # full-log override, and a retired option vocabulary cannot be smuggled into the read-only reader.
+        model = SHELL_CHAT_DIR + "message-display-mode.ts"
         reader = CHAT_DIR + "ReadOnlyChatView.tsx"
 
         def seed():
             self.seed_header()
-            for path in (model, bar, reader):
+            for path in (model, reader):
                 self.write(path, (ROOT / path).read_text(encoding="utf-8"))
 
         self.on_main(seed)
         self.git("merge", "-q", "main")
-        self.edit(bar, "shrink-0 border-b", "shrink-0 border-t")
-        self.edit(bar, "title={status}", 'title="Activity summary"')
-        self.edit(model, "enabled: chrome", "enabled:  chrome")
-        self.commit("Keep the projected modes and adjust the bar style and copy")
+        # A comment-only clarification is still a free, non-semantic change.
+        self.edit(model, "is the single master switch.", "is the one master switch.")
+        self.commit("Clarify the unified fold comment")
         code, _, error = self.ui()
         self.assertEqual(code, 0, error)
-        self.edit(bar, "</Button>", "</Button><button onClick={forceMode}>Compact</button>")
+        self.edit(model,
+                  "const foldBackground = !fullLog && (assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain);",
+                  "const foldBackground = true;")
         self.edit(reader, "chatLines(tr.items, { collaborationRoles }",
                   'chatLines(tr.items, { collaborationRoles, leaderTimelineMode: "focused" }')
-        # The leader chrome gate is retiring with the timeline bar; the surviving core invariant is
-        # that foldBackground stays derived from the hub fold policy rather than hard-coded on.
-        self.edit(model, "assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain", "true")
-        self.commit("Try an extra switch, forced archive folding and a bypassed projection")
+        self.commit("Force folding and reintroduce a retired leader mode")
         code, _, error = self.ui()
         self.assertEqual(code, 1, error)
-        for path in (model, bar, reader):
+        for path in (model, reader):
             self.assertTrue(any(line.startswith(path + ":") for line in error.splitlines()), error)
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
@@ -1299,12 +1330,15 @@ class CoreUIGovernanceTests(CommandCase):
         frame = "web/src/views/shell/chat/ConversationFrame.tsx"
         host = 'export function ConversationFrame({chromePlacements}) { return <>%s</> }'
         page = HEADER + 'const page = <div><Header />%s<div data-chat-pane /></div>;'
-        banner = '<LeaderTimelineBar data-ui-placement="core/conversation.leader-timeline" />'
-        projected = '{chromePlacements.showLeaderTimeline && ' + banner + '}'
+        banner = f'<DemoBanner data-ui-placement="{DEMO_BANNER_ID}" />'
+        projected = "{chromePlacements." + DEMO_BANNER_SWITCH + " && " + banner + "}"
 
         def seed():
-            for path in (web.CHROME, placement.parity.WEB):
-                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+            chrome_text, registry_text = inject_hidden_demo_banner(
+                (ROOT / web.CHROME).read_text(encoding="utf-8"),
+                (ROOT / placement.parity.WEB).read_text(encoding="utf-8"))
+            self.write(web.CHROME, chrome_text)
+            self.write(placement.parity.WEB, registry_text)
             self.write(frame, host % "")
             self.seed_header(page % "")
 
@@ -1315,8 +1349,8 @@ class CoreUIGovernanceTests(CommandCase):
         code, _, error = self.ui()
         self.assertEqual(code, 0, error)
         for extra in ("<NewBanner />", "{ready && <Notice />}", '<div role="status">New</div>',
-                      banner, projected.replace("showLeaderTimeline", "showGoalBar"),
-                      projected.replace("leader-timeline", "unregistered"), projected):
+                      banner, projected.replace(DEMO_BANNER_SWITCH, "showGoalBar"),
+                      projected.replace(DEMO_BANNER_ID, "core/conversation.unregistered"), projected):
             with self.subTest(extra=extra):
                 self.write(frame, host % (projected + extra))
                 self.write(HEADER_PATH, page % "<UnregisteredBanner />")
@@ -1331,12 +1365,15 @@ class CoreUIGovernanceTests(CommandCase):
     def test_banner_id_import_must_match_the_projected_chrome_entry(self):
         frame = "web/src/views/shell/chat/ConversationFrame.tsx"
         host = 'export function ConversationFrame({chromePlacements}) { return <>%s</> }'
-        banner = '{chromePlacements.showLeaderTimeline && <LeaderTimelineBar data-ui-placement={timeline} />}'
-        source = 'import { CONVERSATION_LEADER_TIMELINE as timeline } from "../../chat/conversation-chrome-placements";'
+        banner = "{chromePlacements." + DEMO_BANNER_SWITCH + " && <DemoBanner data-ui-placement={timeline} />}"
+        source = f'import {{ {DEMO_BANNER_CONST} as timeline }} from "../../chat/conversation-chrome-placements";'
 
         def seed():
-            for path in (web.CHROME, placement.parity.WEB):
-                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+            chrome_text, registry_text = inject_hidden_demo_banner(
+                (ROOT / web.CHROME).read_text(encoding="utf-8"),
+                (ROOT / placement.parity.WEB).read_text(encoding="utf-8"))
+            self.write(web.CHROME, chrome_text)
+            self.write(placement.parity.WEB, registry_text)
             self.write(frame, host % "")
             self.seed_header(HEADER)
 
@@ -1344,14 +1381,14 @@ class CoreUIGovernanceTests(CommandCase):
         self.git("merge", "-q", "main")
         for imports, mount, allowed in (
             (source, banner, True),
-            (source, banner.replace("showLeaderTimeline", "showLeaderTimeline && !dismissed"), True),
-            (source, banner.replace("showLeaderTimeline", "showRelationBar && chromePlacements.showLeaderTimeline"), True),
+            (source, banner.replace(DEMO_BANNER_SWITCH, DEMO_BANNER_SWITCH + " && !dismissed"), True),
+            (source, banner.replace(DEMO_BANNER_SWITCH, "showRelationBar && chromePlacements." + DEMO_BANNER_SWITCH), True),
             (source, banner.replace(" && ", " ? ").replace("/>}", "/> : null}"), True),
             (source, banner.replace(" && ", " ? null : "), False),
-            (source.replace("LEADER_TIMELINE", "GOAL_BAR"), banner, False),
+            (source.replace(DEMO_BANNER_CONST, "CONVERSATION_GOAL_BAR"), banner, False),
             (source.replace("conversation-chrome-placements", "other"), banner, False),
             (source, banner.replace("{timeline}", '"timeline"'), False),
-            (source, banner.replace("showLeaderTimeline", "showLeaderTimeline || ready"), False),
+            (source, banner.replace(DEMO_BANNER_SWITCH, DEMO_BANNER_SWITCH + " || ready"), False),
             (source, banner + banner, False),
         ):
             with self.subTest(imports=imports, mount=mount):
@@ -2229,6 +2266,232 @@ class CoreUIGovernanceTests(CommandCase):
                 self.assertEqual(bool(failures), value != "hidden", error)
         self.assertIn("web:compact core/conversation.header: core/conversation.chat-width is newly supported", error)
         self.assertNotIn("web:regular", error)
+
+    def test_an_approved_default_counts_only_once_the_base_has_it(self):
+        self.on_main(lambda: (self.seed_parity(), self.seed_header()))
+        self.git("merge", "-q", "main")
+        catalog = placement.parity.CATALOG + "recommendation_chat.go"
+        header = "web/src/views/chat/conversation-header-placements.ts"
+        go_source = (self.repo / catalog).read_text(encoding="utf-8")
+        web_source = (self.repo / header).read_text(encoding="utf-8").replace(
+            'if (compact && item.id === CONVERSATION_CHAT_WIDTH) continue;', '')
+        key = "web:compact core/conversation.header: core/conversation.chat-width"
+
+        def table(default):
+            return json.dumps({"approved": [{
+                "entry": "core/conversation.chat-width", "region": "core/conversation.header", "scopes": ["web:compact"],
+                "default": default, "approval": {"source": "#1", "date": "2026-12-20", "words": "Offer it."}}]})
+
+        def failures():
+            change = changed_ratchets.Change(changed_ratchets.Repository(self.repo), "main", "change")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                found, _ = changed_ratchets.ui_placement_failures(change)
+            return "\n".join(found), out.getvalue()
+
+        self.write(catalog, go_source.replace('web(ConversationTasks, pinned),',
+                   'web(ConversationTasks, pinned), web("core/conversation.chat-width", more),'))
+        self.write(header, web_source.replace('return "hidden";', 'return formFactor === "compact" ? "more" : "hidden";'))
+        self.project(["web:compact"], "core/conversation.chat-width", "more")
+        self.write(approvals.PATH, table("more"))
+        self.commit("Offer chat width on compact Web and approve it in the same change")
+        found, printed = failures()
+        # A change cannot approve its own default: the row is shown, the default is still refused.
+        self.assertIn(f"{key} is newly supported: default must be hidden, not more", found)
+        self.assertNotIn("approved:", found)
+        self.assertIn(f"Core UI Governance: approved default added: {key} = more (#1, 2026-12-20)", printed)
+        self.git("rm", "-q", approvals.PATH)
+        self.commit("Leave the approval to its own change")
+        self.on_main(lambda: self.write(approvals.PATH, table("pinned")))
+        found, _ = failures()
+        self.assertIn(f"{key} is newly supported: default must be hidden, not more (approved: pinned, #1)", found)
+        self.on_main(lambda: self.write(approvals.PATH, table("more")))
+        found, printed = failures()
+        self.assertNotIn("core/conversation.chat-width", found)
+        self.assertNotIn("approved default", printed)
+        # The table is a guard input: a change cannot delete it or leave a malformed row in it.
+        self.git("merge", "-q", "main")
+        self.git("rm", "-q", approvals.PATH)
+        self.commit("Remove the approvals")
+        self.assertIn(f"{approvals.PATH}: the merge removes UI placement configuration or a guard", failures()[0])
+        self.write(approvals.PATH, table("hidden"))
+        self.commit("Approve a hidden default")
+        with self.assertRaisesRegex(changed_ratchets.CheckError, "a hidden default needs no approval"):
+            failures()
+
+    GATE_FEATURES_BETA = (
+        "features:\n"
+        "  - id: gate_lab\n"
+        "    summary: A default-off lab for parent-gate e2e coverage.\n"
+        "    stage: beta\n"
+    )
+
+    def placement_failures_direct(self):
+        change = changed_ratchets.Change(changed_ratchets.Repository(self.repo), "main", "change")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            found, _ = changed_ratchets.ui_placement_failures(change)
+        return "\n".join(found), out.getvalue()
+
+    def chat_width(self, visibility):
+        """Declare core/conversation.chat-width at one visibility on compact Web in all three contracts."""
+        catalog = placement.parity.CATALOG + "recommendation_chat.go"
+        header = "web/src/views/chat/conversation-header-placements.ts"
+        go_source = (self.repo / catalog).read_text(encoding="utf-8")
+        web_source = (self.repo / header).read_text(encoding="utf-8")
+        # Stop filtering chat-width out of the compact toolbar, and give its own case the target visibility while
+        # leaving the sibling direction-handoff/auto-rename cases hidden (a blanket return replacement would drift them).
+        web_source = web_source.replace(
+            'if (compact && item.id === CONVERSATION_CHAT_WIDTH) continue;', '')
+        shared = ('    case CONVERSATION_DIRECTION_HANDOFF:\n'
+                  '    case CONVERSATION_CHAT_WIDTH:\n'
+                  '    case CONVERSATION_AUTO_RENAME:\n'
+                  '      return "hidden";')
+        separate = ('    case CONVERSATION_DIRECTION_HANDOFF:\n'
+                    '    case CONVERSATION_AUTO_RENAME:\n'
+                    '      return "hidden";\n'
+                    '    case CONVERSATION_CHAT_WIDTH:\n'
+                    f'      return formFactor === "compact" ? "{visibility}" : "hidden";')
+        self.assertIn(shared, web_source)
+        web_source = web_source.replace(shared, separate, 1)
+        self.write(catalog, go_source.replace('web(ConversationTasks, pinned),',
+                   f'web(ConversationTasks, pinned), web("core/conversation.chat-width", {visibility}),'))
+        self.write(header, web_source)
+        self.project(["web:compact"], "core/conversation.chat-width", visibility)
+
+    def gate_manifest(self, region="core/conversation.header", gate="feature:gate_lab", entry=None):
+        row = {"region": region, "parent_gate": gate}
+        if entry is not None:
+            row["entry"] = entry
+        self.write(gates.PATH, json.dumps({"gates": [row]}))
+
+    def test_frozen_approval_table_e2e_rejects_a_new_row_without_a_public_link(self):
+        stock_row = {
+            "entry": "core/shell.side-workspace-new-tab", "region": "core/shell.side-workspace",
+            "scopes": ["web:compact", "web:regular"], "default": "pinned",
+            "approval": {"source": "#35887", "date": "2026-12-20",
+                         "words": "Grandfathered before the freeze.", "url": None},
+        }
+
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(approvals.PATH, json.dumps({"status": "frozen-transitional", "approved": [stock_row]}))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # The untouched grandfathered row alone stays compatible.
+        self.assertEqual(self.placement_failures_direct()[0], "")
+        # A newly added row citing only an issue number and relayed words is refused.
+        table = json.loads((self.repo / approvals.PATH).read_text(encoding="utf-8"))
+        table["approved"].append({
+            "entry": "core/conversation.chat-width", "region": "core/conversation.header",
+            "scopes": ["web:compact"], "default": "more",
+            "approval": {"source": "#36134", "date": "2026-12-20", "words": "Someone said it was fine."}})
+        self.write(approvals.PATH, json.dumps(table))
+        self.commit("Add a new approval without a public permalink")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("new frozen transition row", found)
+        self.assertIn("core/conversation.chat-width", found)
+        self.assertIn("approval.url", found)
+        # The same row with a verifiable public comment permalink passes the freeze rule.
+        table["approved"][-1]["approval"]["url"] = (
+            "https://github.com/nwverse/persona/issues/36134#issuecomment-1234567890")
+        self.write(approvals.PATH, json.dumps(table))
+        self.commit("Link the public approval permalink")
+        found, _ = self.placement_failures_direct()
+        self.assertNotIn("frozen transition row", found, found)
+
+    def test_parent_gate_allows_a_new_non_hidden_entry_without_an_approval_row(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.chat_width("more")
+        self.gate_manifest()
+        self.commit("Add a more default under the default-off gate_lab feature")
+        found, printed = self.placement_failures_direct()
+        self.assertNotIn("core/conversation.chat-width", found, found)
+        self.assertNotIn("parent_gate", found, found)
+        self.assertNotIn("approved default added", printed)
+
+    def test_parent_gate_fails_closed_for_a_feature_forged_only_in_the_head(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            # Trusted base knows gate_lab only as a stable, shipping feature.
+            self.write(gates.FEATURES_PATH,
+                       "features:\n"
+                       "  - id: gate_lab\n"
+                       "    stage: stable\n")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # The change tries to reclassify its own feature as default-off and bind the gate.
+        self.edit(gates.FEATURES_PATH, "stage: stable", "stage: beta")
+        self.chat_width("more")
+        self.gate_manifest()
+        self.commit("Reclassify gate_lab as beta in the same change")
+        found, _ = self.placement_failures_direct()
+        # The trusted base says stable, so the gate cannot justify exposure and the entry stays refused.
+        self.assertIn("ships on by default", found)
+        self.assertIn("core/conversation.chat-width", found)
+
+    def test_parent_gate_fails_closed_for_a_feature_absent_from_the_trusted_base(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, "features:\n  - id: known_lab\n    stage: beta\n")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # A brand-new feature id exists only in the change's own features.yaml.
+        self.write(gates.FEATURES_PATH,
+                   (self.repo / gates.FEATURES_PATH).read_text(encoding="utf-8")
+                   + "  - id: gate_lab\n    stage: beta\n")
+        self.chat_width("pinned")
+        self.gate_manifest()
+        self.commit("Invent a default-off feature and gate a pinned entry on it")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("absent from the trusted base", found)
+        self.assertIn("core/conversation.chat-width", found)
+
+    def test_parent_gate_graduation_enumerates_every_visible_entry(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest()
+            # A pinned sub-placement already live under the still-off gate.
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta", "stage: stable")
+        self.commit("Graduate gate_lab to stable without deciding the pinned default")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("graduation exposure gate", found)
+        self.assertIn("web:compact core/conversation.header: core/conversation.chat-width", found)
+
+    def test_parent_gate_binding_removal_is_a_graduation(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest()
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # Remove the binding row while keeping the manifest (deleting the file is blocked separately).
+        self.write(gates.PATH, json.dumps({"gates": []}))
+        self.commit("Remove the parent-gate binding while the feature stays beta")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("binding was removed while", found)
+        self.assertIn("core/conversation.chat-width", found)
 
     def test_existing_defaults_survive_formatting_and_can_be_lowered_but_not_raised(self):
         self.on_main(self.seed_parity)

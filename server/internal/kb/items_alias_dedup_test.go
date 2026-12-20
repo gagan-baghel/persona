@@ -331,7 +331,7 @@ func TestAliasDedupNeverRemovesBodyOrDifferentCanonicalKey(t *testing.T) {
 func TestLinkStubAfterCanonicalMergeDoesNotRecreateHollowAlias(t *testing.T) {
 	e := testEngine(t, nil)
 	const (
-		aliasID     = "aliasMessageA"
+		aliasID     = "abcdefghijklmnopqrstuvwxyz1"
 		canonicalID = "docCanonicalMessageA"
 	)
 	canonical := aliasTestCanonical(canonicalID, "source_doc:canonicalMessageA", 2, "canonical body")

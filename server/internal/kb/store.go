@@ -279,11 +279,12 @@ type Item struct {
 
 // Store reads and writes the data dir. Writes of one entity are serialized; files are replaced atomically.
 type Store struct {
-	prompt   atomic.Pointer[promptSnapshot]
-	readOnly bool
-	Dir      string
-	meta     metaCache     // decoded chats' and projects' meta.json (meta_cache.go)
-	itemMeta itemMetaCache // item JSON metadata without Content (items_meta_cache.go)
+	prompt                  atomic.Pointer[promptSnapshot]
+	readOnly                bool
+	Dir                     string
+	projectList, peopleList entryIndex    // immutable rows, published under metaMu
+	meta                    metaCache     // decoded chats' and projects' meta.json (meta_cache.go)
+	itemMeta                itemMetaCache // item JSON metadata without Content (items_meta_cache.go)
 	// itemAliases is the lazily loaded canonical-name lookup used by link-stub ingestion.
 	itemAliases itemAliasIndex
 	mu          sync.Mutex
@@ -303,6 +304,7 @@ type Store struct {
 	recordingWrite    func(string, []byte) error // per-store candidate fault injection
 	recordingReadWait func()                     // per-store read-entry observation for concurrency tests
 	itemMetaReadDone  func()                     // per-store metadata-miss observation for cancellation tests
+	itemFullReads     atomic.Int64               // full-body Item reads, for N+1 regression assertions
 	recordingRemove   func(string) error         // per-store commit fault injection
 
 	dedupeMu sync.Mutex // projects/.dedupe.json's read-modify-write (dedupe.go)
@@ -640,6 +642,7 @@ func (s *Store) PutProject(p *Project) error {
 }
 
 func (s *Store) Item(kind, id string) (*Item, bool) {
+	s.itemFullReads.Add(1)
 	var it Item
 	ok, err := readJSON(filepath.Join(s.Dir, kind, SafeID(id)+".json"), &it)
 	if !ok || err != nil {

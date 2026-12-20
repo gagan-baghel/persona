@@ -44,6 +44,9 @@ import persona.core.contracts.api.ResolveOutcome
 import persona.core.contracts.api.ReviewApi
 import persona.core.contracts.api.SshHostKey
 import persona.core.contracts.api.TasksApi
+import persona.core.contracts.api.SessionGitMergeMethod
+import persona.core.contracts.api.SessionGitStashEntry
+import persona.core.contracts.api.SessionGitStashOp
 import persona.core.contracts.api.TerminalSize
 import persona.core.contracts.api.TerminalTransport
 import persona.core.contracts.api.UsageDay
@@ -201,6 +204,22 @@ class SpatialAppController(
         isCurrentLiveConnection = runtime::isCurrentLiveConnection,
     )
 
+    private val sessionGitWriteCoordinator = SpatialSessionGitWriteCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        onRefreshSessionFiles = { key, expectedGen ->
+            knowledgeAndFilesCoordinator.refreshSessionFiles(key, expectedGen)
+        },
+        onInvalidateFilesRefreshLocked = { key ->
+            knowledgeAndFilesCoordinator.invalidateSessionFilesRefreshLocked(key)
+        },
+    )
+
     private val savedPromptsCoordinator = SpatialSavedPromptsCoordinator(
         hubStorageLock = runtime.hubStorageLock,
         state = _state,
@@ -210,6 +229,33 @@ class SpatialAppController(
         activeLiveConnectionLocked = { runtime.activeLiveConnection },
         activeDemoHubLocked = { runtime.activeDemoHub },
         isCurrentHubGen = runtime::isCurrentHubGen,
+    )
+
+    private val knowledgeCoordinator: SpatialKnowledgeCoordinator = SpatialKnowledgeCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        activeHubScopeLocked = { runtime.activeHubScope },
+        activeTokenLocked = { runtime.activeToken },
+        activeHubUrlLocked = { runtime.activeHubUrl },
+        isCurrentLiveConnection = runtime::isCurrentLiveConnection,
+    )
+
+    private val worktreesCoordinator: SpatialWorktreesCoordinator = SpatialWorktreesCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        activeHubScopeLocked = { runtime.activeHubId },
+        activeTokenLocked = { runtime.activeToken },
+        activeHubUrlLocked = { runtime.activeHubUrl },
     )
 
     private val starredMessagesCoordinator = SpatialStarredMessagesCoordinator(
@@ -669,11 +715,14 @@ class SpatialAppController(
         terminalCoordinator = terminalCoordinator,
         parityCoordinator = parityCoordinator,
         knowledgeAndFilesCoordinator = knowledgeAndFilesCoordinator,
+        knowledgeCoordinator = knowledgeCoordinator,
+        sessionGitWriteCoordinator = sessionGitWriteCoordinator,
         savedPromptsCoordinator = savedPromptsCoordinator,
         starredMessagesCoordinator = starredMessagesCoordinator,
         agentLifecycleCoordinator = agentLifecycleCoordinator,
         agentModesCoordinator = agentModesCoordinator,
         terminalPanesCoordinator = terminalPanesCoordinator,
+        worktreesCoordinator = worktreesCoordinator,
         swarmBoardCoordinator = swarmBoardCoordinator,
         machineMetricsCoordinator = machineMetricsCoordinator,
         serverSettingsCoordinator = serverSettingsCoordinator,
@@ -780,7 +829,7 @@ class SpatialAppController(
         swarmBoardCoordinator.reconcileVisibility()
         if (destination != null && !forceWeb && destination in NativeSpatialWorkbenchDestinations) {
             if (destination == HubWebDestination.Knowledge) {
-                knowledgeAndFilesCoordinator.refreshKnowledge()
+                knowledgeCoordinator.refreshKnowledge()
             } else {
                 refreshHubParity()
             }
@@ -789,14 +838,139 @@ class SpatialAppController(
 
     // ---- Knowledge, Files, and Hub Parity Workbenches ----
 
-    fun selectKnowledgeKind(kind: KnowledgeKind) = knowledgeAndFilesCoordinator.selectKnowledgeKind(kind)
-    fun refreshKnowledge() = knowledgeAndFilesCoordinator.refreshKnowledge()
-    fun updateKnowledgeSearch(query: String) = knowledgeAndFilesCoordinator.updateKnowledgeSearch(query)
-    fun openKnowledgeEntry(kind: KnowledgeKind, id: String) = knowledgeAndFilesCoordinator.openKnowledgeEntry(kind, id)
-    fun closeKnowledgeEntry() = knowledgeAndFilesCoordinator.closeKnowledgeEntry()
-    fun refreshSessionFiles(sessionKey: SessionKey) = knowledgeAndFilesCoordinator.refreshSessionFiles(sessionKey)
-    fun toggleSessionFileDiff(sessionKey: SessionKey, path: String, staged: Boolean) =
-        knowledgeAndFilesCoordinator.toggleSessionFileDiff(sessionKey, path, staged)
+    fun selectKnowledgeKind(kind: KnowledgeKind, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.selectKnowledgeKind(kind, expectedHubGen)
+    fun selectKnowledgeTag(tag: String?, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.selectKnowledgeTag(tag, expectedHubGen)
+    fun refreshKnowledge(expectedHubGen: Long? = null) =
+        knowledgeCoordinator.refreshKnowledge(expectedHubGen = expectedHubGen)
+    fun updateKnowledgeSearch(query: String, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.updateKnowledgeSearch(query, expectedHubGen)
+    fun openKnowledgeEntry(kind: KnowledgeKind, id: String, query: String? = null, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.openKnowledgeEntry(kind, id, query, expectedHubGen)
+    fun closeKnowledgeEntry(expectedHubGen: Long? = null) =
+        knowledgeCoordinator.closeKnowledgeEntry(expectedHubGen)
+    fun dismissKnowledgeFeedback(expectedHubGen: Long? = null) =
+        knowledgeCoordinator.dismissFeedback(expectedHubGen)
+    fun dismissKnowledgeLessonConflictDraft(expectedHubGen: Long? = null) =
+        knowledgeCoordinator.dismissLessonConflictDraft(expectedHubGen)
+    fun saveKnowledgeEntryMetadata(
+        kind: KnowledgeKind,
+        id: String,
+        draft: SpatialKnowledgeEditDraft,
+        expectedHubGen: Long? = null,
+    ) = knowledgeCoordinator.saveEntryMetadata(kind, id, draft, expectedHubGen)
+    fun mutateProjectMilestone(
+        projectId: String,
+        edit: persona.core.contracts.api.KnowledgeMilestoneEdit,
+        expectedHubGen: Long? = null,
+    ) = knowledgeCoordinator.mutateProjectMilestone(projectId, edit, expectedHubGen)
+    fun undoProjectTreeEdit(projectId: String, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.undoProjectTreeEdit(projectId, expectedHubGen)
+    fun removeKnowledgeRelatedLink(
+        entryKind: KnowledgeKind,
+        entryId: String,
+        linkKind: KnowledgeKind,
+        linkId: String,
+        lockLists: Boolean,
+        expectedHubGen: Long? = null,
+    ) = knowledgeCoordinator.removeRelatedLink(entryKind, entryId, linkKind, linkId, lockLists, expectedHubGen)
+    fun restoreKnowledgeRelatedLink(
+        entryKind: KnowledgeKind,
+        entryId: String,
+        linkKind: KnowledgeKind,
+        linkId: String,
+        expectedHubGen: Long? = null,
+    ) = knowledgeCoordinator.restoreRelatedLink(entryKind, entryId, linkKind, linkId, expectedHubGen)
+    fun reloadProjectLessons(projectId: String, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.loadProjectLessons(projectId, expectedHubGen)
+    fun editProjectLesson(projectId: String, lessonId: String, text: String, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.editProjectLesson(projectId, lessonId, text, expectedHubGen)
+    fun deleteProjectLesson(projectId: String, lessonId: String, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.deleteProjectLesson(projectId, lessonId, expectedHubGen)
+    fun setKnowledgeTopicsCurationEnabled(enabled: Boolean, expectedHubGen: Long? = null) =
+        knowledgeCoordinator.setTopicsCurationEnabled(enabled, expectedHubGen)
+    fun refreshSessionFiles(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        knowledgeAndFilesCoordinator.refreshSessionFiles(sessionKey, expectedHubGen)
+    fun toggleSessionFileDiff(sessionKey: SessionKey, path: String, staged: Boolean, expectedHubGen: Long? = null) =
+        knowledgeAndFilesCoordinator.toggleSessionFileDiff(sessionKey, path, staged, expectedHubGen)
+    fun selectSessionFilesTab(sessionKey: SessionKey, tab: SpatialSessionFilesTab, expectedHubGen: Long? = null) =
+        knowledgeAndFilesCoordinator.selectSessionFilesTab(sessionKey, tab, expectedHubGen)
+    fun browseSessionDirectory(
+        sessionKey: SessionKey,
+        path: String? = null,
+        forceRefresh: Boolean = false,
+        expectedHubGen: Long? = null,
+    ) = knowledgeAndFilesCoordinator.browseSessionDirectory(sessionKey, path, forceRefresh, expectedHubGen)
+    fun navigateSessionDirectoryUp(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        knowledgeAndFilesCoordinator.navigateSessionDirectoryUp(sessionKey, expectedHubGen)
+    fun updateSessionFileSearch(sessionKey: SessionKey, query: String, expectedHubGen: Long? = null) =
+        knowledgeAndFilesCoordinator.updateSessionFileSearch(sessionKey, query, expectedHubGen)
+    fun openSessionFilePreview(sessionKey: SessionKey, path: String, expectedHubGen: Long? = null) =
+        knowledgeAndFilesCoordinator.openSessionFilePreview(sessionKey, path, expectedHubGen)
+    fun closeSessionFilePreview(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        knowledgeAndFilesCoordinator.closeSessionFilePreview(sessionKey, expectedHubGen)
+
+    fun dismissSessionGitWriteFeedback(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        sessionGitWriteCoordinator.dismissFeedback(sessionKey, expectedHubGen)
+    fun stageSessionGitFiles(
+        sessionKey: SessionKey,
+        paths: List<String>,
+        unstage: Boolean = false,
+        expectedHubGen: Long? = null,
+    ) = sessionGitWriteCoordinator.stageFiles(sessionKey, paths, unstage, expectedHubGen)
+    fun stageAllSessionGitFiles(sessionKey: SessionKey, unstage: Boolean, expectedHubGen: Long? = null) =
+        sessionGitWriteCoordinator.stageAll(sessionKey, unstage, expectedHubGen)
+    fun commitSessionGitChanges(sessionKey: SessionKey, message: String, expectedHubGen: Long? = null) =
+        sessionGitWriteCoordinator.commitChanges(sessionKey, message, expectedHubGen)
+    fun pullSessionGitBranch(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        sessionGitWriteCoordinator.pullBranch(sessionKey, expectedHubGen)
+    fun pushSessionGitBranch(
+        sessionKey: SessionKey,
+        setUpstream: Boolean = false,
+        expectedHubGen: Long? = null,
+    ) = sessionGitWriteCoordinator.pushBranch(sessionKey, setUpstream, expectedHubGen)
+    fun loadSessionGitBranches(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        sessionGitWriteCoordinator.loadBranches(sessionKey, expectedHubGen)
+    fun switchOrCreateSessionGitBranch(
+        sessionKey: SessionKey,
+        branch: String,
+        create: Boolean = false,
+        from: String? = null,
+        expectedHubGen: Long? = null,
+    ) = sessionGitWriteCoordinator.switchOrCreateBranch(sessionKey, branch, create, from, expectedHubGen)
+    fun loadSessionGitStashes(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        sessionGitWriteCoordinator.loadStashes(sessionKey, expectedHubGen)
+    fun pushSessionGitStash(
+        sessionKey: SessionKey,
+        message: String? = null,
+        includeUntracked: Boolean = true,
+        expectedHubGen: Long? = null,
+    ) = sessionGitWriteCoordinator.pushStash(sessionKey, message, includeUntracked, expectedHubGen)
+    fun mutateSessionGitStash(
+        sessionKey: SessionKey,
+        entry: SessionGitStashEntry,
+        op: SessionGitStashOp,
+        expectedHubGen: Long? = null,
+    ) = sessionGitWriteCoordinator.mutateStash(sessionKey, entry, op, expectedHubGen)
+    fun loadSessionGitPullRequest(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        sessionGitWriteCoordinator.loadPullRequest(sessionKey, expectedHubGen)
+    fun createSessionGitPullRequest(
+        sessionKey: SessionKey,
+        title: String,
+        body: String = "",
+        base: String? = null,
+        draft: Boolean = false,
+        expectedHubGen: Long? = null,
+    ) = sessionGitWriteCoordinator.createPullRequest(sessionKey, title, body, base, draft, expectedHubGen)
+    fun mergeSessionGitPullRequest(
+        sessionKey: SessionKey,
+        number: Int,
+        method: SessionGitMergeMethod?,
+        auto: Boolean = false,
+        autoOff: Boolean = false,
+        expectedHubGen: Long? = null,
+    ) = sessionGitWriteCoordinator.mergePullRequest(sessionKey, number, method, auto, autoOff, expectedHubGen)
 
     fun refreshHubParity(automatic: Boolean = false) {
         parityCoordinator.refreshHubParity(coalesceIfActive = automatic)
@@ -1753,7 +1927,17 @@ class SpatialAppController(
         cwd: String? = null,
         launcherName: String? = null,
         expectedHubGen: Long? = null,
-    ) = messageSendCoordinator.startQuickAgentSession(machineId, agent, cwd, launcherName, expectedHubGen)
+        workspaceId: String? = null,
+        host: String? = null,
+    ) = messageSendCoordinator.startQuickAgentSession(
+        machineId = machineId,
+        agent = agent,
+        cwd = cwd,
+        launcherName = launcherName,
+        expectedHubGen = expectedHubGen,
+        workspaceId = workspaceId,
+        host = host,
+    )
     fun interruptSession(sessionKey: SessionKey, expectedHubGen: Long? = null) =
         messageSendCoordinator.interruptSession(sessionKey, expectedHubGen)
 
@@ -1790,6 +1974,73 @@ class SpatialAppController(
         agentLifecycleCoordinator.dismissError(sessionKey)
 
     // ---- Native Standalone Terminal Panes & Home Shell (Wave 16) ----
+
+    // ---- Native Worktree Manager (Wave 31) ----
+
+    fun refreshMachineWorktrees(machineId: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.refreshMachineWorktrees(machineId, expectedHubGen)
+
+    fun dismissWorktreeMachineFeedback(machineId: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.dismissMachineFeedback(machineId, expectedHubGen)
+
+    fun openCreateWorktree(target: SpatialWorktreeTarget, expectedHubGen: Long? = null) =
+        worktreesCoordinator.openCreateWorktree(target, expectedHubGen)
+
+    fun closeCreateWorktree(expectedHubGen: Long? = null) =
+        worktreesCoordinator.closeCreateWorktree(expectedHubGen)
+
+    fun prepareCreateWorktree(sourceKey: String, force: Boolean = true, expectedHubGen: Long? = null) =
+        worktreesCoordinator.prepareCreateWorktree(sourceKey, force, expectedHubGen)
+
+    fun switchToBasicCreateWorktree(sourceKey: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.switchToBasicCreate(sourceKey, expectedHubGen)
+
+    fun updateCreateWorktreeDraft(
+        sourceKey: String,
+        expectedHubGen: Long? = null,
+        transform: (SpatialWorktreeDraft, persona.core.contracts.api.WorktreePrepare?) -> SpatialWorktreeDraft,
+    ) = worktreesCoordinator.updateCreateDraft(sourceKey, expectedHubGen, transform)
+
+    fun searchWorktreeSources(sourceKey: String, query: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.searchWorktreeSources(sourceKey, query, expectedHubGen)
+
+    fun saveWorktreePreset(
+        sourceKey: String,
+        name: String,
+        directories: String,
+        expectedHubGen: Long? = null,
+    ) = worktreesCoordinator.saveWorktreePreset(sourceKey, name, directories, expectedHubGen)
+
+    fun submitCreateWorktree(sourceKey: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.submitCreateWorktree(sourceKey, expectedHubGen)
+
+    fun resetCreatedWorktree(sourceKey: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.resetCreatedWorktree(sourceKey, expectedHubGen)
+
+    fun openRenameWorktree(target: SpatialWorktreeTarget, expectedHubGen: Long? = null) =
+        worktreesCoordinator.openRenameWorktree(target, expectedHubGen)
+
+    fun closeRenameWorktree(expectedHubGen: Long? = null) =
+        worktreesCoordinator.closeRenameWorktree(expectedHubGen)
+
+    fun renameWorktree(target: SpatialWorktreeTarget, newName: String, expectedHubGen: Long? = null) =
+        worktreesCoordinator.renameWorktree(target, newName, expectedHubGen)
+
+    fun openAndPreviewDeleteWorktree(target: SpatialWorktreeTarget, expectedHubGen: Long? = null) =
+        worktreesCoordinator.openAndPreviewDeleteWorktree(target, expectedHubGen)
+
+    fun closeDeleteWorktree(expectedHubGen: Long? = null) =
+        worktreesCoordinator.closeDeleteWorktree(expectedHubGen)
+
+    fun confirmDeleteWorktree(
+        target: SpatialWorktreeTarget,
+        discardChanges: Boolean,
+        deleteBranch: Boolean,
+        expectedHubGen: Long? = null,
+    ) = worktreesCoordinator.confirmDeleteWorktree(target, discardChanges, deleteBranch, expectedHubGen)
+
+    fun reconcileDeleteWorktree(target: SpatialWorktreeTarget, expectedHubGen: Long? = null) =
+        worktreesCoordinator.reconcileDeleteWorktree(target, expectedHubGen)
 
     internal var terminalPanesOverrideForTest: persona.core.contracts.api.TerminalPanes?
         get() = terminalPanesCoordinator.terminalPanesOverride

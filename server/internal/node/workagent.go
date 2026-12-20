@@ -246,7 +246,7 @@ func cursorStartMode(mode string) string { return cmp.Or(mode, proto.ModeBypass)
 func cursorModeFlags(mode string) string { return agentexec.CursorModeFlags(mode) }
 
 // agyStartMode is the permission mode an agy start runs in: the one it names, else Allow all, as Persona starts Claude
-// Code. plan never gets here: a read-only start on a work agent is refused (control.go).
+// Code. A new terminal start with plan runs --mode plan unless EnforceReadonly is requested or the launcher conflicts.
 func agyStartMode(mode string) string { return cmp.Or(mode, proto.ModeBypass) }
 
 // agyAutoModeUnavailable reports whether this node's connected Antigravity runtime has advertised a restricted

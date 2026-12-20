@@ -51,6 +51,7 @@ import persona.core.contracts.UIPlacementEdit
 import persona.core.contracts.UIPlacementEditResult
 import persona.core.contracts.UIPlacementEditor
 import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.UIPlacementGroupedUndoEdit
 import persona.core.contracts.UIPlacementSnapshot
 import persona.core.contracts.UIPlacementVisibilityEdit
 import persona.core.contracts.api.AssistantManagerChoice
@@ -66,6 +67,7 @@ import persona.core.contracts.generated.UIPlacementLayout
 import persona.core.contracts.generated.UIPlacementID
 import persona.core.contracts.generated.UIPlacementLeaf
 import persona.core.contracts.generated.UIPlacementMoveBefore
+import persona.core.contracts.generated.UIPlacementProtectedUndo
 import persona.core.contracts.generated.UIPlacementRecommendation
 import persona.core.contracts.generated.UIPlacementRegionID
 import persona.core.contracts.generated.UIPlacementRevision
@@ -73,6 +75,7 @@ import persona.core.contracts.generated.UIPlacementScope
 import persona.core.contracts.generated.UIPlacementSetEntryVariant
 import persona.core.contracts.generated.UIPlacementSetVisibility
 import persona.core.contracts.generated.UIPlacementTarget
+import persona.core.contracts.generated.UIPlacementUndoGroupedAdoption
 import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.designsystem.AppStyle
 import persona.core.designsystem.LocalWindowLayout
@@ -184,6 +187,49 @@ class ConversationPlacementSettingsTest {
             assertEquals(1, editor.refreshes)
             assertEquals(1, editor.visibilityEdits.size)
         }
+    }
+
+    @Test fun protectedUndoRowSendsTheRevisionBoundUndoAndHidesAfterRestore() {
+        val adopted = snapshot("adopted", Triple(phone, Action.Find, UIPlacementVisibility.Pinned))
+            .copy(protectedUndo = UIPlacementProtectedUndo(UIPlacementRevision("adopted"), listOf(phone)))
+        editor.state.value = UIPlacementEditorState(adopted, UIPlacementAccess.Ready)
+        show { ProtectedUndoPlacementItem(editor) }
+        rule.onNodeWithText("Undo last layout change").assertIsEnabled()
+        rule.onNodeWithText("Undo last layout change").performClick()
+        rule.runOnIdle {
+            val (preview, change) = editor.edits.single()
+            assertEquals("adopted", preview.layout.revision.raw)
+            assertTrue(change is UIPlacementGroupedUndoEdit)
+            assertEquals(UIPlacementRevision("adopted"), (change as UIPlacementGroupedUndoEdit).revision)
+            val operation = change.patch(preview).operations.single() as UIPlacementUndoGroupedAdoption
+            assertEquals(UIPlacementRevision("adopted"), operation.revision)
+            editor.complete(snapshot("restored", Triple(phone, Action.Find, UIPlacementVisibility.More)))
+        }
+        rule.runOnIdle {}
+        rule.onNodeWithText("Undo last layout change").assertDoesNotExist()
+    }
+
+    @Test fun protectedUndoConflictKeepsTheRereadStateAndShowsTheReconciledMessage() {
+        val adopted = snapshot("adopted", Triple(phone, Action.Find, UIPlacementVisibility.Pinned))
+            .copy(protectedUndo = UIPlacementProtectedUndo(UIPlacementRevision("adopted")))
+        editor.state.value = UIPlacementEditorState(adopted, UIPlacementAccess.Ready)
+        show { ProtectedUndoPlacementItem(editor) }
+        rule.onNodeWithText("Undo last layout change").performClick()
+        rule.runOnIdle {
+            assertEquals(1, editor.edits.size)
+            // The reader has already reread the newer owner state; its marker is gone.
+            editor.complete(snapshot("concurrent", Triple(phone, Action.Find, UIPlacementVisibility.Hidden)),
+                UIPlacementEditResult.Conflict)
+        }
+        rule.onNodeWithText("The layout has changed. Review the current choice and try again.").assertExists()
+        rule.onNodeWithText("Undo last layout change").assertDoesNotExist()
+    }
+
+    @Test fun protectedUndoRowIsAbsentOnOldHubsWithoutAMarker() {
+        editor.state.value = UIPlacementEditorState(snapshot("legacy"), UIPlacementAccess.Ready)
+        show { ProtectedUndoPlacementItem(editor) }
+        rule.onNodeWithText("Undo last layout change").assertDoesNotExist()
+        assertTrue(editor.edits.isEmpty())
     }
 
     @Test fun privateEditorWritesTheVisibleAssistantsPromptAndDismissesTheOldSelectionOnSwitch() {

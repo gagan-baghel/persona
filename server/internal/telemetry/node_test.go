@@ -225,3 +225,78 @@ func TestNodeSendCarriedOnTheWay(t *testing.T) {
 		t.Errorf("message.node spans:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// A message typed into a terminal's Claude (Wrote(true)) keeps its span past input_written: the node answers only once its
+// look at the transcript is over (#36087), and transcript_confirmed (the transcript showed it) or transcript_unconfirmed
+// (the window ran out) ends the span, with how the send ended. The Handed after it and End make no second line or end.
+func TestNodeSendTypedRunsOnToTheTranscript(t *testing.T) {
+	quietEnv(t)
+	rc, url := newReceiver(t)
+	r := Start("persona-node", "v1", map[string]string{envEndpoint: url, envSampler: "parentbased_always_on"}, nil, t.Logf)
+	if r == nil {
+		t.Fatal("did not start")
+	}
+	key := new(int)
+	SendPhase(key, SendOrigin{}, phaseDispatched, 0, true)
+	parent := SendTrace(key)
+	var lines []string
+	logf := func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+	for _, c := range []struct {
+		seen bool
+		err  error
+	}{{true, nil}, {false, nil}, {false, errors.New("stuck in the box")}} {
+		ctx := WithNodeSend(context.Background(), BeginNodeSend(logf, "a1b2c3d4e5f60718", parent))
+		timing := NodeSendOf(ctx).Via("terminal")
+		timing.Wrote(true)
+		if timing.span.ended.Load() {
+			t.Fatal("input_written ended the span of a send that awaits its transcript")
+		}
+		timing.Confirmed(c.seen, c.err)
+		_ = timing.Handed(c.err)
+		timing.End(c.err)
+	}
+	SendPhase(key, SendOrigin{}, phaseDelivered, time.Millisecond, true)
+	r.Stop()
+
+	if len(lines) != 6 || !strings.Contains(lines[0], "phase=input_written") || !strings.Contains(lines[1], "phase=transcript_confirmed ") ||
+		!strings.Contains(lines[3], "phase=transcript_unconfirmed ") || !strings.Contains(lines[5], "phase=transcript_unconfirmed elapsed_ms") ||
+		!strings.HasSuffix(lines[5], "ok=false") {
+		t.Errorf("send_timing lines %q; want input_written and the look's end, once each", lines)
+	}
+	rc.mu.Lock()
+	defer rc.mu.Unlock()
+	got := []string{}
+	for _, body := range rc.bodies["/v1/traces"] {
+		var req coltrace.ExportTraceServiceRequest
+		if err := proto.Unmarshal(body, &req); err != nil {
+			t.Fatal(err)
+		}
+		for _, rs := range req.ResourceSpans {
+			for _, ss := range rs.ScopeSpans {
+				for _, s := range ss.Spans {
+					if s.Name != spanNode {
+						continue
+					}
+					line := s.Status.GetCode().String() + ":"
+					for _, a := range s.Attributes {
+						if v := a.Value.GetStringValue(); v != "" {
+							line += " " + a.Key + "=" + v
+						} else {
+							line += " " + a.Key
+						}
+					}
+					got = append(got, line)
+				}
+			}
+		}
+	}
+	slices.Sort(got)
+	want := []string{
+		"STATUS_CODE_ERROR: persona.node.route=terminal persona.node.t.input_written persona.node.t.transcript_unconfirmed persona.send.outcome=failed",
+		"STATUS_CODE_UNSET: persona.node.route=terminal persona.node.t.input_written persona.node.t.transcript_confirmed persona.send.outcome=ok",
+		"STATUS_CODE_UNSET: persona.node.route=terminal persona.node.t.input_written persona.node.t.transcript_unconfirmed persona.send.outcome=ok",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("message.node spans:\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

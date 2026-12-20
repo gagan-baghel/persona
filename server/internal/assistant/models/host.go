@@ -184,6 +184,7 @@ type Component struct {
 	gatewayModels      gatewayModelRefreshes
 	purposeHealth      PurposeHealthBook
 	terminalCooldown   terminalCooldownBook
+	canary             modelCanaryBook
 	ratePace           channelpace.Coordinator
 	terminalCfgMu      sync.Mutex
 	terminalCfgAt      time.Time

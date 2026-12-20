@@ -16,9 +16,9 @@ func IsUnknownMethodErr(err error) bool {
 		return false
 	}
 	var coded *rpc.Error
-	if errors.As(err, &coded) && coded.Code == CodeUnknownMethod {
+	if errors.As(err, &coded) && (coded.Code == CodeUnknownMethod || coded.Code == "method_not_found") {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "unknown method") || strings.Contains(msg, "no handler for")
+	return strings.Contains(msg, "unknown method") || strings.Contains(msg, "no handler for") || strings.Contains(msg, "method not found")
 }

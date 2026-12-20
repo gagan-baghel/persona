@@ -19,8 +19,9 @@ import (
 
 // Ingest durably archives a source's messages. Nonempty IDs are scoped by the
 // exact source and chat, and first-write-wins: replay or an edited body with the
-// same ID adds nothing. Missing IDs retain legacy append behavior. Old Markdown
-// has no recoverable IDs, so only messages ingested with receipts are replay-safe.
+// same ID never adds another line. Live replays can still supply missing document
+// links. Missing IDs retain legacy append behavior. Old Markdown has no recoverable
+// IDs, so only messages ingested with receipts are replay-safe.
 //
 // With a selection (Engine.Selection), every message goes through it first (Selection.Evaluate): only what it
 // stores is written, with its rule's days, and the mine rule's context is kept per chat between batches
@@ -73,10 +74,13 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 	}
 	span := 0
 	var win mineWindow
+	replayCut := cut
 	if selecting {
-		if !sel.ReadChat(ret, facts).Read {
+		plan := sel.ReadChat(ret, facts)
+		if !plan.Read {
 			return unchanged()
 		}
+		replayCut = e.CutoffFor(plan.Days)
 		if span = sel.MineContext(facts.Source); span > 0 {
 			if win, err = e.Store.mineWindow(c.ID, src.Name(), sc.ID); err != nil {
 				return 0, err
@@ -89,6 +93,38 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 		late bool // stored with a later message of the owner's: older than lines written before it
 	}
 	var picks []pick
+	// A stored line already passed selection, possibly only through its neighbours. A receipt
+	// without a line is an alignment and still needs a local selection decision.
+	replayDocs := make(map[string]time.Time)
+	collectReplayDocs := func(text string, at time.Time) {
+		for _, u := range messageDocLinks(text) {
+			if at.After(replayDocs[u]) {
+				replayDocs[u] = at
+			}
+		}
+	}
+	collectAlignedDocs := func(m SourceMessage) {
+		if !strings.Contains(m.Text, "://") {
+			return
+		}
+		if selecting {
+			d := sel.Evaluate(ret, facts, MessageFactsOf(m))
+			if !d.Store || m.At.Before(e.CutoffFor(d.Days)) {
+				return
+			}
+		} else if m.At.Before(cut) {
+			return
+		}
+		collectReplayDocs(m.Text, m.At)
+	}
+	// An alignment-only batch for a new chat leaves no chat or receipts. Do no item
+	// lookups in that case. A mixed batch can use the new chat once it commits.
+	noteReplayDocs := func() {
+		for u, at := range replayDocs {
+			e.noteDoc(u, c, at)
+		}
+	}
+	var windowReplays []SourceMessage
 	// dups: messages another source already archived (Engine.Align), by ID: received, never written.
 	var dups map[string]time.Time
 	// repairs: already-received larksync messages arriving with a resolved SenderName to backfill pre-#15486 "?:" lines.
@@ -99,7 +135,12 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		if _, seen := r.IDs[m.ID]; m.ID != "" && seen {
+		if at, seen := r.IDs[m.ID]; m.ID != "" && seen {
+			if _, stored := r.Lines[m.ID]; !stored {
+				collectAlignedDocs(m)
+			} else if !at.Before(replayCut) && strings.Contains(m.Text, "://") {
+				collectReplayDocs(m.Text, at)
+			}
 			if exists && syncSource(src) && !m.Mine && strings.TrimSpace(m.SenderName) != "" {
 				if lr, hasLine := r.Lines[m.ID]; hasLine && !lr.Mine && lr.Hash != "" {
 					repairs = append(repairs, m)
@@ -113,6 +154,7 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 			continue
 		}
 		if e.Align != nil && e.Align(src, sc, m) {
+			collectAlignedDocs(m)
 			if m.ID != "" {
 				if dups == nil {
 					dups = map[string]time.Time{}
@@ -123,6 +165,10 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 		}
 		if selecting && span > 0 {
 			if idx, wm, ok := win.lookup(m.ID); ok {
+				if wm.Stored && strings.Contains(m.Text, "://") {
+					// The first copy still has to pass its pick's retention cutoff.
+					windowReplays = append(windowReplays, m)
+				}
 				if wm.Stored || !(m.ReactionsUpdated || len(m.Reactions) > 0) {
 					continue
 				}
@@ -201,7 +247,8 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 		if m.At.Before(e.CutoffFor(p.d.Days)) {
 			continue
 		}
-		if _, seen := r.IDs[m.ID]; m.ID != "" && seen {
+		if at, seen := r.IDs[m.ID]; m.ID != "" && seen {
+			collectReplayDocs(m.Text, at)
 			continue
 		}
 		l := e.buildLine(ctx, src.Download, c, m, false, p.d.AttachmentDays)
@@ -213,6 +260,11 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 			r.IDs[m.ID] = m.At
 		}
 		kept = append(kept, m)
+	}
+	for _, m := range windowReplays {
+		if at, stored := r.IDs[m.ID]; stored {
+			collectReplayDocs(m.Text, at)
+		}
 	}
 	needChatNameFill := exists && syncSource(src) && sc.Name != "" && c.Name == ""
 	if len(repairs) > 0 || needChatNameFill {
@@ -240,6 +292,9 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 				return 0, err
 			}
 		}
+		if exists {
+			noteReplayDocs()
+		}
 		// A chat not stored yet keeps no receipts for its duplicates: an empty chat would list beside the one that
 		// has the messages. They are asked about again when they come again.
 		return unchanged()
@@ -247,6 +302,12 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
+	committed := false
+	defer func() {
+		if committed {
+			noteReplayDocs()
+		}
+	}()
 	e.Store.chatMu.Lock()
 	defer e.Store.chatMu.Unlock()
 	c, _, r, err = e.Store.ingestState(src.Name(), sc, cut)
@@ -299,6 +360,7 @@ func (e *Engine) Ingest(ctx context.Context, src Source, sc SourceChat, msgs []S
 	if err := e.Store.commitIngest(c, lines, archiveDelta[messageReceiptEntries]{Gen: r.Gen, Entries: entries}, selecting, usual); err != nil {
 		return 0, err
 	}
+	committed = true
 	if stateChanged {
 		e.chatStateChanged(c)
 	}
@@ -560,6 +622,10 @@ func KindTags(list []Entry, n int) []string {
 			count[t]++
 		}
 	}
+	return rankedTags(count, n)
+}
+
+func rankedTags(count map[string]int, n int) []string {
 	tags := make([]string, 0, len(count))
 	for t := range count {
 		tags = append(tags, t)

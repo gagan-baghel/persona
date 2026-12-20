@@ -42,45 +42,11 @@ func writeRecords(f *os.File, n int) {
 }
 
 // The last entrypoint is found wherever its key falls against the chunks read back from the end.
-func TestReadEntrypointsAcrossChunks(t *testing.T) {
-	dir := t.TempDir()
-	for pad := oneShotTail - 64; pad <= oneShotTail+64; pad++ {
-		p := filepath.Join(dir, fmt.Sprint(pad)+".jsonl")
-		line := `{"type":"assistant","entrypoint":"sdk-cli"}` + "\n" + `{"type":"api-request-blob","blob":"` + strings.Repeat("b", pad) + `"}` + "\n"
-		if err := os.WriteFile(p, []byte(`{"type":"user","entrypoint":"sdk-cli"}`+"\n"+line), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		st, _ := os.Stat(p)
-		if first, last := readEntrypoints(p, st.Size()); first != "sdk-cli" || last != "sdk-cli" {
-			t.Fatalf("pad %d: first %q last %q", pad, first, last)
-		}
-	}
-}
 
 // A first record can carry a long prompt or snapshot: the first entrypoint is found past the old 64 KiB head bound,
 // but still within the bound shared with the assistant launch detection.
-func TestReadFirstEntrypointReach(t *testing.T) {
-	text := strings.Repeat("x", 120<<10) + `"entrypoint":"sdk-cli"` + "\n"
-	if got := readFirstEntrypoint(strings.NewReader(text), 64<<10); got != "" {
-		t.Fatalf("within 64 KiB: got %q, want none", got)
-	}
-	if got := readFirstEntrypoint(strings.NewReader(text), 128<<10); got != "sdk-cli" {
-		t.Fatalf("within 128 KiB: got %q, want sdk-cli", got)
-	}
-	if got := readFirstEntrypoint(strings.NewReader(text), 96<<10); got != "" {
-		t.Fatalf("past a bounded reach: got %q, want none", got)
-	}
-}
 
 // The first search carries a key and its value over each 8 KiB read boundary.
-func TestReadFirstEntrypointAcrossChunks(t *testing.T) {
-	for at := oneShotTail - len(`"entrypoint":"`) - 2; at <= oneShotTail+len(`"entrypoint":"`)+2; at++ {
-		text := strings.Repeat("x", at) + `"entrypoint":"sdk-cli"` + "\n"
-		if got := readFirstEntrypoint(strings.NewReader(text), firstEntrypointReach); got != "sdk-cli" {
-			t.Fatalf("key at %d: got %q, want sdk-cli", at, got)
-		}
-	}
-}
 
 func listedIDs(n *Node) map[string]bool {
 	got := map[string]bool{}

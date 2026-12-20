@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -181,5 +182,43 @@ func TestContinuationHelpersAndRetrySave(t *testing.T) {
 	})
 	if err != nil || !saved || attempts != 2 {
 		t.Fatalf("RetrySavePlan = %v %v %d", saved, err, attempts)
+	}
+}
+
+func TestApplyPlanEditFieldsClearsRepoOnAuto(t *testing.T) {
+	machine, policy, title, prompt, cwd := "box", "", "Fix", "Run", "/repo"
+	launcher, model, tier, effort, speed, permission := "", "", "", "", "", ""
+	forceMachine, forceReason, repo := true, "pin", "github.com/org/repo"
+	var callerPerm *string
+	inferredCleared := false
+
+	// Switching to auto clears ForceMachine, ForceReason, Repo, and inferred workspace.
+	loc := placementrank.NewWorkspaceLocality(false, false, false, "existing", true, false)
+	if err := permconfirm.ApplyPlanEditFields(
+		&machine, &policy, "auto", "", loc,
+		&title, &prompt, &cwd, &launcher, &model, &tier, &effort, &speed, &permission,
+		"", "", "", "", "", "", "", "", "",
+		&callerPerm, &forceMachine, &forceReason, &repo, false, "",
+		func() {}, func() {}, func() { inferredCleared = true }, func() {}, func() {},
+	); err != nil {
+		t.Fatalf("ApplyPlanEditFields(auto): %v", err)
+	}
+	if repo != "" || forceMachine || forceReason != "" || machine != "" || !inferredCleared {
+		t.Fatalf("after auto: machine=%q repo=%q force=%v reason=%q inferredCleared=%v", machine, repo, forceMachine, forceReason, inferredCleared)
+	}
+
+	// Keeping a pinned machine preserves Repo.
+	machine, repo = "box", "github.com/org/repo"
+	if err := permconfirm.ApplyPlanEditFields(
+		&machine, &policy, "box", "", placementrank.WorkspaceLocality{},
+		&title, &prompt, &cwd, &launcher, &model, &tier, &effort, &speed, &permission,
+		"", "", "", "", "", "", "", "", "",
+		&callerPerm, &forceMachine, &forceReason, &repo, false, "",
+		func() {}, func() {}, func() {}, func() {}, func() {},
+	); err != nil {
+		t.Fatalf("ApplyPlanEditFields(pinned): %v", err)
+	}
+	if repo != "github.com/org/repo" {
+		t.Fatalf("pinned edit cleared repo: %q", repo)
 	}
 }

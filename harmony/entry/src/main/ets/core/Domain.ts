@@ -165,7 +165,7 @@ export interface JsonObject {
 }
 
 /** One category count inside a server background fold (proto.FoldCategoryCount). */
-export interface TranscriptFoldCategoryCount {
+export interface TranscriptFoldCategoryCount extends JsonObject {
   readonly kind: string;
   readonly count: number;
 }

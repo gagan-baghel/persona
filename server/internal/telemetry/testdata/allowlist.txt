@@ -35,6 +35,8 @@ persona.node.t.preflight_done int
 persona.node.t.preparation_joined int
 persona.node.t.profile_selected int
 persona.node.t.start_attempt_failed int
+persona.node.t.transcript_confirmed int
+persona.node.t.transcript_unconfirmed int
 persona.node.t.typing_locked int
 persona.relay.outcome enum empty|error|ok|refused
 persona.send.outcome enum failed|ok|unfinished

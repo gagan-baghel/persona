@@ -2106,6 +2106,13 @@ recorded turn when the catalog still advertises it. Use the configured default w
 Retry persisting the accepted model after the turn because the native brain directory can appear after `session/new`.
 Leave history reads passive and announce a model only after ACP accepts it.
 
+`settings.json` can keep a label from before the catalog renamed the model (`Gemini 4 Neon (XHigh)` for
+`Gemini Neon (XHigh)`). agy still resolves it, but ACP `session/set_model` accepts only IDs (#35881). Map an exact ID or
+name, else the one catalog ID the label's words spell (`gemini-4-neon-xhigh`). Send only an ID the catalog lists, refreshing
+a cold catalog first, whatever the value looks like, and derive effort siblings and rollbacks only from an ID ACP accepted:
+with no unique match, keep ACP's model and warn. An ordinary discovery failure keeps its retry backoff; a sign-in failure
+or timeout is probed again on the next request and lifts once the sign-in changes.
+
 ## A long-running agy acp keeps the account it saw (#10368)
 
 `agy acp` kept the model list it read when the plan lapsed after the user renewed and signed in again: `session/set_model`

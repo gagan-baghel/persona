@@ -108,7 +108,11 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 			FromSeq   *int         `json:"from_seq"`
 			History   string       `json:"history"`
 		}
-		if json.Unmarshal(params, &p) != nil || !n.runtimes.owns(h, p.SessionID) {
+		if json.Unmarshal(params, &p) != nil {
+			return
+		}
+		pushGen, ownsPush := n.runtimes.ownsGen(h, p.SessionID)
+		if !ownsPush {
 			return
 		}
 		if n.runtimeTranscript(p.SessionID) != "" {
@@ -124,10 +128,15 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 		n.runtimes.pushed(p.SessionID, last, p.History, p.FromSeq != nil && *p.FromSeq == 0)
 		n.runtimeUserInputsFlights.invalidate(p.SessionID)
 		if n.peer != nil {
-			raw := n.echoedRaw(p.SessionID, params, "items") // echo.go
-			raw = n.toolViews.attachRaw(p.SessionID, raw, "items", true)
-			raw = n.ttft.annotateRaw(p.SessionID, raw, "items", true)
+			scopeKey := n.runtimeTrackKey(h, pushGen, p.SessionID)
+			allow := func() bool { return n.runtimes.ownsAtGen(h, p.SessionID, pushGen) }
+			raw := n.echoedRawOwned(scopeKey, h.serial, pushGen, params, "items", allow) // echo.go
+			raw = n.toolViews.attachRawOwnedChecked(scopeKey, h.serial, pushGen, raw, "items", true, allow)
+			raw = n.ttft.annotateRawOwnedChecked(scopeKey, h.serial, pushGen, raw, "items", true, allow)
 			raw = markTextLangRaw(raw, "items")
+			if !allow() {
+				return
+			}
 			_ = n.peer.Notify("session.items", raw)
 		}
 	case "session.delta":
@@ -135,13 +144,17 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 			SessionID string `json:"session_id"`
 			Text      string `json:"text"`
 		}
-		if json.Unmarshal(params, &p) != nil || !n.runtimes.owns(h, p.SessionID) {
+		if json.Unmarshal(params, &p) != nil {
+			return
+		}
+		deltaGen, ownsDelta := n.runtimes.ownsGen(h, p.SessionID)
+		if !ownsDelta {
 			return
 		}
 		n.runtimes.agyWorkDelta(h, p.SessionID)
 		// TTFT is turn telemetry, not live-reply fan-out: record it even when the hub is absent or the delta is suppressed.
 		if p.Text != "" {
-			n.ttft.firstToken(p.SessionID, time.Now(), "")
+			n.ttft.firstTokenOwned(n.runtimeTrackKey(h, deltaGen, p.SessionID), h.serial, deltaGen, time.Now(), "")
 		}
 		if n.peer == nil {
 			return
@@ -155,7 +168,9 @@ func (n *Node) runtimeEvent(h *runtimeConn, event string, params json.RawMessage
 			return
 		}
 		n.deltaMu.Lock()
-		_ = n.peer.Notify("session.delta", params)
+		if n.runtimes.ownsAtGen(h, p.SessionID, deltaGen) {
+			_ = n.peer.Notify("session.delta", params)
+		}
 		n.deltaMu.Unlock()
 	case "session.live":
 		n.runtimeLiveEvent(h, params)
@@ -245,8 +260,11 @@ func (n *Node) normalizeRuntimeRowsWithForkDenied(h *runtimeConn, list []proto.S
 		seen[s.SessionID] = true
 		// Preserve a runtime's wait as a blocked turn before clearing the
 		// manager-owned state and count. A follow-up must not cancel its card.
-		if s.Status == proto.StatusWorking && (s.State == proto.StateNeedsYou || s.PendingInteractions > 0) {
+		if (s.Status == proto.StatusWorking || s.Status == proto.StatusIdle || s.Status == proto.StatusDone) &&
+			(s.State == proto.StateNeedsYou || s.PendingInteractions > 0) {
 			s.Status = proto.StatusBlocked
+		} else if (s.Status == proto.StatusIdle || s.Status == proto.StatusDone) && s.State == proto.StateWorking {
+			s.Status = proto.StatusWorking
 		}
 		s.MachineID, s.State, s.PendingInteractions = "", "", 0 // the hub's to fill
 		// Started from Persona is the runtime's word for a session the hub started through it (Paseo keeps it on the
@@ -345,7 +363,7 @@ func (n *Node) normalizeRuntimeRowsWithForkDenied(h *runtimeConn, list []proto.S
 		rowCaps := proto.SessionCapabilities{Read: true, Send: canSend, Interrupt: caps.Interrupt, Approve: true,
 			A2AWakeOnSend:     canSend && own.A2AWakeOnSend && !sub && !s.Archived,
 			SupervisionPolicy: caps.Assistant && caps.SupervisionPolicy && !sub,
-			Close:             capBool(caps.Close), Rename: capBool(caps.Rename && !sub), Modes: capBool(claudeModes),
+			Close:             capBool(caps.Close), ReversibleClose: caps.Close && caps.ReversibleClose, Rename: capBool(caps.Rename && !sub), Modes: capBool(claudeModes),
 			Rewind: capBool(rewind), RewindCode: capBool(rewindCode), EditInPlace: rewind, Fork: caps.Fork && !sub && forkTarget(s) && !forkDenied[s.SessionID],
 			QueueEdit: capBool(caps.QueueEdit && !sub), QueueSendNow: capBool(caps.QueueSendNow && !sub),
 			Model:           capBool(caps.Modes && caps.Model && keeps(own.Model) && !strings.Contains(s.SessionID, subagentSep)),
@@ -607,10 +625,13 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 	ownID := ix.ID != "" && runtimeIDRe.MatchString(ix.ID)
 	if !ownID {
 		key := ix.ToolUseID
-		if key == "" {
+		var sum [32]byte
+		if key != "" {
+			sum = sha256.Sum256([]byte(rt + "\x00" + h.agyDataDir() + "\x00" + ix.SessionID + "\x00" + ix.Kind + "\x00" + key))
+		} else {
 			key = newUUID()
+			sum = sha256.Sum256([]byte(rt + "\x00" + h.agyDataDir() + "\x00" + ix.SessionID + "\x00" + ix.Kind + "\x00" + ix.ToolName + "\x00" + string(ix.ToolInput) + "\x00" + key))
 		}
-		sum := sha256.Sum256([]byte(rt + "\x00" + ix.SessionID + "\x00" + ix.Kind + "\x00" + key))
 		ix.ID = "ix_" + hex.EncodeToString(sum[:])[:16]
 	}
 	// Who asks, as on a Codex card (proto.Interaction.Agent): the apps draw a runtime's card as its own agent's

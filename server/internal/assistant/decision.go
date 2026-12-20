@@ -208,12 +208,12 @@ func readDecisionSpec(in decisionSpec, modelLed bool) (reviewDecision, error) {
 	d.Recommend, d.CostOfWaiting = rec, cost
 	if moveToFront > 0 {
 		n := len(d.Options)
-		d.Options = slices.Insert(slices.Delete(d.Options, moveToFront, moveToFront+1), 0, d.Options[moveToFront])
+		d.Options = slices.Insert(slices.Delete(slices.Clone(d.Options), moveToFront, moveToFront+1), 0, d.Options[moveToFront])
 		if len(d.OptionLeadsFull) == n {
-			d.OptionLeadsFull = slices.Insert(slices.Delete(d.OptionLeadsFull, moveToFront, moveToFront+1), 0, d.OptionLeadsFull[moveToFront])
+			d.OptionLeadsFull = slices.Insert(slices.Delete(slices.Clone(d.OptionLeadsFull), moveToFront, moveToFront+1), 0, d.OptionLeadsFull[moveToFront])
 		}
 		if len(d.OptionFollowUps) == n {
-			d.OptionFollowUps = slices.Insert(slices.Delete(d.OptionFollowUps, moveToFront, moveToFront+1), 0, d.OptionFollowUps[moveToFront])
+			d.OptionFollowUps = slices.Insert(slices.Delete(slices.Clone(d.OptionFollowUps), moveToFront, moveToFront+1), 0, d.OptionFollowUps[moveToFront])
 		}
 	}
 	return d, nil

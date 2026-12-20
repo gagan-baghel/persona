@@ -752,6 +752,13 @@ struct PlanTaskRow: View {
                     UltracodeChip(on: ultra.on, blocked: ultra.blocked, change: onUltra)
                 }
             }
+            if !task.isReadOnly, let summary = task.rolePipeline?.summaryText, !summary.isEmpty {
+                Text(summary)
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("plan.task.pipeline.summary")
+            }
             if let preview = permission {
                 if let reason = preview.reason, !reason.isEmpty {
                     let message = Self.blockedReasonText(reason: reason, requested: preview.requested, machine: machineName)

@@ -186,9 +186,12 @@ fun roundSignal(
 ): String? {
     var settled = false
     for (it in items) {
+        // The unified path replaces supervisionVisible's whole-round promotion with this signal scan, so it must keep
+        // the injected level="user" supervision fail-visible rule (#35946 follow-up; docs/android/android.md).
         if (it.supervisionUser == true || it.fold?.supervisionUser == true ||
             persona.core.domain.sourceOf(it)?.ownerVisible == true || isTurnInterrupt(it) ||
-            it.modelRefusal != null
+            it.modelRefusal != null ||
+            injectedOf(it)?.let { injected -> injected.state == "supervise" && injected.level == "user" } == true
         ) return "owner"
         if (it.kind != "tool_use") continue
         val name = personaBareToolName(it.toolName) ?: continue

@@ -143,6 +143,7 @@ func (c *Component) UpkeepLoop(ctx context.Context) {
 	c.loadSpendingCapPolicy(ctx, spendcap.Default())
 	go c.ReferencePricesLoop(ctx)
 	go c.channelDiscoveryLoop(ctx)
+	go c.ModelCanaryLoop(ctx)
 	c.HealthLoop(ctx)
 }
 

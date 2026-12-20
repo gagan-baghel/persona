@@ -198,14 +198,56 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         }
     }
 
+    /// Read-only role pipeline spec proposed by the assistant (#35771).
+    nonisolated struct RolePipelineSpec: Decodable, Hashable, Sendable {
+        nonisolated struct Stage: Decodable, Hashable, Sendable {
+            var kind: RolePipelineStageKind?
+            var role: CollaborationRoleSlug?
+        }
+        var enabled: Bool
+        var stages: [Stage]?
+
+        var summaryText: String {
+            guard enabled else { return "" }
+            if let stages, !stages.isEmpty {
+                let parts = stages.compactMap { stage -> String? in
+                    switch stage.kind {
+                    case .investigate: return String(localized: "Investigate")
+                    case .design: return String(localized: "Design")
+                    case .implement: return String(localized: "Implement")
+                    case .verify: return String(localized: "Verify")
+                    case .review: return String(localized: "Review")
+                    case .custom: return String(localized: "Custom")
+                    case .unknown(let raw):
+                        let role = stage.role?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if !role.isEmpty { return role }
+                        let fallback = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return fallback.isEmpty ? nil : fallback
+                    case nil:
+                        let r = stage.role?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        return r.isEmpty ? nil : r
+                    }
+                }
+                if !parts.isEmpty { return parts.joined(separator: " › ") }
+            }
+            return [
+                String(localized: "Investigate"),
+                String(localized: "Implement"),
+                String(localized: "Review"),
+            ].joined(separator: " › ")
+        }
+    }
+
     var dispatch: Dispatch?
     var resolved: ResolvedLaunch?
+    var rolePipeline: RolePipelineSpec?
 
     enum CodingKeys: String, CodingKey {
         case title, prompt, machine, cwd, launcher, model, effort, permission, ultracode, readonly, why, error, queue, brief, schedule, dispatch, skipped
         case after, prerequisites, resolved
         case todoID = "todo_id", todoWriteSeq = "todo_write_seq", scheduleTitle = "schedule_title", tier, continues, errorCode = "error_code", errorArgs = "error_args", retryWith = "retry_with", coveredBy = "covered_by"
         case permissionDeferred = "permission_deferred", permissionConfirmation = "permission_confirmation", nativePermission = "native_permission"
+        case rolePipeline = "role_pipeline"
     }
 
     init(title: String, prompt: String, machine: String, cwd: String, launcher: String? = nil, model: String? = nil,
@@ -276,6 +318,7 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         coveredBy = (try? c.decodeIfPresent(PlanTaskCoveredBy.self, forKey: .coveredBy)) ?? nil
         dispatch = try? c.decodeIfPresent(Dispatch.self, forKey: .dispatch)
         resolved = try? c.decodeIfPresent(ResolvedLaunch.self, forKey: .resolved)
+        rolePipeline = (try? c.decodeIfPresent(RolePipelineSpec.self, forKey: .rolePipeline)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {

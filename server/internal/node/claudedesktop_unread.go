@@ -9,15 +9,8 @@ import (
 // The unread/attendance core — the file-backed SeenStore, the macOS attendance
 // parsers and the platform attendance probe — lives in
 // agentexec/claude/desktop. This file keeps the node call sites and the
-// white-box tests stable through thin aliases, wrappers and the Node method;
-// the node still owns the state directory (n.dir) and the test-overridable
-// attendance probe.
-
-const claudeDesktopBundle = desktop.BundleID
-
-// desktopSeenFile is the state-directory file name, kept for the white-box
-// persistence test.
-const desktopSeenFile = desktop.SeenFile
+// Node method; the node still owns the state directory (n.dir) and the
+// test-overridable attendance probe.
 
 // desktopSeenStore is the process-local, file-backed seen-attended book.
 type desktopSeenStore = desktop.SeenStore
@@ -25,10 +18,6 @@ type desktopSeenStore = desktop.SeenStore
 // claudeAppAttended is the attendance probe. A variable so tests set it; the
 // default is the platform probe in the desktop package.
 var claudeAppAttended = desktop.AttendedNow
-
-func frontBundleID(out string) string { return desktop.FrontBundleID(out) }
-
-func hidIdle(out string) (time.Duration, bool) { return desktop.HIDIdle(out) }
 
 // desktopTurnUnread reports whether the last turn of desktop session id, which
 // rests now, ended while nobody saw it. Someone attending it now sees it: that

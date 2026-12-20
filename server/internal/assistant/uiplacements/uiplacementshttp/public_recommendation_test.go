@@ -49,8 +49,7 @@ func TestPublicRecommendationInitializesWebCatalog(t *testing.T) {
 		{"core/conversation.chrome", `
 			core/conversation.nav-rail=pinned core/conversation.relation-bar=pinned core/conversation.topics-bar=pinned
 			core/conversation.pinned-anchor-bar=pinned core/conversation.goal-bar=pinned
-			core/conversation.running-status-bar=pinned core/conversation.queue-strip=pinned
-			core/conversation.leader-timeline=hidden`},
+			core/conversation.running-status-bar=pinned core/conversation.queue-strip=pinned`},
 		{"core/conversation.task-tray", `
 			core/conversation.task-tray-bar=pinned core/conversation.task-tray-needs=pinned core/conversation.task-tray-running=pinned
 			core/conversation.task-tray-verify=pinned core/conversation.task-tray-parked=pinned core/conversation.task-tray-review=pinned

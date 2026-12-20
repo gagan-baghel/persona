@@ -14,7 +14,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,6 +22,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	herdrapi "github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // ReadyWait is how long a started server has to answer on its socket.
@@ -99,7 +99,7 @@ type LauncherOps struct {
 }
 
 // terminalEscapeRE strips OSC/CSI escape sequences from login-shell output.
-var terminalEscapeRE = regexp.MustCompile(`\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]`)
+var terminalEscapeRE = lazyre.New(`\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b\[[0-9;?]*[A-Za-z]`)
 
 // Probe distinguishes a live server (running,known=true), a definitively absent
 // listener (false,true) and an inconclusive probe under load (false,false).

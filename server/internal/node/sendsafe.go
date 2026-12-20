@@ -206,6 +206,18 @@ func refusal(code, message string, data map[string]any) error {
 	return &rpc.Error{Code: code, Message: message, Data: b}
 }
 
+// rawMap crosses a typed-port JSON document back to the untyped map the node's
+// legacy projection and runtime helpers mutate. The modelpool package carries
+// only json.RawMessage payloads; this conversion lives at the adapter.
+func rawMap(raw json.RawMessage) map[string]any {
+	var data map[string]any
+	_ = json.Unmarshal(raw, &data)
+	if data == nil {
+		return map[string]any{}
+	}
+	return data
+}
+
 // failure is a coded failure of something other than a message (a tab, a pane, a start's new tab): code and data for
 // the hub to word in the reader's language (apierr), message the default language's words. Unlike refusal it says
 // nothing about delivery.

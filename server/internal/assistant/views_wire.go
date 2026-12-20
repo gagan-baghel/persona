@@ -583,34 +583,25 @@ type highlightItemMetaStore interface {
 	ConversationItemMeta(ctx context.Context, machine, session, history string, ids []string) (map[string]db.ConversationItemSummary, error)
 }
 
-type highlightPlansStore interface {
-	TaskPlans(ctx context.Context, conversation string) ([]db.TaskPlanRow, error)
-}
-
 func (s *Service) openTaskPlansForSession(ctx context.Context, session string) []time.Time {
-	var plans []*TaskPlan
-	if pst, ok := s.store().(highlightPlansStore); ok {
-		if rows, err := pst.TaskPlans(ctx, session); err == nil {
-			plans = make([]*TaskPlan, 0, len(rows))
-			for _, row := range rows {
-				plans = append(plans, planFromRow(row))
-			}
-		}
-	} else {
-		s.tasks.mu.Lock()
-		for _, p := range s.tasks.plans {
-			if p != nil && p.Conversation == session {
-				cp := *p
-				cp.Tasks = append([]PlanTask(nil), p.Tasks...)
-				plans = append(plans, &cp)
-			}
-		}
-		s.tasks.mu.Unlock()
-	}
-	var out []time.Time
+	plans, _ := s.conversationPlans(ctx, session)
+	out := make([]time.Time, 0, len(plans))
 	for _, p := range plans {
 		if s.planAwaitsOwnerStart(ctx, p) {
 			out = append(out, p.CreatedAt)
+		}
+	}
+	return out
+}
+
+// openPlanIDsForSession projects the owner-start-waiting plan ids for the background fold's active set, so a
+// task_plan receipt naming one stays protected. The machine argument matches the history callback shape.
+func (s *Service) openPlanIDsForSession(ctx context.Context, _ string, session string) []string {
+	plans, _ := s.conversationPlans(ctx, session)
+	out := make([]string, 0, len(plans))
+	for _, p := range plans {
+		if p != nil && p.ID != "" && s.planAwaitsOwnerStart(ctx, p) {
+			out = append(out, p.ID)
 		}
 	}
 	return out

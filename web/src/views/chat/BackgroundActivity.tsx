@@ -136,8 +136,6 @@ function ActivityBody({ mid, sid, updatedAt, rev, live, collaborationRoles, focu
   }, [interactions, assistantPlans, sid]);
   const latestReplyNeedsAttention = Boolean(turnFailure || relayNeedsAttention(session));
   const pushGrading = useStore((s) => s.pushGrading);
-  // The main chat's own opt-ins: rounds detached or folded as routine relay replies must be inspectable here too.
-  const foldRoutineRelayReplies = useStore((s) => sid === s.assistant?.main && s.assistant.fold_routine_relay_replies === true);
   const readOnlySession = useStore((s) => s.readOnlySession);
   const publicPlacements = usePublicUIPlacements();
   const narrow = useMedia(NARROW);
@@ -205,13 +203,13 @@ function ActivityBody({ mid, sid, updatedAt, rev, live, collaborationRoles, focu
   const activity = useMemo(
     () => splitBackgroundActivity(
       chatLines(mergedTranscript, {
-        background: true, main: true, pushGrading, foldRoutineRelayReplies, detachBackground,
+        background: true, main: true, pushGrading, detachBackground,
         revealDetachedInputs: detachBackground, live, needsYou, statusUnknown, activePending, latestReplyNeedsAttention, collaborationRoles,
       }),
       feed,
       tr.hasMore ? oldest : undefined,
     ).activity,
-    [mergedTranscript, tr.hasMore, oldest, feed, live, needsYou, statusUnknown, activePending, latestReplyNeedsAttention, pushGrading, foldRoutineRelayReplies, detachBackground, collaborationRoles],
+    [mergedTranscript, tr.hasMore, oldest, feed, live, needsYou, statusUnknown, activePending, latestReplyNeedsAttention, pushGrading, detachBackground, collaborationRoles],
   );
   const roundTimes = useMemo(
     () => activity.map(({ line, feed: items }) => ({ id: line.id, ts: roundTimestamp(line, items) })),

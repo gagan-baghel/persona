@@ -51,6 +51,8 @@ const Usage = `  personad hub [run]        run the hub (config ~/.persona/hub.js
                            unpair a hub (its credential is revoked on both sides)
   personad hub peer center [<hub_id>] [--confirm]   make that hub (this one by default) the group's center
   personad hub doctor       check the hub's configuration, network and certificates (read only)
+  personad hub trace [<id> | --recent] [--nodes] [--limit N] [--json]
+                           inspect causal trace spans across the hub, connected managers, and optionally nodes (read only)
   personad hub admin …      the admin UI on this machine: access <scope>, reset-password, setup-code (docs/operations/admin.md)
   personad hub manager-mode [child|service]
                            the built-in manager: started by the hub (child, the default) or a service of its own;
@@ -189,6 +191,8 @@ func Hub(ctx context.Context, build update.Build, args []string) error {
 			return noArguments("doctor")
 		}
 		return doctor(ctx, os.Stdout)
+	case "trace":
+		return Trace(ctx, rest, os.Stdout)
 	case "pair":
 		return pair(ctx, rest)
 	case "setup": // docs/assistant/onboarding.md 4.1

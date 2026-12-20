@@ -225,17 +225,17 @@ func (n *Node) agyIdleAssistant(id string) bool {
 
 type agyIdleThresholds struct {
 	assistantwire.AgyIdleThresholds
-	assistant  bool
-	warmTokens int
+	assistant        bool
+	skipIdleBackstop bool
+	warmTokens       int
 }
 
 func (n *Node) agyIdleLimits(p assistantwire.AgyIdleCompaction, id string, assistant bool) agyIdleThresholds {
 	mainOrLead := slices.Contains(p.MainCompactSessions, id)
 	assistant = assistant || mainOrLead || n.agyIdleAssistant(id)
-	limits := agyIdleThresholds{AgyIdleThresholds: p.For(assistant), assistant: assistant}
-	// Every Assistant conversation compacts between turns at the window, not only main and leads: one the owner keeps
-	// talking in otherwise never reaches the idle backstop and grows to the runtime's own mid-turn limit (#24940).
-	// Task Agents keep their idle thresholds.
+	limits := agyIdleThresholds{AgyIdleThresholds: p.For(assistant), assistant: assistant,
+		skipIdleBackstop: compactbeforeinput.MainLeadsOnlyIdleBackstop(p.AssistantMainLeadsOnly, assistant, mainOrLead)}
+	// Every Assistant conversation compacts between turns at the window (#24940); task Agents keep their thresholds.
 	if assistant && p.MainCompactWindow > 0 {
 		limits.warmTokens = p.MainCompactWindow
 	}
@@ -574,6 +574,10 @@ func (n *Node) agyIdleReady(h *runtimeConn, row proto.Session, policy agyIdleThr
 	// A proactive check runs at a turn's end or on the reaper's sweep; one before an input only near the hard limit.
 	warm := policy.assistant && agy.WarmDue(policy.warmTokens, tokens, n.agyHardLimit(row), row.UpdatedAt, now, proactive)
 	if !policy.Enabled || (!warm && tokens < policy.ContextTokens) {
+		return agyIdleMatch{}
+	}
+	// Main/leads-only: proactive long-idle backstop skips one-off Assistant chats; warm and pre-input stay.
+	if policy.skipIdleBackstop && proactive && !warm {
 		return agyIdleMatch{}
 	}
 	maxAge := compactbeforeinput.AgyMaxIdleAge(policy.IdleMinutes)
