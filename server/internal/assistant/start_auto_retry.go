@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
@@ -41,7 +42,7 @@ func autoRetryableStart(err error) bool {
 	_, ws := errors.AsType[*workspaceBusyQueueError](err)
 	_, rb := errors.AsType[*requestBlocked](err)
 	_, msg := errors.AsType[*i18n.Message](err)
-	return startfailure.AutoRetryable(err, b || d || q || qs || ws || rb || isAdmissionDenied(err) || errors.Is(err, errGatewayTaskHandled),
+	return startfailure.AutoRetryable(err, b || d || q || qs || ws || rb || rolepipeline.IsNewWorkBoundaryErr(err) || isAdmissionDenied(err) || errors.Is(err, errGatewayTaskHandled),
 		models.StartRefused(err) || models.StartStalled(err) || launcherSpecificFailure(err),
 		msg && !errors.Is(err, errMachineOffline),
 		taskapp.TransientStartErr(err) || models.StartWaitEnded(err) || errors.Is(err, errMachineOffline) || errors.Is(err, apierr.ErrOffline), wsCode, wsReason)

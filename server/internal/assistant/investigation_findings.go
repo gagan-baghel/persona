@@ -520,14 +520,14 @@ func (s *Service) confirmedStaleFindingsCoveredLocked(ctx context.Context, t Tod
 func (s *Service) investigationTransitionError(ctx context.Context, t Todo, v *Supervision, park *ParkEvidence) error {
 	return s.investigationTransitionErrorWithProbe(ctx, t, v, park, nil, false)
 }
-func (s *Service) investigationErr(ctx context.Context, v *Supervision, key, findings string) error {
+func (s *Service) investigationErr(ctx context.Context, v *Supervision, key, bySup, findings string) error {
 	args := i18n.Args{}
 	if findings != "" {
 		args["findings"] = findings
 	}
 	if supervisor := s.investigationSupervisorName(ctx, v); supervisor != nil {
 		args["supervisor"] = supervisor
-		return i18n.ErrEnglish(key+"_by_supervisor", args)
+		return i18n.ErrEnglish(bySup, args)
 	}
 	return i18n.ErrEnglish(key, args)
 }
@@ -543,14 +543,14 @@ func (s *Service) investigationTransitionErrorWithProbe(ctx context.Context, t T
 		if !blocked {
 			return nil
 		}
-		return s.investigationErr(ctx, v, "assistant-tasks.investigation_review_required", "")
+		return s.investigationErr(ctx, v, "assistant-tasks.investigation_review_required", "assistant-tasks.investigation_review_required_by_supervisor", "")
 	}
 	r := v.Investigation
 	if (!r.current(t, v) || r.Confirmed != r.Version) && !(r.Version > 0 && park != nil && closeoutgate.SupervisorParkBypassesReviewGate(park.SupervisorInitiated)) { // explicit supervisor park may leave an unconfirmed report open (#33522)
 		if park == nil && s.confirmedStaleFindingsCoveredLocked(ctx, t, v, r, checked, workersGone) {
 			return nil
 		}
-		return s.investigationErr(ctx, v, "assistant-tasks.investigation_review_required", "")
+		return s.investigationErr(ctx, v, "assistant-tasks.investigation_review_required", "assistant-tasks.investigation_review_required_by_supervisor", "")
 	}
 	var missing []string
 	waitUsed, parkCoversOne := false, false
@@ -570,7 +570,7 @@ func (s *Service) investigationTransitionErrorWithProbe(ctx context.Context, t T
 	if gate.Disposed(len(r.Items), len(missing)) || park != nil && (park.SupervisorInitiated || parkCoversOne) {
 		return nil
 	}
-	return s.investigationErr(ctx, v, "assistant-tasks.investigation_findings_open", strings.Join(missing, ", "))
+	return s.investigationErr(ctx, v, "assistant-tasks.investigation_findings_open", "assistant-tasks.investigation_findings_open_by_supervisor", strings.Join(missing, ", "))
 }
 
 func (s *Service) investigationAggregateError(ctx context.Context, t Todo, v *Supervision, checks []ReviewCheck) error {

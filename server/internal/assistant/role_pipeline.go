@@ -111,14 +111,12 @@ func (s *Service) loadMissingRolePipelines(ctx context.Context, ids []string) ma
 			}
 		}
 	}
-	for _, row := range rows {
-		if row == nil || row.TodoID == "" {
-			continue
+	loaded = rolepipeline.DecodePipelineRows(len(rows), func(i int) (string, []byte, int64) {
+		if rows[i] == nil {
+			return "", nil, 0
 		}
-		if p, err := rolepipeline.DecodeRow(row.Pipeline, row.Revision); err == nil {
-			loaded[row.TodoID] = p
-		}
-	}
+		return rows[i].TodoID, rows[i].Pipeline, rows[i].Revision
+	})
 	s.rolePipelines.FillMissing(loaded)
 	return loaded
 }
@@ -232,42 +230,65 @@ func (s *Service) rolePipelineRoundState(t Todo) rolepipeline.RoundState {
 	if v := t.Supervision; v != nil {
 		resumed, followed = v.ResumedAt, v.FollowedUpAt
 	}
-	return rolepipeline.BuildRoundState(t.DoneAt != nil, t.ReopenedAt, resumed, followed, s.rolePipelines.NewWorkAt(t.ID), roundReviews(t.Supervision), agents)
+	return rolepipeline.BuildRoundState(t.DoneAt != nil, t.ReopenedAt, resumed, followed, roundReviews(t.Supervision), agents)
 }
 
-// recordNewWorkBoundary persists a monotonic new-work marker when a replacement agent start
-// is uncertain or fails to link, without reopening a closed to-do or forging findings/links.
-func (s *Service) recordNewWorkBoundary(ctx context.Context, todoID string, forceRequireInv bool) error {
+func (s *Service) commitNewWorkBoundary(ctx context.Context, todoID string, forceRequireInv, requireReadonlyPipeline bool) error {
 	t, ok := s.todoNow(todoID)
-	if !ok {
+	if todoID == "" || !ok {
 		return nil
 	}
-	p, pErr := s.loadStoredRolePipeline(ctx, todoID, false)
-	readonly, rErr := s.readonlyStage(ctx, todoID)
-	var prior *time.Time
-	if t.Supervision != nil {
-		prior = t.Supervision.FollowedUpAt
+	p, err := s.loadStoredRolePipeline(ctx, todoID, false)
+	if err != nil {
+		return err
 	}
-	at := rolepipeline.BoundaryTime(time.Now().UTC(), p, prior, roundReviews(t.Supervision))
-	s.rolePipelines.MarkNewWork(todoID, at)
-	if pErr != nil || rErr != nil {
-		return cmp.Or(pErr, rErr)
-	}
-	if t.Supervision == nil && !forceRequireInv {
+	v0, hasPipeline := t.Supervision, p != nil && p.State != assistantwire.RolePipelineCancelled
+	hasInv := v0 != nil && v0.Investigation != nil
+	hasReportedInv := hasInv && v0.Investigation.Version > 0 && !v0.Investigation.Stale
+	if !rolepipeline.NextBoundRequired(hasPipeline, hasReportedInv, forceRequireInv, v0 != nil, hasInv, hasInv && v0.Investigation.Required, hasInv && v0.Investigation.Items != nil) {
 		return nil
 	}
-	_, _, err := s.updateSupervision(ctx, todoID, func(v *Supervision) bool {
-		at = rolepipeline.BoundaryTime(time.Now().UTC(), p, v.FollowedUpAt, roundReviews(v))
+	readonly, err := s.readonlyStage(ctx, todoID)
+	if err != nil {
+		return err
+	}
+	_, _, err = s.updateSupervision(ctx, todoID, func(v *Supervision) bool {
+		if !hasPipeline && !hasReportedInv {
+			return v.requireInvestigation()
+		}
+		at := rolepipeline.BoundaryTime(time.Now().UTC(), p, roundReviews(v), v.FollowedUpAt, v.ResumedAt, t.ReopenedAt)
 		v.FollowedUpAt = &at
 		if v.Investigation != nil && v.Investigation.Version > 0 {
 			v.Investigation.Stale = true
-		} else if forceRequireInv || (readonly && p != nil) {
+		} else if forceRequireInv || requireReadonlyPipeline && readonly && hasPipeline {
 			v.requireInvestigation()
 		}
 		return true
 	})
-	s.rolePipelines.MarkNewWork(todoID, at)
 	return err
+}
+
+func (s *Service) commitSendNewWorkBoundary(ctx context.Context, t Todo, mid, sid string) error {
+	p, err := s.loadStoredRolePipeline(ctx, t.ID, false)
+	if err != nil || !rolepipeline.SendNeedsBoundary(p, s.rolePipelineRoundState(t), mid, sid) {
+		return err
+	}
+	return s.commitNewWorkBoundary(ctx, t.ID, false, true)
+}
+
+func (s *Service) commitAgentSendBoundary(ctx context.Context, mid, sid, task string) error {
+	target, ok := s.todoNow(task)
+	if task == "" {
+		if target, ok = s.openTodoOfAgent(mid, sid); !ok {
+			target, ok = s.closedTaskOf(ctx, mid, sid)
+		}
+	}
+	if ok {
+		if err := s.commitSendNewWorkBoundary(ctx, target, mid, sid); err != nil {
+			return errSendNotKept{task: target.ID, cause: err}
+		}
+	}
+	return nil
 }
 
 // createRolePipeline validates, stores and dispatches the first stage to the to-do's working agent.
@@ -288,7 +309,11 @@ func (s *Service) createRolePipelineDocument(ctx context.Context, todo Todo, in 
 	if err := rolepipeline.CheckReplace(prev, s.rolePipelineRoundState(todo)); err != nil {
 		return nil, err
 	}
-	now = rolepipeline.ClampAfter(now, todo.ReopenedAt, s.rolePipelines.NewWorkAt(todo.ID))
+	var resumed, followed *time.Time
+	if todo.Supervision != nil {
+		resumed, followed = todo.Supervision.ResumedAt, todo.Supervision.FollowedUpAt
+	}
+	now = rolepipeline.ClampAfter(now, todo.ReopenedAt, resumed, followed)
 	p, err := rolepipeline.Normalize(todo.ID, cmpOr(in.Title, todo.Title), in, maxReworkRoundsOf(s.settings(ctx)), now, s.collaborationRoles(ctx))
 	if err != nil {
 		return nil, err
@@ -550,7 +575,7 @@ func (s *Service) handoffRoleStage(ctx context.Context, t Todo, p *assistantwire
 			return
 		}
 		c, err := s.startRoleWorker(ctx, t, resolved, pick, s.roleStageMessage(ctx, t, p, stageIndex), t.Title, op.Key)
-		if sendUnknown(err) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || err == nil && c.SessionID == "" {
+		if rolepipeline.HandoffStartFailed(sendUnknown(err), err, c.SessionID) {
 			return
 		}
 		if err := rolepipeline.FinishDelivery(ctx, h, op, assistantwire.RolePipelineSessionID(c.SessionID), c.Agent, err, time.Now()); err != nil {
@@ -625,12 +650,7 @@ func (s *Service) dispatchParallelVerify(ctx context.Context, todoID string, sta
 		return
 	}
 	stage := p.Stages[stageIndex]
-	var pending []assistantwire.CollaborationRoleSlug
-	for _, seat := range stage.VerifySeats {
-		if seat.State == assistantwire.RolePipelineSeatStatePending && seat.SessionID == "" {
-			pending = append(pending, seat.Role)
-		}
-	}
+	pending := rolepipeline.PendingSeatRoles(stage.VerifySeats)
 	if len(pending) == 0 {
 		s.scheduleSeatTimeoutFor(ctx, todoID, stageIndex, p)
 		return
@@ -716,20 +736,12 @@ func (s *Service) dispatchParallelVerify(ctx context.Context, todoID string, sta
 			reference = latest
 		}
 	}
-	live := make(map[assistantwire.RolePipelineSessionID]bool)
-	if reference != nil && stageIndex >= 0 && stageIndex < len(reference.Stages) {
-		for _, seat := range reference.Stages[stageIndex].VerifySeats {
-			if seat.SessionID != "" {
-				live[seat.SessionID] = true
-			}
-		}
-	}
+	live := rolepipeline.LiveSeatSessions(reference, stageIndex)
 	if cur, ok := s.todoNow(todoID); ok {
 		for _, a := range cur.Agents {
-			if a.SessionID == "" || a.ReleasedAt != nil || a.DismissedAt != nil || live[assistantwire.RolePipelineSessionID(a.SessionID)] {
-				continue
+			if rolepipeline.ShouldUnlinkParallelAgent(a.SessionID, a.ReleasedAt != nil, a.DismissedAt != nil, live) {
+				s.releaseRoleStageAgent(ctx, todoID, a.MachineID, a.SessionID)
 			}
-			s.releaseRoleStageAgent(ctx, todoID, a.MachineID, a.SessionID)
 		}
 	}
 	if finalP != nil {
@@ -864,44 +876,34 @@ func (s *Service) roleStageMessage(ctx context.Context, t Todo, p *assistantwire
 	return rolepipeline.StageMessage(p, stageIndex, string(s.lang(ctx)), t.Title, t.Notes)
 }
 
-// dispatchRoleStage sends the current stage's prompt to the to-do's working agent. No agent yet is not an error: the
-// document is durable and the app shows the stage waiting. The agent reports back through report_to_supervisor.
+// dispatchRoleStage sends the current stage's prompt to the to-do's working agent.
 func (s *Service) dispatchRoleStage(ctx context.Context, t Todo, p *assistantwire.RolePipeline) {
-	if p == nil || p.Delivery != nil || !s.rolePipelineOn(ctx) || (p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework) ||
-		p.Current < 0 || p.Current >= len(p.Stages) {
-		return
-	}
-	if len(p.Stages[p.Current].ParallelRoles) > 0 {
+	switch rolepipeline.DispatchKind(p, s.rolePipelineOn(ctx)) {
+	case "parallel":
 		go s.dispatchParallelVerify(context.WithoutCancel(ctx), t.ID, p.Current)
-		return
-	}
-	if rolepipeline.PersonalStage(p) {
+	case "personal":
 		if _, err := s.beginPersonalStage(ctx, t, p, ""); err != nil {
 			s.logf("task %s: dispatch personal stage: %v", t.ID, err)
 		}
-		return
-	}
-	agent, ok := rolePipelineAgent(t)
-	if !ok {
-		if _, has := rolepipeline.PriorStageSession(p, p.Current); has {
-			go s.handoffRoleStage(context.WithoutCancel(ctx), t, p, p.Current)
-		} else {
-			s.resumeRolePlan(ctx, t, p)
+	case "worker":
+		agent, ok := rolePipelineAgent(t)
+		if !ok {
+			if _, has := rolepipeline.PriorStageSession(p, p.Current); has {
+				go s.handoffRoleStage(context.WithoutCancel(ctx), t, p, p.Current)
+			} else {
+				s.resumeRolePlan(ctx, t, p)
+			}
+		} else if !rolepipeline.StageBoundToAgent(p, assistantwire.RolePipelineMachineID(agent.MachineID), assistantwire.RolePipelineSessionID(agent.SessionID)) {
+			s.handoffRoleStage(context.WithoutCancel(ctx), t, p, p.Current)
 		}
-		return
 	}
-	if rolepipeline.StageBoundToAgent(p, assistantwire.RolePipelineMachineID(agent.MachineID), assistantwire.RolePipelineSessionID(agent.SessionID)) {
-		return
-	}
-	s.handoffRoleStage(context.WithoutCancel(ctx), t, p, p.Current)
 }
 
 func rolePipelineAgent(t Todo) (TodoAgent, bool) {
-	for i := len(t.Agents) - 1; i >= 0; i-- {
-		a := t.Agents[i]
-		if a.SessionID != "" && a.ReleasedAt == nil && a.DismissedAt == nil {
-			return a, true
-		}
+	if i := rolepipeline.ActiveAgentIndex(len(t.Agents), func(i int) (string, bool, bool) {
+		return t.Agents[i].SessionID, t.Agents[i].ReleasedAt != nil, t.Agents[i].DismissedAt != nil
+	}); i >= 0 {
+		return t.Agents[i], true
 	}
 	return TodoAgent{}, false
 }
@@ -915,35 +917,23 @@ func (s *Service) rolePipelineReport(ctx context.Context, t Todo, machine, sessi
 	if err != nil {
 		return rolePipelineReportOutcome{Note: "Collaboration pipeline: could not read its state: " + err.Error(), Handled: true, Refused: true}
 	}
-	if p == nil || !rolepipeline.CurrentActive(p, s.rolePipelineRoundState(t)) || p.State == assistantwire.RolePipelineReady {
+	if rolepipeline.ShouldIgnoreReport(p, s.rolePipelineRoundState(t), kind, upReportDone, upReportBlocked) {
 		return rolePipelineReportOutcome{}
 	}
-	if rolepipeline.PersonalStage(p) {
-		return rolePipelineReportOutcome{Handled: true, Refused: true, Note: "This stage is assigned to a personal Agent."}
+	in, expected, refused, ok := rolepipeline.BuildReportReceipt(p, kind, head, artifactRef, verdict, summary, findings, evidence, machine, session, upReportDone, upReportBlocked)
+	if !ok {
+		return rolePipelineReportOutcome{Note: refused, Handled: refused != "", Refused: refused != ""}
 	}
-	if kind != upReportDone && kind != upReportBlocked {
-		return rolePipelineReportOutcome{}
-	}
-	receiptKind := assistantwire.RoleReceiptDone
-	if kind == upReportBlocked {
-		receiptKind = assistantwire.RoleReceiptBlocked
-	}
-	in := assistantwire.RolePipelineReceipt{StageIndex: p.Current, Kind: receiptKind, Head: head, ArtifactRef: artifactRef, Verdict: verdict, Summary: summary, Findings: append(append([]string{}, findings...), evidence...)}
-	in.SeatRole, err = rolepipeline.Reporter(p, machine, session)
-	if err != nil {
-		return rolePipelineReportOutcome{Note: err.Error(), Handled: true, Refused: true}
-	}
-	expected := rolepipeline.ReportRevision(p, in)
 	saved, decision, err := s.applyRolePipelineReceipt(ctx, t.ID, in, expected, now)
 	if err != nil {
 		return rolePipelineReportOutcome{Note: "Collaboration pipeline: receipt not accepted: " + err.Error(), Handled: true, Refused: true}
 	}
-	if cur, ok := s.todoNow(t.ID); ok && (decision.Rework || (decision.Accepted && !decision.Waiting && decision.State == assistantwire.RolePipelineRunning)) {
-		s.dispatchRoleStage(ctx, cur, saved)
-	}
 	out := rolepipeline.OutcomeFor(decision, in.SeatRole)
-	if out.WaitReview {
-		if cur, ok := s.todoNow(t.ID); ok {
+	if cur, ok := s.todoNow(t.ID); ok {
+		if rolepipeline.ShouldAdvanceReport(decision) {
+			s.dispatchRoleStage(ctx, cur, saved)
+		}
+		if out.WaitReview {
 			s.markRolePipelineReview(ctx, cur, saved, now)
 		}
 	}
@@ -1144,17 +1134,10 @@ func (s *Service) hotSwapRole(ctx context.Context, todoID string, in assistantwi
 }
 
 func rolePipelineWriteError(w http.ResponseWriter, err error) {
-	switch {
-	case errors.Is(err, errRolePipelineOff):
-		apierr.WriteCode(w, http.StatusConflict, "collaboration_roles_off", err)
-	case errors.Is(err, errRolePipelineNotFound):
-		apierr.WriteCode(w, http.StatusNotFound, "pipeline_not_found", err)
-	case errors.Is(err, errRolePipelineConflict):
-		apierr.WriteCode(w, http.StatusConflict, "pipeline_conflict", err)
-	case errors.Is(err, errRolePipelineInvalid):
-		apierr.WriteCode(w, http.StatusBadRequest, "pipeline_invalid", err)
-	default:
-		apierr.Write(w, http.StatusServiceUnavailable, err)
+	if status, code := rolepipeline.WriteErrorStatus(err, errRolePipelineOff); code != "" {
+		apierr.WriteCode(w, status, code, err)
+	} else {
+		apierr.Write(w, status, err)
 	}
 }
 
@@ -1165,9 +1148,7 @@ func roleDispatchDevice(r *http.Request) string {
 	return sanitizeOriginDeviceID(r.Header.Get(assistantwire.DeviceIDHeader))
 }
 
-// A later stage has no live originating device. A session with a background
-// lease may proceed through the connector's own checks; otherwise only the
-// owner can initiate the turn, from the current revision of the task rail.
+// dispatchPersonalRoute lets the owner start a personal-agent stage from its current revision.
 func (s *Service) dispatchPersonalRoute(w http.ResponseWriter, r *http.Request) {
 	device := roleDispatchDevice(r)
 	if device == "" {

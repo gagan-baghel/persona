@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -98,13 +99,15 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 			dispatchAllowAll(sctx, s, m, cmp.Or(resolved.LegacyLauncher, last.Launcher), params)
 		}
 	}
+	if err := s.commitNewWorkBoundary(sctx, t.ID, false, true); err != nil {
+		return proto.Session{}, rolepipeline.NewWorkBoundaryErr(err)
+	}
 	sup := supervisorOf(t)
 	c, err := s.startResolved(sctx, resolved, params, launchCustodyMeta{
 		ParentKind: db.CustodyParentConversation, ParentSession: sup, Origin: "task_successor", TodoID: t.ID,
 	})
 	if err != nil {
 		if sendUnknown(err) {
-			_ = s.recordNewWorkBoundary(sctx, t.ID, false)
 			return proto.Session{}, &uncertainTaskStart{Message: i18n.Message{
 				Key: "assistant-tasks.route_start_unconfirmed", Args: i18n.Args{"reason": err},
 			}, cause: err}
@@ -118,12 +121,6 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 	}
 	if err := link(sctx, t.ID, m.ID, c.SessionID, t.Title, cmp.Or(c.Cwd, last.Cwd), cmp.Or(c.Agent, last.Agent)); err != nil {
 		s.logf("task %s: new agent %s/%s not linked: %v", t.ID, m.ID, short(c.SessionID), err)
-		if berr := s.recordNewWorkBoundary(sctx, t.ID, false); berr != nil {
-			cause := errors.Join(err, berr)
-			return proto.Session{}, &uncertainTaskStart{Message: i18n.Message{
-				Key: "assistant-tasks.route_start_unconfirmed", Args: i18n.Args{"reason": cause},
-			}, cause: cause}
-		}
 	}
 	// The task's ledger goes on with the new agent: an open task without a supervisor gets one, as any Agent Persona
 	// starts does (#4669); a done one is left as it is.

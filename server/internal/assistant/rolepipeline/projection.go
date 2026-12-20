@@ -1,7 +1,9 @@
 package rolepipeline
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -128,16 +130,16 @@ type roundReview struct {
 type RoundReview = roundReview
 
 type roundState struct {
-	Done                                                bool
-	ReopenedAt, ResumedAt, SentAfterReviewAt, NewWorkAt *time.Time
-	Agents                                              []RoundAgent
+	Done                                     bool
+	ReopenedAt, ResumedAt, SentAfterReviewAt *time.Time
+	Agents                                   []RoundAgent
 }
 
 type RoundState = roundState
 
 // BuildRoundState derives the round validity facts from the to-do's timestamps, review history, and agents.
-func BuildRoundState(done bool, reopenedAt, resumedAt, followedUpAt, newWorkAt *time.Time, reviews []RoundReview, agents []RoundAgent) RoundState {
-	st := RoundState{Done: done, ReopenedAt: reopenedAt, ResumedAt: resumedAt, NewWorkAt: newWorkAt, Agents: agents}
+func BuildRoundState(done bool, reopenedAt, resumedAt, followedUpAt *time.Time, reviews []RoundReview, agents []RoundAgent) RoundState {
+	st := RoundState{Done: done, ReopenedAt: reopenedAt, ResumedAt: resumedAt, Agents: agents}
 	var latest, invalidated time.Time
 	for _, r := range reviews {
 		if r.At.After(latest) {
@@ -157,6 +159,39 @@ func BuildRoundState(done bool, reopenedAt, resumedAt, followedUpAt, newWorkAt *
 	return st
 }
 
+// newWorkBoundaryError does not unwrap its cause, so storage timeouts are never misclassified as node sendUnknown.
+type newWorkBoundaryError struct{ cause error }
+
+func (e *newWorkBoundaryError) Error() string {
+	return fmt.Sprintf("nothing was started: could not persist the new-work boundary (%v); try again", e.cause)
+}
+
+func NewWorkBoundaryErr(cause error) error { return &newWorkBoundaryError{cause: cause} }
+func IsNewWorkBoundaryErr(err error) bool {
+	_, ok := errors.AsType[*newWorkBoundaryError](err)
+	return ok
+}
+
+// SendNeedsBoundary reports whether sending to (mid, sid) must first persist a new-work boundary for p.
+func SendNeedsBoundary(p *assistantwire.RolePipeline, st RoundState, mid, sid string) bool {
+	if p == nil || p.State == assistantwire.RolePipelineCancelled {
+		return false
+	}
+	if CurrentActive(p, st) {
+		agent := RoundAgent{MachineID: mid, SessionID: sid}
+		for _, a := range st.Agents {
+			if a.MachineID == mid && a.SessionID == sid {
+				agent = a
+				break
+			}
+		}
+		if OwnsAgent(p, agent) {
+			return false
+		}
+	}
+	return true
+}
+
 // ClampAfter ensures a timestamp is strictly after every given bound at microsecond precision.
 func ClampAfter(now time.Time, bounds ...*time.Time) time.Time {
 	for _, b := range bounds {
@@ -167,11 +202,11 @@ func ClampAfter(now time.Time, bounds ...*time.Time) time.Time {
 	return now
 }
 
-// BoundaryTime computes a new-work boundary strictly after prior follow-ups, pipeline creation,
+// BoundaryTime computes a new-work boundary strictly after prior bounds, pipeline creation,
 // final pass receipts, and every recorded review at microsecond precision.
-func BoundaryTime(now time.Time, p *assistantwire.RolePipeline, prior *time.Time, reviews []RoundReview) time.Time {
-	bounds := make([]*time.Time, 0, len(reviews)+3)
-	bounds = append(bounds, prior)
+func BoundaryTime(now time.Time, p *assistantwire.RolePipeline, reviews []RoundReview, priors ...*time.Time) time.Time {
+	bounds := make([]*time.Time, 0, len(reviews)+len(priors)+2)
+	bounds = append(bounds, priors...)
 	if p != nil {
 		if !p.CreatedAt.IsZero() {
 			created := p.CreatedAt
@@ -191,7 +226,7 @@ func BoundaryTime(now time.Time, p *assistantwire.RolePipeline, prior *time.Time
 // IsCurrent reports whether p still governs the task's current round (active, final-passed, or blocked post-reopen).
 func IsCurrent(p *assistantwire.RolePipeline, st RoundState) bool {
 	return CurrentActive(p, st) || CurrentFinalPassed(p, st) ||
-		p != nil && p.State == assistantwire.RolePipelineNeedsUser && afterMicros(p.CreatedAt, st.ReopenedAt) && afterMicros(p.CreatedAt, st.NewWorkAt)
+		p != nil && p.State == assistantwire.RolePipelineNeedsUser && afterMicros(p.CreatedAt, st.ReopenedAt)
 }
 
 // CheckReplace refuses overwriting a current-round pipeline that already holds receipts, deliveries, or a live turn.
@@ -369,7 +404,7 @@ func CurrentActive(p *assistantwire.RolePipeline, st RoundState) bool {
 	if p == nil || (p.State != assistantwire.RolePipelineReady && p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework) {
 		return false
 	}
-	if !afterMicros(p.CreatedAt, st.ReopenedAt) || !afterMicros(p.CreatedAt, st.NewWorkAt) {
+	if !afterMicros(p.CreatedAt, st.ReopenedAt) {
 		return false
 	}
 	if hasBoundPipelineWork(p) {
@@ -400,7 +435,7 @@ func CurrentFinalPassed(p *assistantwire.RolePipeline, st RoundState) bool {
 	if !ok {
 		return false
 	}
-	if !afterMicros(finalAt, st.ReopenedAt) || !afterMicros(finalAt, st.ResumedAt) || !afterMicros(finalAt, st.SentAfterReviewAt) || !afterMicros(finalAt, st.NewWorkAt) {
+	if !afterMicros(finalAt, st.ReopenedAt) || !afterMicros(finalAt, st.ResumedAt) || !afterMicros(finalAt, st.SentAfterReviewAt) {
 		return false
 	}
 	finalTrunc := finalAt.Truncate(time.Microsecond)
@@ -865,4 +900,134 @@ func PreviewDirect(a *assistantwire.AgentStartInput, roles []assistantwire.Colla
 		a.Capability, a.PermissionMode = "readonly", "plan"
 	}
 	return &in, preview, nil
+}
+
+// WriteErrorStatus maps a pipeline error to its HTTP status and stable error code.
+func WriteErrorStatus(err, offErr error) (int, string) {
+	switch {
+	case errors.Is(err, offErr):
+		return 409, "collaboration_roles_off"
+	case errors.Is(err, ErrNotFound):
+		return 404, "pipeline_not_found"
+	case errors.Is(err, ErrConflict):
+		return 409, "pipeline_conflict"
+	case errors.Is(err, ErrInvalid):
+		return 400, "pipeline_invalid"
+	default:
+		return 503, ""
+	}
+}
+
+// BuildReportReceipt checks reporter eligibility and builds a receipt for an active pipeline report.
+func BuildReportReceipt(p *assistantwire.RolePipeline, kind, head, artifactRef, verdict, summary string, findings, evidence []string, machine, session string, doneKind, blockedKind string) (assistantwire.RolePipelineReceipt, int64, string, bool) {
+	if PersonalStage(p) {
+		return assistantwire.RolePipelineReceipt{}, 0, "This stage is assigned to a personal Agent.", false
+	}
+	var receiptKind assistantwire.RoleReceiptKind
+	switch kind {
+	case doneKind:
+		receiptKind = assistantwire.RoleReceiptDone
+	case blockedKind:
+		receiptKind = assistantwire.RoleReceiptBlocked
+	default:
+		return assistantwire.RolePipelineReceipt{}, 0, "", false
+	}
+	in := assistantwire.RolePipelineReceipt{
+		StageIndex: p.Current, Kind: receiptKind, Head: head, ArtifactRef: artifactRef,
+		Verdict: verdict, Summary: summary, Findings: append(append([]string{}, findings...), evidence...),
+	}
+	seat, err := Reporter(p, machine, session)
+	if err != nil {
+		return assistantwire.RolePipelineReceipt{}, 0, err.Error(), false
+	}
+	in.SeatRole = seat
+	return in, ReportRevision(p, in), "", true
+}
+
+// LiveSeatSessions collects non-empty seat session ids on stageIndex.
+func LiveSeatSessions(p *assistantwire.RolePipeline, stageIndex int) map[assistantwire.RolePipelineSessionID]bool {
+	live := make(map[assistantwire.RolePipelineSessionID]bool)
+	if p != nil && stageIndex >= 0 && stageIndex < len(p.Stages) {
+		for _, seat := range p.Stages[stageIndex].VerifySeats {
+			if seat.SessionID != "" {
+				live[seat.SessionID] = true
+			}
+		}
+	}
+	return live
+}
+
+// ShouldUnlinkParallelAgent reports whether an agent row should be released once a parallel stage resolves.
+func ShouldUnlinkParallelAgent(sid string, released, dismissed bool, live map[assistantwire.RolePipelineSessionID]bool) bool {
+	return sid != "" && !released && !dismissed && !live[assistantwire.RolePipelineSessionID(sid)]
+}
+
+// NextBoundRequired reports whether a start/send needs a supervision write for pipeline or investigation rules.
+func NextBoundRequired(hasPipeline, hasReportedInv, forceRequireInv, hasSup, hasInv, invRequired, invItemsPresent bool) bool {
+	return hasPipeline || hasReportedInv || forceRequireInv && (!hasSup || !hasInv || !invRequired || !invItemsPresent)
+}
+
+// ActiveAgentIndex picks the newest active non-empty agent index, or -1.
+func ActiveAgentIndex(n int, info func(int) (sid string, released, dismissed bool)) int {
+	for i := n - 1; i >= 0; i-- {
+		if sid, rel, dis := info(i); sid != "" && !rel && !dis {
+			return i
+		}
+	}
+	return -1
+}
+
+// DispatchKind selects whether dispatchRoleStage runs parallel verification, personal stage, or standard worker.
+func DispatchKind(p *assistantwire.RolePipeline, collabOn bool) string {
+	if p == nil || p.Delivery != nil || !collabOn || (p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework) || p.Current < 0 || p.Current >= len(p.Stages) {
+		return ""
+	}
+	if len(p.Stages[p.Current].ParallelRoles) > 0 {
+		return "parallel"
+	}
+	if PersonalStage(p) {
+		return "personal"
+	}
+	return "worker"
+}
+
+// ShouldAdvanceReport reports whether a pipeline receipt decision triggers dispatching the next stage.
+func ShouldAdvanceReport(d assistantwire.RolePipelineDecision) bool {
+	return d.Rework || (d.Accepted && !d.Waiting && d.State == assistantwire.RolePipelineRunning)
+}
+
+// DecodePipelineRows decodes persisted pipeline rows into a map keyed by todo id.
+func DecodePipelineRows(n int, rowAt func(int) (todoID string, raw []byte, rev int64)) map[string]*assistantwire.RolePipeline {
+	loaded := map[string]*assistantwire.RolePipeline{}
+	for i := range n {
+		id, raw, rev := rowAt(i)
+		if id == "" {
+			continue
+		}
+		if p, err := DecodeRow(raw, rev); err == nil {
+			loaded[id] = p
+		}
+	}
+	return loaded
+}
+
+// PendingSeatRoles returns the verification seat roles still awaiting launch.
+func PendingSeatRoles(seats []assistantwire.RolePipelineVerifySeat) []assistantwire.CollaborationRoleSlug {
+	var pending []assistantwire.CollaborationRoleSlug
+	for _, seat := range seats {
+		if seat.State == assistantwire.RolePipelineSeatStatePending && seat.SessionID == "" {
+			pending = append(pending, seat.Role)
+		}
+	}
+	return pending
+}
+
+// HandoffStartFailed reports whether a startRoleWorker result must leave the delivery claim for reconciliation.
+func HandoffStartFailed(unknown bool, err error, sid string) bool {
+	return unknown || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || err == nil && sid == ""
+}
+
+// ShouldIgnoreReport returns true when a report should be ignored without handling.
+func ShouldIgnoreReport(p *assistantwire.RolePipeline, st RoundState, kind, doneKind, blockedKind string) bool {
+	return p == nil || !CurrentActive(p, st) || p.State == assistantwire.RolePipelineReady || kind != doneKind && kind != blockedKind
 }

@@ -2,18 +2,15 @@ package rolepipeline
 
 import (
 	"sync"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
-// book caches per-to-do pipeline documents, active parallel-verify starts, and monotonic
-// in-process new-work boundaries recorded when a replacement start is uncertain or fails to link.
+// book caches per-to-do pipeline documents and active parallel-verify starts.
 type book struct {
 	mu       sync.Mutex
 	byTodo   map[string]*assistantwire.RolePipeline
 	starting map[string]bool
-	newWork  map[string]time.Time
 }
 
 // Book is the exported alias (keeping exported-struct fields at zero in this library package).
@@ -41,33 +38,6 @@ func (b *Book) Drop(id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	delete(b.byTodo, id)
-}
-
-// MarkNewWork advances the monotonic in-process new-work boundary for id.
-func (b *Book) MarkNewWork(id string, at time.Time) {
-	if id == "" || at.IsZero() {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.newWork == nil {
-		b.newWork = map[string]time.Time{}
-	}
-	if at.After(b.newWork[id]) {
-		b.newWork[id] = at
-	}
-}
-
-// NewWorkAt returns a copy of the recorded in-process new-work boundary for id, or nil when unset.
-func (b *Book) NewWorkAt(id string) *time.Time {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	at := b.newWork[id]
-	if at.IsZero() {
-		return nil
-	}
-	cp := at
-	return &cp
 }
 
 // SummariesOf deduplicates non-empty ids supplied by idAt, returns cached summaries, and lists uncached ids.

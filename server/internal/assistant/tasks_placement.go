@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/loadadmit"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
@@ -717,9 +718,13 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		}
 	}
 	t.needsFindings = needsFindings
-	if !t.spawnedSubagent && needsFindings && !t.ownerHandoff {
+	if !t.spawnedSubagent && !t.roleInitial && t.TodoID != "" {
+		if err := s.commitNewWorkBoundary(ctx, t.TodoID, needsFindings, true); err != nil {
+			return "", "", rolepipeline.NewWorkBoundaryErr(err)
+		}
+	} else if !t.spawnedSubagent && needsFindings {
 		if err := s.ensureInvestigationRequired(ctx, t.TodoID); err != nil {
-			return "", "", err
+			return "", "", rolepipeline.NewWorkBoundaryErr(err)
 		}
 	}
 	current, ok := s.todoNow(t.TodoID)

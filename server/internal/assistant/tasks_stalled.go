@@ -314,6 +314,10 @@ func (s *Service) continueTimedOut(ctx context.Context, task Todo) (json.RawMess
 			// Original session resumes on its node even if no fresh launcher defaults are configured.
 			resolved = assistantwire.ResolvedLaunchWire{Machine: wireids.MachineID(a.MachineID)}
 		}
+		if err := s.commitSendNewWorkBoundary(sctx, task, a.MachineID, a.SessionID); err != nil {
+			cancel()
+			return nil, err
+		}
 		_, err = s.startResolved(sctx, resolved, map[string]any{
 			"resume_session_id": a.SessionID,
 			"prompt":            continueText,

@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -278,13 +279,10 @@ func (s *Service) launchOwnerContinuation(ctx context.Context, task *PlanTask, t
 	mid, sid, err := s.startTaskAgent(start, task, false)
 	cancel()
 	if err != nil {
+		if rolepipeline.IsNewWorkBoundaryErr(err) {
+			return handoffLaunchResult{status: http.StatusServiceUnavailable, code: "supervision_failed", err: err}
+		}
 		if taskStartUnconfirmed(err) {
-			bctx, bcancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
-			berr := s.recordNewWorkBoundary(bctx, todo.ID, task.needsFindings)
-			bcancel()
-			if berr != nil {
-				return handoffLaunchResult{status: http.StatusServiceUnavailable, code: "delivery_unknown", err: errors.Join(err, berr)}
-			}
 			return handoffLaunchResult{status: http.StatusAccepted, code: "delivery_unknown", err: err}
 		}
 		return handoffLaunchResult{status: http.StatusConflict, code: "target_start_rejected", err: err}
@@ -296,9 +294,6 @@ func (s *Service) launchOwnerContinuation(ctx context.Context, task *PlanTask, t
 	defer cancel()
 	result := handoffLaunchResult{status: http.StatusServiceUnavailable, machine: mid, session: sid, agent: cmp.Or(task.startedAgent, targetAgent)}
 	fail := func(code, msg string, cause error) handoffLaunchResult {
-		if berr := s.recordNewWorkBoundary(link, todo.ID, task.needsFindings); berr != nil {
-			cause = errors.Join(cause, berr)
-		}
 		result.code, result.err = code, fmt.Errorf(msg+": %w", cause)
 		return result
 	}

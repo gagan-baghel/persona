@@ -1167,6 +1167,13 @@ func (s *Service) takeTodoForTask(ctx context.Context, planID, conversation stri
 			}
 		}
 	}
+	readonly := dispatchcap.ReadonlyIntent(task.Readonly, task.Permission, task.Capability)
+	_, newPipeline := rolepipeline.StartRequest(task.RolePipeline, s.collaborationRoles(ctx), readonly)
+	newPipeline = newPipeline && s.rolePipelineOn(ctx)
+	if err := s.commitNewWorkBoundary(ctx, id, !newPipeline && (task.MultiIssueReport || readonly), !newPipeline); err != nil {
+		s.releaseTakenTodo(id)
+		return Todo{}, rolepipeline.NewWorkBoundaryErr(err)
+	}
 	if err := s.releaseStoppedAgents(ctx, id, stopped); err != nil {
 		s.releaseTakenTodo(id)
 		return Todo{}, err
@@ -2726,6 +2733,10 @@ func (s *Service) continueTask(ctx context.Context, cur Todo) (json.RawMessage, 
 			return nil, err
 		}
 		return s.todoView(ctx, cur.ID)
+	}
+	if err := s.commitSendNewWorkBoundary(ctx, cur, cut.MachineID, cut.SessionID); err != nil {
+		release()
+		return nil, err
 	}
 	if err := s.call(ctx, cut.MachineID, DeviceSessionSend, map[string]any{"session_id": cut.SessionID, "text": continueText}, nil); err != nil {
 		release()

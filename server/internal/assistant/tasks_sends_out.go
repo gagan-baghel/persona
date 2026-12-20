@@ -143,6 +143,9 @@ func (s *Service) noteAgentSend(ctx context.Context, self, mid, sid, task, text 
 	if exitText(text) {
 		return n, nil
 	}
+	if err := s.commitAgentSendBoundary(ctx, mid, sid, task); err != nil {
+		return nil, err
+	}
 	t, ok := s.closedTaskOf(ctx, mid, sid)
 	if !ok || task != "" && t.ID != task || t.DoneBy != db.DoneByReview || t.DoneAt == nil || !s.sendReopens(ctx, self, t) {
 		return n, nil

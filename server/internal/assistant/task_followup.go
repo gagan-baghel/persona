@@ -21,6 +21,9 @@ func (s *Service) noteTaskFollowup(ctx context.Context, self, mid, sid string) {
 	}
 	now := time.Now().UTC()
 	v := t.Supervision.clone()
+	if v.FollowedUpAt != nil && !now.After(*v.FollowedUpAt) {
+		now = *v.FollowedUpAt
+	}
 	v.FollowedUpAt = &now
 	requireInv := false
 	if v.Investigation.unreportedEmpty() {
@@ -33,9 +36,6 @@ func (s *Service) noteTaskFollowup(ctx context.Context, self, mid, sid string) {
 	// UpdatedAt identifies the review round. A send is follow-up, not a new review.
 	if st := s.supervisionDB(); st != nil && s.todoDB() != nil {
 		if err := st.PutTodoSupervision(ctx, v.row(t.ID)); err != nil {
-			if requireInv {
-				s.rolePipelines.MarkNewWork(t.ID, now)
-			}
 			s.logf("task %s: record supervisor follow-up: %v", t.ID, err)
 			return
 		}
@@ -43,7 +43,9 @@ func (s *Service) noteTaskFollowup(ctx context.Context, self, mid, sid string) {
 	s.todos.mu.Lock()
 	if cur := s.todos.todos[t.ID]; cur != nil && cur.Supervision != nil {
 		next := cur.Supervision.clone()
-		next.FollowedUpAt = &now
+		if next.FollowedUpAt == nil || now.After(*next.FollowedUpAt) {
+			next.FollowedUpAt = &now
+		}
 		if requireInv && next.Investigation.unreportedEmpty() {
 			next.requireInvestigation()
 		}

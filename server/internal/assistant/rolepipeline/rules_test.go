@@ -1,6 +1,7 @@
 package rolepipeline
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -369,7 +370,7 @@ func TestCurrentRoundPredicates(t *testing.T) {
 		if !CurrentFinalPassed(completed, RoundState{Done: true}) {
 			t.Fatal("completed pipeline rejected on closed todo")
 		}
-		// ReopenedAt / ResumedAt / SentAfterReviewAt / NewWorkAt boundaries (same microsecond fails closed).
+		// ReopenedAt / ResumedAt / SentAfterReviewAt boundaries (same microsecond fails closed).
 		for _, tc := range []struct {
 			name string
 			st   RoundState
@@ -379,8 +380,6 @@ func TestCurrentRoundPredicates(t *testing.T) {
 			{"reopened_before", RoundState{ReopenedAt: ptr(passedAt.Add(-time.Microsecond))}, true},
 			{"resumed_same_us", RoundState{ResumedAt: ptr(passedAt)}, false},
 			{"sent_after_review_same_us", RoundState{SentAfterReviewAt: ptr(passedAt)}, false},
-			{"new_work_same_us", RoundState{NewWorkAt: ptr(passedAt)}, false},
-			{"new_work_before", RoundState{NewWorkAt: ptr(passedAt.Add(-time.Microsecond))}, true},
 			{"post_final_agent_link", RoundState{Agents: []RoundAgent{{MachineID: "box", SessionID: "s0", Source: "manual", LinkedAt: passedAt.Add(time.Microsecond)}}}, false},
 			{"post_final_owned_stage_link", RoundState{Agents: []RoundAgent{{MachineID: "box", SessionID: "s0", Source: "role-stage", LinkedAt: passedAt.Add(time.Microsecond)}}}, true},
 			{"post_final_owned_seat_link", RoundState{Agents: []RoundAgent{{MachineID: "box", SessionID: "seat-1", Source: "role-seat", LinkedAt: passedAt.Add(time.Microsecond)}}}, true},
@@ -391,61 +390,77 @@ func TestCurrentRoundPredicates(t *testing.T) {
 			}
 		}
 		// BuildRoundState marks SentAfterReviewAt when followedUpAt > latest review or a review invalidated the pass.
-		st := BuildRoundState(false, nil, nil, ptr(passedAt.Add(time.Second)), nil, []RoundReview{{At: passedAt}}, nil)
+		st := BuildRoundState(false, nil, nil, ptr(passedAt.Add(time.Second)), []RoundReview{{At: passedAt}}, nil)
 		if st.SentAfterReviewAt == nil || CurrentFinalPassed(p, st) {
 			t.Fatalf("BuildRoundState failed to flag follow-up send after review: %+v", st)
 		}
-		stNoFollow := BuildRoundState(false, nil, nil, ptr(passedAt), nil, []RoundReview{{At: passedAt}}, nil)
+		stNoFollow := BuildRoundState(false, nil, nil, ptr(passedAt), []RoundReview{{At: passedAt}}, nil)
 		if stNoFollow.SentAfterReviewAt != nil || !CurrentFinalPassed(p, stNoFollow) {
 			t.Fatalf("BuildRoundState wrongly flagged review timestamp as follow-up: %+v", stNoFollow)
 		}
-		stInvalidated := BuildRoundState(false, nil, nil, ptr(passedAt.Add(time.Second)), nil, []RoundReview{{At: passedAt.Add(time.Second), Invalidates: true}}, nil)
+		stInvalidated := BuildRoundState(false, nil, nil, ptr(passedAt.Add(time.Second)), []RoundReview{{At: passedAt.Add(time.Second), Invalidates: true}}, nil)
 		if stInvalidated.SentAfterReviewAt == nil || CurrentFinalPassed(p, stInvalidated) {
 			t.Fatalf("BuildRoundState failed to invalidate pass after rework/cancel review: %+v", stInvalidated)
 		}
-		stNeedsUser := BuildRoundState(false, nil, nil, ptr(passedAt), nil, []RoundReview{{At: passedAt.Add(time.Second), Invalidates: false}}, nil)
+		stNeedsUser := BuildRoundState(false, nil, nil, ptr(passedAt), []RoundReview{{At: passedAt.Add(time.Second), Invalidates: false}}, nil)
 		if stNeedsUser.SentAfterReviewAt != nil || !CurrentFinalPassed(p, stNeedsUser) {
 			t.Fatalf("BuildRoundState wrongly invalidated pass on needs_user review: %+v", stNeedsUser)
 		}
-		stNewWork := BuildRoundState(false, nil, nil, nil, ptr(passedAt), nil, nil)
-		if CurrentFinalPassed(p, stNewWork) {
-			t.Fatalf("BuildRoundState with NewWorkAt at passedAt stayed final-passed")
-		}
-		// ClampAfter (multi-bound), BoundaryTime, IsCurrent(NeedsUser) with NewWorkAt, and monotonic Book.MarkNewWork.
+		// ClampAfter (multi-bound), BoundaryTime with multiple priors, and NewWorkBoundaryErr non-unwrapping.
 		if clamped := ClampAfter(base, ptr(base), ptr(base.Add(2*time.Microsecond))); !clamped.Equal(base.Add(3 * time.Microsecond)) {
 			t.Fatalf("ClampAfter = %v, want %v", clamped, base.Add(3*time.Microsecond))
 		}
-		boundary := BoundaryTime(base, p, ptr(passedAt.Add(4*time.Second)), []RoundReview{{At: passedAt.Add(6 * time.Second)}})
-		if want := passedAt.Add(6*time.Second + time.Microsecond); !boundary.Equal(want) {
+		boundary := BoundaryTime(base, p, []RoundReview{{At: passedAt.Add(6 * time.Second)}}, ptr(passedAt.Add(4*time.Second)), ptr(passedAt.Add(8*time.Second)))
+		if want := passedAt.Add(8*time.Second + time.Microsecond); !boundary.Equal(want) {
 			t.Fatalf("BoundaryTime = %v, want %v", boundary, want)
+		}
+		bErr := NewWorkBoundaryErr(context.DeadlineExceeded)
+		if !IsNewWorkBoundaryErr(bErr) || errors.Is(bErr, context.DeadlineExceeded) {
+			t.Fatalf("NewWorkBoundaryErr must match IsNewWorkBoundaryErr and never unwrap DeadlineExceeded: %v", bErr)
 		}
 		needsUser := Clone(p)
 		needsUser.State = assistantwire.RolePipelineNeedsUser
-		if IsCurrent(needsUser, RoundState{NewWorkAt: ptr(base)}) {
-			t.Fatal("IsCurrent kept needs_user current at NewWorkAt == CreatedAt")
+		if IsCurrent(needsUser, RoundState{ReopenedAt: ptr(base)}) {
+			t.Fatal("IsCurrent kept needs_user current at ReopenedAt == CreatedAt")
 		}
-		if !IsCurrent(needsUser, RoundState{NewWorkAt: ptr(base.Add(-time.Microsecond))}) {
-			t.Fatal("IsCurrent rejected needs_user with earlier NewWorkAt")
+		if !IsCurrent(needsUser, RoundState{ReopenedAt: ptr(base.Add(-time.Microsecond))}) {
+			t.Fatal("IsCurrent rejected needs_user with earlier ReopenedAt")
 		}
-		var b Book
-		b.MarkNewWork("t1", passedAt)
-		b.MarkNewWork("t1", passedAt.Add(-time.Second))
-		if got := b.NewWorkAt("t1"); got == nil || !got.Equal(passedAt) {
-			t.Fatalf("Book.NewWorkAt went backwards: %v, want %v", got, passedAt)
-		}
-		b.MarkNewWork("t1", passedAt.Add(time.Second))
-		if got := b.NewWorkAt("t1"); got == nil || !got.Equal(passedAt.Add(time.Second)) {
-			t.Fatalf("Book.NewWorkAt did not advance: %v", got)
-		}
-		// CurrentActive also rejects non-owned replacements and NewWorkAt at same microsecond.
+		// CurrentActive and SendNeedsBoundary preserve owned stage steering while flagging non-owned or passed pipelines.
 		activeP := testPipeline(t, 1)
 		activeP.CreatedAt = base
 		activeP.StageSessions = []assistantwire.RolePipelineStageSession{{StageIndex: 0, MachineID: "box", SessionID: "s0", At: base}}
-		if CurrentActive(activeP, RoundState{NewWorkAt: ptr(base)}) {
-			t.Fatal("CurrentActive stayed active at NewWorkAt == CreatedAt")
+		if CurrentActive(activeP, RoundState{ReopenedAt: ptr(base)}) {
+			t.Fatal("CurrentActive stayed active at ReopenedAt == CreatedAt")
 		}
 		if CurrentActive(activeP, RoundState{Agents: []RoundAgent{{MachineID: "box", SessionID: "rep", Source: "manual", LinkedAt: base.Add(time.Microsecond)}}}) {
 			t.Fatal("CurrentActive kept active after non-owned replacement link")
+		}
+		if SendNeedsBoundary(nil, RoundState{}, "box", "s0") {
+			t.Fatal("SendNeedsBoundary flagged nil pipeline")
+		}
+		cancelledP := Clone(activeP)
+		cancelledP.State = assistantwire.RolePipelineCancelled
+		if SendNeedsBoundary(cancelledP, RoundState{}, "box", "s0") {
+			t.Fatal("SendNeedsBoundary flagged cancelled pipeline")
+		}
+		if SendNeedsBoundary(activeP, RoundState{}, "box", "s0") {
+			t.Fatal("SendNeedsBoundary flagged owned active stage worker")
+		}
+		if !SendNeedsBoundary(activeP, RoundState{}, "box", "other") {
+			t.Fatal("SendNeedsBoundary skipped non-owned session on active pipeline")
+		}
+		if !SendNeedsBoundary(p, RoundState{}, "box", "s0") {
+			t.Fatal("SendNeedsBoundary skipped pending_review pipeline")
+		}
+		if !SendNeedsBoundary(completed, RoundState{Done: true}, "box", "s0") {
+			t.Fatal("SendNeedsBoundary skipped completed pipeline")
+		}
+		if !SendNeedsBoundary(needsUser, RoundState{}, "box", "s0") {
+			t.Fatal("SendNeedsBoundary skipped needs_user pipeline")
+		}
+		if !SendNeedsBoundary(activeP, RoundState{ReopenedAt: ptr(base)}, "box", "s0") {
+			t.Fatal("SendNeedsBoundary skipped reopened active pipeline")
 		}
 		if err := CheckReplace(p, RoundState{}); !errors.Is(err, ErrConflict) {
 			t.Fatalf("CheckReplace current = %v, want ErrConflict", err)

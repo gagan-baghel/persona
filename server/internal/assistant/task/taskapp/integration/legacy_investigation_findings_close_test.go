@@ -2505,7 +2505,30 @@ func (s *reopenRolePipelineStore) ListTodoContextHandoffs(_ context.Context, tod
 
 type reopenFailStartHub struct {
 	*readonlyFollowupHub
-	failStart error
+	mu         sync.Mutex
+	failStart  error
+	failSend   error
+	onStart    func()
+	startCalls int
+	sendCalls  int
+}
+
+func (h *reopenFailStartHub) counts() (starts, sends int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.startCalls, h.sendCalls
+}
+
+func (h *reopenFailStartHub) resetCounts() {
+	h.mu.Lock()
+	h.startCalls, h.sendCalls = 0, 0
+	h.mu.Unlock()
+}
+
+func (h *reopenFailStartHub) setFailSend(err error) {
+	h.mu.Lock()
+	h.failSend = err
+	h.mu.Unlock()
 }
 
 func (h *reopenFailStartHub) Tell(event string, params any) error {
@@ -2521,8 +2544,27 @@ func (h *reopenFailStartHub) Tell(event string, params any) error {
 }
 
 func (h *reopenFailStartHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
-	if h.failStart != nil && (p.Method == assistantwire.DeviceSessionStart || p.Method == devicewire.MethodStartBackendSession) {
-		return nil, h.failStart
+	if p.Method == assistantwire.DeviceSessionStart || p.Method == devicewire.MethodStartBackendSession {
+		h.mu.Lock()
+		h.startCalls++
+		fail := h.failStart
+		cb := h.onStart
+		h.mu.Unlock()
+		if cb != nil {
+			cb()
+		}
+		if fail != nil {
+			return nil, fail
+		}
+	}
+	if p.Method == assistantwire.DeviceSessionSend || p.Method == assistantwire.DeviceSessionSendOnce {
+		h.mu.Lock()
+		h.sendCalls++
+		fail := h.failSend
+		h.mu.Unlock()
+		if fail != nil {
+			return nil, fail
+		}
 	}
 	if p.Method == assistantwire.DeviceSessionStart || p.Method == devicewire.MethodStartBackendSession {
 		var m map[string]any
@@ -2584,6 +2626,7 @@ type httpTodoSnapshot struct {
 	} `json:"agents"`
 	Supervision *struct {
 		State         string          `json:"state"`
+		FollowedUpAt  *time.Time      `json:"followed_up_at"`
 		Investigation json.RawMessage `json:"investigation_findings"`
 	} `json:"supervision"`
 }
@@ -3105,8 +3148,8 @@ func TestLegacyZeroInvestigationFindingsRolePipelineReopenContinuation(t *testin
 			if !ok || td.DoneAt == nil {
 				t.Fatalf("rejected handoff reopened todo: %+v", td)
 			}
-			if td.Supervision != nil && len(td.Supervision.Investigation) != 0 {
-				t.Fatalf("rejected handoff initialized investigation_findings: %s", td.Supervision.Investigation)
+			if td.Supervision == nil || td.Supervision.FollowedUpAt == nil || !strings.Contains(string(td.Supervision.Investigation), `"required":true`) || !strings.Contains(string(td.Supervision.Investigation), `"items":[]`) {
+				t.Fatalf("rejected handoff missing write-ahead boundary/required investigation: %+v", td.Supervision)
 			}
 			if p := savedRolePipeline(t, store, todoID); p.State != assistantwire.RolePipelineCompleted {
 				t.Fatalf("rejected handoff altered prior pipeline state=%s, want completed", p.State)
@@ -3617,6 +3660,21 @@ func (s *durableRolePipelineStore) PutTodoSupervision(_ context.Context, r db.To
 	return nil
 }
 
+func (s *durableRolePipelineStore) FailTodo(_ context.Context, id, reason string, at time.Time, _ ...*db.TodoRun) (*db.TodoRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.todos[id]
+	if !ok {
+		return nil, db.ErrTodoNotFound
+	}
+	cur.StartError = reason
+	cur.DoneAt = &at
+	cur.UpdatedAt = at
+	s.todos[id] = cur
+	cp := cur
+	return &cp, nil
+}
+
 func (s *durableRolePipelineStore) EditTodo(ctx context.Context, id string, e db.TodoEdit, updatedAt time.Time) (*db.TodoRow, error) {
 	s.mu.Lock()
 	prev, existed := s.todos[id]
@@ -3972,20 +4030,70 @@ func TestLegacyZeroInvestigationFindingsRolePipelineMonotonicAndLinkFailure(t *t
 			assertCloseoutsRejected(t, fx, todoID, "after_restart")
 		})
 
-		t.Run("link_and_boundary_both_fail", func(t *testing.T) {
-			fx, store, _ := newDurableRolePipelineFixture(t)
-			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Successor both fail")
+		t.Run("write_ahead_blocks_node_start_when_boundary_fails", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Successor write-ahead fail")
 			setSessionStopped(fx.hub, "box", s0)
 			setSessionStopped(fx.hub, "box", s1)
+			hub.resetCounts()
 			store.setLinkErr(errors.New("agent link write failed"))
 			store.setPutSupErr(errors.New("supervision write failed"))
 			code, body := postConversationRouteHTTP(t, fx.s, todoID, "Check one more detail.")
 			if code == http.StatusOK {
-				t.Fatalf("POST route unexpectedly returned 200 when both link and boundary failed: %s", body)
+				t.Fatalf("POST route unexpectedly returned 200 when boundary write failed: %s", body)
+			}
+			if starts, sends := hub.counts(); starts != 0 || sends != 0 {
+				t.Fatalf("node start/send called despite failed boundary write: starts=%d sends=%d", starts, sends)
 			}
 			store.setLinkErr(nil)
 			store.setPutSupErr(nil)
-			assertCloseoutsRejected(t, fx, todoID, "in_process_after_dual_failure")
+		})
+
+		t.Run("boundary_persisted_then_start_uncertain_and_restart", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Successor uncertain start")
+			setSessionStopped(fx.hub, "box", s0)
+			setSessionStopped(fx.hub, "box", s1)
+			hub.failStart = context.DeadlineExceeded
+			hub.resetCounts()
+			code, body := postConversationRouteHTTP(t, fx.s, todoID, "Check one more detail.")
+			if code == http.StatusOK {
+				t.Fatalf("POST route unexpectedly returned 200 on uncertain start: %s", body)
+			}
+			if starts, _ := hub.counts(); starts != 1 {
+				t.Fatalf("expected 1 start attempt after persisted boundary, got %d", starts)
+			}
+			hub.failStart = nil
+			assertCloseoutsRejected(t, fx, todoID, "before_restart")
+			restartDurableRolePipelineService(t, fx, store, hub)
+			assertCloseoutsRejected(t, fx, todoID, "after_restart")
+		})
+
+		t.Run("boundary_persisted_then_link_and_post_sup_both_fail_and_restart", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Successor both fail after boundary")
+			setSessionStopped(fx.hub, "box", s0)
+			setSessionStopped(fx.hub, "box", s1)
+			store.setLinkErr(errors.New("agent link write failed"))
+			hub.mu.Lock()
+			hub.onStart = func() { store.setPutSupErr(errors.New("supervision write failed")) }
+			hub.mu.Unlock()
+			hub.resetCounts()
+			code, body := postConversationRouteHTTP(t, fx.s, todoID, "Check one more detail.")
+			hub.mu.Lock()
+			hub.onStart = nil
+			hub.mu.Unlock()
+			if code != http.StatusOK {
+				t.Fatalf("POST route status=%d body=%s, want 200 after write-ahead boundary", code, body)
+			}
+			if starts, _ := hub.counts(); starts != 1 {
+				t.Fatalf("expected 1 start attempt after persisted boundary, got %d", starts)
+			}
+			store.setLinkErr(nil)
+			store.setPutSupErr(nil)
+			assertCloseoutsRejected(t, fx, todoID, "before_restart")
+			restartDurableRolePipelineService(t, fx, store, hub)
+			assertCloseoutsRejected(t, fx, todoID, "after_restart")
 		})
 	})
 
@@ -4025,22 +4133,31 @@ func TestLegacyZeroInvestigationFindingsRolePipelineMonotonicAndLinkFailure(t *t
 			assertCloseoutsRejected(t, fx, todoID, "after_restart")
 		})
 
-		t.Run("open_pending_review_link_and_boundary_both_fail", func(t *testing.T) {
-			fx, store, _ := newDurableRolePipelineFixture(t)
-			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Handoff both fail")
+		t.Run("write_ahead_blocks_node_start_when_boundary_fails", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Handoff write-ahead fail")
 			setSessionStopped(fx.hub, "box", s0)
 			setSessionStopped(fx.hub, "box", s1)
+			hub.resetCounts()
 			store.setLinkErr(errors.New("agent link write failed"))
 			store.setPutSupErr(errors.New("supervision write failed"))
 			code, body := postTodoHandoffHTTP(t, fx.s, todoID, map[string]any{
 				"machine": "box", "launcher": "claude", "permission": "plan", "prompt": "Continue readonly.",
 			})
-			if code != http.StatusServiceUnavailable || !strings.Contains(body, "link_failed") {
-				t.Fatalf("handoff dual failure status=%d body=%s, want 503 link_failed", code, body)
+			if code != http.StatusServiceUnavailable || !strings.Contains(body, "supervision_failed") {
+				t.Fatalf("handoff boundary failure status=%d body=%s, want 503 supervision_failed", code, body)
+			}
+			if starts, sends := hub.counts(); starts != 0 || sends != 0 {
+				t.Fatalf("node start/send called despite failed boundary write: starts=%d sends=%d", starts, sends)
+			}
+			var stages map[string]struct {
+				Readonly bool `json:"readonly"`
+			}
+			if found, err := store.Setting(t.Context(), db.TodoStagesKey, &stages); err != nil || !found || !stages[todoID].Readonly {
+				t.Fatalf("boundary failure lost readonly stage: found=%t err=%v stage=%+v", found, err, stages[todoID])
 			}
 			store.setLinkErr(nil)
 			store.setPutSupErr(nil)
-			assertCloseoutsRejected(t, fx, todoID, "in_process_after_dual_failure")
 		})
 
 		t.Run("closed_accepted_delivery_unknown_does_not_reopen_to_writable", func(t *testing.T) {
@@ -4087,6 +4204,234 @@ func TestLegacyZeroInvestigationFindingsRolePipelineMonotonicAndLinkFailure(t *t
 			}
 			restartDurableRolePipelineService(t, fx, store, hub)
 			assertCloseoutsRejected(t, fx, todoID, "after_reopen_and_restart")
+		})
+	})
+
+	t.Run("write_ahead_task_plan_reuse_resume_agent_send_and_reopen_dual_fail", func(t *testing.T) {
+		t.Run("task_plan_todo_id_and_continues_boundary_fail_blocks_start", func(t *testing.T) {
+			for _, field := range []string{"todo_id", "continues"} {
+				t.Run(field, func(t *testing.T) {
+					fx, store, hub := newDurableRolePipelineFixture(t)
+					todoID, _, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Plan reuse "+field)
+					setSessionStopped(fx.hub, "box", s1)
+					if field == "continues" {
+						if comp := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); comp.IsError {
+							t.Fatalf("close before continues: %+v", comp)
+						}
+					}
+					hub.resetCounts()
+					store.setPutSupErr(errors.New("supervision write failed"))
+					task := map[string]any{
+						"title": "Reuse round 2", "goal": "Second readonly round", "role": "worker",
+						"machine": "box", "cwd": "/code/app", "workspace": "none", "why": "box has the repo",
+						"prompt": "Audit again.", "done_when": []string{"Pipeline complete"},
+						"readonly": true, field: todoID,
+					}
+					if field == "continues" {
+						task["continues_why"] = "Follow-up readonly audit."
+					}
+					res := fx.tool("conv1", "task_plan", map[string]any{"tasks": []map[string]any{task}})
+					if !res.IsError && !strings.Contains(res.Content[0].Text, "new-work boundary") {
+						startPlanIfOpen(t, fx.s, res.Content[0].Text)
+					}
+					time.Sleep(50 * time.Millisecond)
+					if starts, sends := hub.counts(); starts != 0 || sends != 0 {
+						t.Fatalf("task_plan %s started node despite failed boundary: starts=%d sends=%d res=%+v", field, starts, sends, res)
+					}
+					store.setPutSupErr(nil)
+				})
+			}
+		})
+
+		t.Run("task_plan_reuse_link_failure_after_boundary_persists_across_restart", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Plan reuse link fail")
+			setSessionStopped(fx.hub, "box", s1)
+			hub.resetCounts()
+			store.resetLinkCalls()
+			store.setLinkErr(errors.New("agent link write failed"))
+			res := fx.tool("conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+				"title": "Reuse link fail", "goal": "Second readonly round", "role": "worker",
+				"machine": "box", "cwd": "/code/app", "workspace": "none", "why": "box has the repo",
+				"prompt": "Audit again.", "done_when": []string{"Pipeline complete"},
+				"readonly": true, "todo_id": todoID,
+			}}})
+			if res.IsError {
+				t.Fatalf("task_plan failed before start: %+v", res)
+			}
+			startPlanIfOpen(t, fx.s, res.Content[0].Text)
+			waitWorkspaceCond(t, "plan reuse failed start settled", func() bool {
+				starts, _ := hub.counts()
+				td, ok := getHTTPTodo(t, fx.s, todoID)
+				return starts >= 1 && ok && td.DoneAt != nil
+			})
+			if calls := store.resetLinkCalls(); calls < 1 {
+				t.Fatalf("expected link attempt on reuse start, got %d", calls)
+			}
+			store.mu.Lock()
+			for _, a := range store.agents {
+				if a.TodoID == todoID && a.SessionID != s0 && a.SessionID != s1 {
+					store.mu.Unlock()
+					t.Fatalf("forged agent link persisted on reuse failure: %+v", a)
+				}
+			}
+			sup := store.sups[todoID]
+			store.mu.Unlock()
+			inv := string(sup.InvestigationFindings)
+			if sup.FollowedUpAt == nil || !strings.Contains(inv, `"version":0`) || !strings.Contains(inv, `"required":true`) || !strings.Contains(inv, `"items":[]`) {
+				t.Fatalf("expected persisted boundary and required zero investigation, followed=%v inv=%s", sup.FollowedUpAt, inv)
+			}
+			store.setLinkErr(nil)
+			open := false
+			if _, err := store.EditTodo(t.Context(), todoID, db.TodoEdit{Done: &open}, time.Now().UTC()); err != nil {
+				t.Fatalf("reopen failed todo: %v", err)
+			}
+			restartDurableRolePipelineService(t, fx, store, hub)
+			assertCloseoutsRejected(t, fx, todoID, "after_restart")
+		})
+
+		t.Run("reopened_dual_write_failure_and_restart_stays_fail_closed", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Reopened dual fail")
+			setSessionState(fx.hub, "box", s0, proto.StatusDone, true)
+			setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+			if acc := fx.tool("conv1", "task_review", map[string]any{
+				"todo_id": todoID, "verdict": "accepted", "note": "Round 1 accepted.",
+				"checks": []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "Stage 1 passed."}},
+			}); acc.IsError {
+				t.Fatalf("round 1 accept failed: %+v", acc)
+			}
+			open := false
+			if _, err := store.EditTodo(t.Context(), todoID, db.TodoEdit{Done: &open}, time.Now().UTC()); err != nil {
+				t.Fatalf("reopen via store: %v", err)
+			}
+			restartDurableRolePipelineService(t, fx, store, hub)
+			setSessionStopped(fx.hub, "box", s0)
+			setSessionStopped(fx.hub, "box", s1)
+			hub.resetCounts()
+			store.setLinkErr(errors.New("agent link write failed"))
+			store.setPutSupErr(errors.New("supervision write failed"))
+			if code, _ := postConversationRouteHTTP(t, fx.s, todoID, "Try route."); code == http.StatusOK {
+				t.Fatalf("route succeeded on dual write failure")
+			}
+			if code, _ := postTodoHandoffHTTP(t, fx.s, todoID, map[string]any{
+				"machine": "box", "launcher": "claude", "permission": "plan", "prompt": "Try handoff.",
+			}); code != http.StatusServiceUnavailable {
+				t.Fatalf("handoff status=%d, want 503", code)
+			}
+			if starts, sends := hub.counts(); starts != 0 || sends != 0 {
+				t.Fatalf("node called on dual failure: starts=%d sends=%d", starts, sends)
+			}
+			store.setLinkErr(nil)
+			store.setPutSupErr(nil)
+			restartDurableRolePipelineService(t, fx, store, hub)
+			assertCloseoutsRejected(t, fx, todoID, "after_restart")
+		})
+
+		t.Run("direct_resume_and_agent_send_write_ahead_and_uncertain", func(t *testing.T) {
+			t.Run("todo_reopen_resume_boundary_fail_blocks_start_and_rolls_back", func(t *testing.T) {
+				fx, store, hub := newDurableRolePipelineFixture(t)
+				todoID, _, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Reopen resume boundary fail")
+				if comp := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); comp.IsError {
+					t.Fatalf("todo_complete: %+v", comp)
+				}
+				setSessionStopped(fx.hub, "box", s1)
+				hub.resetCounts()
+				store.setPutSupErr(errors.New("supervision write failed"))
+				res := runToolAutoApprove(t, fx, "conv1", "todo_reopen", map[string]any{
+					"id": todoID, "resume": true, "resume_why": "Check again.", "text": "Continue.",
+				})
+				if !res.IsError {
+					t.Fatalf("todo_reopen resume succeeded despite boundary failure: %+v", res)
+				}
+				if starts, sends := hub.counts(); starts != 0 || sends != 0 {
+					t.Fatalf("node called despite failed boundary: starts=%d sends=%d", starts, sends)
+				}
+				if td, _ := getHTTPTodo(t, fx.s, todoID); td.DoneAt == nil {
+					t.Fatalf("todo_reopen resume did not roll back reopen after boundary failure: %+v", td)
+				}
+				store.setPutSupErr(nil)
+			})
+
+			t.Run("agent_send_idle_boundary_fail_blocks_send_then_uncertain_persists", func(t *testing.T) {
+				fx, store, hub := newDurableRolePipelineFixture(t)
+				todoID, _, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Agent send boundary")
+				setSessionIdle(fx.hub, "box", s1)
+				hub.resetCounts()
+				store.setPutSupErr(errors.New("supervision write failed"))
+				res := runToolAutoApprove(t, fx, "conv1", "agent_send", map[string]any{
+					"machine": "box", "session_id": s1, "text": "Check one more detail.",
+				})
+				if !res.IsError {
+					t.Fatalf("agent_send succeeded despite boundary failure: %+v", res)
+				}
+				if starts, sends := hub.counts(); starts != 0 || sends != 0 {
+					t.Fatalf("node called despite failed boundary: starts=%d sends=%d", starts, sends)
+				}
+				store.setPutSupErr(nil)
+				hub.setFailSend(context.DeadlineExceeded)
+				res2 := runToolAutoApprove(t, fx, "conv1", "agent_send", map[string]any{
+					"machine": "box", "session_id": s1, "text": "Check one more detail.",
+				})
+				if !res2.IsError {
+					t.Fatalf("agent_send unexpectedly succeeded on DeadlineExceeded: %+v", res2)
+				}
+				hub.setFailSend(nil)
+				if _, sends := hub.counts(); sends != 1 {
+					t.Fatalf("expected 1 send attempt after persisted boundary, got %d", sends)
+				}
+				assertCloseoutsRejected(t, fx, todoID, "before_restart")
+				restartDurableRolePipelineService(t, fx, store, hub)
+				assertCloseoutsRejected(t, fx, todoID, "after_restart")
+			})
+
+			t.Run("agent_send_resume_boundary_fail_blocks_start", func(t *testing.T) {
+				fx, store, hub := newDurableRolePipelineFixture(t)
+				todoID, _, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Agent send resume fail")
+				setSessionStopped(fx.hub, "box", s1)
+				hub.resetCounts()
+				store.setPutSupErr(errors.New("supervision write failed"))
+				res := runToolAutoApprove(t, fx, "conv1", "agent_send", map[string]any{
+					"machine": "box", "session_id": s1, "todo_id": todoID, "resume": true,
+					"resume_why": "Check again.", "text": "Re-check.",
+				})
+				if !res.IsError {
+					t.Fatalf("agent_send resume succeeded despite boundary failure: %+v", res)
+				}
+				if starts, sends := hub.counts(); starts != 0 || sends != 0 {
+					t.Fatalf("node called despite failed boundary: starts=%d sends=%d", starts, sends)
+				}
+				store.setPutSupErr(nil)
+			})
+		})
+
+		t.Run("owned_active_stage_steering_send_does_not_invalidate_pipeline", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, s0 := startRolePipelineHTTP(t, fx, "Owned stage steering", pureStages)
+			setSessionIdle(fx.hub, "box", s0)
+			if res := runToolAutoApprove(t, fx, "conv1", "agent_send", map[string]any{
+				"machine": "box", "session_id": s0, "text": "Focus on auth files too.",
+			}); res.IsError {
+				t.Fatalf("steering send to owned active stage 0 failed: %+v", res)
+			}
+			setSessionState(fx.hub, "box", s0, proto.StatusWorking, false)
+			if r0 := callAgentTool(t, fx.s, "box", s0, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"stage 0 done","artifact_ref":"report.md"}`)); r0.IsError {
+				t.Fatalf("stage 0 done after steering send failed: %+v", r0)
+			}
+			s1 := waitHTTPPipelineStageSession(t, fx.s, store.legacyFindingsStore, todoID, 1, 0, s0)
+			setSessionState(fx.hub, "box", s1, proto.StatusWorking, false)
+			if r1 := callAgentTool(t, fx.s, "box", s1, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"review pass","head":"`+head+`","verdict":"pass"}`)); r1.IsError {
+				t.Fatalf("stage 1 done failed: %+v", r1)
+			}
+			setSessionState(fx.hub, "box", s0, proto.StatusDone, true)
+			setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+			restartDurableRolePipelineService(t, fx, store, hub)
+			if acc := fx.tool("conv1", "task_review", map[string]any{
+				"todo_id": todoID, "verdict": "accepted", "note": "Accepted after mid-stage steering.",
+				"checks": []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "Stage 1 passed."}},
+			}); acc.IsError {
+				t.Fatalf("accept after mid-stage steering failed: %+v", acc)
+			}
 		})
 	})
 

@@ -1671,7 +1671,7 @@ func (s *Service) reviewInvestigationCloseErrorLocked(ctx context.Context, t Tod
 		} else if !blocked {
 			return s.receivedFindingsCancelError(ctx, t)
 		}
-		return s.investigationErr(ctx, t.Supervision, "assistant-tasks.investigation_review_required", "")
+		return s.investigationErr(ctx, t.Supervision, "assistant-tasks.investigation_review_required", "assistant-tasks.investigation_review_required_by_supervisor", "")
 	}
 	return s.investigationCloseErrorWithProbe(ctx, t, staleChecked, staleGone)
 }
