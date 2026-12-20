@@ -554,7 +554,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			if !todoHasActiveAgent(todo) && saved != nil && len(saved.Stages) > 0 {
 				stage := saved.Stages[0]
 				if stage.PersonalAgent == nil {
-					s.prepareRolePlanStart(ctx, t, stage, rolepipeline.StageMessage(saved, 0, string(s.lang(ctx)), t.Title, t.Prompt))
+					s.prepareRolePlanStart(ctx, t, saved, 0, stage, rolepipeline.StageMessage(saved, 0, string(s.lang(ctx)), t.Title, t.Prompt))
 				}
 			}
 		}
@@ -1696,9 +1696,9 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 			return
 		}
 		if restoreStage && !startsWithPersonalAgent(t) {
-			t.roleInitial, t.rolePrompt = true, rolepipeline.StageMessage(p, p.Current, string(s.lang(ctx)), t.Title, t.Prompt)
+			t.roleInitial, t.roleStage, t.rolePipelineAt, t.rolePrompt = true, p.Current, p.CreatedAt, rolepipeline.StageMessage(p, p.Current, string(s.lang(ctx)), t.Title, t.Prompt)
 		} else {
-			s.prepareRolePlanStart(ctx, &t, p.Stages[p.Current], s.roleStageMessage(ctx, todo, p, p.Current))
+			s.prepareRolePlanStart(ctx, &t, p, p.Current, p.Stages[p.Current], s.roleStageMessage(ctx, todo, p, p.Current))
 		}
 	}
 	placed, placedWhy, placedPermission := t.Machine, t.Why, t.Permission
@@ -1878,10 +1878,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 				if t.Dispatch != nil {
 					launcher, model, effort = t.Dispatch.Launcher, cmp.Or(t.Dispatch.Model, model), t.Dispatch.Effort
 				}
-				s.bindRoleStageSession(linkCtx, t.TodoID, assistantwire.RolePipelineStageSession{StageIndex: p.Current,
-					MachineID: assistantwire.RolePipelineMachineID(mid), SessionID: assistantwire.RolePipelineSessionID(sid), Agent: t.startedAgent,
-					Launcher: launcher, Model: model, Effort: effort, Cwd: t.Cwd, ReadOnly: stage.ReadOnly,
-					Worktree: t.Workspace != nil && t.Workspace.Mode == workspaceNew}, time.Now())
+				s.bindRoleStageSession(linkCtx, t.TodoID, rolepipeline.NewStageSession(p.Current, mid, sid, t.startedAgent, launcher, model, effort, t.Cwd, stage.ReadOnly, t.Workspace != nil && t.Workspace.Mode == workspaceNew), time.Now())
 			}
 		}
 		if t.TerminalTarget.Machine != "" {
@@ -2918,8 +2915,13 @@ func failedStart(err error) bool {
 }
 
 // A plan may reach its first terminal after one or more personal Agent turns.
-func (s *Service) prepareRolePlanStart(ctx context.Context, t *PlanTask, stage assistantwire.RolePipelineStage, prompt string) {
-	t.rolePrompt, t.roleInitial = prompt, true
+func (s *Service) prepareRolePlanStart(ctx context.Context, t *PlanTask, p *assistantwire.RolePipeline, stageIndex int, stage assistantwire.RolePipelineStage, prompt string) {
+	t.rolePrompt = prompt
+	if p != nil {
+		t.roleInitial, t.roleStage, t.rolePipelineAt = true, stageIndex, p.CreatedAt
+	} else {
+		t.roleInitial, t.roleStage, t.rolePipelineAt = false, 0, time.Time{}
+	}
 	// Keep the role as the request. Placement resolves its live candidates on the target.
 	t.Tier, t.Launcher, t.Channel, t.Model, t.Effort, t.Speed = strings.TrimPrefix(string(stage.Role), "@"), "", "", "", "", ""
 	t.callerPick, t.Resolved = nil, nil

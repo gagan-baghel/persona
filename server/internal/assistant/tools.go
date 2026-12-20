@@ -1674,6 +1674,12 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			params["client_msg_id"] = inputID
 		}
 		sctx = context.WithValue(sctx, placementBindKey{}, decision)
+		if reusingTodo {
+			if err := s.commitNewWorkBoundary(sctx, task.ID, rolePipeline == nil && resolved.Capability == "readonly", rolePipeline == nil); err != nil {
+				failBeforeStart(err.Error())
+				return "", rolepipeline.NewWorkBoundaryErr(err)
+			}
+		}
 		start := func() error {
 			return s.startWithCodexRouteNotice(sctx, task.ID, fit.Agent, params, func() error { return s.call(sctx, am.ID, DeviceSessionStart, params, &res) })
 		}
@@ -1748,10 +1754,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				if tierChoice != nil {
 					launcher, model, effort = tierChoice.Tier.Launcher, cmp.Or(tierChoice.Tier.Model, model), tierChoice.Tier.Effort
 				}
-				s.bindRoleStageSession(ctx, task.ID, assistantwire.RolePipelineStageSession{StageIndex: 0,
-					MachineID: assistantwire.RolePipelineMachineID(am.ID), SessionID: assistantwire.RolePipelineSessionID(res.Session.SessionID),
-					Agent: cmp.Or(res.Session.Agent, fit.Snapshot), Launcher: launcher, Model: model, Effort: effort,
-					Cwd: a.Cwd, ReadOnly: st.ReadOnly, Worktree: st.Worktree}, time.Now())
+				s.bindRoleStageSession(ctx, task.ID, rolepipeline.NewStageSession(0, am.ID, res.Session.SessionID, cmp.Or(res.Session.Agent, fit.Snapshot), launcher, model, effort, a.Cwd, st.ReadOnly, st.Worktree), time.Now())
 			}
 		}
 		return finish(fmt.Sprintf("Started on %s in %s: session %s, a task of this conversation (its card is in the conversation; "+

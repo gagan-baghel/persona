@@ -4442,6 +4442,175 @@ func TestLegacyZeroInvestigationFindingsRolePipelineMonotonicAndLinkFailure(t *t
 		})
 	})
 
+	t.Run("task_spawn_and_agent_start_reuse_write_ahead_and_invalidation", func(t *testing.T) {
+		spawnArgs := json.RawMessage(`{"title":"Bounded child check","prompt":"Inspect one isolated helper file only; do not edit code."}`)
+
+		t.Run("task_spawn_boundary_failure_starts_nothing", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			_, _, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Spawn boundary fail")
+			setSessionState(fx.hub, "box", s1, proto.StatusWorking, false)
+			hub.resetCounts()
+			store.setPutSupErr(errors.New("supervision write failed"))
+			res := callAgentTool(t, fx.s, "box", s1, "task_spawn", spawnArgs)
+			if !res.IsError || !strings.Contains(res.Content[0].Text, "new-work boundary") {
+				t.Fatalf("task_spawn boundary failure = %+v, want new-work boundary error", res)
+			}
+			if starts, sends := hub.counts(); starts != 0 || sends != 0 {
+				t.Fatalf("task_spawn started node despite failed boundary: starts=%d sends=%d", starts, sends)
+			}
+			store.setPutSupErr(nil)
+		})
+
+		t.Run("task_spawn_link_failure_writes_boundary_before_start_and_restart_rejects", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Spawn link fail")
+			setSessionState(fx.hub, "box", s1, proto.StatusWorking, false)
+			hub.resetCounts()
+			sawBoundary := false
+			hub.onStart = func() {
+				store.mu.Lock()
+				sup, ok := store.sups[todoID]
+				store.mu.Unlock()
+				if ok && sup.FollowedUpAt != nil {
+					inv := string(sup.InvestigationFindings)
+					if strings.Contains(inv, `"version":0`) && strings.Contains(inv, `"required":true`) && strings.Contains(inv, `"items":[]`) {
+						sawBoundary = true
+					}
+				}
+			}
+			store.setLinkErr(errors.New("child link write failed"))
+			res := callAgentTool(t, fx.s, "box", s1, "task_spawn", spawnArgs)
+			hub.onStart = nil
+			store.setLinkErr(nil)
+			if !res.IsError {
+				t.Fatalf("task_spawn unexpectedly succeeded when link failed: %+v", res)
+			}
+			if !sawBoundary {
+				t.Fatal("task_spawn did not persist boundary and required zero investigation before node start")
+			}
+			store.mu.Lock()
+			for _, a := range store.agents {
+				if a.TodoID == todoID && a.SessionID != s0 && a.SessionID != s1 {
+					store.mu.Unlock()
+					t.Fatalf("unexpected linked child on link failure: %+v", a)
+				}
+			}
+			store.mu.Unlock()
+			setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+			restartDurableRolePipelineService(t, fx, store, hub)
+			assertCloseoutsRejected(t, fx, todoID, "after_restart")
+		})
+
+		t.Run("task_spawn_pre_link_crash_restart_stays_fail_closed", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Spawn pre-link crash")
+			setSessionState(fx.hub, "box", s1, proto.StatusWorking, false)
+			sawBoundary := false
+			hub.onStart = func() {
+				store.mu.Lock()
+				sup, ok := store.sups[todoID]
+				store.mu.Unlock()
+				if ok && sup.FollowedUpAt != nil && strings.Contains(string(sup.InvestigationFindings), `"required":true`) {
+					sawBoundary = true
+				}
+			}
+			hub.failStart = context.DeadlineExceeded
+			res := callAgentTool(t, fx.s, "box", s1, "task_spawn", spawnArgs)
+			hub.onStart = nil
+			hub.failStart = nil
+			if !res.IsError {
+				t.Fatalf("task_spawn unexpectedly succeeded on uncertain start: %+v", res)
+			}
+			if !sawBoundary {
+				t.Fatal("task_spawn did not persist boundary before uncertain start")
+			}
+			store.mu.Lock()
+			for _, a := range store.agents {
+				if a.TodoID == todoID && a.SessionID != s0 && a.SessionID != s1 {
+					store.mu.Unlock()
+					t.Fatalf("unexpected child linked after uncertain start: %+v", a)
+				}
+			}
+			store.mu.Unlock()
+			setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+			restartDurableRolePipelineService(t, fx, store, hub)
+			assertCloseoutsRejected(t, fx, todoID, "after_restart")
+		})
+
+		t.Run("task_spawn_linked_child_invalidates_final_passed_across_release_and_restart", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, _, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Spawn linked child")
+			setSessionState(fx.hub, "box", s1, proto.StatusWorking, false)
+			res := callAgentTool(t, fx.s, "box", s1, "task_spawn", spawnArgs)
+			if res.IsError {
+				t.Fatalf("task_spawn failed: %+v", res)
+			}
+			var receipt struct {
+				SessionID string `json:"session_id"`
+			}
+			if err := json.Unmarshal([]byte(res.Content[0].Text), &receipt); err != nil || receipt.SessionID == "" {
+				t.Fatalf("decode task_spawn receipt %q: %v", res.Content[0].Text, err)
+			}
+			setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+			setSessionState(fx.hub, "box", receipt.SessionID, proto.StatusDone, true)
+			assertCloseoutsRejected(t, fx, todoID, "with_linked_child")
+			if err := store.ReleaseTodoAgent(t.Context(), todoID, "box", receipt.SessionID, time.Now().UTC()); err != nil {
+				t.Fatalf("release spawned child: %v", err)
+			}
+			restartDurableRolePipelineService(t, fx, store, hub)
+			assertCloseoutsRejected(t, fx, todoID, "after_release_and_restart")
+			if rep := callAgentTool(t, fx.s, "box", s1, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"Verified clean","findings":[]}`)); rep.IsError {
+				t.Fatalf("empty findings report after spawned child failed: %+v", rep)
+			}
+			if rev := fx.tool("conv1", "task_review", map[string]any{"todo_id": todoID, "verdict": "findings", "findings_review": map[string]any{"version": 1}}); rev.IsError {
+				t.Fatalf("confirm findings review failed: %+v", rev)
+			}
+			if comp := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); comp.IsError {
+				t.Fatalf("todo_complete after confirmed empty findings failed: %+v", comp)
+			}
+		})
+
+		t.Run("agent_start_reuse_boundary_failure_and_link_failure_stay_fail_closed", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, _, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Agent start reuse")
+			setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+			hub.resetCounts()
+			store.setPutSupErr(errors.New("supervision write failed"))
+			res := fx.tool("conv1", "agent_start", map[string]any{
+				"machine": "box", "cwd": "/code/app", "prompt": "Run one more readonly audit.",
+				"todo_id": todoID, "permission_mode": "plan",
+			})
+			if !res.IsError || !strings.Contains(res.Content[0].Text, "new-work boundary") {
+				t.Fatalf("agent_start boundary failure = %+v, want new-work boundary error", res)
+			}
+			if starts, sends := hub.counts(); starts != 0 || sends != 0 {
+				t.Fatalf("agent_start called node despite failed boundary: starts=%d sends=%d", starts, sends)
+			}
+			store.setPutSupErr(nil)
+			sawBoundary := false
+			hub.onStart = func() {
+				store.mu.Lock()
+				sup, ok := store.sups[todoID]
+				store.mu.Unlock()
+				if ok && sup.FollowedUpAt != nil && strings.Contains(string(sup.InvestigationFindings), `"required":true`) {
+					sawBoundary = true
+				}
+			}
+			store.setLinkErr(errors.New("agent link write failed"))
+			res2 := fx.tool("conv1", "agent_start", map[string]any{
+				"machine": "box", "cwd": "/code/app", "prompt": "Run one more readonly audit.",
+				"todo_id": todoID, "permission_mode": "plan",
+			})
+			hub.onStart = nil
+			store.setLinkErr(nil)
+			if !sawBoundary {
+				t.Fatalf("agent_start did not persist boundary before node start: %+v", res2)
+			}
+			restartDurableRolePipelineService(t, fx, store, hub)
+			assertCloseoutsRejected(t, fx, todoID, "after_restart")
+		})
+	})
+
 	t.Run("own_stage_links_and_hotswap_survive_restart", func(t *testing.T) {
 		fx, store, hub := newDurableRolePipelineFixture(t)
 		todoID, s0 := startRolePipelineHTTP(t, fx, "Own links hot-swap restart", pureStages)

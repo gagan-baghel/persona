@@ -710,19 +710,22 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	}
 	slim := t.Role != roleLeader && s.promptWorkerSlimOn(ctx)
 	needsFindings := t.MultiIssueReport || dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability) || resolved.Capability == "readonly"
-	if !t.MultiIssueReport && !t.ownerHandoff {
-		var err error
+	ownedStage, err := s.ownsCurrentRoleStageStart(ctx, t)
+	if err != nil {
+		return "", "", rolepipeline.NewWorkBoundaryErr(err)
+	}
+	if !t.MultiIssueReport && ownedStage {
 		cur, _ := s.todoNow(t.TodoID)
 		if needsFindings, err = s.readonlyNeedsFindings(ctx, cur, needsFindings, false); err != nil {
 			return "", "", err
 		}
 	}
 	t.needsFindings = needsFindings
-	if !t.spawnedSubagent && !t.roleInitial && t.TodoID != "" {
+	if !ownedStage && t.TodoID != "" {
 		if err := s.commitNewWorkBoundary(ctx, t.TodoID, needsFindings, true); err != nil {
 			return "", "", rolepipeline.NewWorkBoundaryErr(err)
 		}
-	} else if !t.spawnedSubagent && needsFindings {
+	} else if needsFindings && t.TodoID != "" {
 		if err := s.ensureInvestigationRequired(ctx, t.TodoID); err != nil {
 			return "", "", rolepipeline.NewWorkBoundaryErr(err)
 		}

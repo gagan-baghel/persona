@@ -450,6 +450,38 @@ func TestCurrentRoundPredicates(t *testing.T) {
 		if !SendNeedsBoundary(activeP, RoundState{}, "box", "other") {
 			t.Fatal("SendNeedsBoundary skipped non-owned session on active pipeline")
 		}
+		// OwnsStageStart allows only the active unbound non-personal current stage with matching CreatedAt.
+		unboundP := testPipeline(t, 1)
+		unboundP.CreatedAt = base
+		if !OwnsStageStart(unboundP, RoundState{}, 0, base) {
+			t.Fatal("OwnsStageStart rejected matching unbound active stage")
+		}
+		for _, tc := range []struct {
+			name string
+			p    *assistantwire.RolePipeline
+			st   RoundState
+			idx  int
+			at   time.Time
+		}{
+			{"nil_pipeline", nil, RoundState{}, 0, base},
+			{"zero_pipeline_at", unboundP, RoundState{}, 0, time.Time{}},
+			{"mismatched_created_at", unboundP, RoundState{}, 0, base.Add(time.Microsecond)},
+			{"wrong_stage_index", unboundP, RoundState{}, 1, base},
+			{"already_bound", activeP, RoundState{}, 0, base},
+			{"pending_review", p, RoundState{}, 2, base},
+			{"cancelled", cancelledP, RoundState{}, 0, base},
+			{"reopened_round", unboundP, RoundState{ReopenedAt: ptr(base)}, 0, base},
+			{"replacement_agent_invalidated", activeP, RoundState{Agents: []RoundAgent{{MachineID: "box", SessionID: "rep", Source: "manual", LinkedAt: base.Add(time.Microsecond)}}}, 0, base},
+		} {
+			if OwnsStageStart(tc.p, tc.st, tc.idx, tc.at) {
+				t.Fatalf("OwnsStageStart(%s) = true, want false", tc.name)
+			}
+		}
+		personalP := Clone(unboundP)
+		personalP.Stages[0].PersonalAgent = &assistantwire.RolePersonalAgent{AccountID: "ext", SessionKey: "c1", Name: "Helper"}
+		if OwnsStageStart(personalP, RoundState{}, 0, base) {
+			t.Fatal("OwnsStageStart allowed personal stage")
+		}
 		if !SendNeedsBoundary(p, RoundState{}, "box", "s0") {
 			t.Fatal("SendNeedsBoundary skipped pending_review pipeline")
 		}

@@ -215,6 +215,9 @@ func (s *Service) sendTaskHandoff(ctx context.Context, h *preparedHandoff, param
 	if !ok || receiving.ID != h.Target.TodoID || receiving.Cancelled() || receiving.AgentAborted(h.Machine, h.Session) {
 		return fmt.Errorf("the receiving Agent no longer belongs to the named to-do; nothing was sent")
 	}
+	if err := s.commitSendNewWorkBoundary(ctx, receiving, h.Machine, h.Session); err != nil {
+		return err
+	}
 	if err := s.call(ctx, h.Machine, DeviceSessionSend, params, sent); err != nil {
 		if sendUnknown(err) {
 			return fmt.Errorf("%w (handoff delivery is unconfirmed; no wait was recorded)", err)

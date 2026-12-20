@@ -366,6 +366,18 @@ func (s *Service) rolePipelineBlocksReview(ctx context.Context, t Todo) (bool, s
 	return false, ""
 }
 
+func (s *Service) ownsCurrentRoleStageStart(ctx context.Context, t *PlanTask) (bool, error) {
+	if !t.roleInitial || t.spawnedSubagent || t.ownerHandoff || t.TodoID == "" || !s.rolePipelineOn(ctx) {
+		return false, nil
+	}
+	p, err := s.loadStoredRolePipeline(ctx, t.TodoID, false)
+	if err != nil {
+		return false, err
+	}
+	cur, ok := s.todoNow(t.TodoID)
+	return ok && rolepipeline.OwnsStageStart(p, s.rolePipelineRoundState(cur), t.roleStage, t.rolePipelineAt), nil
+}
+
 // readonlyNeedsFindings returns false when a current-round persisted role pipeline governs a readonly task.
 func (s *Service) readonlyNeedsFindings(ctx context.Context, t Todo, readonly, finalOnly bool) (bool, error) {
 	if !readonly || t.ID == "" || !s.rolePipelineOn(ctx) {
@@ -470,16 +482,11 @@ func (s *Service) resolveRoleWorker(ctx context.Context, t Todo, d assistantwire
 }
 
 func (s *Service) startRoleWorker(ctx context.Context, t Todo, resolved assistantwire.ResolvedLaunchWire, pick *models.TierPick, prompt, title string, key proto.StartIdempotencyKey) (proto.Session, error) {
-	params := map[string]any{"prompt": s.withRoleInstruction(ctx, resolved.Runtime, prompt, pick), "tab_name": localTabName(title), "cwd": resolved.Workdir}
-	if key != "" {
-		params["idempotency_key"] = key
+	var orch proto.OrchestratorConfig
+	if pick != nil {
+		orch = pick.Tier.Orchestrator
 	}
-	if resolved.Capability == "readonly" {
-		params["readonly"] = true
-	}
-	if pick != nil && pick.Tier.Orchestrator != (proto.OrchestratorConfig{}) {
-		params["orchestrator"] = pick.Tier.Orchestrator
-	}
+	params := rolepipeline.StartWorkerParams(s.withRoleInstruction(ctx, resolved.Runtime, prompt, pick), localTabName(title), resolved.Workdir, resolved.Capability, key, orch)
 	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentStartTimeout)
 	defer cancel()
 	c, err := s.startResolved(startCtx, resolved, params, launchCustodyMeta{ParentKind: db.CustodyParentConversation, ParentSession: supervisorOf(t), Origin: "role-stage", TodoID: t.ID})
@@ -674,9 +681,7 @@ func (s *Service) dispatchParallelVerify(ctx context.Context, todoID string, sta
 	if active, linked := rolePipelineAgent(t); linked && active.SessionID != "" {
 		prev := rolepipeline.PreviousProducingStage(p, stageIndex)
 		prevStage := p.Stages[prev]
-		s.bindRoleStageSession(ctx, todoID, assistantwire.RolePipelineStageSession{StageIndex: prev,
-			MachineID: assistantwire.RolePipelineMachineID(active.MachineID), SessionID: assistantwire.RolePipelineSessionID(active.SessionID),
-			Agent: active.Agent, Cwd: active.Cwd, ReadOnly: prevStage.ReadOnly, Worktree: prevStage.Worktree}, now)
+		s.bindRoleStageSession(ctx, todoID, rolepipeline.NewStageSession(prev, active.MachineID, active.SessionID, active.Agent, "", "", "", active.Cwd, prevStage.ReadOnly, prevStage.Worktree), now)
 	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -1019,7 +1024,7 @@ func (s *Service) rolePipelineRoutes() {
 				if decision.WaitReview {
 					s.markRolePipelineReview(ctx, t, saved, time.Now())
 				}
-				if decision.Rework || (decision.Accepted && !decision.Waiting && decision.State == assistantwire.RolePipelineRunning) {
+				if rolepipeline.ShouldAdvanceReport(decision) {
 					s.dispatchRoleStage(ctx, t, saved)
 				}
 			}
@@ -1091,43 +1096,20 @@ func (s *Service) rolePipelineRoutes() {
 
 // hotSwapRole changes the current stage's role in place, keeping its workspace and permission ceiling.
 func (s *Service) hotSwapRole(ctx context.Context, todoID string, in assistantwire.RolePipelineHotSwapRequest, now time.Time) (*assistantwire.RolePipeline, error) {
-	in.Role = assistantwire.CollaborationRoleSlug(strings.ToLower(strings.TrimSpace(string(in.Role))))
-	if !rolepipeline.ValidRoleSlug(string(in.Role)) {
-		return nil, fmt.Errorf("%w: role must be @name", errRolePipelineInvalid)
-	}
 	p, err := s.loadRolePipeline(ctx, todoID)
 	if err != nil {
 		return nil, err
 	}
-	if p == nil {
-		return nil, errRolePipelineNotFound
+	idx, changed, personal, err := rolepipeline.PrepareAndApplyHotSwap(p, in, s.collaborationRoles(ctx), clip(strings.TrimSpace(in.Reason), 300), now)
+	if err != nil || !changed {
+		return p, err
 	}
-	idx, from, changed, err := rolepipeline.PrepareHotSwap(p, in, s.collaborationRoles(ctx))
-	if err != nil {
-		return nil, err
-	}
-	if !changed {
-		return p, nil
-	}
-	stage := &p.Stages[idx]
-	if stage.PersonalAgent != nil {
-		if err := rolepipeline.HotSwapPersonal(p, idx, from, in, now); err != nil {
-			return nil, err
-		}
-		return s.saveRolePipeline(ctx, p, p.Revision, now)
-	}
-	machine := ""
-	if t, ok := s.todoNow(todoID); ok {
-		if agent, working := rolePipelineAgent(t); working {
-			machine = agent.MachineID
-		}
-	}
-	role, _ := rolepipeline.Find(s.collaborationRoles(ctx), string(in.Role))
-	rolepipeline.ApplyHotSwap(p, idx, from, in, role, clip(strings.TrimSpace(in.Reason), 300), now)
 	saved, err := s.saveRolePipeline(ctx, p, p.Revision, now)
-	if err == nil && idx == p.Current && machine != "" {
+	if err == nil && !personal && idx == p.Current {
 		if t, ok := s.todoNow(todoID); ok {
-			s.dispatchRoleStage(ctx, t, saved)
+			if _, working := rolePipelineAgent(t); working {
+				s.dispatchRoleStage(ctx, t, saved)
+			}
 		}
 	}
 	return saved, err

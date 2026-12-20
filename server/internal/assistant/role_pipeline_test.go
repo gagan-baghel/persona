@@ -433,7 +433,7 @@ func TestRolePipelineReconnectPreservesFirstStage(t *testing.T) {
 		task := &plan.Tasks[0]
 		p := saveTestPipeline(t, s, todoNow(s, task.TodoID), []assistantwire.RolePipelineStage{{Role: "@review", Prompt: "Investigate the failing retry path."}})
 		task.RolePipeline = &assistantwire.RolePipelinePlanSpec{Enabled: true, Stages: p.Stages}
-		s.prepareRolePlanStart(t.Context(), task, p.Stages[0], p.Stages[0].Prompt)
+		s.prepareRolePlanStart(t.Context(), task, p, 0, p.Stages[0], p.Stages[0].Prompt)
 		require(t, s.savePlan(t.Context(), plan) == nil, "save role plan")
 		s.startPlanTask(plan.ID, plan.Conversation, 0, *task, false)
 		require(t, loadedQueue(t, s, plan.ID) != nil, "offline task did not queue")

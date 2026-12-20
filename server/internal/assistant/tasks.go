@@ -142,8 +142,10 @@ type PlanTask struct {
 	// rolePrompt is the first stage's prompt for a plan task launched as Stage 0; it is never serialized over the
 	// planning prompt the card and brief keep.
 	rolePrompt string
-	// roleInitial: this start launched Stage 0 itself, so its linked session must not receive the prompt twice.
-	roleInitial bool
+	// roleInitial: this start launched Stage 0/restored stage itself, bound to roleStage/rolePipelineAt.
+	roleInitial    bool
+	roleStage      int
+	rolePipelineAt time.Time
 	// Host: where the task's Agent starts, as task_plan named it: agy (the computer's Antigravity companion, which has
 	// no terminal) or one of the computer's engine hosts. "" lets the hub choose: the companion for an agy launcher it
 	// runs, else the computer's default host (start_host.go, #13447).

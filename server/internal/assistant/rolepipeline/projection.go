@@ -1031,3 +1031,64 @@ func HandoffStartFailed(unknown bool, err error, sid string) bool {
 func ShouldIgnoreReport(p *assistantwire.RolePipeline, st RoundState, kind, doneKind, blockedKind string) bool {
 	return p == nil || !CurrentActive(p, st) || p.State == assistantwire.RolePipelineReady || kind != doneKind && kind != blockedKind
 }
+
+// OwnsStageStart reports whether a PlanTask start explicitly owns p's current unbound non-personal stage.
+func OwnsStageStart(p *assistantwire.RolePipeline, st RoundState, stageIndex int, pipelineAt time.Time) bool {
+	if p == nil || pipelineAt.IsZero() || p.CreatedAt.IsZero() || !CurrentActive(p, st) {
+		return false
+	}
+	if !p.CreatedAt.Truncate(time.Microsecond).Equal(pipelineAt.Truncate(time.Microsecond)) {
+		return false
+	}
+	if stageIndex != p.Current || stageIndex < 0 || stageIndex >= len(p.Stages) || PersonalStage(p) {
+		return false
+	}
+	_, bound := StageSessionFor(p, stageIndex)
+	return !bound
+}
+
+// NewStageSession builds a RolePipelineStageSession record for a newly started stage worker.
+func NewStageSession(stageIndex int, mid, sid, agent, launcher, model, effort, cwd string, readOnly, worktree bool) assistantwire.RolePipelineStageSession {
+	return assistantwire.RolePipelineStageSession{
+		StageIndex: stageIndex, MachineID: assistantwire.RolePipelineMachineID(mid),
+		SessionID: assistantwire.RolePipelineSessionID(sid), Agent: agent,
+		Launcher: launcher, Model: model, Effort: effort, Cwd: cwd,
+		ReadOnly: readOnly, Worktree: worktree,
+	}
+}
+
+// StartWorkerParams builds the device session.start parameter map for a role-stage worker.
+func StartWorkerParams(prompt, tabName, cwd, capability string, key proto.StartIdempotencyKey, orch proto.OrchestratorConfig) map[string]any {
+	params := map[string]any{"prompt": prompt, "tab_name": tabName, "cwd": cwd}
+	if key != "" {
+		params["idempotency_key"] = key
+	}
+	if capability == "readonly" {
+		params["readonly"] = true
+	}
+	if orch != (proto.OrchestratorConfig{}) {
+		params["orchestrator"] = orch
+	}
+	return params
+}
+
+// PrepareAndApplyHotSwap validates and applies a hot-swap request onto p.
+func PrepareAndApplyHotSwap(p *assistantwire.RolePipeline, in assistantwire.RolePipelineHotSwapRequest, roles []assistantwire.CollaborationRole, reason string, now time.Time) (int, bool, bool, error) {
+	in.Role = assistantwire.CollaborationRoleSlug(strings.ToLower(strings.TrimSpace(string(in.Role))))
+	if !ValidRoleSlug(string(in.Role)) {
+		return 0, false, false, fmt.Errorf("%w: role must be @name", ErrInvalid)
+	}
+	if p == nil {
+		return 0, false, false, ErrNotFound
+	}
+	idx, from, changed, err := PrepareHotSwap(p, in, roles)
+	if err != nil || !changed {
+		return idx, changed, false, err
+	}
+	if p.Stages[idx].PersonalAgent != nil {
+		return idx, true, true, HotSwapPersonal(p, idx, from, in, now)
+	}
+	role, _ := Find(roles, string(in.Role))
+	ApplyHotSwap(p, idx, from, in, role, reason, now)
+	return idx, true, false, nil
+}

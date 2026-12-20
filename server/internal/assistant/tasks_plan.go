@@ -1347,7 +1347,7 @@ func (s *Service) reviewPlanPermissions(ctx context.Context, p *TaskPlan, edits 
 				}
 				st := pipe.Stages[0]
 				stage = &st
-				s.prepareRolePlanStart(ctx, &cand, st, "")
+				s.prepareRolePlanStart(ctx, &cand, nil, 0, st, "")
 			}
 			if cand.Machine == "" && cand.Pool == "" && !cand.backendWorkspace() && !cand.containerWorkspace() {
 				if err := s.normalizePlacementConstraints(ctx, &cand); err == nil {
@@ -1391,7 +1391,7 @@ func (s *Service) confirmPlanPermissions(ctx context.Context, p *TaskPlan, edits
 				opts.pipelineReadonly = make(map[int]bool)
 			}
 			opts.pipelineReadonly[i] = dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability)
-			s.prepareRolePlanStart(ctx, t, st, "")
+			s.prepareRolePlanStart(ctx, t, nil, 0, st, "")
 		},
 		func(t *PlanTask, fresh assistantwire.TaskPermissionPreview) {
 			permconfirm.ApplyConfirmedTask(fresh, &t.PermissionConfirmation, &t.PermissionDeferred, &t.Permission, &t.PermissionSource, &t.Machine, &t.MachinePolicy, &t.NativePermission, &t.CallerPermission, &t.preservePermission, &t.Readonly, &t.Capability, machineFixed)
