@@ -39,6 +39,25 @@ type rolePipelineBook struct {
 	starting map[string]bool
 }
 
+func (b *rolePipelineBook) get(id string) *assistantwire.RolePipeline {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return rolepipeline.Clone(b.byTodo[id])
+}
+func (b *rolePipelineBook) set(id string, p *assistantwire.RolePipeline) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.byTodo == nil {
+		b.byTodo = map[string]*assistantwire.RolePipeline{}
+	}
+	b.byTodo[id] = rolepipeline.Clone(p)
+}
+func (b *rolePipelineBook) drop(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.byTodo, id)
+}
+
 type rolePipelineStore interface {
 	TodoRolePipeline(ctx context.Context, todoID string) (*db.TodoRolePipelineRow, error)
 	PutTodoRolePipeline(ctx context.Context, todoID string, pipeline json.RawMessage, expectedRevision int64, at time.Time) (*db.TodoRolePipelineRow, error)
@@ -46,14 +65,12 @@ type rolePipelineStore interface {
 }
 
 func (s *Service) collaborationRoles(ctx context.Context) []assistantwire.CollaborationRole {
-	if !s.collaborationRolesEnabled(ctx) {
-		return nil
+	if s.collaborationRolesEnabled(ctx) {
+		if profile, err := s.models().RoleSnapshot(ctx); err == nil && profile != nil {
+			return rolepipeline.Catalog(profile.Tiers, models.SuperviseRole)
+		}
 	}
-	profile, err := s.models().RoleSnapshot(ctx)
-	if err != nil || profile == nil {
-		return nil
-	}
-	return rolepipeline.Catalog(profile.Tiers, models.SuperviseRole)
+	return nil
 }
 
 func (s *Service) rolePipelineOn(ctx context.Context) bool {
@@ -61,15 +78,12 @@ func (s *Service) rolePipelineOn(ctx context.Context) bool {
 }
 
 func (s *Service) dispatchRolePipelineForTodo(ctx context.Context, todoID string) {
-	if !s.rolePipelineOn(ctx) {
-		return
-	}
-	p, err := s.loadRolePipeline(ctx, todoID)
-	if err != nil || p == nil {
-		return
-	}
-	if t, ok := s.todoNow(todoID); ok {
-		s.dispatchRoleStage(ctx, t, p)
+	if s.rolePipelineOn(ctx) {
+		if p, err := s.loadRolePipeline(ctx, todoID); err == nil && p != nil {
+			if t, ok := s.todoNow(todoID); ok {
+				s.dispatchRoleStage(ctx, t, p)
+			}
+		}
 	}
 }
 
@@ -155,19 +169,18 @@ func (s *Service) loadMissingRolePipelines(ctx context.Context, ids []string) ma
 		p.Revision = row.Revision
 		loaded[row.TodoID] = rolepipeline.Clone(&p)
 	}
-	if len(loaded) == 0 {
-		return loaded
-	}
-	s.rolePipelines.mu.Lock()
-	if s.rolePipelines.byTodo == nil {
-		s.rolePipelines.byTodo = map[string]*assistantwire.RolePipeline{}
-	}
-	for id, p := range loaded {
-		if s.rolePipelines.byTodo[id] == nil {
-			s.rolePipelines.byTodo[id] = rolepipeline.Clone(p)
+	if len(loaded) > 0 {
+		s.rolePipelines.mu.Lock()
+		if s.rolePipelines.byTodo == nil {
+			s.rolePipelines.byTodo = map[string]*assistantwire.RolePipeline{}
 		}
+		for id, p := range loaded {
+			if s.rolePipelines.byTodo[id] == nil {
+				s.rolePipelines.byTodo[id] = rolepipeline.Clone(p)
+			}
+		}
+		s.rolePipelines.mu.Unlock()
 	}
-	s.rolePipelines.mu.Unlock()
 	return loaded
 }
 
@@ -176,13 +189,13 @@ func (s *Service) loadRolePipeline(ctx context.Context, todoID string) (*assista
 	if !s.rolePipelineOn(ctx) {
 		return nil, nil
 	}
-	s.rolePipelines.mu.Lock()
-	if p := s.rolePipelines.byTodo[todoID]; p != nil {
-		out := rolepipeline.Clone(p)
-		s.rolePipelines.mu.Unlock()
-		return out, nil
+	return s.loadStoredRolePipeline(ctx, todoID, true)
+}
+
+func (s *Service) loadStoredRolePipeline(ctx context.Context, todoID string, armTimeouts bool) (*assistantwire.RolePipeline, error) {
+	if p := s.rolePipelines.get(todoID); p != nil {
+		return p, nil
 	}
-	s.rolePipelines.mu.Unlock()
 	st := s.rolePipelineStore()
 	if st == nil {
 		return nil, nil
@@ -199,20 +212,14 @@ func (s *Service) loadRolePipeline(ctx context.Context, todoID string) (*assista
 		return nil, err
 	}
 	p.Revision = row.Revision
-	s.rolePipelines.mu.Lock()
-	if s.rolePipelines.byTodo == nil {
-		s.rolePipelines.byTodo = map[string]*assistantwire.RolePipeline{}
+	s.rolePipelines.set(todoID, &p)
+	if armTimeouts {
+		s.scheduleSeatTimeoutFor(ctx, todoID, p.Current, &p)
+		if fresh := s.rolePipelines.get(todoID); fresh != nil {
+			return fresh, nil
+		}
 	}
-	s.rolePipelines.byTodo[todoID] = rolepipeline.Clone(&p)
-	s.rolePipelines.mu.Unlock()
-	s.scheduleSeatTimeoutFor(ctx, todoID, p.Current, &p)
-	s.rolePipelines.mu.Lock()
-	fresh := rolepipeline.Clone(s.rolePipelines.byTodo[todoID])
-	s.rolePipelines.mu.Unlock()
-	if fresh != nil {
-		return fresh, nil
-	}
-	return &p, nil
+	return rolepipeline.Clone(&p), nil
 }
 
 // rearmRolePipelineTimeouts restores persisted pending/running seat timers after a manager restart.
@@ -234,20 +241,7 @@ func (s *Service) rearmRolePipelineTimeouts(ctx context.Context) {
 // saveRolePipeline writes with compare-and-set on expected revision and returns the new revision.
 func (s *Service) saveRolePipeline(ctx context.Context, p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error) {
 	p.UpdatedAt = now
-	if st := s.rolePipelineStore(); st != nil {
-		data, err := json.Marshal(p)
-		if err != nil {
-			return nil, err
-		}
-		row, err := st.PutTodoRolePipeline(ctx, string(p.TodoID), data, expected, now)
-		if errors.Is(err, db.ErrTodoRolePipelineConflict) {
-			return nil, errRolePipelineConflict
-		}
-		if err != nil {
-			return nil, err
-		}
-		p.Revision = row.Revision
-	} else {
+	if st := s.rolePipelineStore(); st == nil {
 		s.rolePipelines.mu.Lock()
 		if s.rolePipelines.byTodo == nil {
 			s.rolePipelines.byTodo = map[string]*assistantwire.RolePipeline{}
@@ -260,15 +254,22 @@ func (s *Service) saveRolePipeline(ctx context.Context, p *assistantwire.RolePip
 		p.Revision = expected + 1
 		s.rolePipelines.byTodo[string(p.TodoID)] = rolepipeline.Clone(p)
 		s.rolePipelines.mu.Unlock()
-		s.todosChanged(ctx)
-		return rolepipeline.Clone(p), nil
+	} else {
+		data, err := json.Marshal(p)
+		if err != nil {
+			return nil, err
+		}
+		row, err := st.PutTodoRolePipeline(ctx, string(p.TodoID), data, expected, now)
+		if errors.Is(err, db.ErrTodoRolePipelineConflict) {
+			s.rolePipelines.drop(string(p.TodoID))
+			return nil, errRolePipelineConflict
+		}
+		if err != nil {
+			return nil, err
+		}
+		p.Revision = row.Revision
+		s.rolePipelines.set(string(p.TodoID), p)
 	}
-	s.rolePipelines.mu.Lock()
-	if s.rolePipelines.byTodo == nil {
-		s.rolePipelines.byTodo = map[string]*assistantwire.RolePipeline{}
-	}
-	s.rolePipelines.byTodo[string(p.TodoID)] = rolepipeline.Clone(p)
-	s.rolePipelines.mu.Unlock()
 	s.todosChanged(ctx)
 	return rolepipeline.Clone(p), nil
 }
@@ -279,19 +280,26 @@ func (s *Service) deleteRolePipeline(ctx context.Context, todoID string) {
 			s.logf("task %s: deleting its collaboration pipeline: %v", todoID, err)
 		}
 	}
-	s.rolePipelines.mu.Lock()
-	delete(s.rolePipelines.byTodo, todoID)
-	s.rolePipelines.mu.Unlock()
+	s.rolePipelines.drop(todoID)
+}
+
+func (s *Service) cancelRolePipeline(ctx context.Context, todoID string) error {
+	seats, err := rolepipeline.Cancel(func() (*assistantwire.RolePipeline, error) { return s.loadStoredRolePipeline(ctx, todoID, false) }, func(p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error) {
+		return s.saveRolePipeline(ctx, p, expected, now)
+	}, time.Now())
+	if err == nil && len(seats) > 0 {
+		s.releaseSeats(ctx, todoID, seats)
+	}
+	return err
 }
 
 // createRolePipeline validates, stores and dispatches the first stage to the to-do's working agent.
 func (s *Service) createRolePipeline(ctx context.Context, todo Todo, in assistantwire.RolePipelineStartRequest, now time.Time) (*assistantwire.RolePipeline, error) {
 	p, err := s.createRolePipelineDocument(ctx, todo, in, now)
-	if err != nil {
-		return nil, err
+	if err == nil {
+		s.dispatchRoleStage(ctx, todo, p)
 	}
-	s.dispatchRoleStage(ctx, todo, p)
-	return p, nil
+	return p, err
 }
 
 // createRolePipelineDocument writes the durable pipeline without sending its first prompt.
@@ -329,18 +337,16 @@ func (s *Service) createRolePipelineDocument(ctx context.Context, todo Todo, in 
 }
 
 func (s *Service) applyRolePipelineReceipt(ctx context.Context, todoID string, in assistantwire.RolePipelineReceipt, expected int64, now time.Time) (*assistantwire.RolePipeline, assistantwire.RolePipelineDecision, error) {
-	saved, decision, err := rolepipeline.ApplyReceipt(
-		func() (*assistantwire.RolePipeline, error) {
-			// A personal stage finishes only through its live turn (rolepipeline.FinishTurn).
-			p, err := s.loadRolePipeline(ctx, todoID)
-			if err != nil || p == nil {
-				return p, err
-			}
-			return p, rolepipeline.CheckTurn(p, "")
-		},
-		func(p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error) {
-			return s.saveRolePipeline(ctx, p, expected, now)
-		}, in, expected, now)
+	saved, decision, err := rolepipeline.ApplyReceipt(func() (*assistantwire.RolePipeline, error) {
+		// A personal stage finishes only through its live turn (rolepipeline.FinishTurn).
+		p, err := s.loadRolePipeline(ctx, todoID)
+		if err != nil || p == nil {
+			return p, err
+		}
+		return p, rolepipeline.CheckTurn(p, "")
+	}, func(p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error) {
+		return s.saveRolePipeline(ctx, p, expected, now)
+	}, in, expected, now)
 	if err != nil {
 		return saved, decision, err
 	}
@@ -350,14 +356,12 @@ func (s *Service) applyRolePipelineReceipt(ctx context.Context, todoID string, i
 
 // rolePipelineBlocksReview is true while a running pipeline has not passed its final contract.
 func (s *Service) rolePipelineBlocksReview(ctx context.Context, t Todo) (bool, string) {
-	if !s.rolePipelineOn(ctx) {
-		return false, ""
+	if s.rolePipelineOn(ctx) {
+		if p, err := s.loadRolePipeline(ctx, t.ID); err == nil {
+			return rolepipeline.BlocksReview(p)
+		}
 	}
-	p, err := s.loadRolePipeline(ctx, t.ID)
-	if err != nil {
-		return false, ""
-	}
-	return rolepipeline.BlocksReview(p)
+	return false, ""
 }
 
 // readonlyNeedsFindings returns false when an active (or final-passed) persisted role pipeline governs a readonly task.
@@ -381,12 +385,9 @@ func (s *Service) syncRolePipelineTaskReview(ctx context.Context, t Todo, verdic
 	if !changed {
 		return
 	}
-	saved, err := s.saveRolePipeline(ctx, p, p.Revision, now)
-	if err != nil {
+	if saved, err := s.saveRolePipeline(ctx, p, p.Revision, now); err != nil {
 		s.logf("task %s: task_review pipeline sync: %v", t.ID, err)
-		return
-	}
-	if dispatch {
+	} else if dispatch {
 		if cur, ok := s.todoNow(t.ID); ok {
 			s.dispatchRoleStage(ctx, cur, saved)
 		}
@@ -577,11 +578,9 @@ func (s *Service) handoffRoleStage(ctx context.Context, t Todo, p *assistantwire
 }
 
 func (s *Service) updateRolePipeline(ctx context.Context, todoID string, now time.Time, mutate func(*assistantwire.RolePipeline) (assistantwire.RolePipelineDecision, bool, error)) (*assistantwire.RolePipeline, assistantwire.RolePipelineDecision, error) {
-	return rolepipeline.Update(
-		func() (*assistantwire.RolePipeline, error) { return s.loadRolePipeline(ctx, todoID) },
-		func(p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error) {
-			return s.saveRolePipeline(ctx, p, expected, now)
-		}, now, mutate)
+	return rolepipeline.Update(func() (*assistantwire.RolePipeline, error) { return s.loadRolePipeline(ctx, todoID) }, func(p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error) {
+		return s.saveRolePipeline(ctx, p, expected, now)
+	}, now, mutate)
 }
 
 // releaseResolvedSeats releases every read-only seat session once a parallel verification round has resolved.
@@ -958,10 +957,7 @@ func (s *Service) rolePipelineReport(ctx context.Context, t Todo, machine, sessi
 	if kind == upReportBlocked {
 		receiptKind = assistantwire.RoleReceiptBlocked
 	}
-	in := assistantwire.RolePipelineReceipt{
-		StageIndex: p.Current, Kind: receiptKind, Head: head, ArtifactRef: artifactRef, Verdict: verdict,
-		Summary: summary, Findings: append(append([]string{}, findings...), evidence...),
-	}
+	in := assistantwire.RolePipelineReceipt{StageIndex: p.Current, Kind: receiptKind, Head: head, ArtifactRef: artifactRef, Verdict: verdict, Summary: summary, Findings: append(append([]string{}, findings...), evidence...)}
 	in.SeatRole, err = rolepipeline.Reporter(p, machine, session)
 	if err != nil {
 		return rolePipelineReportOutcome{Note: err.Error(), Handled: true, Refused: true}
@@ -983,6 +979,24 @@ func (s *Service) rolePipelineReport(ctx context.Context, t Todo, machine, sessi
 	return out
 }
 
+func (s *Service) rolePipelineWriteReq(w http.ResponseWriter, r *http.Request, in any) bool {
+	if !fullRole(r) {
+		apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change a pipeline"))
+		return false
+	}
+	if !s.rolePipelineOn(r.Context()) {
+		apierr.WriteCode(w, http.StatusConflict, "collaboration_roles_off", errRolePipelineOff)
+		return false
+	}
+	if in != nil {
+		if err := decodeBody(w, r, in, rolePipelineBodyMost); err != nil {
+			apierr.Write(w, http.StatusBadRequest, err)
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) rolePipelineRoutes() {
 	s.handleTodoAndTask(assistantwire.RouteTodoRolePipelineDispatch, assistantwire.RouteTaskRolePipelineDispatch, s.dispatchPersonalRoute)
 	s.handleTodoAndTask(assistantwire.RouteTodoRolePipeline, assistantwire.RouteTaskRolePipeline, func(w http.ResponseWriter, r *http.Request) {
@@ -994,32 +1008,20 @@ func (s *Service) rolePipelineRoutes() {
 			apierr.WriteCode(w, http.StatusConflict, "collaboration_roles_off", errRolePipelineOff)
 			return
 		}
-		p, err := s.loadRolePipeline(r.Context(), r.PathValue("id"))
-		if err != nil {
+		if p, err := s.loadRolePipeline(r.Context(), r.PathValue("id")); err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
-			return
-		}
-		if p == nil {
+		} else if p == nil {
 			apierr.WriteCode(w, http.StatusNotFound, "pipeline_not_found", errRolePipelineNotFound)
-			return
+		} else {
+			apierr.WriteJSON(w, assistantwire.RolePipelineResponse{Pipeline: p})
 		}
-		apierr.WriteJSON(w, assistantwire.RolePipelineResponse{Pipeline: p})
 	})
 	s.handleTodoAndTask(assistantwire.RouteTodoRolePipelineStart, assistantwire.RouteTaskRolePipelineStart, func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change a pipeline"))
+		var in assistantwire.RolePipelineStartRequest
+		if !s.rolePipelineWriteReq(w, r, &in) {
 			return
 		}
 		ctx := r.Context()
-		if !s.rolePipelineOn(ctx) {
-			apierr.WriteCode(w, http.StatusConflict, "collaboration_roles_off", errRolePipelineOff)
-			return
-		}
-		var in assistantwire.RolePipelineStartRequest
-		if err := decodeBody(w, r, &in, rolePipelineBodyMost); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
 		if err := s.ensureTodosLoaded(ctx); err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
 			return
@@ -1039,72 +1041,47 @@ func (s *Service) rolePipelineRoutes() {
 		}
 		if err != nil {
 			rolePipelineWriteError(w, err)
-			return
+		} else {
+			apierr.WriteJSON(w, assistantwire.RolePipelineResponse{Pipeline: p})
 		}
-		apierr.WriteJSON(w, assistantwire.RolePipelineResponse{Pipeline: p})
 	})
 	s.handleTodoAndTask(assistantwire.RouteTodoRolePipelineReceipt, assistantwire.RouteTaskRolePipelineReceipt, func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change a pipeline"))
+		var in assistantwire.RolePipelineReceiptRequest
+		if !s.rolePipelineWriteReq(w, r, &in) {
 			return
 		}
 		ctx := r.Context()
-		if !s.rolePipelineOn(ctx) {
-			apierr.WriteCode(w, http.StatusConflict, "collaboration_roles_off", errRolePipelineOff)
-			return
-		}
-		var in assistantwire.RolePipelineReceiptRequest
-		if err := decodeBody(w, r, &in, rolePipelineBodyMost); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		saved, decision, err := s.applyRolePipelineReceipt(ctx, r.PathValue("id"), in.Receipt, in.ExpectedRevision, time.Now())
-		if err != nil {
+		if saved, decision, err := s.applyRolePipelineReceipt(ctx, r.PathValue("id"), in.Receipt, in.ExpectedRevision, time.Now()); err != nil {
 			rolePipelineWriteError(w, err)
-			return
-		}
-		if t, ok := s.todoNow(r.PathValue("id")); ok {
-			if decision.WaitReview {
-				s.markRolePipelineReview(ctx, t, saved, time.Now())
+		} else {
+			if t, ok := s.todoNow(r.PathValue("id")); ok {
+				if decision.WaitReview {
+					s.markRolePipelineReview(ctx, t, saved, time.Now())
+				}
+				if decision.Rework || (decision.Accepted && !decision.Waiting && decision.State == assistantwire.RolePipelineRunning) {
+					s.dispatchRoleStage(ctx, t, saved)
+				}
 			}
-			if decision.Rework || (decision.Accepted && !decision.Waiting && decision.State == assistantwire.RolePipelineRunning) {
-				s.dispatchRoleStage(ctx, t, saved)
-			}
+			apierr.WriteJSON(w, assistantwire.RolePipelineResponse{Pipeline: saved, Decision: &decision})
 		}
-		apierr.WriteJSON(w, assistantwire.RolePipelineResponse{Pipeline: saved, Decision: &decision})
 	})
 	s.handleTodoAndTask(assistantwire.RouteTodoRolePipelineHotSwap, assistantwire.RouteTaskRolePipelineHotSwap, func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change a pipeline"))
-			return
-		}
-		ctx := r.Context()
-		if !s.rolePipelineOn(ctx) {
-			apierr.WriteCode(w, http.StatusConflict, "collaboration_roles_off", errRolePipelineOff)
-			return
-		}
 		var in assistantwire.RolePipelineHotSwapRequest
-		if err := decodeBody(w, r, &in, rolePipelineBodyMost); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
+		if !s.rolePipelineWriteReq(w, r, &in) {
 			return
 		}
-		p, err := s.hotSwapRole(ctx, r.PathValue("id"), in, time.Now())
+		p, err := s.hotSwapRole(r.Context(), r.PathValue("id"), in, time.Now())
 		if err != nil {
 			rolePipelineWriteError(w, err)
-			return
+		} else {
+			apierr.WriteJSON(w, assistantwire.RolePipelineResponse{Pipeline: p})
 		}
-		apierr.WriteJSON(w, assistantwire.RolePipelineResponse{Pipeline: p})
 	})
 	s.handleTodoAndTask(assistantwire.RouteTodoRolePipelineCancel, assistantwire.RouteTaskRolePipelineCancel, func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change a pipeline"))
+		if !s.rolePipelineWriteReq(w, r, nil) {
 			return
 		}
 		ctx := r.Context()
-		if !s.rolePipelineOn(ctx) {
-			apierr.WriteCode(w, http.StatusConflict, "collaboration_roles_off", errRolePipelineOff)
-			return
-		}
 		p, err := s.loadRolePipeline(ctx, r.PathValue("id"))
 		if err != nil {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
@@ -1120,15 +1097,14 @@ func (s *Service) rolePipelineRoutes() {
 		}
 		p.State = assistantwire.RolePipelineCancelled
 		p.PersonalTurn = nil
-		saved, err := s.saveRolePipeline(ctx, p, p.Revision, time.Now())
-		if err != nil {
+		if saved, err := s.saveRolePipeline(ctx, p, p.Revision, time.Now()); err == nil {
+			if p.Current >= 0 && p.Current < len(saved.Stages) {
+				s.releaseSeats(ctx, string(saved.TodoID), saved.Stages[p.Current].VerifySeats)
+			}
+			apierr.WriteJSON(w, assistantwire.RolePipelineResponse{Pipeline: saved})
+		} else {
 			rolePipelineWriteError(w, err)
-			return
 		}
-		if p.Current >= 0 && p.Current < len(saved.Stages) {
-			s.releaseSeats(ctx, string(saved.TodoID), saved.Stages[p.Current].VerifySeats)
-		}
-		apierr.WriteJSON(w, assistantwire.RolePipelineResponse{Pipeline: saved})
 	})
 	s.handle(assistantwire.RouteTodoRolePipelineRoleCatalog, func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {

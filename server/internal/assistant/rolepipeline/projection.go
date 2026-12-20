@@ -2,6 +2,7 @@ package rolepipeline
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -111,6 +112,30 @@ func FinalPassed(p *assistantwire.RolePipeline) bool {
 // Active reports whether a persisted pipeline governs the task (anything except cancelled).
 func Active(p *assistantwire.RolePipeline) bool {
 	return p != nil && p.State != assistantwire.RolePipelineCancelled
+}
+
+// Cancel supersedes any non-cancelled pipeline (e.g. when a new supervision round starts) using CAS retries.
+// Missing or already-cancelled pipelines succeed as a no-op; active verification seats of the cancelled stage are returned.
+func Cancel(load func() (*assistantwire.RolePipeline, error),
+	save func(p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error),
+	now time.Time,
+) ([]assistantwire.RolePipelineVerifySeat, error) {
+	var seats []assistantwire.RolePipelineVerifySeat
+	_, _, err := Update(load, save, now, func(p *assistantwire.RolePipeline) (assistantwire.RolePipelineDecision, bool, error) {
+		if p.State == assistantwire.RolePipelineCancelled {
+			return assistantwire.RolePipelineDecision{}, false, nil
+		}
+		if p.Current >= 0 && p.Current < len(p.Stages) {
+			seats = append(seats[:0], p.Stages[p.Current].VerifySeats...)
+		}
+		p.State = assistantwire.RolePipelineCancelled
+		p.PersonalTurn = nil
+		return assistantwire.RolePipelineDecision{}, true, nil
+	})
+	if errors.Is(err, ErrNotFound) {
+		return nil, nil
+	}
+	return seats, err
 }
 
 // HasVerdictStage reports a pipeline whose own review/verify stage owns acceptance.

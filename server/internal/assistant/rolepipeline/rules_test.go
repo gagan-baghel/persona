@@ -233,3 +233,108 @@ func TestStageSummaryShowsCurrentBlocker(t *testing.T) {
 		t.Fatalf("blocked stage: %+v", got)
 	}
 }
+
+func TestCancelForNewRound(t *testing.T) {
+	now := time.Now().UTC()
+	t.Run("cancels_non_cancelled_states", func(t *testing.T) {
+		for _, state := range []assistantwire.RolePipelineState{
+			assistantwire.RolePipelineCompleted,
+			assistantwire.RolePipelinePendingReview,
+			assistantwire.RolePipelineRunning,
+			assistantwire.RolePipelineStateRework,
+			assistantwire.RolePipelineNeedsUser,
+		} {
+			t.Run(string(state), func(t *testing.T) {
+				p := testPipeline(t, 2)
+				p.State = state
+				p.Revision = 3
+				p.PersonalTurn = &assistantwire.RolePersonalTurn{ID: "turn-1"}
+				p.Delivery = &assistantwire.RoleStageDelivery{Key: "deliv-1"}
+				var saved *assistantwire.RolePipeline
+				var gotExpected int64
+				seats, err := Cancel(
+					func() (*assistantwire.RolePipeline, error) { return Clone(p), nil },
+					func(next *assistantwire.RolePipeline, expected int64, _ time.Time) (*assistantwire.RolePipeline, error) {
+						gotExpected = expected
+						next.Revision = expected + 1
+						saved = Clone(next)
+						return Clone(next), nil
+					}, now)
+				if err != nil {
+					t.Fatalf("Cancel(%s): %v", state, err)
+				}
+				if len(seats) != 0 || gotExpected != 3 || saved == nil {
+					t.Fatalf("Cancel(%s): seats=%v expected=%d saved=%+v", state, seats, gotExpected, saved)
+				}
+				if saved.State != assistantwire.RolePipelineCancelled || saved.PersonalTurn != nil || saved.Delivery == nil || saved.Delivery.Key != "deliv-1" {
+					t.Fatalf("Cancel(%s): saved=%+v (must cancel, clear PersonalTurn, preserve Delivery)", state, saved)
+				}
+			})
+		}
+	})
+
+	t.Run("noop_for_cancelled_and_missing", func(t *testing.T) {
+		p := testPipeline(t, 1)
+		p.State = assistantwire.RolePipelineCancelled
+		saves := 0
+		seats, err := Cancel(
+			func() (*assistantwire.RolePipeline, error) { return Clone(p), nil },
+			func(*assistantwire.RolePipeline, int64, time.Time) (*assistantwire.RolePipeline, error) {
+				saves++
+				return nil, nil
+			}, now)
+		if err != nil || len(seats) != 0 || saves != 0 {
+			t.Fatalf("already cancelled: seats=%v saves=%d err=%v", seats, saves, err)
+		}
+		seats, err = Cancel(
+			func() (*assistantwire.RolePipeline, error) { return nil, nil },
+			func(*assistantwire.RolePipeline, int64, time.Time) (*assistantwire.RolePipeline, error) {
+				saves++
+				return nil, nil
+			}, now)
+		if err != nil || len(seats) != 0 || saves != 0 {
+			t.Fatalf("missing: seats=%v saves=%d err=%v", seats, saves, err)
+		}
+	})
+
+	t.Run("retries_cas_conflict_and_returns_parallel_seats", func(t *testing.T) {
+		p := testPipeline(t, 1)
+		p.Current = 2
+		p.Revision = 4
+		p.State = assistantwire.RolePipelineRunning
+		p.Stages[2].VerifySeats = []assistantwire.RolePipelineVerifySeat{
+			{Role: "@review", MachineID: "box", SessionID: "seat-1", State: assistantwire.RolePipelineSeatStateRunning},
+			{Role: "@codeinsight", MachineID: "box", SessionID: "seat-2", State: assistantwire.RolePipelineSeatStateRunning},
+		}
+		loads, saves := 0, 0
+		seats, err := Cancel(
+			func() (*assistantwire.RolePipeline, error) {
+				loads++
+				cp := Clone(p)
+				if loads > 1 {
+					cp.Revision = 5
+				}
+				return cp, nil
+			},
+			func(next *assistantwire.RolePipeline, expected int64, _ time.Time) (*assistantwire.RolePipeline, error) {
+				saves++
+				if saves == 1 {
+					return nil, ErrConflict
+				}
+				if expected != 5 || next.State != assistantwire.RolePipelineCancelled {
+					t.Fatalf("retry saw expected=%d state=%s", expected, next.State)
+				}
+				next.Revision = expected + 1
+				return Clone(next), nil
+			}, now)
+		if err != nil {
+			t.Fatalf("Cancel retry failed: %v", err)
+		}
+		if loads != 2 || saves != 2 {
+			t.Fatalf("loads=%d saves=%d, want 2/2", loads, saves)
+		}
+		if len(seats) != 2 || seats[0].SessionID != "seat-1" || seats[1].SessionID != "seat-2" {
+			t.Fatalf("returned seats = %+v, want seat-1 and seat-2", seats)
+		}
+	})
+}

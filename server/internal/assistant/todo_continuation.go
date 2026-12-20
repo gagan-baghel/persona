@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
@@ -147,7 +148,7 @@ func (s *Service) prepareOwnerTodoHandoff(ctx context.Context, todo Todo, req to
 			Launcher: taskLauncher, Runtime: resolved.Runtime, Channel: resolved.Channel, Tier: resolved.Preset,
 			Model: taskModel, Effort: resolved.Effort, Speed: resolved.Speed, Permission: effectivePerm, Dispatch: dispatch,
 			Readonly: effectivePerm == "plan", Continues: todo.ID, ReuseTodo: todo.ID, TodoID: todo.ID,
-			OwnerStarted: true, HandoffOperationID: opID, preservePermission: true, Resolved: &resolvedCopy,
+			OwnerStarted: true, HandoffOperationID: opID, preservePermission: true, ownerHandoff: true, Resolved: &resolvedCopy,
 		},
 	}, 0, "", nil
 }
@@ -298,7 +299,24 @@ func (s *Service) launchOwnerContinuation(ctx context.Context, task *PlanTask, t
 			return result
 		}
 	}
+	if err := s.cancelRolePipeline(link, todo.ID); err != nil {
+		result.code, result.err = "pipeline_cancel_failed", fmt.Errorf("replacement started but cancelling the prior pipeline failed: %w", err)
+		return result
+	}
 	s.startSupervisionRound(link, todo.ID)
+	readonly := task.Readonly || task.Resolved != nil && task.Resolved.Capability == "readonly"
+	s.restage(link, todo.ID, func(st *todoStage) {
+		st.Readonly = readonly
+		if readonly {
+			st.ReadonlyOrigin, st.ReadonlyAt = true, time.Now().UTC()
+		}
+	})
+	if task.needsFindings {
+		if err := s.ensureInvestigationRequired(link, todo.ID); err != nil {
+			result.code, result.err = "supervision_failed", fmt.Errorf("replacement started but recording investigation requirement failed: %w", err)
+			return result
+		}
+	}
 	if err := s.linkPlanAgent(link, *task, mid, sid, false); err != nil {
 		// Retain the same confirmed session if the first link write failed.
 		if err := s.linkPlanAgent(link, *task, mid, sid, false); err != nil {

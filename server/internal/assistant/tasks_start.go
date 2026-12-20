@@ -1194,6 +1194,10 @@ func (s *Service) takeTodoForTask(ctx context.Context, planID, conversation stri
 		}
 	}
 	// The new Agent's work is a new round of its supervision: an earlier round's acceptance is history now (#11553).
+	if err := s.cancelRolePipeline(ctx, id); err != nil {
+		s.releaseTakenTodo(id)
+		return Todo{}, err
+	}
 	s.startSupervisionRound(ctx, id)
 	t, _ := s.todoNow(id)
 	return formatTodo(t), nil

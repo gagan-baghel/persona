@@ -643,7 +643,13 @@ func (s *Service) superviseTodo(ctx context.Context, id, supervisor string, done
 // none here, and a ledger in any other state is the current round's already.
 func (s *Service) startSupervisionRound(ctx context.Context, id string) {
 	t, ok := s.todoNow(id)
-	if !ok || t.Supervision == nil {
+	if !ok {
+		return
+	}
+	if err := s.cancelRolePipeline(ctx, id); err != nil {
+		s.logf("task %s: cancel prior pipeline: %v", id, err)
+	}
+	if t.Supervision == nil {
 		return
 	}
 	s.clearDriftCheck(id)

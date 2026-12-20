@@ -68,13 +68,14 @@ type PlanTask struct {
 	Context string `json:"context,omitempty"`
 	Machine string `json:"machine"`
 	// ForceMachine and ForceReason explicitly override an active blocked scheduler verdict; both are audited.
-	ForceMachine          bool   `json:"force_machine,omitempty"`
-	ForceReason           string `json:"force_reason,omitempty"`
-	schedulerWarnings     []string
-	schedulerForceAudited bool
-	startPlanCreatedAt    time.Time
-	startAllowOverlap     bool
-	noRecommendation      bool // a resumed session cannot move to another computer
+	ForceMachine                bool   `json:"force_machine,omitempty"`
+	ForceReason                 string `json:"force_reason,omitempty"`
+	schedulerWarnings           []string
+	schedulerForceAudited       bool
+	startPlanCreatedAt          time.Time
+	startAllowOverlap           bool
+	ownerHandoff, needsFindings bool
+	noRecommendation            bool // a resumed session cannot move to another computer
 	// prepareSpaceFirst marks an ordinary Space task bound to another computer before its managed workspace is made.
 	prepareSpaceFirst bool
 	shareDelegation   *devicewire.ShareDelegationRequest
