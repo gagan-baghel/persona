@@ -811,17 +811,14 @@ func (s *Service) supervisePlanTask(ctx context.Context, id, supervisor string, 
 		} else if s.supervisionRoleOf(ctx, supervisor).IsLeader() || s.liveSideSupervisor(ctx, supervisor) {
 			v.SupervisorSource = "plan"
 		}
-		if t.MultiIssueReport {
-			v.Investigation = cmp.Or(v.Investigation, &investigationFindings{})
-			v.Investigation.Required = true
-		}
+		changed := (t.MultiIssueReport || dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability)) && v.requireInvestigation()
 		if t.Continues == "" {
 			v.Supervisor, v.DoneWhen, v.ExpectMinutes = supervisor, cleanDoneWhen(t.DoneWhen), t.ExpectMinutes
 			return true
 		}
 		brief, ok := s.briefOfTodo(t.Continues)
 		if !ok {
-			return false
+			return changed
 		}
 		v.Supervisor, v.DoneWhen, v.ExpectMinutes = supervisor, cleanDoneWhen(brief.Criteria), brief.ExpectMinutes
 		return true

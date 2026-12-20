@@ -21,7 +21,7 @@ func TestSupervisorCancelsUntouchedViewedDispatch(t *testing.T) {
 			}
 			s, f := newTaskServiceOn(t, store)
 			setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
-			todo := startedTask(t, s, f)
+			todo := startedWritableTask(t, s, f)
 			f.setItems(untouchedDispatchPrompt(t, s, todo),
 				proto.Item{Role: "assistant", Kind: proto.KindToolUse, ToolName: "Read", ToolUseID: "read"},
 				proto.Item{Role: "user", Kind: proto.KindToolResult, ToolUseID: "read"})
@@ -51,7 +51,7 @@ func TestViewedDispatchCancellationPreservesWorkAndOwnerInput(t *testing.T) {
 		t.Run(tc, func(t *testing.T) {
 			s, f := newTaskService(t)
 			setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
-			todo := startedTask(t, s, f)
+			todo := startedWritableTask(t, s, f)
 			items := []proto.Item{untouchedDispatchPrompt(t, s, todo)}
 			setTaskViewer(t, s, "box", "s1", true)
 			switch tc {
@@ -86,7 +86,7 @@ func TestViewedDispatchCancellationPreservesWorkAndOwnerInput(t *testing.T) {
 
 func TestUntouchedCancellationRechecksOwnerInputAtCommit(t *testing.T) {
 	s, f := newQuietService(t)
-	todo := startedTask(t, s, f)
+	todo := startedWritableTask(t, s, f)
 	f.setItems(untouchedDispatchPrompt(t, s, todo))
 	setTaskViewer(t, s, "box", "s1", true)
 	args, err := json.Marshal(map[string]any{"todo_id": todo.ID, "verdict": reviewCancelled})

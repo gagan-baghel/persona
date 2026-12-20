@@ -39,23 +39,14 @@ func findingHTTPPass(s *Service, id string, ask *acceptAsk) *httptest.ResponseRe
 
 func setFindingTestCriterion(t *testing.T, s *Service, id, criterion string) {
 	t.Helper()
-	if _, _, err := s.updateSupervision(context.Background(), id, func(v *Supervision) bool {
-		v.DoneWhen = append(v.DoneWhen, criterion)
-		return true
-	}); err != nil {
+	if _, _, err := s.updateSupervision(context.Background(), id, func(v *Supervision) bool { v.DoneWhen = append(v.DoneWhen, criterion); return true }); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func optIntoFindingReports(t *testing.T, s *Service, id string) {
 	t.Helper()
-	if _, _, err := s.updateSupervision(context.Background(), id, func(v *Supervision) bool {
-		if v.Investigation != nil {
-			return false
-		}
-		v.Investigation = &investigationFindings{Required: true}
-		return true
-	}); err != nil {
+	if _, _, err := s.updateSupervision(context.Background(), id, func(v *Supervision) bool { return v.Investigation == nil && v.requireInvestigation() }); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -72,9 +63,7 @@ func completeTestFinding(t *testing.T, s *Service, id string, version uint64, fi
 	}
 }
 
-var (
-	investigateRollout = investigationFinding{ID: "rollout", Summary: "External rollout", Next: "Check rollout result", Source: "report#rollout"}
-)
+var investigateRollout = investigationFinding{ID: "rollout", Summary: "External rollout", Next: "Check rollout result", Source: "report#rollout"}
 
 func TestInvestigationGuardSupervisorMessages(t *testing.T) {
 	e := directionTitleEnv(t)

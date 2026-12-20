@@ -2895,16 +2895,19 @@ func feedKinds(s *Service, conv string) string {
 	return strings.Join(out, ",")
 }
 
-// startedTask opens a read-only task from conv1 and waits for its agent (s1 on box) to be linked.
-func startedTask(t *testing.T, s *Service, f *fakeHub) Todo {
+func startedTask(t *testing.T, s *Service, f *fakeHub) Todo { return startedPlanTask(t, s, f, true) }
+func startedWritableTask(t *testing.T, s *Service, f *fakeHub) Todo {
+	seedVerifiedOwnerTurn(t, s, f, s.mainMachine(t.Context()), "conv1", "Fix login crash")
+	s.mainPlansWait = false
+	return startedPlanTask(t, s, f, false)
+}
+func startedPlanTask(t *testing.T, s *Service, f *fakeHub, readonly bool) Todo {
 	t.Helper()
-	if _, err := s.toolTaskPlan(context.Background(), "conv1", planArgs(true)); err != nil {
+	if _, err := s.toolTaskPlan(context.Background(), "conv1", planArgs(readonly)); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the link", func() bool { return len(onlyTodo(s).Agents) == 1 && s.taskStarting.Load() == 0 })
-	// The start's detached tab naming asks agent.title; on a busy runner it came after a test swapped in its capturing
-	// model and was counted as one of that test's calls. Let it finish first.
-	waitAgentTabNaming(t, s)
+	waitAgentTabNaming(t, s) // finish tab naming before a test swaps in a capturing model
 	return onlyTodo(s)
 }
 

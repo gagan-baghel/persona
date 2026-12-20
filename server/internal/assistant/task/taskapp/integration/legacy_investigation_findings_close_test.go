@@ -34,6 +34,28 @@ func (s *legacyFindingsStore) AutoSeeTodo(_ context.Context, id string, _ time.T
 	return &cp, true, nil
 }
 
+func (s *legacyFindingsStore) DeleteTodo(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.todos[id]; !ok {
+		return db.ErrTodoNotFound
+	}
+	delete(s.todos, id)
+	delete(s.sups, id)
+	return nil
+}
+
+func (s *legacyFindingsStore) ReleaseTodoAgent(_ context.Context, todoID, machineID, sessionID string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.agents {
+		if s.agents[i].TodoID == todoID && s.agents[i].MachineID == machineID && s.agents[i].SessionID == sessionID && s.agents[i].ReleasedAt == nil {
+			s.agents[i].ReleasedAt = &at
+		}
+	}
+	return nil
+}
+
 func (s *legacyFindingsStore) EditTodo(ctx context.Context, id string, e db.TodoEdit, updatedAt time.Time) (*db.TodoRow, error) {
 	row, err := s.dispositionTestStore.EditTodo(ctx, id, e, updatedAt)
 	if err != nil {
@@ -148,6 +170,121 @@ func patchTodoDone(t *testing.T, s *assistant.Service, id string) (int, string) 
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, req)
 	return w.Code, w.Body.String()
+}
+
+func deleteTodoHTTP(t *testing.T, s *assistant.Service, id string) (int, string) {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/todos/"+id, nil)
+	req.Header.Set(assistant.RoleHeader, "full")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	return w.Code, w.Body.String()
+}
+
+func postHandoffHTTP(t *testing.T, s *assistant.Service, id string, payload map[string]any) (int, string) {
+	t.Helper()
+	raw, _ := json.Marshal(payload)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/api/v1/todos/"+id+"/handoff", strings.NewReader(string(raw)))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(assistant.RoleHeader, "full")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	return w.Code, w.Body.String()
+}
+
+type legacyMultiLauncherDevices struct {
+	*devices.Devices
+	hub *multiLauncherFollowupHub
+}
+
+func (d *legacyMultiLauncherDevices) Has(id string) bool         { return id == "box" || id == "server" }
+func (d *legacyMultiLauncherDevices) Canonical(id string) string { return id }
+func (d *legacyMultiLauncherDevices) Summary(id string) (devices.Summary, bool) {
+	if !d.Has(id) {
+		return devices.Summary{}, false
+	}
+	return devices.Summary{ID: id, Name: id, Online: true, Reachable: true}, true
+}
+func (d *legacyMultiLauncherDevices) List() []devices.Summary {
+	return []devices.Summary{
+		{ID: "server", Name: "Server", Online: true, Reachable: true},
+		{ID: "box", Name: "Box", Online: true, Reachable: true},
+	}
+}
+func (d *legacyMultiLauncherDevices) ConnectedNodeIDs() []string { return []string{"server", "box"} }
+func (d *legacyMultiLauncherDevices) Shown(id string) (devices.Shown, bool) {
+	return devices.Shown{Listed: d.Has(id)}, d.Has(id)
+}
+func (d *legacyMultiLauncherDevices) Sessions(id string) ([]proto.Session, bool) {
+	if !d.Has(id) {
+		return nil, false
+	}
+	d.hub.mu.Lock()
+	defer d.hub.mu.Unlock()
+	return append([]proto.Session(nil), d.hub.sessions[id]...), true
+}
+func (d *legacyMultiLauncherDevices) Call(ctx context.Context, id, method string, params any) (json.RawMessage, error) {
+	raw, _ := json.Marshal(params)
+	return d.hub.DeviceCall(ctx, assistant.DeviceCall{Device: id, Method: method, Params: raw})
+}
+
+func savedInvestigationJSON(t *testing.T, store *legacyFindingsStore, id string) string {
+	t.Helper()
+	rows, err := store.ListTodoSupervision(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if r.TodoID == id {
+			return string(r.InvestigationFindings)
+		}
+	}
+	t.Fatalf("supervision row not found for %s", id)
+	return ""
+}
+
+func setSessionState(hub *readonlyFollowupHub, machine, sessionID, status string, archived bool) {
+	hub.mu.Lock()
+	defer hub.mu.Unlock()
+	for i := range hub.sessions[machine] {
+		if hub.sessions[machine][i].SessionID == sessionID {
+			hub.sessions[machine][i].Status = status
+			hub.sessions[machine][i].Archived = archived
+			return
+		}
+	}
+	hub.sessions[machine] = append(hub.sessions[machine], proto.Session{
+		SessionID: sessionID, MachineID: machine, Status: status, Archived: archived, Agent: "claude",
+	})
+}
+
+func waitPlannedTodoAgent(t *testing.T, store *legacyFindingsStore, title string) (todoID, sessionID string) {
+	t.Helper()
+	ctx := t.Context()
+	waitWorkspaceCond(t, "planned todo and linked agent for "+title, func() bool {
+		todos, err := store.ListTodos(ctx)
+		if err != nil {
+			return false
+		}
+		for _, td := range todos {
+			if td.Title != title {
+				continue
+			}
+			agents, err := store.ListAllTodoAgents(ctx)
+			if err != nil {
+				return false
+			}
+			for _, a := range agents {
+				if a.TodoID == td.ID && a.ReleasedAt == nil && a.DismissedAt == nil {
+					todoID = td.ID
+					sessionID = a.SessionID
+					return true
+				}
+			}
+		}
+		return false
+	})
+	return todoID, sessionID
 }
 
 func legacyParkArgs(todoID string) map[string]any {
@@ -445,8 +582,8 @@ func TestLegacyZeroInvestigationFindingsCloseAndRead(t *testing.T) {
 				"note":    "Attempt close before first report.",
 				"checks":  []map[string]any{{"criterion": "All issues reported", "met": true, "evidence": "Preliminary check before report."}},
 			})
-			if !accept.IsError || !strings.Contains(accept.Content[0].Text, "Review the current investigation") {
-				t.Fatalf("accepted before first report expected refusal, got: %+v", accept)
+			if !accept.IsError || !strings.Contains(accept.Content[0].Text, "findings_required") {
+				t.Fatalf("accepted before first report expected findings_required, got: %+v", accept)
 			}
 			if status, body := patchTodoDone(t, fx.s, todoID); status != http.StatusConflict {
 				t.Fatalf("PATCH done=true before first report status=%d want=409 body=%s", status, body)
@@ -908,4 +1045,581 @@ func TestLegacyZeroInvestigationFindingsCloseAndRead(t *testing.T) {
 			})
 		})
 	})
+
+	t.Run("corrupt_delete_blocked", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			raw         string
+			wantBlocked bool
+		}{
+			{"v1_partial_items_object", `{"version":1,"confirmed":0,"items":{}}`, true},
+			{"v0_items_object", `{"version":0,"round":0,"items":{}}`, true},
+			{"version_string", `{"version":"1"}`, true},
+			{"json_null_literal", `null`, true},
+			{"malformed_json", `{"version":1`, true},
+			{"legacy_valid_zero", legacyJSON, false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := t.Context()
+				fx, store := newLegacyFindingsFixture(t)
+				id := "todo_delete_" + tc.name
+				seedLegacyInvestigationTodo(t, fx, store, id, 0, tc.raw)
+
+				code, body := deleteTodoHTTP(t, fx.s, id)
+				if tc.wantBlocked {
+					if code != http.StatusConflict || !strings.Contains(body, "Review the current investigation") {
+						t.Fatalf("DELETE corrupt row %s: status=%d body=%s, want 409 investigation refusal", tc.name, code, body)
+					}
+					if _, err := store.GetTodo(ctx, id); err != nil {
+						t.Fatalf("corrupt todo was deleted: %v", err)
+					}
+				} else {
+					if code != http.StatusOK {
+						t.Fatalf("DELETE legacy zero row status=%d body=%s, want 200", code, body)
+					}
+					if _, err := store.GetTodo(ctx, id); err == nil {
+						t.Fatalf("legacy zero todo still exists after DELETE")
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("real_initialization_and_rollback_safety", func(t *testing.T) {
+		t.Run("task_plan_2x2_matrix", func(t *testing.T) {
+			for _, readonly := range []bool{false, true} {
+				for _, multi := range []bool{false, true} {
+					name := "ro=" + boolStr(readonly) + "_multi=" + boolStr(multi)
+					t.Run(name, func(t *testing.T) {
+						ctx := t.Context()
+						fx, store := newLegacyFindingsFixture(t)
+						title := "Plan matrix " + name
+						planRes := fx.tool("conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+							"title":              title,
+							"goal":               "Verify initialization matrix",
+							"role":               "worker",
+							"machine":            "box",
+							"cwd":                "/code/app",
+							"workspace":          "none",
+							"why":                "box has the repo",
+							"prompt":             "Complete the assigned check.",
+							"done_when":          []string{"Check complete"},
+							"readonly":           readonly,
+							"multi_issue_report": multi,
+						}}})
+						if planRes.IsError {
+							t.Fatalf("task_plan failed: %+v", planRes)
+						}
+						startPlanIfOpen(t, fx.s, planRes.Content[0].Text)
+						todoID, sessionID := waitPlannedTodoAgent(t, store, title)
+						setSessionState(fx.hub, "box", sessionID, proto.StatusWorking, false)
+
+						saved := savedInvestigationJSON(t, store, todoID)
+						needReport := readonly || multi
+						if !needReport {
+							if saved != "" {
+								t.Fatalf("plain writable task unexpectedly initialized investigation_findings: %s", saved)
+							}
+							if code, body := patchTodoDone(t, fx.s, todoID); code != http.StatusOK {
+								t.Fatalf("plain writable PATCH done=true status=%d body=%s", code, body)
+							}
+							return
+						}
+						for _, tok := range []string{`"version":0`, `"required":true`, `"items":[]`} {
+							if !strings.Contains(saved, tok) {
+								t.Fatalf("saved investigation_findings missing %s: %s", tok, saved)
+							}
+						}
+
+						wantAcceptSubstr := "Review the current investigation"
+						if readonly {
+							wantAcceptSubstr = "findings_required"
+						}
+						accept := fx.tool("conv1", "task_review", map[string]any{
+							"todo_id": todoID,
+							"verdict": "accepted",
+							"note":    "Attempt close before first report.",
+							"checks":  []map[string]any{{"criterion": "Check complete", "met": true, "evidence": "Preliminary check."}},
+						})
+						if !accept.IsError || !strings.Contains(accept.Content[0].Text, wantAcceptSubstr) {
+							t.Fatalf("accepted before first report = %+v, want %q", accept, wantAcceptSubstr)
+						}
+						if readonly {
+							uc := fx.tool("conv1", "task_review", map[string]any{
+								"todo_id":    todoID,
+								"verdict":    "accepted",
+								"user_check": true,
+								"note":       "Attempt user_check before first report.",
+								"checks":     []map[string]any{{"criterion": "Check complete", "met": true, "evidence": "Preliminary check."}},
+							})
+							if !uc.IsError || !strings.Contains(uc.Content[0].Text, "findings_required") {
+								t.Fatalf("user_check before first report = %+v, want findings_required", uc)
+							}
+							noFindings := callAgentTool(t, fx.s, "box", sessionID, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"Done without findings"}`))
+							if !noFindings.IsError || !strings.Contains(noFindings.Content[0].Text, "findings_required") {
+								t.Fatalf("report_to_supervisor without findings = %+v, want findings_required", noFindings)
+							}
+						}
+						if code, body := patchTodoDone(t, fx.s, todoID); code != http.StatusConflict {
+							t.Fatalf("PATCH done=true before first report status=%d want=409 body=%s", code, body)
+						}
+						cancel := fx.tool("conv1", "task_review", map[string]any{
+							"todo_id": todoID,
+							"verdict": "cancelled",
+							"note":    "Attempt cancel with live worker before first report.",
+						})
+						if !cancel.IsError || !strings.Contains(cancel.Content[0].Text, "Review the current investigation") {
+							t.Fatalf("cancelled with live worker before first report = %+v", cancel)
+						}
+						setSessionState(fx.hub, "box", sessionID, proto.StatusDone, true)
+						park := fx.tool("conv1", "task_review", legacyParkArgs(todoID))
+						if !park.IsError || !strings.Contains(park.Content[0].Text, "Review the current investigation") {
+							t.Fatalf("parked before first report = %+v", park)
+						}
+						complete := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID})
+						if !complete.IsError || !strings.Contains(complete.Content[0].Text, "Review the current investigation") {
+							t.Fatalf("todo_complete before first report = %+v", complete)
+						}
+						if row, err := store.GetTodo(ctx, todoID); err != nil || row.DoneAt != nil {
+							t.Fatalf("todo closed before first report: row=%+v err=%v", row, err)
+						}
+
+						rep := callAgentTool(t, fx.s, "box", sessionID, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"Clean report","findings":[]}`))
+						if rep.IsError {
+							t.Fatalf("clean report failed: %+v", rep)
+						}
+						acceptAfter := fx.tool("conv1", "task_review", map[string]any{
+							"todo_id": todoID,
+							"verdict": "accepted",
+							"note":    "Close after clean first report.",
+							"checks":  []map[string]any{{"criterion": "Check complete", "met": true, "evidence": "Clean report"}},
+						})
+						if acceptAfter.IsError {
+							t.Fatalf("accept after clean report failed: %+v", acceptAfter)
+						}
+						if row, err := store.GetTodo(ctx, todoID); err != nil || row.DoneAt == nil {
+							t.Fatalf("todo did not close after clean report: row=%+v err=%v", row, err)
+						}
+					})
+				}
+			}
+		})
+
+		t.Run("task_dispatch_readonly_and_writable", func(t *testing.T) {
+			for _, readonly := range []bool{false, true} {
+				t.Run("ro="+boolStr(readonly), func(t *testing.T) {
+					ctx := t.Context()
+					fx, store := newLegacyFindingsFixture(t)
+					if err := store.PutSetting(ctx, "assistant", map[string]any{
+						"machine_id":        "server",
+						"main":              "conv1",
+						"tasks_kernel":      true,
+						"sota_tool_surface": "compact",
+					}); err != nil {
+						t.Fatal(err)
+					}
+					title := "Dispatch ro=" + boolStr(readonly)
+					res := fx.tool("conv1", "task_dispatch", map[string]any{
+						"title":          title,
+						"prompt":         "Execute via task_dispatch.",
+						"machine":        "box",
+						"cwd":            "/code/app",
+						"workspace":      "none",
+						"readonly":       readonly,
+						"user_requested": true,
+						"goal":           "Verify task_dispatch initialization",
+						"done_when":      []string{"Dispatch check done"},
+					})
+					if res.IsError {
+						t.Fatalf("task_dispatch failed: %+v", res)
+					}
+					startPlanIfOpen(t, fx.s, res.Content[0].Text)
+					todoID, sessionID := waitPlannedTodoAgent(t, store, title)
+					setSessionState(fx.hub, "box", sessionID, proto.StatusWorking, false)
+					saved := savedInvestigationJSON(t, store, todoID)
+					if !readonly {
+						if saved != "" {
+							t.Fatalf("writable task_dispatch unexpectedly initialized investigation_findings: %s", saved)
+						}
+						if code, body := patchTodoDone(t, fx.s, todoID); code != http.StatusOK {
+							t.Fatalf("writable task_dispatch PATCH status=%d body=%s", code, body)
+						}
+						return
+					}
+					for _, tok := range []string{`"version":0`, `"required":true`, `"items":[]`} {
+						if !strings.Contains(saved, tok) {
+							t.Fatalf("task_dispatch readonly missing %s: %s", tok, saved)
+						}
+					}
+					if code, body := patchTodoDone(t, fx.s, todoID); code != http.StatusConflict {
+						t.Fatalf("task_dispatch readonly PATCH status=%d want=409 body=%s", code, body)
+					}
+					cancel := fx.tool("conv1", "task_review", map[string]any{
+						"todo_id": todoID,
+						"verdict": "cancelled",
+						"note":    "Attempt cancel before report.",
+					})
+					if !cancel.IsError || !strings.Contains(cancel.Content[0].Text, "Review the current investigation") {
+						t.Fatalf("task_dispatch readonly live cancel = %+v", cancel)
+					}
+					setSessionState(fx.hub, "box", sessionID, proto.StatusDone, true)
+					if complete := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); !complete.IsError || !strings.Contains(complete.Content[0].Text, "Review the current investigation") {
+						t.Fatalf("task_dispatch readonly todo_complete = %+v", complete)
+					}
+					if rep := callAgentTool(t, fx.s, "box", sessionID, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"Dispatch clean","findings":[]}`)); rep.IsError {
+						t.Fatalf("task_dispatch clean report failed: %+v", rep)
+					}
+					accept := fx.tool("conv1", "task_review", map[string]any{
+						"todo_id":    todoID,
+						"verdict":    "accepted",
+						"user_check": true,
+						"note":       "Ready after clean report.",
+						"checks":     []map[string]any{{"criterion": "Dispatch check done", "met": true, "evidence": "Dispatch clean"}},
+					})
+					if accept.IsError {
+						t.Fatalf("task_dispatch accept after clean report failed: %+v", accept)
+					}
+				})
+			}
+		})
+
+		t.Run("capability_readonly_and_queued_prelaunch_readonly", func(t *testing.T) {
+			t.Run("capability_readonly", func(t *testing.T) {
+				fx, store := newLegacyFindingsFixture(t)
+				title := "Capability readonly audit"
+				res := fx.tool("conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+					"title":      title,
+					"goal":       "Audit via capability=readonly",
+					"role":       "worker",
+					"machine":    "box",
+					"cwd":        "/code/app",
+					"workspace":  "none",
+					"why":        "box has the repo",
+					"prompt":     "Inspect read-only.",
+					"done_when":  []string{"Audit done"},
+					"capability": "readonly",
+				}}})
+				if res.IsError {
+					t.Fatalf("task_plan capability=readonly failed: %+v", res)
+				}
+				startPlanIfOpen(t, fx.s, res.Content[0].Text)
+				todoID, sessionID := waitPlannedTodoAgent(t, store, title)
+				setSessionState(fx.hub, "box", sessionID, proto.StatusWorking, false)
+				saved := savedInvestigationJSON(t, store, todoID)
+				for _, tok := range []string{`"version":0`, `"required":true`, `"items":[]`} {
+					if !strings.Contains(saved, tok) {
+						t.Fatalf("capability=readonly missing %s: %s", tok, saved)
+					}
+				}
+				if code, body := patchTodoDone(t, fx.s, todoID); code != http.StatusConflict {
+					t.Fatalf("capability=readonly PATCH status=%d want=409 body=%s", code, body)
+				}
+			})
+
+			t.Run("queued_prelaunch_readonly", func(t *testing.T) {
+				ctx := t.Context()
+				fx, store := newLegacyFindingsFixture(t)
+				title := "Queued prelaunch readonly"
+				res := fx.tool("conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+					"title":     title,
+					"goal":      "Wait for placement",
+					"role":      "worker",
+					"cwd":       "/code/app",
+					"workspace": "none",
+					"why":       "auto placement",
+					"prompt":    "Audit once placed.",
+					"done_when": []string{"Audit done"},
+					"readonly":  true,
+				}}})
+				if res.IsError {
+					t.Fatalf("queued readonly task_plan failed: %+v", res)
+				}
+				var todoID string
+				todos, err := store.ListTodos(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, td := range todos {
+					if td.Title == title {
+						todoID = td.ID
+						break
+					}
+				}
+				if todoID == "" {
+					t.Fatal("queued readonly todo was not created")
+				}
+				saved := savedInvestigationJSON(t, store, todoID)
+				for _, tok := range []string{`"version":0`, `"required":true`, `"items":[]`} {
+					if !strings.Contains(saved, tok) {
+						t.Fatalf("queued readonly missing %s: %s", tok, saved)
+					}
+				}
+				if code, body := patchTodoDone(t, fx.s, todoID); code != http.StatusConflict {
+					t.Fatalf("queued readonly PATCH status=%d want=409 body=%s", code, body)
+				}
+				if complete := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); !complete.IsError || !strings.Contains(complete.Content[0].Text, "Review the current investigation") {
+					t.Fatalf("queued readonly todo_complete = %+v", complete)
+				}
+				if accept := fx.tool("conv1", "task_review", map[string]any{"todo_id": todoID, "verdict": "accepted", "note": "Attempt early close.", "checks": []map[string]any{{"criterion": "Audit done", "met": true, "evidence": "none"}}}); !accept.IsError || !strings.Contains(accept.Content[0].Text, "Review the current investigation") {
+					t.Fatalf("queued readonly accept = %+v", accept)
+				}
+			})
+		})
+
+		t.Run("owner_handoff_to_plan_initializes_required_via_startTaskAgent", func(t *testing.T) {
+			ctx := t.Context()
+			store := &legacyFindingsStore{dispositionTestStore: newDispositionTestStore()}
+			baseHub := &readonlyFollowupHub{
+				cleanupTestHub: &cleanupTestHub{workspaceStartHub: newWorkspaceStartHub("/example/home", "/code/app")},
+				items:          map[string][]proto.Item{},
+			}
+			hub := &multiLauncherFollowupHub{readonlyFollowupHub: baseHub}
+			hub.setSessions("server",
+				proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Cwd: "/home/server/.persona/assistant"},
+			)
+			if err := store.PutSetting(ctx, "assistant", map[string]any{
+				"machine_id":   "server",
+				"main":         "conv1",
+				"tasks_kernel": true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			s := assistant.New(assistant.Options{
+				Hub:     hub,
+				Devices: &legacyMultiLauncherDevices{Devices: devices.New(devices.Options{}), hub: hub},
+				Store:   func() assistant.Store { return store },
+				Logf:    func(string, ...any) {},
+			})
+			fx := &dispositionFixture{t: t, s: s, store: store.dispositionTestStore, hub: baseHub}
+
+			title := "Writable then handoff readonly"
+			planRes := fx.tool("conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+				"title":      title,
+				"goal":       "Start writable",
+				"role":       "worker",
+				"machine":    "box",
+				"cwd":        "/code/app",
+				"workspace":  "none",
+				"launcher":   "claude",
+				"permission": "default",
+				"why":        "box has the repo",
+				"prompt":     "Do initial work.",
+				"done_when":  []string{"Handoff complete"},
+			}}})
+			if planRes.IsError {
+				t.Fatalf("initial writable task_plan failed: %+v", planRes)
+			}
+			startPlanIfOpen(t, fx.s, planRes.Content[0].Text)
+			todoID, oldSID := waitPlannedTodoAgent(t, store, title)
+			if got := savedInvestigationJSON(t, store, todoID); got != "" {
+				t.Fatalf("initial writable todo unexpectedly had investigation_findings: %s", got)
+			}
+			setSessionState(baseHub, "box", oldSID, proto.StatusDone, false)
+
+			code, body := postHandoffHTTP(t, fx.s, todoID, map[string]any{
+				"operation_id": "op_ro_handoff_1",
+				"launcher":     "claude",
+				"permission":   "plan",
+				"prompt":       "Continue read-only and report findings.",
+			})
+			if code != http.StatusOK {
+				t.Fatalf("POST handoff(permission=plan) status=%d body=%s", code, body)
+			}
+			saved := savedInvestigationJSON(t, store, todoID)
+			for _, tok := range []string{`"version":0`, `"required":true`, `"items":[]`} {
+				if !strings.Contains(saved, tok) {
+					t.Fatalf("handoff(permission=plan) missing %s: %s", tok, saved)
+				}
+			}
+			if pCode, pBody := patchTodoDone(t, fx.s, todoID); pCode != http.StatusConflict {
+				t.Fatalf("handoff readonly PATCH status=%d want=409 body=%s", pCode, pBody)
+			}
+		})
+
+		t.Run("rollback_stripped_required_keeps_items_empty_blocked_after_reload", func(t *testing.T) {
+			ctx := t.Context()
+			fx, store := newLegacyFindingsFixture(t)
+			title := "Rollback safety audit"
+			planRes := fx.tool("conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
+				"title":     title,
+				"goal":      "Survive hub rollback",
+				"role":      "worker",
+				"machine":   "box",
+				"cwd":       "/code/app",
+				"workspace": "none",
+				"why":       "box has the repo",
+				"prompt":    "Audit read-only.",
+				"done_when": []string{"Audit complete"},
+				"readonly":  true,
+			}}})
+			if planRes.IsError {
+				t.Fatalf("task_plan failed: %+v", planRes)
+			}
+			todoID, sessionID := waitPlannedTodoAgent(t, store, title)
+			saved := savedInvestigationJSON(t, store, todoID)
+			if !strings.Contains(saved, `"required":true`) || !strings.Contains(saved, `"items":[]`) {
+				t.Fatalf("initial row missing required/items[]: %s", saved)
+			}
+
+			// Simulate an older hub stripping the unknown "required" field while preserving "items":[].
+			store.mu.Lock()
+			sup := store.sups[todoID]
+			sup.InvestigationFindings = json.RawMessage(`{"version":0,"round":0,"items":[]}`)
+			store.sups[todoID] = sup
+			store.mu.Unlock()
+
+			fx.s = newServiceWithStore(t, fx, store)
+			setSessionState(fx.hub, "box", sessionID, proto.StatusWorking, false)
+
+			if accept := fx.tool("conv1", "task_review", map[string]any{
+				"todo_id": todoID,
+				"verdict": "accepted",
+				"note":    "Attempt close after rollback.",
+				"checks":  []map[string]any{{"criterion": "Audit complete", "met": true, "evidence": "none"}},
+			}); !accept.IsError || !strings.Contains(accept.Content[0].Text, "findings_required") {
+				t.Fatalf("rollback accepted = %+v, want findings_required", accept)
+			}
+			if code, body := patchTodoDone(t, fx.s, todoID); code != http.StatusConflict {
+				t.Fatalf("rollback PATCH status=%d want=409 body=%s", code, body)
+			}
+			if cancel := fx.tool("conv1", "task_review", map[string]any{"todo_id": todoID, "verdict": "cancelled", "note": "Attempt live cancel after rollback."}); !cancel.IsError || !strings.Contains(cancel.Content[0].Text, "Review the current investigation") {
+				t.Fatalf("rollback live cancel = %+v", cancel)
+			}
+			setSessionState(fx.hub, "box", sessionID, proto.StatusDone, true)
+			if park := fx.tool("conv1", "task_review", legacyParkArgs(todoID)); !park.IsError || !strings.Contains(park.Content[0].Text, "Review the current investigation") {
+				t.Fatalf("rollback parked = %+v", park)
+			}
+			if complete := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); !complete.IsError || !strings.Contains(complete.Content[0].Text, "Review the current investigation") {
+				t.Fatalf("rollback todo_complete = %+v", complete)
+			}
+			if row, err := store.GetTodo(ctx, todoID); err != nil || row.DoneAt != nil {
+				t.Fatalf("rollback row closed without report: row=%+v err=%v", row, err)
+			}
+			if rep := callAgentTool(t, fx.s, "box", sessionID, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"Post-rollback clean","findings":[]}`)); rep.IsError {
+				t.Fatalf("post-rollback clean report failed: %+v", rep)
+			}
+			if acceptAfter := fx.tool("conv1", "task_review", map[string]any{
+				"todo_id": todoID,
+				"verdict": "accepted",
+				"note":    "Close after post-rollback clean report.",
+				"checks":  []map[string]any{{"criterion": "Audit complete", "met": true, "evidence": "Post-rollback clean"}},
+			}); acceptAfter.IsError {
+				t.Fatalf("post-rollback accept after clean report failed: %+v", acceptAfter)
+			}
+		})
+	})
+
+	t.Run("full_closeout_matrix", func(t *testing.T) {
+		shapes := []struct {
+			name     string
+			required bool
+			raw      string
+			isLegacy bool
+			corrupt  bool
+		}{
+			{"nil", false, "", true, false},
+			{"valid_zero", false, legacyJSON, true, false},
+			{"valid_zero_rejections", false, withRejectionsJSON, true, false},
+			{"rollback_items_empty", false, `{"version":0,"round":0,"items":[]}`, false, false},
+			{"corrupt_items_object", false, `{"version":0,"round":0,"items":{}}`, false, true},
+			{"req_valid_zero", true, `{"version":0,"round":0,"required":true,"items":null}`, false, false},
+			{"req_valid_zero_rejections", true, `{"version":0,"round":0,"required":true,"items":null,"closeout_rejections":{"count":1,"last_reason":"blocked","last_at":"2026-12-19T10:00:00Z"}}`, false, false},
+			{"req_items_empty", true, `{"version":0,"round":0,"required":true,"items":[]}`, false, false},
+			{"req_corrupt_items_object", true, `{"version":0,"round":0,"required":true,"items":{}}`, false, true},
+		}
+		for _, readonly := range []bool{false, true} {
+			for _, sh := range shapes {
+				name := "ro=" + boolStr(readonly) + "_req=" + boolStr(sh.required) + "_" + sh.name
+				t.Run(name, func(t *testing.T) {
+					ctx := t.Context()
+					now := time.Now().UTC().Truncate(time.Second)
+					fx, store := newLegacyFindingsFixture(t)
+					ids := map[string]string{
+						"accept":   "todo_mx_a_" + name,
+						"complete": "todo_mx_c_" + name,
+						"patch":    "todo_mx_p_" + name,
+						"cancel":   "todo_mx_x_" + name,
+					}
+					stages := map[string]any{}
+					var sessions []proto.Session
+					for k, id := range ids {
+						seedLegacyInvestigationTodo(t, fx, store, id, 0, sh.raw)
+						if readonly {
+							stages[id] = map[string]bool{"readonly": true}
+						}
+						if k == "cancel" {
+							sid := "wrk_" + name
+							if _, err := store.LinkTodoAgentWithSource(ctx, id, "box", sid, "Worker", "/code/app", "claude", "", "", "", now); err != nil {
+								t.Fatal(err)
+							}
+							sessions = append(sessions, proto.Session{SessionID: sid, MachineID: "box", Status: proto.StatusWorking, Agent: "claude"})
+						}
+					}
+					if len(stages) > 0 {
+						if err := store.PutSetting(ctx, db.TodoStagesKey, stages); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if len(sessions) > 0 {
+						fx.hub.setSessions("box", sessions...)
+					}
+
+					// accepted
+					wantAcceptBlocked := !sh.isLegacy || readonly
+					accept := fx.tool("conv1", "task_review", map[string]any{"todo_id": ids["accept"], "verdict": "accepted", "note": "Matrix close."})
+					if accept.IsError != wantAcceptBlocked {
+						t.Fatalf("accepted IsError=%t want=%t resp=%+v", accept.IsError, wantAcceptBlocked, accept)
+					}
+					if wantAcceptBlocked {
+						wantMsg := "Review the current investigation"
+						if readonly && !sh.corrupt {
+							wantMsg = "findings_required"
+						}
+						if !strings.Contains(accept.Content[0].Text, wantMsg) {
+							t.Fatalf("accepted text=%q want %q", accept.Content[0].Text, wantMsg)
+						}
+					}
+
+					// todo_complete
+					wantOtherBlocked := !sh.isLegacy
+					complete := fx.tool("conv1", "todo_complete", map[string]any{"id": ids["complete"]})
+					if complete.IsError != wantOtherBlocked {
+						t.Fatalf("todo_complete IsError=%t want=%t resp=%+v", complete.IsError, wantOtherBlocked, complete)
+					}
+
+					// PATCH done=true
+					code, body := patchTodoDone(t, fx.s, ids["patch"])
+					if wantOtherBlocked && code != http.StatusConflict || !wantOtherBlocked && code != http.StatusOK {
+						t.Fatalf("PATCH status=%d wantBlocked=%t body=%s", code, wantOtherBlocked, body)
+					}
+
+					// cancelled with live worker
+					cancel := fx.tool("conv1", "task_review", map[string]any{"todo_id": ids["cancel"], "verdict": "cancelled", "note": "Matrix cancel."})
+					if cancel.IsError != wantOtherBlocked {
+						t.Fatalf("cancelled IsError=%t want=%t resp=%+v", cancel.IsError, wantOtherBlocked, cancel)
+					}
+				})
+			}
+		}
+	})
+}
+
+func boolStr(v bool) string {
+	if v {
+		return "true"
+	}
+	return "false"
+}
+
+func startPlanIfOpen(t *testing.T, s *assistant.Service, planOut string) {
+	t.Helper()
+	if !strings.Contains(planOut, "needs the user's Start") {
+		return
+	}
+	planID := cleanupPlanID.FindString(planOut)
+	if planID == "" {
+		t.Fatalf("open plan output missing plan id: %s", planOut)
+	}
+	requireCleanupHTTP(t, s, http.MethodPost, "/api/v1/task-plans/"+planID+"/start", map[string]any{})
 }

@@ -844,6 +844,7 @@ func TestQuietTurnGoesWithItsTask(t *testing.T) {
 	receiptOf(t, s, "conv1", id, 1)
 	waitFor(t, "the verdict on the row", func() bool { return listed(t, s, "box", "s1").TurnError != "" })
 	s.noteStopped("box", "s1", time.Now())
+	recordCleanFindings(t, s, todoNow(s, id))
 	reviewAndWait(t, s, id, reviewCancelled)
 	waitFor(t, "the verdict to go with the task", func() bool { return listed(t, s, "box", "s1").TurnError == "" })
 	q := &s.tasks.quiet

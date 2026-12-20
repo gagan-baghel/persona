@@ -708,8 +708,14 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		prompt += "\n\n" + prompts.RenderWorkspaceRepositories(string(rows), answerLanguage(s.hello(ctx).Locale))
 	}
 	slim := t.Role != roleLeader && s.promptWorkerSlimOn(ctx)
+	needsFindings := t.MultiIssueReport || dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability) || resolved.Capability == "readonly"
+	if !t.spawnedSubagent && needsFindings {
+		if err := s.ensureInvestigationRequired(ctx, t.TodoID); err != nil {
+			return "", "", err
+		}
+	}
 	current, ok := s.todoNow(t.TodoID)
-	investigation := t.Readonly || t.MultiIssueReport || ok && current.Supervision != nil && !current.Supervision.Investigation.unreportedEmpty()
+	investigation := needsFindings || ok && current.Supervision != nil && !current.Supervision.Investigation.unreportedEmpty()
 	var rules []string
 	if investigation && !slim {
 		rules = append(rules, prompts.RenderTaskInvestigation())

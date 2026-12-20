@@ -702,7 +702,7 @@ func (s *Service) removeTodoCheckedOpts(ctx context.Context, id string, check fu
 			err = s.investigationParentDeleteError(current)
 		}
 		if err == nil && current.Supervision != nil && current.Supervision.Investigation != nil &&
-			current.Supervision.Investigation.Version != 0 {
+			(current.Supervision.Investigation.Version != 0 || current.Supervision.Investigation.Stale) {
 			err = s.investigationTransitionErrorWithProbe(ctx, current, current.Supervision, nil, staleChecked, staleGone)
 		}
 		if err != nil {

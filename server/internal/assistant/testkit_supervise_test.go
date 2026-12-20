@@ -1557,14 +1557,20 @@ func planAndStart(t *testing.T, s *Service, conv string, raw json.RawMessage) st
 
 func reportCleanFindings(t *testing.T, s *Service, todo Todo, text ...string) {
 	t.Helper()
-	body := "Verified clean."
-	if len(text) > 0 && text[0] != "" {
-		body = text[0]
+	if len(text) == 0 || text[0] == "" {
+		text = []string{"Verified clean."}
 	}
-	raw, _ := json.Marshal(map[string]any{"kind": "done", "text": body, "findings": []any{}})
+	raw, _ := json.Marshal(map[string]any{"kind": "done", "text": text[0], "findings": []any{}})
 	a := todo.Agents[len(todo.Agents)-1]
 	if _, err := s.reportToSupervisor(t.Context(), a.MachineID, a.SessionID, raw, time.Now()); err != nil {
 		t.Fatalf("reportCleanFindings(%s): %v", todo.ID, err)
+	}
+}
+func recordCleanFindings(t *testing.T, s *Service, todo Todo) {
+	t.Helper()
+	a := todo.Agents[len(todo.Agents)-1]
+	if _, err := s.recordInvestigationFindings(t.Context(), todo, SessionRef{MachineID: a.MachineID, SessionID: a.SessionID}, []investigationFinding{}, time.Now()); err != nil {
+		t.Fatalf("recordCleanFindings(%s): %v", todo.ID, err)
 	}
 }
 

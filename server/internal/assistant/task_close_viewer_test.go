@@ -49,7 +49,7 @@ func workedTask(t *testing.T) (*Service, *fakeHub, Todo) {
 	t.Helper()
 	s, f := newTaskService(t)
 	setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
-	todo := startedTask(t, s, f)
+	todo := startedWritableTask(t, s, f)
 	f.setItems(untouchedDispatchPrompt(t, s, todo),
 		proto.Item{ID: "answer", Role: "assistant", Kind: proto.KindText, Text: "Here is what I found."})
 	return s, f, todo

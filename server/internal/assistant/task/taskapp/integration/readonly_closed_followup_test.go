@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -35,7 +36,11 @@ func newReadonlyFollowupServiceStore(t *testing.T, store assistant.Store) (*assi
 	h.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Cwd: "/home/server/.persona/assistant"},
 	)
-	opts := assistant.Options{Hub: h, Logf: func(string, ...any) {}}
+	opts := assistant.Options{
+		Hub:     h,
+		Devices: &legacyFindingsDevices{Devices: devices.New(devices.Options{}), hub: h},
+		Logf:    func(string, ...any) {},
+	}
 	if store != nil {
 		opts.Store = func() assistant.Store { return store }
 	}
@@ -132,6 +137,9 @@ func startReadonlyAudit(t *testing.T, s *assistant.Service, h *readonlyFollowupH
 	h.resumeFakeHub.mu.Unlock()
 
 	if closeTodo {
+		if rep := callAgentTool(t, s, "box", sessionID, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"Audit clean.","findings":[]}`)); rep.IsError {
+			t.Fatalf("readonly audit clean report failed: %+v", rep)
+		}
 		requireCleanupHTTP(t, s, http.MethodPatch, "/api/v1/todos/"+todoID, map[string]any{"done": true})
 	}
 	return todoID, sessionID

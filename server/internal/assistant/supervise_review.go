@@ -1513,7 +1513,7 @@ func followUpDecisionPiece(s *Service, ctx context.Context, self string, child T
 }
 
 func (t Todo) requireMatterReport(readonly bool) error {
-	return gate.RequireReport(readonly && t.Supervision != nil, false, t.Supervision != nil && !t.Supervision.Investigation.unreportedEmpty())
+	return gate.RequireReport(readonly && t.Supervision != nil, false, t.Supervision != nil && t.Supervision.Investigation != nil && (t.Supervision.Investigation.Version > 0 || t.Supervision.Investigation.Stale))
 }
 
 // acceptMatterStep runs under both writers. The two last siblings cannot

@@ -189,6 +189,7 @@ func TestTodosV2WakeupWriteConflictDigest(t *testing.T) {
 	later := dispatchNewTodo(t, s, "lead0001", dispatchTaskArgs("Write scope that becomes clear", map[string]any{
 		"write_prefixes": []string{"src/shared/flags"},
 	}))
+	recordCleanFindings(t, s, peer)
 	if closed, err := s.reviewDoneTodo(t.Context(), peer.ID, "accepted", true); err != nil || !closed {
 		t.Fatalf("close conflict peer before digest: closed=%v, err=%v", closed, err)
 	}

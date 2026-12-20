@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -506,9 +507,10 @@ func TestDeadlock2ClosedReadonlyOwnerDecisionAndProviderSwitchContinuation(t *te
 		)
 		h := &multiLauncherFollowupHub{readonlyFollowupHub: baseHub}
 		s := assistant.New(assistant.Options{
-			Hub:   h,
-			Store: func() assistant.Store { return store },
-			Logf:  func(string, ...any) {},
+			Hub:     h,
+			Devices: &legacyMultiLauncherDevices{Devices: devices.New(devices.Options{}), hub: h},
+			Store:   func() assistant.Store { return store },
+			Logf:    func(string, ...any) {},
 		})
 		if err := store.PutSetting(t.Context(), "assistant", map[string]any{
 			"machine_id":    "server",
@@ -575,6 +577,9 @@ func TestDeadlock2ClosedReadonlyOwnerDecisionAndProviderSwitchContinuation(t *te
 			}
 		}
 		h.resumeFakeHub.mu.Unlock()
+		if rep := callAgentTool(t, s, "box", sessID, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"Cache audit clean.","findings":[]}`)); rep.IsError {
+			t.Fatalf("read-only default audit clean report failed: %+v", rep)
+		}
 		requireCleanupHTTP(t, s, http.MethodPatch, "/api/v1/todos/"+auditID, map[string]any{"done": true})
 
 		// Without owner decision, cross-provider writable escalation MUST still be refused with permission_escalation.

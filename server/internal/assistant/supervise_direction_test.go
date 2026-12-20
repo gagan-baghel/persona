@@ -81,6 +81,7 @@ func TestPlanningLeadOwnsStartupRemediesRetryAndCancellation(t *testing.T) {
 	if len(f.noticesTo("conv1")) != 0 || todoNow(s, task.ID).Supervision.Supervisor != "lead1" {
 		t.Fatal("retry moved supervision back to main")
 	}
+	recordCleanFindings(t, s, todoNow(s, task.ID))
 	if _, err := runJSON(t, s, "lead1", "task_review", map[string]any{"todo_id": task.ID, "verdict": "cancelled", "note": "Stop this task"}); err != nil {
 		t.Fatalf("lead could not cancel its planned task: %v", err)
 	}

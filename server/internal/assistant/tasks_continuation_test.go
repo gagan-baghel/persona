@@ -228,6 +228,7 @@ func TestReadonlyCodexContinuationBecomesWritableOnSameTodo(t *testing.T) {
 			old := todoNow(e.s, id).Agents[0]
 			e.sessions("box", proto.Session{SessionID: old.SessionID, Agent: "codex", Status: proto.StatusWorking})
 			if closed {
+				reportCleanFindings(t, e.s, todoNow(e.s, id))
 				e.must("PATCH", "/api/v1/todos/"+id, `{"done":true}`)
 			}
 			brief, _ := e.s.briefOfTodo(id)

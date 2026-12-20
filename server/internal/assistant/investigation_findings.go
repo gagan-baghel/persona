@@ -139,7 +139,7 @@ func (s *Service) recordInvestigationFindings(ctx context.Context, t Todo, worke
 		return true
 	}, func(v *Supervision) bool {
 		if v.Investigation == nil && readonly {
-			v.Investigation = &investigationFindings{Required: true}
+			v.requireInvestigation()
 		}
 		if v.Investigation == nil {
 			if len(in) == 0 {
@@ -191,8 +191,25 @@ func (s *Service) recordInvestigationFindings(ctx context.Context, t Todo, worke
 	}
 	return version, blocked
 }
+func (v *Supervision) requireInvestigation() bool {
+	r := cmp.Or(v.Investigation, &investigationFindings{})
+	changed := v.Investigation == nil || !r.Required || r.Items == nil
+	r.Required = true
+	if r.Items == nil {
+		r.Items = []recordedFinding{}
+	}
+	v.Investigation = r
+	return changed
+}
+func (s *Service) ensureInvestigationRequired(ctx context.Context, id string) error {
+	if t, ok := s.todoNow(id); !ok || t.Supervision == nil || t.Supervision.Investigation != nil && t.Supervision.Investigation.Required && t.Supervision.Investigation.Items != nil {
+		return nil
+	}
+	_, _, err := s.updateSupervision(ctx, id, (*Supervision).requireInvestigation)
+	return err
+}
 func (r *investigationFindings) unreportedEmpty() bool {
-	return r == nil || closeoutgate.UnreportedInvestigation(r.Version, r.Confirmed, r.Round, r.Stale, r.Required, r.ReportedAt, r.Worker.MachineID, r.Worker.SessionID, len(r.Items))
+	return r == nil || closeoutgate.UnreportedInvestigation(r.Version, r.Confirmed, r.Round, r.Stale, r.Required, r.ReportedAt, r.Worker.MachineID, r.Worker.SessionID, r.Items != nil)
 }
 func (r *investigationFindings) review(t Todo, v *Supervision, in findingReview, allowStale bool) error {
 	if r.unreportedEmpty() {
@@ -383,14 +400,10 @@ func (s *Service) checkStaleInvestigationCancelWorkers(ctx context.Context, t To
 // Cancellation ends the investigation without claiming its findings were resolved.
 // Findings received from another investigation remain protected by the caller.
 func currentInvestigationCancelAllowed(t Todo) bool {
-	return t.DoneAt == nil && t.Supervision != nil && t.Supervision.Investigation != nil &&
-		t.Supervision.Investigation.current(t, t.Supervision)
+	return t.DoneAt == nil && t.Supervision != nil && t.Supervision.Investigation != nil && t.Supervision.Investigation.current(t, t.Supervision)
 }
 func staleInvestigationCancelAllowed(cur Todo, checked []TodoAgent, workersGone bool) bool {
-	return cur.hasStaleInvestigationReport() ||
-		(workersGone && cur.Supervision != nil && cur.Supervision.Investigation != nil &&
-			!cur.Supervision.Investigation.current(cur, cur.Supervision) &&
-			sameActiveAgents(activeTodoAgents(cur), checked))
+	return cur.hasStaleInvestigationReport() || workersGone && cur.Supervision != nil && cur.Supervision.Investigation != nil && !cur.Supervision.Investigation.current(cur, cur.Supervision) && sameActiveAgents(activeTodoAgents(cur), checked)
 }
 func followUpFact(parent, target Todo) closeoutgate.FollowUp {
 	doneWhen, criteria := []string(nil), []db.TodoCriterion(nil)
@@ -401,17 +414,10 @@ func followUpFact(parent, target Todo) closeoutgate.FollowUp {
 }
 func (s *Service) investigationActionCovered(ctx context.Context, parent Todo, f recordedFinding) bool {
 	ids := f.Disposition.followUpIDs()
-	if len(ids) == 0 {
-		return false
-	}
-	for _, id := range ids {
+	return len(ids) > 0 && !slices.ContainsFunc(ids, func(id string) bool {
 		target, ok := s.todoNow(id)
-		if !ok || (!followUpFact(parent, target).OpenCovered(parent.DoneAt != nil, f.Next) &&
-			!s.ownerAbandonedFollowUp(ctx, target, f)) {
-			return false
-		}
-	}
-	return true
+		return !ok || !followUpFact(parent, target).OpenCovered(parent.DoneAt != nil, f.Next) && !s.ownerAbandonedFollowUp(ctx, target, f)
+	})
 }
 
 // A pending finding can open a decision on a linked piece without starting another Agent.
@@ -540,6 +546,17 @@ func (s *Service) confirmedStaleFindingsCoveredLocked(ctx context.Context, t Tod
 func (s *Service) investigationTransitionError(ctx context.Context, t Todo, v *Supervision, park *ParkEvidence) error {
 	return s.investigationTransitionErrorWithProbe(ctx, t, v, park, nil, false)
 }
+func (s *Service) investigationErr(ctx context.Context, v *Supervision, key, findings string) error {
+	args := i18n.Args{}
+	if findings != "" {
+		args["findings"] = findings
+	}
+	if supervisor := s.investigationSupervisorName(ctx, v); supervisor != nil {
+		args["supervisor"] = supervisor
+		return i18n.ErrEnglish(key+"_by_supervisor", args)
+	}
+	return i18n.ErrEnglish(key, args)
+}
 func (s *Service) investigationTransitionErrorWithProbe(ctx context.Context, t Todo, v *Supervision, park *ParkEvidence, checked []TodoAgent, workersGone bool) error {
 	if v == nil || v.Investigation.unreportedEmpty() {
 		return nil
@@ -549,10 +566,7 @@ func (s *Service) investigationTransitionErrorWithProbe(ctx context.Context, t T
 		if park == nil && s.confirmedStaleFindingsCoveredLocked(ctx, t, v, r, checked, workersGone) {
 			return nil
 		}
-		if supervisor := s.investigationSupervisorName(ctx, v); supervisor != nil {
-			return i18n.ErrEnglish("assistant-tasks.investigation_review_required_by_supervisor", i18n.Args{"supervisor": supervisor})
-		}
-		return i18n.ErrEnglish("assistant-tasks.investigation_review_required")
+		return s.investigationErr(ctx, v, "assistant-tasks.investigation_review_required", "")
 	}
 	var missing []string
 	waitUsed, parkCoversOne := false, false
@@ -560,31 +574,19 @@ func (s *Service) investigationTransitionErrorWithProbe(ctx context.Context, t T
 		d := f.Disposition
 		switch {
 		case d.Done != "" && (s.findingDoneCovered(t, v, f.Next) || d.DoneScoped):
-			continue
 		case len(d.followUpIDs()) > 0 && s.investigationActionCovered(ctx, t, f):
-			continue
 		case d.NeedsUser != "" && s.investigationDecisionMatches(ctx, t, f, true):
-			continue
 		case d.Drop != "" && s.investigationDropRecorded(ctx, t.ID, f):
-			continue
-		case d.WaitTarget != "" && park != nil && park.NextActor == nextActorExternal && park.InteractionID == "" &&
-			!waitUsed && d.WaitTarget == park.Target:
+		case d.WaitTarget != "" && park != nil && park.NextActor == nextActorExternal && park.InteractionID == "" && !waitUsed && d.WaitTarget == park.Target:
 			waitUsed, parkCoversOne = true, true
 		default:
 			missing = append(missing, f.ID+" ("+f.Summary+")")
 		}
 	}
-	if gate.Disposed(len(r.Items), len(missing)) {
+	if gate.Disposed(len(r.Items), len(missing)) || park != nil && (park.SupervisorInitiated || parkCoversOne) {
 		return nil
 	}
-	if park != nil && (park.SupervisorInitiated || parkCoversOne) {
-		return nil
-	}
-	findings := strings.Join(missing, ", ")
-	if supervisor := s.investigationSupervisorName(ctx, v); supervisor != nil {
-		return i18n.ErrEnglish("assistant-tasks.investigation_findings_open_by_supervisor", i18n.Args{"supervisor": supervisor, "findings": findings})
-	}
-	return i18n.ErrEnglish("assistant-tasks.investigation_findings_open", i18n.Args{"findings": findings})
+	return s.investigationErr(ctx, v, "assistant-tasks.investigation_findings_open", strings.Join(missing, ", "))
 }
 
 func (s *Service) investigationAggregateError(ctx context.Context, t Todo, v *Supervision, checks []ReviewCheck) error {
@@ -787,11 +789,8 @@ func (s *Service) autoBindFindingFollowUps(ctx context.Context, parent Todo, in 
 func (s *Service) recordCloseoutRejection(ctx context.Context, id, reason string, now time.Time) {
 	reason = cmp.Or(clipOneLine(reason, 500), "closeout check failed")
 	_, _, err := s.updateSupervisionAt(ctx, id, now, func(v *Supervision) bool {
-		if v.Investigation == nil {
-			v.Investigation = &investigationFindings{Rejections: &closeoutgate.Rejection{}}
-		} else if v.Investigation.Rejections == nil {
-			v.Investigation.Rejections = &closeoutgate.Rejection{}
-		}
+		v.Investigation = cmp.Or(v.Investigation, &investigationFindings{})
+		v.Investigation.Rejections = cmp.Or(v.Investigation.Rejections, &closeoutgate.Rejection{})
 		v.Investigation.Rejections.Record(reason, now)
 		return true
 	})
@@ -952,19 +951,10 @@ func (s *Service) investigationParentDeleteError(t Todo) error {
 		return nil
 	}
 	for _, f := range t.Supervision.Investigation.Items {
-		ids := f.Disposition.followUpIDs()
-		if len(ids) == 0 {
-			continue
-		}
-		done := true
-		for _, id := range ids {
+		if ids := f.Disposition.followUpIDs(); len(ids) > 0 && slices.ContainsFunc(ids, func(id string) bool {
 			target, ok := s.todoNow(id)
-			if !ok || !followUpFact(t, target).CompletedMet(f.Next) {
-				done = false
-				break
-			}
-		}
-		if !done {
+			return !ok || !followUpFact(t, target).CompletedMet(f.Next)
+		}) {
 			return i18n.ErrEnglish("assistant-tasks.investigation_parent_handoff_open", i18n.Args{"finding": f.Summary})
 		}
 	}

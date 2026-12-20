@@ -383,6 +383,7 @@ func TestOutageHoldDropsStaleOrClosedTask(t *testing.T) {
 			t.Fatal("expected outage hold")
 		}
 		done := true
+		recordCleanFindings(t, s, todo)
 		if _, err := s.editTodo(ctx, todo.ID, db.TodoEdit{Done: &done}); err != nil {
 			t.Fatal(err)
 		}
