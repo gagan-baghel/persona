@@ -2260,6 +2260,7 @@ Formulas / diagrams (`MarkdownRenderer`, `docs/apple/ios.md` ("Math and diagrams
 - **`file://` cannot load bundled fonts**: CORS with opaque file origin blocked KaTeX woff 2; text invisible during font block (Mermaid system fonts worked). Inline fonts as data URLs in CSS (`font-src data:`). KaTeX relatively positions numerator / scripts outside their own boxes; crop the union of all descendant rectangles and avoid drawing against page top-left.
 - **Offscreen Mac windows have no `requestAnimationFrame`**: waiting two frames before measuring never finishes, leaving spinners. Race frame waits against short `setTimeout`; snapshots use `afterScreenUpdates = false`.
 - Version snapshot cache keys (`MarkdownRenderer.version`): bad images already in simulator caches persist unless key changes.
+- **A picture in a line of `Text` stands on the baseline by its bottom** (2026-12-20, #36057): the descendant-union crop above is the page's line box, so every inline formula rode about half an em high and stretched its line; the export's fixed "0.2 of its height" offset was a guess that still left it high. Measure instead: an empty inline-block's bottom is the baseline, the `.strut` rects are the TeX box. Then the one that cost three rounds: SwiftUI ignores `UIImage.withBaselineOffset(fromBottom:)` and `withAlignmentRectInsets` in `Text(Image)`, and an `Image(size:renderer:)` drawing below its own size is cut off. What works through MarkdownUI's bare `Text(image)` is a `TextRenderer` that draws the formula's run lower (`InlineFormulaBaselines`), found by its size, with `displayPadding` for what lands under the line; only on messages that hold a formula, since any custom `TextRenderer` made a long paragraph about 2.5 times as slow to draw. A pixel test through `ImageRenderer` (an upright `H` in front of the formula against the words' `H`) caught the ignored baseline before any screenshot did.
 
 ## Live-view invalid token: `URLComponents.fragment` double-encodes percent (2026-11-04, #1498)
 
@@ -3000,6 +3001,15 @@ HTTP failures live in `Shared/APIClient.swift`, not PersonaKit's model-response 
   `.soft` draws `soft` over the same region. A header counted as floating while it is not stuck therefore takes the film down to it.
 - So a title with a `Menu` and nothing under it is a row, not a section header (Done's title in `InboxView`; it never stuck anyway).
   `InboxScrollEdgeTests` measures both the rows and that title. Look for the region in the lldb dump first when a list blurs as a whole.
+- The film can outlive what it covered (2026-12-20). Reported from an iPhone (TestFlight): after scrolling Collapsed (by source) and
+  Clear All from a stuck group title, the film and its hairline, about three quarters down the screen, stayed over the empty page
+  (section bar, chips, empty state). The iOS 27.0 simulator never drew it (Separate and Tab Bar layouts, light and dark, the group
+  title's menu and the section's button): read with lldb, its top edge was back to the bar's 156 pt at alpha 0 after the clear. The
+  edge is the list's own (`UIKit.ScrollEdgeEffectView` under `UpdateCoalescingCollectionView`): the same view lives on through a clear
+  and pull to refresh, and only a rebuilt list (History and back, a relaunch) has a new one, so `InboxView` gives the list a new
+  identity whenever it empties. A group title drew as light with a plain `Button` in place of its `Menu` (0.231 both ways), so a title's
+  contrast is no proxy for the edge there. The probe: a run-lock ticket attaches `xcrun lldb -p` to the app while the UI test waits on
+  a file and dumps `[[[UIApplication sharedApplication] keyWindow] recursiveDescription]`.
 
 ## Rolling recording
 

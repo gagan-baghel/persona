@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,6 +183,17 @@ func TestClaimRunsAnAnswerOnce(t *testing.T) {
 	}
 	if err := c.Claim(context.Background(), ix, d); !errors.Is(err, approvalops.ErrNotApplied) || errors.Is(err, ErrExecutionUncertain) {
 		t.Fatalf("claim of a completed row: %v, want ErrNotApplied", err)
+	}
+	st.rows["ix1"] = preparedRow{state: db.PreparedApprovalUncertain, createdAt: created}
+	if err := c.Claim(context.Background(), ix, d); !errors.Is(err, ErrExecutionUncertain) {
+		t.Fatalf("claim of an uncertain row: %v, want ErrExecutionUncertain", err)
+	}
+	if got := st.rows["ix1"].state; got != db.PreparedApprovalUncertain {
+		t.Fatalf("uncertain row mutated to %q", got)
+	}
+	out, err := c.ClassifyEndedMessageSend(context.Background(), "ix1", &db.PreparedApprovalLifecycle{State: db.PreparedApprovalUncertain}, nil, created)
+	if err != nil || !strings.Contains(out, WithdrawStatusExecutionUncertain) {
+		t.Fatalf("ClassifyEndedMessageSend(uncertain) = %q, %v; want %q", out, err, WithdrawStatusExecutionUncertain)
 	}
 }
 
@@ -624,4 +636,132 @@ func TestPreparedApprovalReadWithClockAndLifecyclePaths(t *testing.T) {
 			t.Fatalf("FinishExpired(plain expired) state = %q, want %q", got, db.PreparedApprovalExpired)
 		}
 	})
+}
+
+type drUncertainJournalHost struct {
+	*fakeHost
+	onFinish func(context.Context, proto.Interaction, string, string, bool)
+}
+
+func (h *drUncertainJournalHost) FinishJournal(ctx context.Context, ix proto.Interaction, status, text string, finalized bool) {
+	h.fakeHost.FinishJournal(ctx, ix, status, text, finalized)
+	if h.onFinish != nil {
+		h.onFinish(ctx, ix, status, text, finalized)
+	}
+}
+
+type drUncertainJournalPort struct {
+	*platformtest.FakeBase
+	retainDurable func(context.Context, JournalEntry) (bool, error)
+	reconcile     func(context.Context)
+	delivered     chan JournalEntry
+	finished      []JournalEntry
+}
+
+func (p *drUncertainJournalPort) DeliverResult(entry JournalEntry) error {
+	p.delivered <- entry
+	return nil
+}
+func (p *drUncertainJournalPort) FinishRecovered(entry JournalEntry) error {
+	p.finished = append(p.finished, entry)
+	return nil
+}
+func (p *drUncertainJournalPort) RevokeDetachedGrant(context.Context, JournalEntry) error {
+	return nil
+}
+func (p *drUncertainJournalPort) RetainDetachedWaiting(context.Context, JournalEntry) (bool, error) {
+	return false, nil
+}
+func (p *drUncertainJournalPort) RetainDurableWaiting(ctx context.Context, entry JournalEntry) (bool, error) {
+	return p.retainDurable(ctx, entry)
+}
+func (p *drUncertainJournalPort) OwnsDetachedWaiting(JournalEntry) bool { return false }
+func (p *drUncertainJournalPort) OwnsDurableWaiting(JournalEntry) bool  { return false }
+func (p *drUncertainJournalPort) RestoreInteractions(context.Context)   {}
+func (p *drUncertainJournalPort) ReconcileInterrupted(ctx context.Context) {
+	p.reconcile(ctx)
+}
+func (p *drUncertainJournalPort) HistoryTimeout() time.Duration { return time.Second }
+
+// DR promotion transitions in-flight prepared_approvals to 'uncertain'. On restart,
+// JournalFlow.Recover -> RetainWaitingWithAbort must mark the surviving journal entry
+// "failed" with journalUncertainApplyText and NEVER rewrite it as "cancelled / nothing applied".
+func TestJournalFlowRecoverDRUncertainNeverCancelled(t *testing.T) {
+	ctx := t.Context()
+	baseHost, st := storedHost(t)
+	created := time.Now().UTC().Truncate(time.Microsecond)
+	expires := created.Add(time.Hour)
+	ix, d := sendCard(t, "ix_dr_uncertain", created, expires)
+	env, err := json.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.rows[ix.ID] = preparedRow{state: db.PreparedApprovalUncertain, createdAt: created, expiresAt: expires, envelope: env}
+	st.records[ix.ID] = &db.InteractionRecord{Interaction: ix, Status: "pending"}
+
+	// Seed an unanswered waiting journal entry (exact shape persisted before DR failover).
+	if err := st.PutSetting(ctx, JournalSetting, []JournalEntry{{
+		ID:           ix.ID,
+		MachineID:    ix.MachineID,
+		SessionID:    ix.SessionID,
+		CreatedAt:    created,
+		Kind:         proto.IxPermission,
+		Summary:      "Send mail",
+		WaitingUntil: expires,
+		UpdatedAt:    created,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var flow JournalFlow
+	port := &drUncertainJournalPort{
+		FakeBase:  baseHost.FakeBase,
+		delivered: make(chan JournalEntry, 4),
+	}
+	host := &drUncertainJournalHost{
+		fakeHost: baseHost,
+		onFinish: func(fCtx context.Context, fix proto.Interaction, status, text string, finalized bool) {
+			flow.Finished(port, fCtx, fix, status, text, finalized)
+		},
+	}
+	c := New(host)
+	port.reconcile = func(rCtx context.Context) { c.ReconcileInterrupted(rCtx) }
+	port.retainDurable = func(rCtx context.Context, entry JournalEntry) (bool, error) {
+		return c.RetainWaitingWithAbort(rCtx, entry, func() bool { return false }, nil)
+	}
+
+	flow.Recover(port, ctx)
+
+	var delivered JournalEntry
+	select {
+	case delivered = <-port.delivered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for recovered uncertain approval delivery")
+	}
+	if delivered.Status != "failed" {
+		t.Fatalf("delivered status = %q, want failed (must NEVER be cancelled)", delivered.Status)
+	}
+	if !strings.Contains(delivered.Result, journalUncertainApplyText) {
+		t.Fatalf("delivered result = %q, want uncertain apply warning", delivered.Result)
+	}
+	if strings.Contains(delivered.Result, journalRestartCancelledText) {
+		t.Fatalf("delivered result falsely claims nothing was applied: %q", delivered.Result)
+	}
+	if got := st.rows[ix.ID].state; got != db.PreparedApprovalUncertain {
+		t.Fatalf("prepared_approvals state mutated to %q, want uncertain", got)
+	}
+	if !slices.Contains(host.asked, "end "+ix.ID+" failed") {
+		t.Fatalf("expected interaction end as failed, asked=%q", host.asked)
+	}
+
+	// Mismatched occurrence (different CreatedAt under same ID) must NOT be misclassified.
+	baseHost2, st2 := storedHost(t)
+	st2.rows[ix.ID] = preparedRow{state: db.PreparedApprovalUncertain, createdAt: created.Add(-time.Hour), expiresAt: expires, envelope: env}
+	c2 := New(baseHost2)
+	keep, err := c2.RetainWaitingWithAbort(ctx, JournalEntry{
+		ID: ix.ID, MachineID: ix.MachineID, SessionID: ix.SessionID, CreatedAt: created.Add(time.Minute),
+	}, func() bool { return false }, nil)
+	if err != nil || keep || len(baseHost2.asked) != 0 {
+		t.Fatalf("mismatched occurrence should not finalize: keep=%v err=%v asked=%q", keep, err, baseHost2.asked)
+	}
 }

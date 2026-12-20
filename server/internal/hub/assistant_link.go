@@ -327,6 +327,8 @@ func (l assistantLink) helloBase() assistantwire.Hello {
 	if h.cfg == nil {
 		return out
 	}
+	// The address the apps are told the hub's links start with (hello.go): the managers write theirs from it (#36081).
+	out.PublicURL = strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/")
 	out.Assistant = assistantwire.Placement{MachineID: h.defaultAssistantMachine(), Standby: h.isMember()}
 	out.Assistant.Machines = h.machineIDs()
 	out.PersonaView, out.HTMLViews = true, true // for a manager from before #5509, which still reads them
@@ -644,8 +646,8 @@ func init() {
 	}
 	handleTypedBus(assistantwire.DeviceMethod, assistantwire.MethodDevice+": ", deviceCall)
 	handleTypedBus(assistantwire.DeviceRetireMethod, assistantwire.MethodDeviceRetire+": ", func(h *Hub, ctx context.Context, c *busConn, p assistantwire.DeviceCall) (json.RawMessage, error) {
-		if p.Method != nodeproto.StopIfIdle {
-			return nil, &rpc.Error{Code: bus.CodeInvalidParams, Message: "device.retire requires session.stop_if_idle"}
+		if !nodeproto.SupportsRetireCancel(p.Method) {
+			return nil, &rpc.Error{Code: bus.CodeInvalidParams, Message: "device.retire requires session.stop_if_idle, session.retire_guarded, or session.close"}
 		}
 		return deviceCall(h, ctx, c, p)
 	})

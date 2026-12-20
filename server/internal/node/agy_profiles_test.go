@@ -326,19 +326,17 @@ func TestAgyProfileWarmWorkersUseIndependentHomes(t *testing.T) {
 		}
 	}
 	pool := fx.node.agyPool()
-	pool.mu.Lock()
-	defer pool.mu.Unlock()
 	seen := map[string]string{}
-	for key, slot := range pool.slots {
-		if slot.worker == nil {
-			t.Fatalf("%s has no warm worker", key.launcherKey)
+	for launcherKey, w := range pool.WorkersByLauncher() {
+		worker := agyWarmWorkerFromMP(w)
+		if worker == nil {
+			t.Fatalf("%s has no warm worker", launcherKey)
 		}
-		worker := slot.worker
-		target, err := os.Readlink(filepath.Join(worker.isoData, agyProfileToken))
-		if err != nil || target != filepath.Join(worker.key.realDataRoot, agyProfileToken) {
-			t.Fatalf("worker %s token link = %q, %v", key.launcherKey, target, err)
+		target, err := os.Readlink(filepath.Join(worker.ISOData(), agyProfileToken))
+		if err != nil || target != filepath.Join(worker.Key().RealDataRoot(), agyProfileToken) {
+			t.Fatalf("worker %s token link = %q, %v", launcherKey, target, err)
 		}
-		seen[key.launcherKey] = worker.isoData
+		seen[launcherKey] = worker.ISOData()
 	}
 	if len(seen) != 2 || seen["agy-profile:alpha"] == "" || seen["agy-profile:beta"] == "" ||
 		seen["agy-profile:alpha"] == seen["agy-profile:beta"] {

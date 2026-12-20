@@ -48,10 +48,7 @@ type stopOutcome struct {
 var turnOver = channelpace.TurnOver
 
 func (s *Service) turnPending(machine, session string) bool {
-	if session == "" {
-		return false
-	}
-	return channelpace.PendingTurn(s.channelRuns(channel.Feishu), machine, session)
+	return session != "" && channelpace.PendingTurn(s.channelRuns(channel.Feishu), machine, session)
 }
 func (s *Service) interruptBotConversation(ctx context.Context, rt resolvedTarget) stopOutcome {
 	l := s.botLang(ctx)

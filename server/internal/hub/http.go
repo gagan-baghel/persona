@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -37,6 +37,7 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/hub/transcripttext"
+	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -46,7 +47,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessionlist"
 	"github.com/nwverse/persona/server/internal/telemetry"
-	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/transcript"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -101,6 +101,8 @@ func (h *Hub) registerAPIRoutes(api *http.ServeMux) {
 		h.upd.routes(api)
 	}
 	api.HandleFunc("GET /api/v1/hub/errors/summary", h.hubErrorSummary)
+	api.HandleFunc("GET /api/v1/hub/traces", h.hubTraces)
+	api.HandleFunc("GET /api/v1/hub/traces/{id}", h.hubTraces)
 	register := func(groups ...func(*http.ServeMux)) {
 		for _, routes := range groups {
 			routes(api)
@@ -408,19 +410,41 @@ func (s *statusWriter) Lang() i18n.Lang { return s.lang }
 // Unwrap lets websocket.Accept reach the underlying Hijacker.
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
+func (h *Hub) hubTraces(w http.ResponseWriter, r *http.Request) {
+	h.bus.mu.Lock()
+	targets := make([]hubhealth.TraceManagerTarget, 0, len(h.bus.current))
+	for id, conn := range h.bus.current {
+		if conn == nil || conn.ident.Role == bus.RoleComponent {
+			continue
+		}
+		c := conn
+		targets = append(targets, hubhealth.NewTraceManagerTarget(id, func(ctx context.Context, q assistantwire.TraceQuery) (assistantwire.TraceQueryResult, error) {
+			var out assistantwire.TraceQueryResult
+			err := c.Call(ctx, assistantwire.MethodDebugTraceQuery, q, &out)
+			return out, err
+		}))
+	}
+	h.bus.mu.Unlock()
+	hubhealth.ServeTraceQuery(w, r, h.hubID(), nil, targets)
+}
+
 // logRequests records the safe query shape, status and request ID for failed and slow requests.
 func logRequests(h *Hub, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		client := headerClient(r)
-		r = r.WithContext(context.WithValue(r.Context(), requestClientKey{}, client))
+		rctx, slot := causaltrace.BeginRequest(context.WithValue(r.Context(), requestClientKey{}, client))
 		id := requestID(r.Header.Get("X-Client-Request-Id"))
 		w.Header().Set("X-Request-Id", id)
 		// the language of this response's text for people: its Accept-Language, else the user's (locale.go)
 		lang := i18n.FromRequest(r).Or(h.userLang())
-		r = r.WithContext(i18n.With(r.Context(), lang))
+		r = r.WithContext(i18n.With(rctx, lang))
 		sw := &statusWriter{ResponseWriter: w, status: 200, lang: lang}
 		next.ServeHTTP(sw, r)
+		snap := slot.Snapshot()
+		if !longLived(r) {
+			hubhealth.FinishHTTPRequestSpan(nil, snap, h.hubID(), loggedPath(r.URL.Path), sw.status, start)
+		}
 		// Auth and ingress refusals are logged by securityError (masked, rate limited), WebSocket ones included.
 		if !sw.securityFailure && (sw.status >= 400 || (!longLived(r) && time.Since(start) > 2*time.Second)) {
 			path, hideQuery := requestLogPath(r.URL.Path)
@@ -431,10 +455,14 @@ func logRequests(h *Hub, next http.Handler) http.Handler {
 			if sw.status >= 500 {
 				why = sw.why
 			}
+			traceSuffix := ""
+			if snap.ClientObserved() {
+				traceSuffix = fmt.Sprintf(" trace_id=%s lineage_id=%s", snap.TraceID(), snap.LineageID())
+			}
 			if client.Platform != "" {
-				h.logf("[%s] %s %s -> %d (%s) client=%q%s", id, r.Method, path, sw.status, time.Since(start).Round(time.Millisecond), client.Platform+"/"+client.Version, why)
+				h.logf("[%s] %s %s -> %d (%s) client=%q%s%s", id, r.Method, path, sw.status, time.Since(start).Round(time.Millisecond), client.Platform+"/"+client.Version, why, traceSuffix)
 			} else {
-				h.logf("[%s] %s %s -> %d (%s)%s", id, r.Method, path, sw.status, time.Since(start).Round(time.Millisecond), why)
+				h.logf("[%s] %s %s -> %d (%s)%s%s", id, r.Method, path, sw.status, time.Since(start).Round(time.Millisecond), why, traceSuffix)
 			}
 		}
 	})
@@ -445,38 +473,7 @@ const loggedErrorText = 300
 
 // loggedError formats a bounded single-line code and detail for a hub-generated error.
 func loggedError(body map[string]any) string {
-	code, _ := body["code"].(string)
-	text, _ := body["error"].(string)
-	if code == "" && text == "" {
-		return ""
-	}
-	var b strings.Builder
-	if code != "" {
-		b.WriteString(" code=")
-		if strings.Trim(code, "abcdefghijklmnopqrstuvwxyz0123456789_.-") == "" {
-			b.WriteString(code)
-		} else {
-			b.WriteString(strconv.Quote(textfmt.Clip(code, 40)))
-		}
-	}
-	quoted := func(s string) string { return strconv.Quote(textfmt.Clip(textfmt.OneLine(s), loggedErrorText)) }
-	switch d := body["detail"].(type) {
-	case string:
-		if d != "" {
-			b.WriteString(" detail=" + quoted(d))
-			return b.String()
-		}
-	case nil:
-	default: // a structured detail (a refusal's fields): as compact JSON
-		if raw, err := json.Marshal(d); err == nil {
-			b.WriteString(" detail=" + quoted(string(raw)))
-			return b.String()
-		}
-	}
-	if text != "" {
-		b.WriteString(" error=" + quoted(text))
-	}
-	return b.String()
+	return hubhealth.FormatLoggedError(body, loggedErrorText)
 }
 
 // loggedPath is a request's path as the log may show it, with share capabilities and install codes masked.
@@ -2202,7 +2199,7 @@ type (
 )
 
 // itemsToSubscribers builds each language and feature variant once per batch.
-func (h *Hub) itemsToSubscribers(machineID, sessionID string, items []proto.Item, span itemSpan, moreAfter bool) {
+func (h *Hub) itemsToSubscribers(machineID, sessionID string, items []proto.Item, span itemSpan, moreAfter, batchMore bool) {
 	if h.conversationDeleted(machineID, sessionID) {
 		return
 	}
@@ -2217,6 +2214,7 @@ func (h *Hub) itemsToSubscribers(machineID, sessionID string, items []proto.Item
 			items:     items,
 			span:      span,
 			moreAfter: moreAfter,
+			batchMore: batchMore,
 		}, wsItemsFrameBudgetBytes, wsRewriteBroadcastMaxBytes, wsRewriteBroadcastMaxFrames)
 		if downgraded && !loggedDowngrade && h.logger != nil {
 			loggedDowngrade = true
@@ -2808,7 +2806,10 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 		res.SetItems(items)
 		opts := itemsFrameOpts{
 			machineID: m.cfg.ID, sessionID: sid, items: items, backlog: true,
-			span:    itemSpan{History: res.History(), FromSeq: res.FromSeq(), ToSeq: res.ToSeq(), ClearFloorSeq: res.ClearFloorSeq()},
+			span: itemSpan{
+				History: res.History(), FromSeq: res.FromSeq(), ToSeq: res.ToSeq(),
+				ClearFloorSeq: res.ClearFloorSeq(), CommittedToSeq: res.CommittedToSeq(),
+			},
 			partial: res.Partial(), fallback: res.Fallback(), stale: res.Stale(),
 		}
 		if since == 0 {
@@ -2818,6 +2819,8 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 		nextAfter, more, capped := sessioncache.BacklogNext(since, page, backlogPages, res)
 		if capped {
 			opts.moreAfter = true
+		} else if more {
+			opts.batchMore = true
 		}
 		if frames, err := marshalItemsFrames(opts); err == nil {
 			if !m.queueConversationBacklog(sid, func() {
@@ -2843,8 +2846,9 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 
 // itemSpan passes the node's transcript bounds through to clients.
 type itemSpan struct {
-	History       string `json:"history,omitempty"`
-	FromSeq       *int   `json:"from_seq,omitempty"`
-	ToSeq         *int   `json:"to_seq,omitempty"`
-	ClearFloorSeq *int   `json:"clear_floor_seq,omitempty"`
+	History        string `json:"history,omitempty"`
+	FromSeq        *int   `json:"from_seq,omitempty"`
+	ToSeq          *int   `json:"to_seq,omitempty"`
+	ClearFloorSeq  *int   `json:"clear_floor_seq,omitempty"`
+	CommittedToSeq *int   `json:"committed_to_seq,omitempty"`
 }

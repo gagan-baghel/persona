@@ -24,8 +24,10 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import persona.core.contracts.PlanRolePipelineSpec
 import persona.core.contracts.PlanTask
 import persona.core.contracts.TaskPlan
+import persona.core.contracts.generated.RolePipelineStageKind
 import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
 import persona.core.designsystem.JButtonSize
@@ -212,6 +214,19 @@ private fun GlassPlanTask(
                 JChip(stringResource(R.string.chat_plan_perm_deferred_badge), status = persona.core.designsystem.Status.NeedsYou)
             }
         }
+        if (task.readonly != true) {
+            val pipelineSummary = planPipelineSummary(task.rolePipeline)
+            if (pipelineSummary.isNotEmpty()) {
+                Text(
+                    pipelineSummary,
+                    style = type.caption,
+                    color = palette.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("plan-task-pipeline-$index"),
+                )
+            }
+        }
         task.why?.takeIf(String::isNotBlank)?.let { Text(it, style = type.caption, color = palette.ink2) }
         task.brief?.let { PlanTaskBrief(it, task.title) }
         if (perm != null) PlanTaskPermissionSection(perm, index, enabled = enabled)
@@ -245,4 +260,31 @@ internal fun GlassPlanNotStarted(count: Int) {
         Text(pluralStringResource(R.plurals.chat_tasks_plan_dismissed, count, count), style = PersonaTheme.type.callout,
             color = palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+@Composable
+internal fun planPipelineSummary(spec: PlanRolePipelineSpec?): String {
+    if (spec?.enabled != true) return ""
+    val parts = if (spec.stages.isNotEmpty()) {
+        spec.stages.mapNotNull { stage ->
+            when (val kind = stage.kind) {
+                RolePipelineStageKind.Investigate -> stringResource(R.string.chat_plan_pipeline_kind_investigate)
+                RolePipelineStageKind.Design -> stringResource(R.string.chat_plan_pipeline_kind_design)
+                RolePipelineStageKind.Implement -> stringResource(R.string.chat_plan_pipeline_kind_implement)
+                RolePipelineStageKind.Verify -> stringResource(R.string.chat_plan_pipeline_kind_verify)
+                RolePipelineStageKind.Review -> stringResource(R.string.chat_plan_pipeline_kind_review)
+                RolePipelineStageKind.Custom -> stringResource(R.string.chat_plan_pipeline_kind_custom)
+                is RolePipelineStageKind.Unknown -> stage.role?.raw?.trim()?.takeIf(String::isNotEmpty)
+                    ?: kind.raw.trim().takeIf(String::isNotEmpty)
+                null -> stage.role?.raw?.trim()?.takeIf(String::isNotEmpty)
+            }
+        }
+    } else {
+        listOf(
+            stringResource(R.string.chat_plan_pipeline_kind_investigate),
+            stringResource(R.string.chat_plan_pipeline_kind_implement),
+            stringResource(R.string.chat_plan_pipeline_kind_review),
+        )
+    }
+    return parts.joinToString(" › ")
 }

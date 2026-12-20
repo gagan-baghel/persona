@@ -415,12 +415,10 @@ Speed is start-only: it is not kept in the execution fingerprint or herdr's auto
   The settings file also sets `"enableArtifact": false` (Claude Code honors disabling it through `--settings`). Artifacts publish to claude.ai and cannot work with a gateway + API key anyway.
   Since 2.1.26x, Claude Code enables them by default, adding Artifacts skill instructions to system messages in interactive sessions. Some gateways reject this in capability checks
   (`400 request is not representable on this edge: Claude Code Artifacts are enabled`), failing a new herdr Agent's first turn; `claude -p` is unaffected.
-- **No automatic refusal fallback to a model the gateway lacks** (#7319): a provider of #2455's shape with a Base URL whose host is not Anthropic's own API, and whose `models` list is not empty
-  but lacks one of the models Claude Code falls back to (`claude-opus-4-8`, `claude-opus-5`, `claude-sonnet-5` as of Claude Code 2.1.322; compared trimmed, in any case, without `[1m]`), gets
-  `CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1` (both in `personad launch` environment and the settings `env` above), so a refused reply ends on its refusal instead
-  of moving to a model the gateway does not serve. A provider with no `models` list, or one that lists all three, keeps Claude Code's fallback. The rule reads the declared list, not what the
-  gateway serves: a provider imported from a computer's aliases lists only the model its alias names, so it has the fallback off until its list names all three or its `env` empties the variable. The provider's `env` wins either way:
-  `CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=` keeps the fallback, `=1` turns it off (`docs/integrations/claude-integration.md`, "Refusal fallback behind a gateway").
+- **No automatic refusal fallback behind a gateway** (#7319): any managed provider whose effective Base URL (its own `env`'s `ANTHROPIC_BASE_URL`, else the stored one) is not Anthropic's own API gets
+  `CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1` by default (both in `personad launch` environment and the settings `env` above), regardless of its declared `models` list, so a refused reply stops on its refusal instead
+  of silently replaying the declined prompt against another model. Direct official Anthropic API endpoints leave it unset by default. The provider's `env` wins either way:
+  `CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=` or `=0` opts back into fallback, `=1` turns it off (`docs/integrations/claude-integration.md`, "Refusal fallback behind a gateway").
 - **Tool search off behind a gateway** (#10365): a managed provider whose Base URL (its own `env`'s `ANTHROPIC_BASE_URL`, else the stored one) is not Anthropic's own API gets
   `ENABLE_TOOL_SEARCH=false` (both in `personad launch` environment, which then drops an inherited value, and the settings `env` above): every tool is loaded up front, and no request carries
   `defer_loading` tools, `tool_reference` blocks or the `ToolSearch` tool, which a gateway edge may refuse (`400 request is not representable on this edge: ToolSearch is not supported on this endpoint`).

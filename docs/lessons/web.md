@@ -254,6 +254,15 @@ moved the idle count by −12 to +34 B a step and +49 B in all; in the +34 B ste
 more than 3 B. Before chasing such a change, check that the idle chunks hold the same modules (source maps) and compare
 their raw sizes.
 
+When the half a module's first-screen importers read cannot move, move the other half (#36006). `changed_ratchets.py
+--ui-only` keys a helper it reads as UI (an `out.push(…)` under an `if`, a `.filter` on items, an undo entry) by its
+file, so moving one into a new file reports a new item and a lost filter, however unchanged (#32943): moving
+`lib/inbox.ts`'s list out failed that way, moving its lazy-only half into `lib/inbox-more.ts` passed. The old module then
+exports the state and helpers the new one changes the list through, and re-exports nothing from it; functions the check
+reads, names an idle page imports (else the new module joins that idle chunk and the early catalog check fails) and
+state the module's test reset clears stay where they are. After the move, read the build's surplus line: a catalog key
+only the early chunks still read moves from the startup list to the early list.
+
 ## Split a click-only overlay without moving its owner state
 
 A lazy overlay saves useful first-screen code only when its items and rendering move too. Keep the button or chip,

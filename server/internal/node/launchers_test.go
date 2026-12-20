@@ -270,7 +270,7 @@ func TestMergeLaunchersLeavesLauncherDefaultModelsEmpty(t *testing.T) {
 		"/usr/bin/codex", "/usr/bin/traex", "/usr/bin/omp", "/usr/bin/pi", "/usr/bin/cursor-agent", "/usr/bin/agy", "", "", "/usr/bin/claude"}
 	list, _, _, _ := mergeLaunchers(launcherBegin + strings.Join(parts, "\x1d") + launcherEnd)
 	models := byName(list)
-	for _, name := range []string{"claude", "codex", "cx-plain", "traex", "omp", "pi", "cursor", "agy"} {
+	for _, name := range []string{"claude", "codex", "cx-plain", "omp", "pi", "cursor", "agy"} {
 		if l := models[name]; l.Name != name || l.Model != "" {
 			t.Errorf("%s: model %q, want no explicit model (launcher %+v)", name, l.Model, l)
 		}
@@ -278,8 +278,8 @@ func TestMergeLaunchersLeavesLauncherDefaultModelsEmpty(t *testing.T) {
 	if got := models["cx-explicit"].Model; got != "gpt-explicit" {
 		t.Errorf("explicit model = %q, want gpt-explicit", got)
 	}
-	if l := models[traexAgent]; l.Agent != traexAgent || !l.Assistant || l.DisplayName != "TRAE CLI" {
-		t.Errorf("TRAE CLI launcher kind or display name changed: %+v", l)
+	if l := models[traexAgent]; l.Name != "" {
+		t.Errorf("the retired traex probe must no longer auto-add a launcher: %+v", l)
 	}
 	wantDisplay := map[string]string{
 		"claude":   "Claude Code",

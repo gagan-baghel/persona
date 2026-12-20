@@ -303,6 +303,7 @@ type Store struct {
 	recordingWrite    func(string, []byte) error // per-store candidate fault injection
 	recordingReadWait func()                     // per-store read-entry observation for concurrency tests
 	itemMetaReadDone  func()                     // per-store metadata-miss observation for cancellation tests
+	itemFullReads     atomic.Int64               // full-body Item reads, for N+1 regression assertions
 	recordingRemove   func(string) error         // per-store commit fault injection
 
 	dedupeMu sync.Mutex // projects/.dedupe.json's read-modify-write (dedupe.go)
@@ -640,6 +641,7 @@ func (s *Store) PutProject(p *Project) error {
 }
 
 func (s *Store) Item(kind, id string) (*Item, bool) {
+	s.itemFullReads.Add(1)
 	var it Item
 	ok, err := readJSON(filepath.Join(s.Dir, kind, SafeID(id)+".json"), &it)
 	if !ok || err != nil {

@@ -35,6 +35,9 @@ func (h *Turns) ReadonlyDecision(ctx context.Context, in hookwire.Input, verdict
 	if verdict.Code == "write_denied" && in.ToolName == "PowerShell" {
 		key = "node-dispatch-readonly.powershell_denied"
 	}
+	if verdict.Code == "deny_shell_syntax" && verdict.Subject == "ol" {
+		key = "node-dispatch-readonly.deny_scripted_ol_read"
+	}
 	reason := i18n.T(lang, key, i18n.Args{"subject": verdict.Subject})
 	reply := &readonlyResponse{Decision: readonlyHookDecision{Event: "PreToolUse", Decision: "deny", Reason: reason}}
 	sid, agent, use := string(in.SessionID), string(in.AgentID), string(in.ToolUseID)

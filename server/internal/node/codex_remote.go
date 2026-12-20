@@ -105,17 +105,21 @@ type codexRemote struct {
 	generation string
 	wire       *codexConn
 	socket     *websocket.Conn
-	ctx        context.Context
-	cancel     context.CancelFunc
-	done       chan struct{}
-	once       sync.Once
-	delivery   sync.Mutex
-	mu         sync.Mutex
-	threads    map[string]remoteThread
-	asks       map[string]*remoteAsk
-	joins      sessionexec.Queue
-	finished   map[string]bool
-	ready      bool
+	// cdxWrap is the stable engine Remote adapter for this connection; the
+	// engine compares owners by interface identity across two reads.
+	cdxWrapOnce sync.Once
+	cdxWrap     *cdxRemote
+	ctx         context.Context
+	cancel      context.CancelFunc
+	done        chan struct{}
+	once        sync.Once
+	delivery    sync.Mutex
+	mu          sync.Mutex
+	threads     map[string]remoteThread
+	asks        map[string]*remoteAsk
+	joins       sessionexec.Queue
+	finished    map[string]bool
+	ready       bool
 	// models: the efforts each model takes, from model/list (codex_effort.go); nil until read.
 	models map[string]codexModelEfforts
 	// slow: loaded threads whose last thread/read timed out; read again only after codexRetryWait (codex_backoff.go).

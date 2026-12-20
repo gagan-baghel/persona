@@ -51,7 +51,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.PicoTheme
@@ -1244,14 +1243,20 @@ object SpatialMarkdownParser {
                 val maxRowsForBudget = maxTableBodyRowsFor(headers.size)
                 i += 2
                 val rows = mutableListOf<List<String>>()
-                while (i < lines.size && rows.size < maxRowsForBudget) {
+                while (i < lines.size) {
                     if ((i and 63) == 0) checkActive?.invoke()
                     val rowTrimmed = lines[i].trim()
                     if (rowTrimmed.isEmpty() || !rowTrimmed.contains('|') || (isFenceCandidate(rowTrimmed) && fenceRegex.matches(rowTrimmed))) break
-                    val rawCells = splitTableRowBounded(rowTrimmed, headers.size, checkActive)
-                    if (rawCells.isEmpty()) break
-                    val normalizedRow = List(headers.size) { col -> rawCells.getOrNull(col).orEmpty() }
-                    rows += normalizedRow
+                    if (rows.size < maxRowsForBudget) {
+                        val rawCells = splitTableRowBounded(rowTrimmed, headers.size, checkActive)
+                        if (rawCells.isEmpty()) break
+                        val normalizedRow = List(headers.size) { col -> rawCells.getOrNull(col).orEmpty() }
+                        rows += normalizedRow
+                    } else {
+                        // Drain remaining contiguous pipe-delimited rows without allocating per-cell lists
+                        // so truncated oversized tables never spill raw pipe lines into a trailing Paragraph.
+                        if (!hasTableRowContent(rowTrimmed, checkActive)) break
+                    }
                     i++
                 }
                 blocks += SpatialMarkdownBlock.Table(headers, alignments, rows)
@@ -1391,6 +1396,39 @@ object SpatialMarkdownParser {
             idx++
         }
         return -1
+    }
+
+    /**
+     * Zero-allocation cancellable predicate matching [splitTableRowBounded]'s non-empty cell check,
+     * used to drain remaining pipe-delimited rows after hitting the table row/cell budget.
+     * Assumes callers pass trimmed lines when zero-allocation is required.
+     */
+    private fun hasTableRowContent(
+        line: String,
+        checkActive: (() -> Unit)? = null,
+    ): Boolean {
+        checkActive?.invoke()
+        var start = 0
+        var end = line.length
+        var wsSteps = 0
+        while (start < end && line[start].isWhitespace()) {
+            if ((wsSteps++ and 1023) == 0) checkActive?.invoke()
+            start++
+        }
+        while (end > start && line[end - 1].isWhitespace()) {
+            if ((wsSteps++ and 1023) == 0) checkActive?.invoke()
+            end--
+        }
+        if (start < end && line[start] == '|') start++
+        if (end > start && line[end - 1] == '|') end--
+        var scan = start
+        var blankSteps = 0
+        while (scan < end) {
+            if ((blankSteps++ and 1023) == 0) checkActive?.invoke()
+            if (!line[scan].isWhitespace()) return true
+            scan++
+        }
+        return false
     }
 
     /** Bounded, cancellable table cell splitter that never allocates beyond [maxCells] cells on wide adversarial rows. */

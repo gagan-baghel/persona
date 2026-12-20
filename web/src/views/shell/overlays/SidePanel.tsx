@@ -4,7 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useRef,
 import { closePanel, directoryPanelKey, openPanel, panelOpener, popPanel, SidePanelHeaderContext, usePanel, usePanelCanGoBack, type Panel } from "../../../lib/panel";
 import { SidesPanel } from "./side-panel-chunks";
 import { ComposerSurfaceContext } from "../../../lib/composer-collapse";
-import { activeComposer } from "../../../lib/links";
+import { activeComposer } from "../../../lib/link-more";
 import { returnFocus } from "../../../ui/overlay";
 import { CHAT_MIN, PANEL_MIN, useLayout, type Layout } from "../../../lib/layout";
 import { navigate } from "../../../lib/router";

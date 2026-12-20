@@ -30,9 +30,9 @@
       "outSha256": "c1fe0b5af7800951866b26b41335dceea7193e45fea989ad872ee9b6c0a7e395"
     },
     "src/desktop.js": {
-      "srcSha256": "b374c875b7af02f2a0e00c3cca297219ce2c1d384fae4b2c5e8bd81bf69eee81",
+      "srcSha256": "097554cfa136a79227181f3d1bb4af8f577e519a75d0249c83a4771bb63bbb51",
       "out": "lib/desktop.js",
-      "outSha256": "b181dcd2eb4bbf08b23c209b337c173ba5b46c612b3dcd5b4bd3597165ef8924"
+      "outSha256": "2329c99cbedae868ad889722013ac27fef4040309b7be529882991527783cc5c"
     },
     "src/errors.ts": {
       "srcSha256": "8df51b7d2b5660c34d9c21ee287e90f723cf0635e4a49b73437001031e1408ab",
@@ -70,9 +70,9 @@
       "outSha256": "0385d2ce914f8319173714ea21e4fbec2ce3886e4d5e26e37674d76c80bbb2a5"
     },
     "src/models.ts": {
-      "srcSha256": "72d0c450e65c23e8940353aaab937d6a6f9dc1b97c3922580c630ea9b3a89bec",
+      "srcSha256": "12765a82d59d4d1a127b72bda410fe3a4c90c5fa0a2bb2019976daf1c36837ac",
       "out": "lib/models.js",
-      "outSha256": "4fc5a506124c5e7dd1b9f17540e175df4839001617b8f82b8118580f72b4fd1b"
+      "outSha256": "e8cc9c7db64a39dfa2a9ff326a39e58bc8f97d92bda55cfc80507c8a48cbea8a"
     },
     "src/oauth-account.js": {
       "srcSha256": "8e8c6a18d26801c73fc751415149c901da7d0a73104f70c0668f2f06dc64edf4",
@@ -140,9 +140,9 @@
       "outSha256": "0be9fde6e00558c2c68cfad7fa94972a823300b8a62917c3098bdec3491baaf5"
     },
     "src/turn-machine.ts": {
-      "srcSha256": "c97d10f5ffda54d823e420eeab8ac63c78b6d73d5e246647c9e3a9cdd2e7b6ee",
+      "srcSha256": "6018e9b9571b6f241a40f31d5cfe6102a87cf310e976834401351f9f8019a6d0",
       "out": "lib/turn-machine.js",
-      "outSha256": "bc13133fdfb01396bcb3b4ecfdfba7c761d57d7ff421624acc97e0960cbe7063"
+      "outSha256": "b446bd6ae1b116968fce1cd1b6f3af173761afe65b9b452a4c5b998984c77707"
     },
     "src/usage.ts": {
       "srcSha256": "e7a5dbd7924a30941c18aa70cc1092c045f84c8804962c481cf28a010c1bf5d3",

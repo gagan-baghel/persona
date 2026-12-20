@@ -23,16 +23,20 @@ type EventHandler func(event string, params json.RawMessage)
 // MessageID correlates an RPC request with its reply or resume exchange. Its wire form remains a JSON string.
 type MessageID string
 
+// LineageID correlates causally related work across hops and long-running workflows (bounded ASCII).
+type LineageID string
+
 type message wireMessage[Marshaled]
 
 type wireMessage[P any] struct {
-	ID     MessageID `json:"id,omitempty"`
-	Method string    `json:"method,omitempty"`
-	Event  string    `json:"event,omitempty"`
-	Trace  string    `json:"trace,omitempty"` // a request's traceparent, before params (trace.go)
-	Params P         `json:"params,omitempty"`
-	Result P         `json:"result,omitempty"`
-	Error  *Error    `json:"error,omitempty"`
+	ID      MessageID `json:"id,omitempty"`
+	Method  string    `json:"method,omitempty"`
+	Event   string    `json:"event,omitempty"`
+	Trace   string    `json:"trace,omitempty"`      // a request's traceparent, before params (trace.go)
+	Lineage LineageID `json:"lineage_id,omitempty"` // causal workflow lineage, before params (trace.go)
+	Params  P         `json:"params,omitempty"`
+	Result  P         `json:"result,omitempty"`
+	Error   *Error    `json:"error,omitempty"`
 }
 
 type Error struct {
@@ -150,8 +154,9 @@ type Peer struct {
 	closed       chan struct{}
 	err          error
 
-	OnRequest Handler
-	OnEvent   EventHandler
+	OnRequest      Handler
+	OnEvent        EventHandler
+	OnEventContext func(ctx context.Context, event string, params json.RawMessage)
 
 	// AcceptTrace hands the trace a request carries to its handler (CallerTrace, trace.go). Set it before Serve, and
 	// only on the connection to the program whose trace this one continues; any other peer's trace is ignored.
@@ -315,7 +320,12 @@ func (p *Peer) Serve(ctx context.Context, r io.Reader) error {
 			}
 			p.mu.Unlock()
 		case m.Event != "":
-			if p.OnEvent != nil {
+			if p.OnEventContext != nil {
+				if connection == nil {
+					connection = context.WithValue(ctx, connKey{}, ctx)
+				}
+				p.OnEventContext(p.withCallerTrace(connection, m), m.Event, json.RawMessage(m.Params))
+			} else if p.OnEvent != nil {
 				p.OnEvent(m.Event, json.RawMessage(m.Params))
 			}
 		case m.ID != "":
@@ -797,7 +807,7 @@ func (p *Peer) call(ctx context.Context, method string, params, out any, grace t
 	defer func() { p.retireAfter(id, writing, nil) }()
 	label := (message{ID: MessageID(id), Method: method}).writeLabel(detail)
 	obs, writeErr := p.sendPrepared(ctx, p.lanes.request(method), label, true, func() ([]byte, error) {
-		return p.prepareCall(id, method, traceOf(ctx), params)
+		return p.prepareCallWithLineage(id, method, traceOf(ctx), lineageOf(ctx), params)
 	})
 	writing = obs.completion
 	if writeErr != nil {

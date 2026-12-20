@@ -3,9 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 
@@ -22,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/softfail"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -41,9 +40,7 @@ type machineList struct {
 	err  error
 }
 
-func findListedSession(list []proto.Session, id string) (proto.Session, bool) {
-	return taskapp.FindListedSession(list, id)
-}
+var findListedSession = taskapp.FindListedSession
 
 // resolveTaskSession resolves a todo agent's stored session id to the session currently listed on machine, following
 // proto.Session.Aliases when a pane placeholder row moved to its companion row (or vice versa).
@@ -89,17 +86,9 @@ func (s *Service) taskAgentsIn(ctx context.Context, t Todo, lists machineSession
 // list and reached true. Retrying it would spend the budget and wrongly keep a needs notice for a machine gone
 // for good.
 func (s *Service) reachBounds() (int, time.Duration, time.Duration) {
-	attempts, backoff, maxWait := s.tasks.reachAttempts, s.tasks.reachBackoff, s.tasks.reachMax
-	if attempts <= 0 {
-		attempts = agentReachAttempts
-	}
-	if backoff <= 0 {
-		backoff = agentReachBackoff
-	}
-	if maxWait <= 0 {
-		maxWait = agentReachMax
-	}
-	return attempts, backoff, maxWait
+	return cmp.Or(max(s.tasks.reachAttempts, 0), agentReachAttempts),
+		cmp.Or(max(s.tasks.reachBackoff, 0), agentReachBackoff),
+		cmp.Or(max(s.tasks.reachMax, 0), agentReachMax)
 }
 
 func (s *Service) sessionsReached(ctx context.Context, machine string) ([]proto.Session, bool) {
@@ -498,9 +487,7 @@ type receiptReview struct {
 // interruptedSummary is an interrupted task's receipt: the error itself is no conclusion (#1516).
 const interruptedSummary = assistantwire.InterruptedSummary
 
-func quietTurnKind(items []proto.Item, stopped bool) string {
-	return taskapp.QuietTurnKind(items, stopped)
-}
+var quietTurnKind = taskapp.QuietTurnKind
 
 // silentTurnErrorIn is the interrupted receipt's detail for a turn with no output at all (silentTurn, #2349), in l.
 // Not kept in a package variable: that would read the catalogs whenever personad starts, a hook too (#1308).
@@ -1078,6 +1065,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		}
 		// A turn cut off by the model service is no end of the work: an interrupted receipt (with "Continue" on the card),
 		// and nothing to judge or close (#1516).
+		s.observeTaskSoftFail(cctx, t, cut, taskapp.SameSessionItems(s.canonical(cut.MachineID), cut.SessionID, s.canonical(last.MachineID), last.SessionID, items), true, true)
 		s.logf("task %s: interrupted: %s", t.ID, clip(oneLine(cut.TurnError), 200))
 		where := [2]string{cut.MachineID, cut.SessionID}
 		body := receiptBody{Title: t.Title, State: "interrupted", Summary: i18n.T(s.lang(cctx), "assistant-tasks.interrupted"), Machine: name,
@@ -1246,38 +1234,21 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	}
 	if read && text != "" && !stopped && current.Supervision.state(current) == reviewParked &&
 		(last.Loop != nil || fire.NativeLoopID != "") && !last.GoalTurn() {
-		began := since
-		if !fire.TS.IsZero() {
-			began = fire.TS
-		}
-		s.finishNativeLoopPark(cctx, current, began)
+		s.finishNativeLoopPark(cctx, current, cmp.Or(fire.TS, since))
 	}
 	s.forgetStop(last.MachineID, last.SessionID, stop) // a Stop that came after its output: this turn's
 	// The files it handed over (task_files.go, #10511): copied to the computer of the conversation that hears of it.
 	files := s.deliverTaskFiles(cctx, t, machine, s.conversationMachine(cctx, s.taskReceiver(cctx, t), ""), text)
-	body := receiptBody{Title: t.Title, State: "done", Summary: clipMarkdown(text, 600), Machine: name, Files: files,
+	body := receiptBody{Title: t.Title, State: "done", Summary: cmp.Or(clipMarkdown(text, 600), i18n.T(s.lang(cctx), "assistant-tasks.done")), Machine: name, Files: files,
 		MachineID: last.MachineID, SessionID: last.SessionID, Reroute: s.rerouteOfTask(cctx, t.ID, t.PlanID)}
 	// Persona follows up on a supervised stop through sigReview or sigIdle after judgment; the receipt need not wait.
 	// needs_user waits on the user instead. Read the latest todo in case it changed while reading the reply.
-	if current, ok := s.todoNow(t.ID); ok && current.DoneAt == nil {
-		if v := current.Supervision; v != nil && v.state(current) != reviewNeedsUser {
-			state := "checking" // receipt stays ahead of the model; a stopped turn is not a completion verdict
-			if v.state(current) == reviewPending {
-				state = "awaiting"
-			}
-			body.Review = &receiptReview{State: state, Criteria: len(v.DoneWhen)}
-		}
-	}
 	if current, ok := s.todoNow(t.ID); ok {
-		if list := s.briefCriteriaNow(current); len(list) > briefCriteriaMost {
-			body.Criteria, body.CriteriaMore = list[:briefCriteriaMost], len(list)-briefCriteriaMost
-		} else {
-			body.Criteria = list
+		if current.DoneAt == nil && current.Supervision != nil && current.Supervision.state(current) != reviewNeedsUser {
+			body.Review = &receiptReview{State: taskapp.ReceiptReviewState(current.Supervision.state(current) == reviewPending), Criteria: len(current.Supervision.DoneWhen)}
 		}
+		body.Criteria, body.CriteriaMore = taskapp.BriefCriteriaPreview(s.briefCriteriaNow(current), briefCriteriaMost)
 		body.PR = s.ownedReplyPR(cctx, current, last.MachineID, last.SessionID, text, replyAt)
-	}
-	if body.Summary == "" {
-		body.Summary = i18n.T(s.lang(cctx), "assistant-tasks.done")
 	}
 	if aborted := proofs.AbortedLabels(last); len(aborted) > 0 {
 		body.Summary = taskapp.AnnotateAbortedSubagentReceipt(body.Summary, aborted)
@@ -1321,6 +1292,11 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		s.turnAgain(cctx, t, turn, last, text, replyAt, since, worked)
 		return settleTaken
 	}
+	skipZero := !read || stoppedOnPerson(last)
+	if cur, ok := s.todoNow(t.ID); ok && (cur.Phase == assistantwire.TaskPhaseWaiting || (cur.Supervision != nil && cur.Supervision.state(cur) == reviewNeedsUser)) {
+		skipZero = true
+	}
+	s.observeTaskSoftFail(cctx, t, last, items, false, skipZero)
 	s.taskNoticeOf(cctx, t, name, "done", "", clipMarkdown(text, 1500), 0, files)
 	if s.advanceTaskReplyAt(cctx, t, last.MachineID, last.SessionID, text, replyAt) {
 		go s.askAcceptance(t, last.MachineID, last.SessionID, text) // verified, by the supervising assistant or the user (acceptance.go)
@@ -1328,6 +1304,50 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 	s.taskReport(t, reportDone, name, [2]string{last.MachineID, last.SessionID}, text, nil)
 	s.autoFinishTask(t, since, worked) // the work may be finished: then the todo is done (done.go)
 	return settleTaken
+}
+
+func (s *Service) softFailTracker() *softfail.Tracker {
+	if tr := s.tasks.softFail.Load(); tr != nil {
+		return tr
+	}
+	s.tasks.softFail.CompareAndSwap(nil, softfail.New())
+	return s.tasks.softFail.Load()
+}
+
+func (s *Service) observeTaskSoftFail(ctx context.Context, t Todo, sess proto.Session, items []proto.Item, isErr, skipZero bool) softfail.Result {
+	sess.MachineID = s.canonical(sess.MachineID)
+	ro, roErr := s.isReadonlyTaskSession(ctx, sess.MachineID, sess.SessionID)
+	if roErr != nil {
+		ro = true
+	} else if !ro && t.ID != "" {
+		stageRO, stageErr := s.readonlyStage(ctx, t.ID)
+		ro = stageRO || stageErr != nil
+	}
+	leader := s.supervisionRoleOf(ctx, sess.SessionID).IsLeader() || s.isLeader(ctx, sess.SessionID) || s.isLeaderSession(sess.MachineID, sess.SessionID)
+	obs := softfail.SessionObservation(sess, s.isMain(ctx, sess.SessionID), leader, ro, items, isErr)
+	if skipZero {
+		obs = obs.WithSkipZeroProgress(true)
+	}
+	if t.ReopenedAt != nil {
+		obs = obs.WithReopenedAt(*t.ReopenedAt)
+	}
+	res := s.softFailTracker().Observe(obs)
+	if res.EmitNotice() && t.Origin != "" {
+		_, _ = s.appendFeedOnce(ctx, res.NoticeFeedID(t.ID), t.Origin, feedNotice, t.ID, noticeBody{Text: res.NoticeText(t.Title)})
+	}
+	return res
+}
+
+func (s *Service) softFailSuppressesRetry(ctx context.Context, machine string, c proto.Session) bool {
+	c.MachineID = s.canonical(cmp.Or(c.MachineID, machine))
+	if s.tasks.softFail.Load().IsSuppressed(c.MachineID, c.SessionID) {
+		return true
+	}
+	if c.Assistant || !softfail.IsProtocolError(c.TurnErrorCode, c.TurnErrorKind, c.TurnError) {
+		return false
+	}
+	t, _ := s.taskOf(ctx, c.MachineID, c.SessionID)
+	return s.observeTaskSoftFail(ctx, t, c, nil, true, true).SuppressAutoLoop()
 }
 
 // closedWhileRead: task id was closed (accepted, cancelled, closed by hand) while its agent's turn end was read. The
@@ -1518,24 +1538,12 @@ func (s *Service) routeToTaskChecked(ctx context.Context, conversation, todoID, 
 // summary) rather than a user bubble; where a task came from reads only the owner's own words (decision.go).
 const routedRelay = "answer"
 
-// agentUnavailableError marks a routing refusal that no Agent can receive. The wrapper keeps the localized route error;
-// a lower-level send failure with the same text is not marked and stays retryable.
-type agentUnavailableError struct{ error }
-
-func (e *agentUnavailableError) Unwrap() error { return e.error }
-func (e *agentUnavailableError) Text(l i18n.Lang) string {
-	return i18n.Localize(e.error, l)
-}
-
-func agentUnavailable(key string) error {
-	return &agentUnavailableError{error: i18n.Err(key)}
-}
+var agentUnavailable = taskapp.AgentUnavailable
 
 // noAgentCanTake reports whether nothing can receive a decision now: the router found no live Agent or computer, or the
 // node explicitly refused a stopped Agent. Other send failures can be transient and must not take the decision.
 func noAgentCanTake(err error) bool {
-	var unavailable *agentUnavailableError
-	return errors.As(err, &unavailable) || refusedWith(err, proto.CodeAgentStopped)
+	return taskapp.IsAgentUnavailable(err) || refusedWith(err, proto.CodeAgentStopped)
 }
 
 // relayToTask is routeToTaskChecked for what the hub words on the owner's behalf (routedRelay).
@@ -1706,16 +1714,11 @@ func (s *Service) newlyLinkedAgent(t Todo, todoID string) (proto.Session, bool) 
 	return proto.Session{}, false
 }
 
-type taskDecisionSendKey struct{}
-
-func withTaskDecisionSend(ctx context.Context, askedAt time.Time) context.Context {
-	return context.WithValue(ctx, taskDecisionSendKey{}, askedAt)
-}
-
-func taskDecisionSend(ctx context.Context) (time.Time, bool) {
-	askedAt, ok := ctx.Value(taskDecisionSendKey{}).(time.Time)
-	return askedAt, ok
-}
+var (
+	withTaskDecisionSend    = taskapp.WithTaskDecisionSend
+	taskDecisionSend        = taskapp.TaskDecisionSend
+	decisionSendClientMsgID = taskapp.DecisionSendClientMsgID
+)
 
 type ownerDecisionAnswer struct {
 	relay, answer  string
@@ -1736,10 +1739,6 @@ func withOwnerDecisionAnswer(ctx context.Context) context.Context {
 func ownerAnswerContext(ctx context.Context) (*ownerDecisionAnswer, bool) {
 	a, ok := ctx.Value(ownerDecisionAnswerKey{}).(*ownerDecisionAnswer)
 	return a, ok && a != nil
-}
-
-func decisionSendClientMsgID(todoID string, askedAt time.Time, sessionID, text string) string {
-	return fmt.Sprintf("task-decision:%s:%s:%s:%x", todoID, askedAt.UTC().Format(time.RFC3339Nano), sessionID, sha256.Sum256([]byte(text)))
 }
 
 // sendToTaskAgent sends text to c, an agent of task todoID, and keeps it in conversation's feed (routeToTaskAs).
@@ -1801,6 +1800,7 @@ func (s *Service) sendToTaskAgent(ctx context.Context, conversation, todoID stri
 	if err != nil {
 		return FeedItem{}, s.dialogRefusal(ctx, c, err) // a dialog_open refusal names the agent and the dialog (#7343)
 	}
+	s.tasks.softFail.Load().Reset(s.canonical(c.MachineID), c.SessionID)
 	// The run it went to (#10465), so a client can say which run the message reached.
 	body := map[string]string{"text": text, "machine_id": c.MachineID, "session_id": c.SessionID}
 	if relay != "" {

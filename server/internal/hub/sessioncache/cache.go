@@ -132,6 +132,9 @@ func (p Page) ToSeq() *int { return p.span.toSeq }
 // ClearFloorSeq is the exclusive lower bound after a clear, when present.
 func (p Page) ClearFloorSeq() *int { return p.span.clearFloorSeq }
 
+// CommittedToSeq is the durable persisted watermark when a live projection extends past disk, or nil.
+func (p Page) CommittedToSeq() *int { return cloneInt(p.committedToSeq) }
+
 // UnmarshalJSON reads the hub/node items wire shape.
 func (p *Page) UnmarshalJSON(raw []byte) error {
 	var w struct {
@@ -1489,6 +1492,11 @@ func servePageLocked(e *entry, q Query) (Page, bool) {
 	}
 	if q.backgroundFoldQuery() {
 		if !e.foldBackground || q.turns <= 0 {
+			return Page{}, false
+		}
+		// A background page is cached with one exact fold_work identity: fold_work=0 and fold_work=1 pages must
+		// never reuse each other (the latter additionally carries nested in-turn work folds).
+		if e.folded != q.foldWork {
 			return Page{}, false
 		}
 		if e.foldTurns != q.turns {

@@ -55,16 +55,6 @@ func TestCommandGateReadsDoNotConfirmButWritesKeepTheirActionCard(t *testing.T) 
 	}
 }
 
-func TestCommandGateGenericConfirmCatchAllIgnoresSlashSpelling(t *testing.T) {
-	_, _, cfg := gateReadDefaultNode(t)
-	for _, pattern := range []string{"**", "/**", "**/", "/**/"} {
-		cfg.Gates[0].Rules = []proto.LarkRule{{Method: "*", Path: pattern, Action: "confirm"}}
-		if got := larkDecision(cfg, larkCall{Gate: 0, Method: "GET", Path: "/messages/2002"}); got != "allow" {
-			t.Fatalf("catch-all %q: got %q, want allow", pattern, got)
-		}
-	}
-}
-
 func TestCommandGateDeletionGETAndHEADStillConfirm(t *testing.T) {
 	for _, mode := range []string{proto.ModeDefault, proto.ModeBypass} {
 		for _, method := range []string{http.MethodGet, http.MethodHead} {

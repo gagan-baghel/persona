@@ -445,7 +445,7 @@ func TestGuestRuntimeGuardsOnModesDirectSendAndFork(t *testing.T) {
 		if err := n.setModes(context.Background(), claudeGuestID, proto.ModeBypass, ""); err == nil || !strings.Contains(strings.ToLower(err.Error()), "guest") {
 			t.Fatalf("setModes(bypassPermissions) on stopped Claude guest err = %v, want guest refusal", err)
 		}
-		if saved, _, err := n.saveStoppedClaudeMode(context.Background(), claudeGuestID, proto.ModeBypass); err != nil || saved {
+		if saved, _, err := n.saveStoppedClaudeSettings(context.Background(), claudeGuestID, "", proto.ModeBypass, ""); err != nil || saved {
 			t.Fatalf("saveStoppedClaudeMode persisted escalation on stopped Claude guest: saved=%v err=%v", saved, err)
 		}
 		if _, _, _, err := n.setModelAndModes(context.Background(), claudeGuestID, "claude-opus-4-6", "", "", false, nil); err == nil || !strings.Contains(strings.ToLower(err.Error()), "guest") {
@@ -1103,7 +1103,7 @@ func TestGuestRuntimeGuardsRound7Regressions(t *testing.T) {
 		t.Fatalf("a2aMCPToken with nil node = nil, want error")
 	}
 	// saveStoppedClaudeMode blocks while state is loading and re-checks guestSessionInfo AFTER state.loaded(ctx).
-	if _, _, err := n.saveStoppedClaudeMode(shortCtx, loadingClaudeID, proto.ModeBypass); !errors.Is(err, context.DeadlineExceeded) {
+	if _, _, err := n.saveStoppedClaudeSettings(shortCtx, loadingClaudeID, "", proto.ModeBypass, ""); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("saveStoppedClaudeMode during state.isLoading() = %v, want DeadlineExceeded", err)
 	}
 	type saveRes struct {
@@ -1112,7 +1112,7 @@ func TestGuestRuntimeGuardsRound7Regressions(t *testing.T) {
 	}
 	saveDone := make(chan saveRes, 1)
 	go func() {
-		saved, _, err := n.saveStoppedClaudeMode(context.Background(), loadingClaudeID, proto.ModeBypass)
+		saved, _, err := n.saveStoppedClaudeSettings(context.Background(), loadingClaudeID, "", proto.ModeBypass, "")
 		saveDone <- saveRes{saved: saved, err: err}
 	}()
 	n.state.put(loadingClaudeID, sessionState{
@@ -1669,7 +1669,7 @@ func TestGuestRuntimeGuardsRound10Regressions(t *testing.T) {
 	if _, _, err := missedNode.launcherModes(context.Background(), "11111111-1111-1111-1111-111111111111", "claude", "", "", "plan", ""); err == nil {
 		t.Fatal("launcherModes succeeded when stateMissed is closed")
 	}
-	if _, _, err := missedNode.saveStoppedClaudeMode(context.Background(), "11111111-1111-1111-1111-111111111111", "plan"); err == nil {
+	if _, _, err := missedNode.saveStoppedClaudeSettings(context.Background(), "11111111-1111-1111-1111-111111111111", "", "plan", ""); err == nil {
 		t.Fatal("saveStoppedClaudeMode succeeded when stateMissed is closed")
 	}
 

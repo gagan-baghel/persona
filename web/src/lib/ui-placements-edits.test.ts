@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { canReplayPlacementEdits, copyUIPlacementRegion, scopePlacementEdit } from "./ui-placements-edits";
+import {
+  buildGroupedAdoptEdit,
+  buildUndoGroupedAdoptionEdit,
+  canReplayPlacementEdits,
+  copyUIPlacementRegion,
+  planRegionGroupedAdopt,
+  scopePlacementEdit,
+} from "./ui-placements-edits";
 import { projectUIPlacements } from "./ui-placements-projection";
 import {
-  uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope,
+  uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope, uIPlacementVariantID,
   type UIPlacementBucket, type UIPlacementEntry, type UIPlacementLayout,
 } from "./ui-placements-wire";
 
@@ -116,5 +123,145 @@ describe("copying effective host bindings", () => {
     expect(canReplayPlacementEdits(snapshot, snapshot, [
       { op: "undo_grouped_adoption", revision: snapshot.layout.revision },
     ])).toBe(false);
+    expect(scopePlacementEdit({ op: "undo_grouped_adoption", revision: snapshot.layout.revision }, from)).toEqual({
+      op: "undo_grouped_adoption",
+      revision: snapshot.layout.revision,
+    });
+  });
+});
+
+describe("single-region grouped recommendation adoption planner (#35732)", () => {
+  const headerRegion = uIPlacementRegionID("core/conversation.header");
+  const tasks = uIPlacementID("core/conversation.tasks");
+  const share = uIPlacementID("core/conversation.share");
+  const find = uIPlacementID("core/conversation.find");
+  const androidCompact = uIPlacementScope("android:compact");
+
+  function headerSnapshot() {
+    const owner = { kind: "hub_public" as const, hub_scope: "example-hub", manager_id: uIPlacementManagerID("shared-owner") };
+    const layout: UIPlacementLayout = {
+      owner,
+      revision: uIPlacementRevision("rev-10"),
+      baseline: [{
+        region_id: headerRegion,
+        scope: uIPlacementScope("global"),
+        limit: 3,
+        variant: uIPlacementVariantID("default"),
+        entries: [
+          { id: tasks, visibility: "more", binding: { hosts: ["web", "android"] } },
+        ],
+      }],
+      overrides: [{
+        region_id: headerRegion,
+        scope: from,
+        limit: 6,
+        entries: [{ id: tasks, visibility: "hidden" }],
+      }],
+    };
+    const recommendation = {
+      digest: "digest-2026",
+      baseline: [{
+        region_id: headerRegion,
+        scope: uIPlacementScope("global"),
+        limit: 4,
+        variant: uIPlacementVariantID("compact"),
+        entries: [
+          { id: tasks, visibility: "pinned" as const, binding: { hosts: ["web", "android"] } },
+          { id: share, visibility: "more" as const, binding: { hosts: ["web", "android"] } },
+          { id: find, visibility: "more" as const, binding: { hosts: ["android"] } },
+        ],
+      }],
+    };
+    return { layout, recommendation };
+  }
+
+  it("default-selects non-overriding changes and leaves explicit user overrides unchecked", () => {
+    const snap = headerSnapshot();
+    const plan = planRegionGroupedAdopt(snap, headerRegion, from);
+
+    expect(plan.revision).toBe("rev-10");
+    expect(plan.recommendationDigest).toBe("digest-2026");
+
+    // On web:regular:
+    // - share is unadopted (safe, defaultSelected=true)
+    // - find is android-only so excluded on web:regular
+    // - tasks visibility is overridden to hidden at web:regular (overwritesUserOverride=true, defaultSelected=false)
+    // - limit is overridden to 6 at web:regular (overwritesUserOverride=true, defaultSelected=false)
+    // - variant changed in baseline from default -> compact without override (safe, defaultSelected=true)
+    expect(plan.changes.map((c) => ({
+      key: c.key,
+      current: c.currentValue,
+      recommended: c.recommendedValue,
+      override: c.overwritesUserOverride,
+      checked: c.defaultSelected,
+    }))).toEqual([
+      { key: `${headerRegion}:${tasks}:visibility`, current: "hidden", recommended: "pinned", override: true, checked: false },
+      { key: `${headerRegion}:${share}:binding`, current: undefined, recommended: "more", override: false, checked: true },
+      { key: `${headerRegion}::limit`, current: "6", recommended: "4", override: true, checked: false },
+      { key: `${headerRegion}::variant`, current: "default", recommended: "compact", override: false, checked: true },
+    ]);
+    expect(plan.safeCount).toBe(2);
+    expect(plan.overrideCount).toBe(2);
+
+    // Confirming only default-selected changes omits both user-overridden leaves
+    const defaultSelected = new Set(plan.changes.filter((c) => c.defaultSelected).map((c) => c.key));
+    expect(buildGroupedAdoptEdit(plan, defaultSelected)).toEqual({
+      op: "adopt_recommendation",
+      revision: "rev-10",
+      recommendation_digest: "digest-2026",
+      confirmed: [
+        { target: { region_id: headerRegion, id: share }, leaf: "binding" },
+        { target: { region_id: headerRegion }, leaf: "variant" },
+      ],
+    });
+    expect(buildGroupedAdoptEdit(plan, new Set())).toBeUndefined();
+  });
+
+  it("includes Android-hosted entries when planning for android:compact and skips ancestor-masked overrides", () => {
+    const snap = headerSnapshot();
+    const androidPlan = planRegionGroupedAdopt(snap, headerRegion, androidCompact);
+    expect(androidPlan.changes.map((c) => c.key)).toEqual([
+      `${headerRegion}:${tasks}:visibility`,
+      `${headerRegion}:${share}:binding`,
+      `${headerRegion}:${find}:binding`,
+      `${headerRegion}::limit`,
+      `${headerRegion}::variant`,
+    ]);
+    expect(androidPlan.safeCount).toBe(5);
+    expect(androidPlan.overrideCount).toBe(0);
+
+    // An override at global masks adopting visibility at web:regular, so it is omitted from web:regular's plan
+    snap.layout.overrides = [{
+      region_id: headerRegion,
+      scope: uIPlacementScope("global"),
+      entries: [{ id: tasks, visibility: "hidden" }],
+    }];
+    const webPlan = planRegionGroupedAdopt(snap, headerRegion, from);
+    expect(webPlan.changes.some((c) => c.entryId === tasks && c.leaf === "visibility")).toBe(false);
+  });
+
+  it("returns an empty plan when effective layout already matches recommendation", () => {
+    const snap = state();
+    snap.layout.overrides = [];
+    const plan = planRegionGroupedAdopt(snap, region_id, from);
+    expect(plan.changes).toEqual([]);
+    expect(plan.safeCount).toBe(0);
+    expect(plan.overrideCount).toBe(0);
+  });
+
+  it("emits buildUndoGroupedAdoptionEdit only when protected_undo matches the current revision", () => {
+    const base = state();
+    expect(buildUndoGroupedAdoptionEdit(base)).toBeUndefined();
+    expect(buildUndoGroupedAdoptionEdit({
+      ...base,
+      protected_undo: { revision: uIPlacementRevision("stale"), scopes: [from] },
+    })).toBeUndefined();
+    expect(buildUndoGroupedAdoptionEdit({
+      ...base,
+      protected_undo: { revision: base.layout.revision, scopes: [from] },
+    })).toEqual({
+      op: "undo_grouped_adoption",
+      revision: base.layout.revision,
+    });
   });
 });

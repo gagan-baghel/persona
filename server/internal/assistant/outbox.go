@@ -194,7 +194,7 @@ func (b *BusHub) sendBroadcast(ctx context.Context, m Broadcast) error {
 	if o != nil && b.queued() && b.keep(ctx, "bc_"+randomHex(8), outboxBroadcast, m.Message) {
 		return nil
 	}
-	err := b.client.Notify(assistantwire.EventBroadcast, m)
+	err := b.client.NotifyContext(context.WithoutCancel(ctx), assistantwire.EventBroadcast, m)
 	if err != nil && o != nil && b.keep(ctx, "bc_"+randomHex(8), outboxBroadcast, m.Message) {
 		return nil
 	}

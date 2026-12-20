@@ -197,7 +197,7 @@
   "copy_unavailable": "Multi-assistant portable settings copy is unavailable on this Persona server or assistant.",
   "copy_key_main_tasks_quiet": "Keep background task updates quiet in main chat",
   "copy_key_supervised_tasks_quiet_unread": "Keep supervised task sessions out of Unread",
-  "copy_key_main_background_folded": "Fold background task progress in main chat",
+  "copy_key_main_background_folded": "Fold background activity in main and direction chats",
   "copy_key_recent_task_chats": "Show scheduled task chats in sidebar Recent",
   "copy_key_idle_auto_compact": "Auto-compact idle conversations",
   "cap_surface_title": "Compact Assistant tools",

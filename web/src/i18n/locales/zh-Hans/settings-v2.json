@@ -197,7 +197,7 @@
   "copy_unavailable": "当前 Persona 服务器或助手不支持多助手可移植设置复制。",
   "copy_key_main_tasks_quiet": "主对话中保持后台任务安静",
   "copy_key_supervised_tasks_quiet_unread": "受监督任务子会话不进入「完成未看」",
-  "copy_key_main_background_folded": "主对话中折叠后台任务进展",
+  "copy_key_main_background_folded": "在主对话和方向对话中折叠后台活动",
   "copy_key_recent_task_chats": "侧边栏「最近」显示定时任务对话",
   "copy_key_idle_auto_compact": "空闲时自动压缩对话上下文",
   "cap_surface_title": "助手精简工具",

@@ -1,7 +1,6 @@
 package herdr
 
 import (
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -93,46 +92,6 @@ func TestRapidWatcherSignalsIdentityAndKick(t *testing.T) {
 		}
 		if s.Drained() {
 			t.Fatalf("second drain must be false (buffered 1 coalesces)")
-		}
-	})
-}
-
-// TestRapidSystemdUnitStateClassification drives ParseSystemdUnitState with
-// random show output and checks the managed/active predicates against the
-// explicit state model.
-func TestRapidSystemdUnitStateClassification(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		activeStates := []string{"active", "activating", "reloading", "refreshing", "inactive", "failed"}
-		unitStates := []string{"enabled", "enabled-runtime", "static", "alias", "indirect", "generated", "disabled", "masked"}
-		loadStates := []string{"loaded", "not-found", "bad-setting", "error"}
-
-		as := activeStates[rapid.IntRange(0, len(activeStates)-1).Draw(t, "active")]
-		us := unitStates[rapid.IntRange(0, len(unitStates)-1).Draw(t, "unitfile")]
-		ls := loadStates[rapid.IntRange(0, len(loadStates)-1).Draw(t, "load")]
-
-		var b strings.Builder
-		b.WriteString("LoadState=" + ls + "\n")
-		b.WriteString("UnitFileState=" + us + "\n")
-		b.WriteString("ActiveState=" + as + "\n")
-		// A garbage line must be ignored.
-		b.WriteString("GarbageLineWithoutEquals\n")
-
-		st, seen := ParseSystemdUnitState(b.String())
-		if !seen {
-			t.Fatalf("expected seen=true for well-formed fields")
-		}
-		if st.loadState != ls || st.unitFileState != us || st.activeState != as {
-			t.Fatalf("parsed state mismatch: %+v", st)
-		}
-		wantActive := as == "active" || as == "activating" || as == "reloading" || as == "refreshing"
-		if st.ActiveOrStarting() != wantActive {
-			t.Fatalf("ActiveOrStarting=%v want %v for %s", st.ActiveOrStarting(), wantActive, as)
-		}
-		wantManaged := ls == "loaded" && (wantActive ||
-			us == "enabled" || us == "enabled-runtime" || us == "static" ||
-			us == "alias" || us == "indirect" || us == "generated")
-		if st.Managed() != wantManaged {
-			t.Fatalf("Managed=%v want %v (load=%s active=%s unit=%s)", st.Managed(), wantManaged, ls, as, us)
 		}
 	})
 }

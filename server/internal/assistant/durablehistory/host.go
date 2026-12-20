@@ -54,6 +54,11 @@ type Host interface {
 // function means the component folds with transcript-intrinsic boundaries only (unpaired calls and terminal signals).
 type PendingInteractionsFunc func(machine, sid string) []proto.Interaction
 
+// OpenPlanIDsFunc enumerates the task-plan ids still open and awaiting the owner's Start for one session. The root
+// supplies it from its plan store/live tasks so the background fold keeps a waiting plan card visible. A nil function
+// means no open-plan protection beyond transcript-intrinsic boundaries.
+type OpenPlanIDsFunc func(ctx context.Context, machine, sid string) []string
+
 // Option configures a Component at construction.
 type Option func(*Component)
 
@@ -63,6 +68,11 @@ func WithPendingInteractions(f PendingInteractionsFunc) Option {
 	return func(c *Component) { c.pendingInteractions = f }
 }
 
+// WithOpenPlanIDs supplies the open task-plan ids used to keep a waiting Start card visible during background folding.
+func WithOpenPlanIDs(f OpenPlanIDsFunc) Option {
+	return func(c *Component) { c.openPlanIDs = f }
+}
+
 // Component is durable conversation history, with its book: what changed, what was read, the probes, the retries and
 // the stores in flight; and the manager's origin book as Booked reads it.
 type Component struct {
@@ -70,6 +80,7 @@ type Component struct {
 	history             conversationHistoryBook
 	booked              conversationhistory.Book[struct{}]
 	pendingInteractions PendingInteractionsFunc
+	openPlanIDs         OpenPlanIDsFunc
 }
 
 // New is durable history on h, with an empty book.

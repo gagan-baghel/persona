@@ -259,10 +259,25 @@ func (e *Engine) FillCollectDocTitles(ctx context.Context, src ItemSource, sourc
 // Unlike List, untitled stubs (such as link stubs written by noteDoc) are included. Results are ordered newest first
 // (At, falling back to Seen) and capped at limit.
 func (e *Engine) BodylessItems(kinds []string, excludeSource string, limit int) []*Item {
+	out, _ := e.BodylessItemsFiltered(context.Background(), kinds, excludeSource, limit, time.Time{}, nil)
+	return out
+}
+
+// BodylessItemsFiltered is BodylessItems with visibility and observation-time filtering applied before the cap.
+func (e *Engine) BodylessItemsFiltered(ctx context.Context, kinds []string, excludeSource string, limit int,
+	observedSince time.Time, hide func(sensitive bool, category string) bool) ([]*Item, error) {
 	if limit <= 0 {
-		return nil
+		return nil, nil
 	}
+	return e.bodylessItemsFiltered(ctx, kinds, excludeSource, limit, observedSince, hide)
+}
+
+// bodylessItemsFiltered implements the read; a negative limit keeps every match for total-and-page callers.
+func (e *Engine) bodylessItemsFiltered(ctx context.Context, kinds []string, excludeSource string, limit int,
+	observedSince time.Time, hide func(sensitive bool, category string) bool) ([]*Item, error) {
+	filter := bodylessFilter{observedSince: observedSince, hide: hide}
 	sel := e.selection()
+	var memo VisibilityMemo
 	var out []*Item
 	for _, k := range kinds {
 		switch k {
@@ -270,8 +285,15 @@ func (e *Engine) BodylessItems(kinds []string, excludeSource string, limit int) 
 		default:
 			continue
 		}
-		for _, it := range e.Store.ItemsWithContent(k) {
-			if strings.TrimSpace(it.URL) == "" || strings.TrimSpace(it.Content) != "" || it.BodyHash != "" {
+		items, err := e.Store.ItemsContext(ctx, k)
+		if err != nil {
+			return nil, err
+		}
+		for _, it := range items {
+			if it.Kind == "" {
+				it.Kind = k
+			}
+			if strings.TrimSpace(it.URL) == "" || itemHasBody(it) || it.BodyHash != "" {
 				continue
 			}
 			owner := e.itemSource(it)
@@ -282,6 +304,9 @@ func (e *Engine) BodylessItems(kinds []string, excludeSource string, limit int) 
 				if x := sel.Item(owner, ItemDoc, it.ID); x != nil && !x.Read {
 					continue
 				}
+			}
+			if !filter.allows(k, it, &memo) {
+				continue
 			}
 			out = append(out, it)
 		}
@@ -302,10 +327,10 @@ func (e *Engine) BodylessItems(kinds []string, excludeSource string, limit int) 
 		}
 		return out[i].ID < out[j].ID
 	})
-	if len(out) > limit {
+	if limit > 0 && len(out) > limit {
 		out = out[:limit]
 	}
-	return out
+	return out, nil
 }
 
 // itemSource recovers legacy attribution only from an existing source chat.
@@ -701,36 +726,37 @@ func (s *searcher) scanAll(l []*dirEnt, keep ...func(*dirEnt) bool) {
 				return
 			}
 			if want(d) {
-				s.scan(d.path)
+				s.scan(d.fullPath(s.e.Store.Dir))
 			}
 		}
 		return
 	}
 	workers := max(1, min(8, runtime.NumCPU()))
-	var out []bool
+	var paths []string
 	for n := 64; len(l) > 0 && !s.full(); n = min(2*n, 8192) {
 		part := l[:min(n, len(l))]
 		l = l[len(part):]
-		out = append(out[:0], make([]bool, len(part))...)
+		paths = append(paths[:0], make([]string, len(part))...)
 		each(len(part), workers, func(i int) {
 			d := part[i]
 			if !want(d) {
-				out[i] = true
 				return
 			}
+			paths[i] = d.fullPath(s.e.Store.Dir)
 			if recordingViewFile(d.rel) {
 				return // not read from disk (searchText): the index does not have it
 			}
 			// A file that is gone is left to scan, which finds it so.
-			st := statFile(d.path)
-			out[i] = st.ok && s.filter.skip(d.rel, st)
+			if st := statFile(paths[i]); st.ok && s.filter.skip(d.rel, st) {
+				paths[i] = ""
+			}
 		})
-		for i, d := range part {
+		for _, path := range paths {
 			if s.full() {
 				return
 			}
-			if !out[i] {
-				s.scan(d.path)
+			if path != "" {
+				s.scan(path)
 			}
 		}
 	}
@@ -979,6 +1005,7 @@ func itemEntry(kind string, it *Item) Entry {
 		Relevance:           it.Relevance,
 		Tags:                it.Tags,
 		Updated:             it.At,
+		Seen:                it.Seen,
 		ModifiedAt:          it.ModifiedAt,
 		BodyState:           it.BodyState,
 		BodyBytes:           it.BodyBytes,

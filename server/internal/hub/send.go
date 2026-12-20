@@ -16,6 +16,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -669,7 +670,8 @@ func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (in
 	var out json.RawMessage
 	sid, _ := p["session_id"].(string)
 	turn := h.ttft.Dispatch(ctx, m.cfg.ID, sid) // definitive non-delivery or queued responses disarm below
-	err := m.call(rpc.WithTrace(ctx, hubttft.TimingOf(ctx).Trace()), "session.send", p, &out)
+	tp := cmp.Or(hubttft.TimingOf(ctx).Trace(), causaltrace.TraceparentOf(ctx))
+	err := m.call(rpc.WithLineage(rpc.WithTrace(ctx, tp), rpc.LineageID(causaltrace.LineageOf(ctx))), "session.send", p, &out)
 	turn.Returned(err == nil)
 	switch outcome := sendOutcome(err); {
 	case err == nil:

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/sessionexec"
@@ -38,9 +39,9 @@ const (
 
 func fastCodexDesktopHold(t *testing.T) {
 	t.Helper()
-	poll, grace := codexDesktopHoldPoll, codexDesktopStartGrace
-	codexDesktopHoldPoll, codexDesktopStartGrace = 10*time.Millisecond, time.Minute
-	t.Cleanup(func() { codexDesktopHoldPoll, codexDesktopStartGrace = poll, grace })
+	poll, grace := codexdesktop.HoldPoll, codexdesktop.StartGrace
+	codexdesktop.HoldPoll, codexdesktop.StartGrace = 10*time.Millisecond, time.Minute
+	t.Cleanup(func() { codexdesktop.HoldPoll, codexdesktop.StartGrace = poll, grace })
 }
 
 func turnText(t *testing.T, p map[string]any) string {
@@ -107,7 +108,7 @@ func TestSendCodexDesktopUnavailableNeverHoldsSilently(t *testing.T) {
 		t.Fatalf("delivery refusal = %q, want %q", err, want)
 	}
 	thread := codexDesktopQueue.thread(src)
-	if len(thread.held) != 0 {
+	if len(thread.Held()) != 0 {
 		t.Fatal("an unavailable delivery retained a message as accepted")
 	}
 }

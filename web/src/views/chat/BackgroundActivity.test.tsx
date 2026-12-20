@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-// Background activity holds exactly the rounds the main chat folds away. With push grading on, a finished relay round
-// whose reply is substantive stays on the main screen unless the owner opted in to folding routine relay replies
-// (`assistant.fold_routine_relay_replies`); the drawer must read that same switch so an opted-in folded reply is never
-// lost from both places. Every fixture is fictional.
+// Background activity holds exactly the rounds the chat folds away. Routine relay replies now fold by default as part
+// of the unified background fold (the retired `assistant.fold_routine_relay_replies` opt-in is tolerated from old
+// hubs but no longer changes the projection); the drawer must therefore show the same folded relay round. Every
+// fixture is fictional.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -109,29 +109,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function drawer(foldRoutineRelayReplies: boolean | undefined, main = SID) {
-  getState().assistant = { machine_id: MID, main, conversations: [], ...(foldRoutineRelayReplies === undefined ? {} : { fold_routine_relay_replies: foldRoutineRelayReplies }) };
+async function drawer(legacyRelayPreference: boolean | undefined, main = SID) {
+  // Old hubs may still send the retired field; it must be accepted and ignored by the new default fold.
+  getState().assistant = { machine_id: MID, main, conversations: [], ...(legacyRelayPreference === undefined ? {} : { fold_routine_relay_replies: legacyRelayPreference }) };
   setPushGrading(true);
   await act(async () => { root.render(<BackgroundActivity open onClose={() => {}} mid={MID} sid={SID} />); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   return [...document.querySelectorAll("[data-background-activity] > section[data-background-round]")];
 }
 
-describe("Background activity and the routine relay reply switch", () => {
-  it("holds the relay round the main chat folds when the owner opted in", async () => {
-    const rounds = await drawer(true);
+describe("Background activity and the unified routine-relay fold", () => {
+  it("holds the relay round the chat folds by default", async () => {
+    const rounds = await drawer(undefined);
     expect(rounds).toHaveLength(1);
     expect(rounds[0].textContent).toContain("Release desk");
   });
 
-  it("leaves a substantive relay reply to the main chat when the switch is off or absent", async () => {
-    expect(await drawer(false)).toHaveLength(0);
+  it("folds the relay whether an old hub sent the retired switch on or off", async () => {
+    expect(await drawer(false)).toHaveLength(1);
     act(() => root.render(<></>));
-    expect(await drawer(undefined)).toHaveLength(0);
+    expect(await drawer(true)).toHaveLength(1);
   });
 
-  it("reads the switch only for the main conversation, as the main chat does", async () => {
-    expect(await drawer(true, "another-main")).toHaveLength(0);
+  it("still shows the folded relay when the configured main id differs from the viewed sid", async () => {
+    expect(await drawer(undefined, "another-main")).toHaveLength(1);
   });
 });
 

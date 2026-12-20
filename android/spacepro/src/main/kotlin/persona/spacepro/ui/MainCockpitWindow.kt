@@ -171,6 +171,45 @@ private fun CockpitContent(
             onOpenSnapshot = { snapshot -> controller.openStarredSnapshot(snapshot, expectedHubGen = hubGen) },
         )
     }
+    val worktreeCallbacks = remember(controller, hubGen) {
+        WorktreeManagerCallbacks(
+            onRefreshMachine = { machineId -> controller.refreshMachineWorktrees(machineId, expectedHubGen = hubGen) },
+            onDismissFeedback = { machineId -> controller.dismissWorktreeMachineFeedback(machineId, expectedHubGen = hubGen) },
+            onLaunchAgentInWorktree = { machineId, ws ->
+                controller.startQuickAgentSession(
+                    machineId = machineId,
+                    cwd = ws.cwd,
+                    workspaceId = ws.sourceId,
+                    host = ws.source,
+                    expectedHubGen = hubGen,
+                )
+            },
+            onOpenCreate = { target -> controller.openCreateWorktree(target, expectedHubGen = hubGen) },
+            onCloseCreate = { controller.closeCreateWorktree(expectedHubGen = hubGen) },
+            onRetryPrepare = { sourceKey -> controller.prepareCreateWorktree(sourceKey, force = true, expectedHubGen = hubGen) },
+            onUseBasicCreate = { sourceKey -> controller.switchToBasicCreateWorktree(sourceKey, expectedHubGen = hubGen) },
+            onUpdateCreateDraft = { sourceKey, transform ->
+                controller.updateCreateWorktreeDraft(sourceKey, expectedHubGen = hubGen, transform = transform)
+            },
+            onSearchSources = { sourceKey, query ->
+                controller.searchWorktreeSources(sourceKey, query, expectedHubGen = hubGen)
+            },
+            onSavePreset = { sourceKey, name, dirs ->
+                controller.saveWorktreePreset(sourceKey, name, dirs, expectedHubGen = hubGen)
+            },
+            onSubmitCreate = { sourceKey -> controller.submitCreateWorktree(sourceKey, expectedHubGen = hubGen) },
+            onResetCreated = { sourceKey -> controller.resetCreatedWorktree(sourceKey, expectedHubGen = hubGen) },
+            onOpenRename = { target -> controller.openRenameWorktree(target, expectedHubGen = hubGen) },
+            onCloseRename = { controller.closeRenameWorktree(expectedHubGen = hubGen) },
+            onConfirmRename = { target, newName -> controller.renameWorktree(target, newName, expectedHubGen = hubGen) },
+            onOpenDelete = { target -> controller.openAndPreviewDeleteWorktree(target, expectedHubGen = hubGen) },
+            onCloseDelete = { controller.closeDeleteWorktree(expectedHubGen = hubGen) },
+            onConfirmDelete = { target, discard, delBranch ->
+                controller.confirmDeleteWorktree(target, discard, delBranch, expectedHubGen = hubGen)
+            },
+            onReconcileDelete = { target -> controller.reconcileDeleteWorktree(target, expectedHubGen = hubGen) },
+        )
+    }
     val terminalPaneCallbacks = remember(controller, hubGen) {
         TerminalPaneCallbacks(
             onRefreshPanes = { machineId -> controller.refreshMachineTerminalPanes(machineId, expectedHubGen = hubGen) },
@@ -628,6 +667,7 @@ private fun CockpitContent(
                                             controller.requestSecondOpinion(targetKey, req)
                                         },
                                         terminalPaneCallbacks = terminalPaneCallbacks,
+                                        worktreeCallbacks = worktreeCallbacks,
                                         onLoadMachineHistory = { machineId, range, hubGen ->
                                             controller.loadMachineMetricsHistory(machineId, range, hubGen)
                                         },
@@ -972,8 +1012,76 @@ private fun CockpitDetail(
         onRefreshSessionReview = { key -> controller.refreshSessionReview(key, expectedHubGen = detailHubGen) },
         onStartSessionReview = { key, req -> controller.startSessionReview(key, req, expectedHubGen = detailHubGen) },
         onCloseSessionReviewPicker = { key -> controller.closeSessionReviewPicker(key, expectedHubGen = detailHubGen) },
-        onRefreshSessionFiles = controller::refreshSessionFiles,
-        onToggleSessionFileDiff = controller::toggleSessionFileDiff,
+        sessionFilesActions = remember(controller, detailHubGen) {
+            SessionFilesActions(
+                onRefreshChanges = { key -> controller.refreshSessionFiles(key, expectedHubGen = detailHubGen) },
+                onToggleDiff = { key, path, staged ->
+                    controller.toggleSessionFileDiff(key, path, staged, expectedHubGen = detailHubGen)
+                },
+                onSelectTab = { key, tab ->
+                    controller.selectSessionFilesTab(key, tab, expectedHubGen = detailHubGen)
+                },
+                onBrowseDirectory = { key, path, force ->
+                    controller.browseSessionDirectory(key, path, forceRefresh = force, expectedHubGen = detailHubGen)
+                },
+                onNavigateUp = { key ->
+                    controller.navigateSessionDirectoryUp(key, expectedHubGen = detailHubGen)
+                },
+                onUpdateFileSearch = { key, query ->
+                    controller.updateSessionFileSearch(key, query, expectedHubGen = detailHubGen)
+                },
+                onOpenFilePreview = { key, path ->
+                    controller.openSessionFilePreview(key, path, expectedHubGen = detailHubGen)
+                },
+                onCloseFilePreview = { key ->
+                    controller.closeSessionFilePreview(key, expectedHubGen = detailHubGen)
+                },
+                gitWrite = SessionGitWriteActions(
+                    onDismissFeedback = { key ->
+                        controller.dismissSessionGitWriteFeedback(key, expectedHubGen = detailHubGen)
+                    },
+                    onStageFiles = { key, paths, unstage ->
+                        controller.stageSessionGitFiles(key, paths, unstage, expectedHubGen = detailHubGen)
+                    },
+                    onStageAll = { key, unstage ->
+                        controller.stageAllSessionGitFiles(key, unstage, expectedHubGen = detailHubGen)
+                    },
+                    onCommit = { key, message ->
+                        controller.commitSessionGitChanges(key, message, expectedHubGen = detailHubGen)
+                    },
+                    onPull = { key ->
+                        controller.pullSessionGitBranch(key, expectedHubGen = detailHubGen)
+                    },
+                    onPush = { key, setUpstream ->
+                        controller.pushSessionGitBranch(key, setUpstream, expectedHubGen = detailHubGen)
+                    },
+                    onLoadBranches = { key ->
+                        controller.loadSessionGitBranches(key, expectedHubGen = detailHubGen)
+                    },
+                    onSwitchOrCreateBranch = { key, branch, create ->
+                        controller.switchOrCreateSessionGitBranch(key, branch, create, expectedHubGen = detailHubGen)
+                    },
+                    onLoadStashes = { key ->
+                        controller.loadSessionGitStashes(key, expectedHubGen = detailHubGen)
+                    },
+                    onPushStash = { key, message ->
+                        controller.pushSessionGitStash(key, message, expectedHubGen = detailHubGen)
+                    },
+                    onMutateStash = { key, entry, op ->
+                        controller.mutateSessionGitStash(key, entry, op, expectedHubGen = detailHubGen)
+                    },
+                    onLoadPullRequest = { key ->
+                        controller.loadSessionGitPullRequest(key, expectedHubGen = detailHubGen)
+                    },
+                    onCreatePullRequest = { key, title, body, draft ->
+                        controller.createSessionGitPullRequest(key, title, body, draft = draft, expectedHubGen = detailHubGen)
+                    },
+                    onMergePullRequest = { key, number, method, auto, autoOff ->
+                        controller.mergeSessionGitPullRequest(key, number, method, auto, autoOff, expectedHubGen = detailHubGen)
+                    },
+                ),
+            )
+        },
         agentLifecycleActions = remember(controller, detailHubGen) {
             AgentLifecycleActions(
                 onTogglePin = { key -> controller.toggleAgentPin(key, expectedHubGen = detailHubGen) },

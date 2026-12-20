@@ -471,7 +471,7 @@ export struct PhoneBackgroundActivity {
       const expansion = await this.transcript?.expandBackgroundFold(item.id);
       if (!this.current(ticket) || !expansion) return;
       const next = new Map(this.backgroundExpansions);
-      next.set(item.id, expansion.items);
+      next.set(item.id, expansion.items.slice());
       this.backgroundExpansions = next;
     } catch (error) { if (this.current(ticket)) this.error = (error as Error).message; }
   }
@@ -656,7 +656,7 @@ export struct PhoneBackgroundActivity {
         this.disclosure(this.unifiedSummaryLabel(), 'unified-background', 'unified-background-summary')
         if (this.opened.includes('unified-background')) {
           Column({ space: 6 }) {
-            ForEach(this.unifiedSummary.categories, (category: UnifiedCategoryView) => {
+            ForEach(this.unifiedSummary.categories.slice(), (category: UnifiedCategoryView) => {
               Row() {
                 Text(tr(category.labelKey))
                   .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))

@@ -54,10 +54,6 @@ var shellClaudeConfigDir = func(ctx context.Context) string {
 	return claude.LastShellLine(string(out))
 }
 
-var modernClaudeConfig = claude.ModernClaudeConfig
-
-var claudeOnboardingVerdict = claude.OnboardingVerdict
-
 // onboardingBlockHint turns the interactive start's generic readiness timeout into the unfinished-setup error.
 func (n *Node) onboardingBlockHint(ctx context.Context) string {
 	ready, known := n.claudeOnboardingReady(ctx)

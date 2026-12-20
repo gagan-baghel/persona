@@ -1448,7 +1448,9 @@ extension PairView {
         let trimmedURL = url.trimmingCharacters(in: .whitespaces)
         let trimmedToken = link?.config.token ?? token.trimmingCharacters(in: .whitespaces)
         guard let u = link?.config.url ?? URL(string: trimmedURL) else { return }
-        let config = ServerConfig(url: u, token: trimmedToken, access: HubAccess(clientID: accessID, clientSecret: accessSecret))
+        let preserved = link?.config ?? (scannedLink?.config.url == u && scannedLink?.config.token == trimmedToken ? scannedLink?.config : nil)
+        let config = ServerConfig(url: u, token: trimmedToken, access: HubAccess(clientID: accessID, clientSecret: accessSecret),
+                                  spkiPin: preserved?.spkiPin, spkiPinNext: preserved?.spkiPinNext)
         let effective: PairingLink
         if var given = link {
             given.config = config

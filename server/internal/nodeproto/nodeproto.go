@@ -68,6 +68,27 @@ const SessionsSearch = "sessions_search_v1"
 // stopping anything; callers must never fall back to unconditional session.stop.
 const StopIfIdle = "session.stop_if_idle"
 
+// RetireGuarded is the guarded retirement RPC with expected_rev / expected_updated_at CAS.
+const RetireGuarded = "session.retire_guarded"
+
+// SessionClose is the direct runtime/session close RPC routed on the cancellable retirement channel.
+const SessionClose = "session.close"
+
+// SessionArchiveGuarded is the retirement-token-guarded native archive RPC routed on the cancellable retirement channel.
+const SessionArchiveGuarded = "session.archive_guarded"
+
+// SupportsRetireCancel reports whether method forwards cancellation over the retirement lane.
+func SupportsRetireCancel(method string) bool {
+	return method == StopIfIdle || method == RetireGuarded || method == SessionClose || method == SessionArchiveGuarded
+}
+
+// FallsBackToLegacyCall reports whether a retirement-lane method may fall back to the legacy device call
+// channel when an older hub/manager rejects the expanded retirement lane with invalid_params.
+// Autonomous guarded retirement (session.retire_guarded) requires end-to-end cancellation and must never fall back.
+func FallsBackToLegacyCall(method string) bool {
+	return method == SessionClose
+}
+
 // ExternalLauncherInventory is optional source-scoped discovery from a trusted node-local adapter registration.
 // It is announced dynamically only while that registration is enabled, never as execution authority.
 const ExternalLauncherInventory = "external_launcher_inventory_v1"
@@ -331,13 +352,16 @@ const ResumeWindowSeconds = 30
 // ping comes up to 30 s later and its silence check takes 15 s more, then it tries. The node keeps it past all that.
 const ResumeKeepSeconds = 60
 
+// MethodDebugTraceQuery queries a node's local bounded causal trace ring buffer on the control lane.
+const MethodDebugTraceQuery = "debug.trace_query"
+
 // ControlLane and BulkLane say which messages of a framed node connection go on those lanes (rpc.Peer.EnableLanes,
 // docs/protocol/protocol.md "Lanes"): a method names a request and its answer, an event itself. Every other request and
 // answer goes on the interactive lane, every other event on the events lane, rpc.cancel on control. Both ends use these
 // lists; a name one end does not know only changes the order its own side writes in.
 var (
-	// ControlLane: the heartbeat, and the port streams' credit, which bulk waits for.
-	ControlLane = []string{"ping", "stream.ack"}
+	// ControlLane: the heartbeat, trace diagnostics, and the port streams' credit, which bulk waits for.
+	ControlLane = []string{"ping", "stream.ack", MethodDebugTraceQuery}
 	// BulkLane: what carries a file's or a package's bytes, and a forwarded port's.
 	BulkLane = []string{"file.chunk", "file.read", "file.upload.chunk", "node.update.chunk", "stream.data"}
 	// NodeCreditReplies: the node's answers that can run to megabytes (a page of a transcript, an item whole, an

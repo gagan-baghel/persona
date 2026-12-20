@@ -32,13 +32,26 @@ func seconds(n int) time.Duration { return time.Duration(n) * time.Second }
 
 // Observe uses the manager observation time, never a future probe timestamp.
 // A heartbeat can only reset the stall timer for sources without a cursor requirement.
-func Observe(j w.Job, s w.JobSnapshot) w.Job { return observe(j, s, false) }
+func Observe(j w.Job, s w.JobSnapshot) w.Job {
+	return observe(j, s, false, false, false, false)
+}
 
 // ObserveStartup keeps the manager's first-scan grace for probe outages while
 // still recording when an unavailable interval began.
-func ObserveStartup(j w.Job, s w.JobSnapshot) w.Job { return observe(j, s, true) }
+func ObserveStartup(j w.Job, s w.JobSnapshot) w.Job {
+	return observe(j, s, true, false, false, false)
+}
 
-func observe(j w.Job, s w.JobSnapshot, inGrace bool) w.Job {
+// ObserveWithRate adds a confirmed throughput regression to the ordinary
+// progress decision. hold keeps a latched throughput episode open while a
+// restarted tracker still lacks enough baseline evidence. workAdvanced lets a
+// monotonically increasing processed counter serve as progress for lines that
+// do not require a cursor.
+func ObserveWithRate(j w.Job, s w.JobSnapshot, degraded, hold, workAdvanced bool) w.Job {
+	return observe(j, s, false, degraded, hold, workAdvanced)
+}
+
+func observe(j w.Job, s w.JobSnapshot, inGrace, rateDegraded, rateHold, workAdvanced bool) w.Job {
 	now := j.UpdatedAt
 	previousObserved := j.ObservedState
 	j.LastPolledAt = &now
@@ -52,7 +65,8 @@ func observe(j w.Job, s w.JobSnapshot, inGrace bool) w.Job {
 		j.IdleTicks = 0
 	}
 	s.Cursor = model.ParseText(s.Cursor).Wire()
-	progress := model.ParseProgress(s.Cursor != "" && s.Cursor != j.LastCursor, after(s.ProgressAt, j.LastProgressAt) && !s.ProgressAt.After(now), j.RequireCursorMove)
+	progress := model.ParseProgress(s.Cursor != "" && s.Cursor != j.LastCursor,
+		(after(s.ProgressAt, j.LastProgressAt) && !s.ProgressAt.After(now)) || workAdvanced, j.RequireCursorMove)
 	if j.CursorChangedAt == nil || progress.Advanced() {
 		j.CursorChangedAt = &now
 	}
@@ -128,6 +142,13 @@ func observe(j w.Job, s w.JobSnapshot, inGrace bool) w.Job {
 		// returns; the persisted stop interval survives a manager restart.
 		alert = "stalled"
 	}
+	rateActive := (rateDegraded || rateHold) && s.State == w.StateRunning && !expected
+	if rateActive {
+		// Throughput degradation uses the existing stalled episode, reminders,
+		// acknowledgement and escalation machinery. Its diagnostic subtype is
+		// kept separately so the stable episode identity does not change.
+		alert = "stalled"
+	}
 	if s.State == w.StateResting && alert == "healthy" && s.ResumeAt.After(now) {
 		j.NextPollAt = now.Add(min(max(5*time.Minute, seconds(j.PollIntervalSec)), s.ResumeAt.Sub(now)))
 	}
@@ -149,6 +170,12 @@ func observe(j w.Job, s w.JobSnapshot, inGrace bool) w.Job {
 	if stallEpisode(episodePrior) && stallEpisode(alert) {
 		// overdue and unavailable are diagnostic phases of one stalled chain.
 		episodePrior = alert
+	}
+	if rateActive {
+		latest = "throughput_degraded"
+		if !stallEpisode(episodePrior) {
+			reason = "throughput_degraded"
+		}
 	}
 	episode := model.ParseEpisode(episodePrior, alert, j.ReasonCode, reason)
 	if episode.Changed() {

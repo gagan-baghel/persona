@@ -1,6 +1,7 @@
 package durablehistory
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -36,16 +37,26 @@ func itoaTest(n int) string {
 // TestFinalizeItemsBackgroundThenWork proves the two folds compose cleanly: a whole background run becomes one
 // scope=background placeholder without nested work folds, while ordinary real turns still get FoldWork.
 func TestFinalizeItemsBackgroundThenWork(t *testing.T) {
+	toolUse := func(seq int, id, name string) proto.Item {
+		return proto.Item{ID: "c" + itoaTest(seq), Seq: seq, Role: "assistant", Kind: proto.KindToolUse,
+			ToolUseID: id, ToolName: name, ToolInput: []byte(`{"command":"date"}`)}
+	}
+	toolResult := func(seq int, id string) proto.Item {
+		return proto.Item{ID: "r" + itoaTest(seq), Seq: seq, Role: "user", Kind: proto.KindToolResult,
+			ToolUseID: id, Text: "ok"}
+	}
+	// The background rounds end on a paired tool call/result; a bare substantive final answer is a protected
+	// owner-visible reply and must not be folded (review #4).
 	items := []proto.Item{
 		{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "real question"},
 		bgText(2, "real answer"),
 		bgClose(3),
 		bgSourceUser(10, "patrol", proto.SourcePatrol),
-		bgText(11, "patrol answer"),
-		bgClose(12),
+		bgText(11, "patrol checked"),
+		toolUse(12, "p1", "Bash"), toolResult(13, "p1"), bgClose(14),
 		bgSourceUser(20, "relay", proto.SourceConversation),
-		bgText(21, "relay answer"),
-		bgClose(22),
+		bgText(21, "relay checked"),
+		toolUse(22, "r1", "Bash"), toolResult(23, "r1"), bgClose(24),
 	}
 	p := Params{FoldWork: true, FoldBackground: true, Turns: 2}
 	got := FinalizeItems(items, p)
@@ -62,7 +73,7 @@ func TestFinalizeItemsBackgroundThenWork(t *testing.T) {
 		t.Fatalf("want one merged background fold, got %d: %+v", bgFolds, got)
 	}
 	// Raw input must remain untouched (persistence stores originals).
-	if len(items) != 9 || items[2].Kind != "turn_duration" || items[3].Kind != proto.KindText {
+	if len(items) != 13 || items[2].Kind != "turn_duration" || items[3].Kind != proto.KindText {
 		t.Fatal("FinalizeItems mutated its input")
 	}
 }
@@ -94,6 +105,58 @@ func TestFinalizeItemsBackgroundRespectsPendingIDs(t *testing.T) {
 		if it.Kind == proto.KindFold && it.Fold != nil && it.Fold.Scope == proto.FoldScopeBackground {
 			t.Fatalf("active pending card must not fold: %+v", it.Fold)
 		}
+	}
+}
+
+// TestFinalizeItemsBackgroundRespectsActivePlanIDs proves an open task plan's plan_id reaches the pure fold and keeps
+// its Start card visible; a plan id outside the active set still folds (review #8).
+func TestFinalizeItemsBackgroundRespectsActivePlanIDs(t *testing.T) {
+	items := []proto.Item{
+		bgSourceUser(10, "supervise", proto.SourceSupervision),
+		{ID: "c11", Seq: 11, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "plan-1", ToolName: "task_plan",
+			ToolInput: []byte(`{"plan_id":"plan-open-1"}`)},
+		{ID: "r12", Seq: 12, Role: "user", Kind: proto.KindToolResult, ToolUseID: "plan-1",
+			Text: `{"plan_id":"plan-open-1","state":"open"}`},
+		bgClose(13),
+	}
+	protected := FinalizeItems(items, Params{FoldBackground: true, ActivePlanIDs: []string{"plan-open-1"}})
+	for _, it := range protected {
+		if it.Kind == proto.KindFold && it.Fold != nil && it.Fold.Scope == proto.FoldScopeBackground {
+			t.Fatalf("open plan card must not fold: %+v", it.Fold)
+		}
+	}
+	folded := FinalizeItems(items, Params{FoldBackground: true, ActivePlanIDs: []string{"plan-other"}})
+	if got := countDHBackgroundFolds(folded); got != 1 {
+		t.Fatalf("non-active plan receipt should fold, folds=%d: %+v", got, folded)
+	}
+}
+
+func countDHBackgroundFolds(items []proto.Item) int {
+	n := 0
+	for _, it := range items {
+		if it.Kind == proto.KindFold && it.Fold != nil && it.Fold.Scope == proto.FoldScopeBackground {
+			n++
+		}
+	}
+	return n
+}
+
+// TestWithOpenPlanIDsResolvesOpenPlanIDs proves the root-injected plan reader reaches the fold O(1) set.
+func TestWithOpenPlanIDsResolvesOpenPlanIDs(t *testing.T) {
+	var gotMachine, gotSession string
+	c := New(nil, WithOpenPlanIDs(func(_ context.Context, machine, sid string) []string {
+		gotMachine, gotSession = machine, sid
+		return []string{"plan-1", "plan-2"}
+	}))
+	ids := c.backgroundOpenPlanIDs(context.Background(), "pc", "s1")
+	if gotMachine != "pc" || gotSession != "s1" {
+		t.Fatalf("callback args=%q,%q want pc,s1", gotMachine, gotSession)
+	}
+	if len(ids) != 2 || ids[0] != "plan-1" || ids[1] != "plan-2" {
+		t.Fatalf("ids=%v want [plan-1 plan-2]", ids)
+	}
+	if ids := New(nil).backgroundOpenPlanIDs(context.Background(), "pc", "s1"); ids != nil {
+		t.Fatalf("without injection ids=%v want nil", ids)
 	}
 }
 

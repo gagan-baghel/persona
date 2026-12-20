@@ -101,3 +101,42 @@ func DesktopDataDirs(appDataEnv, home string) []string {
 		filepath.Join(home, ".gemini", "antigravity-ide"),
 	}
 }
+
+// ReadLiveDesktopHub scans <dir>/daemon/hub_<port>.json and returns the newest live desktop hub descriptor.
+func ReadLiveDesktopHub(dir string, owned func(os.FileInfo) bool, alive func(pid, port int) bool) (DesktopHub, bool) {
+	if dir == "" {
+		return DesktopHub{}, false
+	}
+	daemonDir := filepath.Join(dir, "daemon")
+	entries, err := os.ReadDir(daemonDir)
+	if err != nil {
+		return DesktopHub{}, false
+	}
+	var selected DesktopHub
+	var modified time.Time
+	for _, entry := range entries {
+		name := entry.Name()
+		if !HubFileName(name) {
+			continue
+		}
+		path := filepath.Join(daemonDir, name)
+		linfo, err := os.Lstat(path)
+		if err != nil || !linfo.Mode().IsRegular() || linfo.Size() <= 0 || linfo.Size() > 16384 {
+			continue
+		}
+		if owned != nil && !owned(linfo) {
+			continue
+		}
+		raw, ok := ReadHubFileBytes(path, linfo, os.SameFile, owned)
+		if !ok {
+			continue
+		}
+		live, ok := ParseHubDescriptor(raw, name, alive)
+		if !ok {
+			continue
+		}
+		chosen, at := SelectHub(selected, modified, live, linfo.ModTime())
+		selected, modified = DesktopHub{Dir: dir, PID: chosen.PID, HTTPPort: chosen.HTTPPort, CSRFToken: chosen.CSRFToken}, at
+	}
+	return selected, selected.HTTPPort != 0
+}

@@ -41,6 +41,11 @@ type JobSnapshot struct {
 	// Expected marks a user- or administrator-requested stop. It stays visible
 	// as paused state but is not an incident or a broken chain carrier.
 	Expected bool `json:"expected,omitempty"`
+	// LongRunning is an optional generic declaration that this job is an
+	// internal long-running line. The manager may enroll it in supervised-job
+	// radar discovery and derive throughput from Processed/Done. It carries no
+	// provider-specific meaning.
+	LongRunning bool `json:"long_running,omitempty"`
 }
 
 type JobID string
@@ -85,10 +90,12 @@ type JobHint struct {
 	JobKey      string
 }
 type ProbeSpec struct {
-	Args   wire.MCPToolArguments `json:"probe_args,omitempty"`
-	Source string                `json:"source,omitempty"`
-	JobKey string                `json:"job_key,omitempty"`
-	Tool   string                `json:"tool,omitempty"`
+	// Manager-owned recovery reference in the existing job JSON, never a probe argument.
+	HealthyRate float64               `json:"healthy_rate,omitempty"`
+	Args        wire.MCPToolArguments `json:"probe_args,omitempty"`
+	Source      string                `json:"source,omitempty"`
+	JobKey      string                `json:"job_key,omitempty"`
+	Tool        string                `json:"tool,omitempty"`
 }
 
 // Job is the persisted manager projection. Revision guards an observation

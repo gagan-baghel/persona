@@ -247,7 +247,6 @@ func (d resumeBuildDeps) ReadonlyHooksPlugin() string { return d.n.readonlyHooks
 func (d resumeBuildDeps) MCPSuffix(spec herdr.Launch, q func(string) string) string {
 	return d.n.agentMCPCommandSuffix(spec, q)
 }
-
 func (d resumeBuildDeps) LocalEnvironment(name, value, command string) string {
 	return localEnvironment(name, value, command)
 }
@@ -257,7 +256,6 @@ func (d resumeBuildDeps) AgentCommand(cmd string, q func(string) string, shells 
 func (d resumeBuildDeps) AgentStartCommand(cmd string, q func(string) string, shells ...string) string {
 	return d.n.agentStartCommand(cmd, q, shells...)
 }
-
 func (d resumeBuildDeps) RestoreShells(home string) []string { return herdrRestoreShells(home) }
 func (d resumeBuildDeps) PaneShell() string                  { return herdrPaneShell() }
 func (d resumeBuildDeps) PSPane(shells ...string) bool       { return powerShellPane(shells...) }
@@ -267,7 +265,6 @@ func (d resumeBuildDeps) ModeFlags(mode, effort string) string { return modeFlag
 func (d resumeBuildDeps) PlanThenFlags(mode, then string) string {
 	return planThenFlags(mode, then)
 }
-
 func (d resumeBuildDeps) OmpKnownFile(id string) string { return d.n.ompKnownFile(id) }
 func (d resumeBuildDeps) LocalInvocation(program string, q func(string) string) string {
 	return localInvocation(program, q)
@@ -365,6 +362,9 @@ func (d resumeBuildDeps) MarkDroppedResume(server string) {
 // --- BackfillDeps / FollowDeps: state, layout and settings seams ----------
 
 func (d resumeBuildDeps) StateView(id string) (herdr.BackfillState, bool) {
+	if d.n.state == nil {
+		return herdr.BackfillState{}, false
+	}
 	st, ok := d.n.state.get(id)
 	if !ok {
 		return herdr.BackfillState{}, false

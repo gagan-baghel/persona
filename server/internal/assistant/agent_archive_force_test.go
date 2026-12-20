@@ -364,10 +364,12 @@ func TestForceArchiveCardOutcomes(t *testing.T) {
 			got := map[string]proto.Resolution{}
 			for _, kind := range []string{proto.IxPermission, proto.IxPlan, proto.IxScreen} {
 				ix := proto.Interaction{ID: "card-" + kind, MachineID: "mac", SessionID: row.SessionID, Kind: kind, ExpiresAt: time.Now().Add(time.Hour)}
+				ft.s.fleet.mu.Lock()
 				ft.s.ixMapLocked()[ix.ID] = &pending{ix: ix, local: func(_ context.Context, r proto.Resolution) error {
 					got[kind] = r
 					return nil
 				}}
+				ft.s.fleet.mu.Unlock()
 			}
 			_, err := archiveTool(t, ft, "agent_archive", map[string]any{"machine": "mac", "session_id": row.SessionID, "force": true})
 			if status == proto.StatusWorking {
@@ -399,5 +401,26 @@ func TestForceArchiveCardOutcomes(t *testing.T) {
 				t.Fatal("cards remain pending")
 			}
 		})
+	}
+}
+
+func TestForceArchiveOnlyResolvesCapturedPrecheckInteractions(t *testing.T) {
+	ft, row := closeTestService(t, func(s *proto.Session) { s.Status, s.State = proto.StatusBlocked, proto.StateNeedsYou })
+	setSettings(t, ft.s, func(v *Settings) { v.Main = "conv1" })
+	origResolved, lateResolved := false, false
+	addPending := func(id string, flag *bool) {
+		ft.s.fleet.mu.Lock()
+		ft.s.ixMapLocked()[id] = &pending{ix: proto.Interaction{ID: id, MachineID: "mac", SessionID: row.SessionID, Kind: proto.IxPermission, ExpiresAt: time.Now().Add(time.Hour)}, local: func(context.Context, proto.Resolution) error { *flag = true; return nil }}
+		ft.s.fleet.mu.Unlock()
+	}
+	addPending("orig-perm", &origResolved)
+	ft.d.machines["mac"].call = func(method string, _ json.RawMessage) (any, error) {
+		if method == "session.close" {
+			addPending("late-perm", &lateResolved)
+		}
+		return map[string]any{}, nil
+	}
+	if err := ft.s.forceArchiveConfirmation(context.Background(), "mac", row.SessionID); err != nil || !origResolved || lateResolved {
+		t.Fatalf("forceArchiveConfirmation err=%v orig=%v late=%v", err, origResolved, lateResolved)
 	}
 }

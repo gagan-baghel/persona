@@ -252,15 +252,6 @@ func TestParentAgentIDOnTheWireAndInTheListKey(t *testing.T) {
 	}
 }
 
-func TestLoopsBack(t *testing.T) {
-	parents := map[string]string{"a": "b", "b": "a", "c": "a", "d": "e"}
-	for id, want := range map[string]bool{"a": true, "b": true, "c": false, "d": false, "x": false} {
-		if got := loopsBack(id, parents); got != want {
-			t.Errorf("loopsBack(%s) = %v, want %v", id, got, want)
-		}
-	}
-}
-
 // A session can have several entries in the index: one under each account's directory, and older ones left behind
 // that still name the transcript it ran before it went on in another. The most recently active entry describes the
 // session, whichever file is read last (#15262): a side session is drawn under its parent's current transcript, and the

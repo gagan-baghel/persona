@@ -102,7 +102,7 @@ func TestHerdrTUISetModeGivesUpOnBypass(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 	var want []string
-	for range 6 { // len(tuiModeCycle) + 1
+	for range 6 { // a full TUI mode cycle plus one extra shift+tab
 		want = append(want, readVisible("w1:p1"), sendKeys("w1:p1", "shift+tab"))
 	}
 	assertTrace(t, f.trace(), want)

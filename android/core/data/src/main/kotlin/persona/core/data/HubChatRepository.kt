@@ -172,12 +172,14 @@ class HubChatRepository(
      */
     private val backgroundFoldEnabled = java.util.concurrent.ConcurrentHashMap<SessionKey, Boolean>()
 
-    override fun setBackgroundFoldRequest(session: SessionKey, enabled: Boolean) {
+    override suspend fun setBackgroundFoldRequest(session: SessionKey, enabled: Boolean) {
         val previous = backgroundFoldEnabled.put(session, enabled)
-        // The first eligible policy can land after the cold-open latest read raced without the hint. Re-read once with
-        // the flag so a fold-aware hub returns its server background placeholders; later toggles need no refetch because
-        // the client coalesces the rounds it already holds itself.
-        if (enabled && previous != true) {
+        val previousEnabled = previous == true
+        // Any real policy change re-reads with the new hint so the snapshot is rebuilt from the hub's answer:
+        // off -> on gains server background placeholders after a cold-open race; on -> off must drop those
+        // placeholders and restore the per-round view (a Reload replaces the window and discards older pages),
+        // matching the web's bidirectional reloadForFoldMode (#35946 follow-up). Repeated same values are no-ops.
+        if (previousEnabled != enabled) {
             val entry = existing(session) ?: return
             dispatch(entry, listOf(Action.FetchLatest()))
         }

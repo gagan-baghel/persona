@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import changed_ratchets
 import ui_placement_parity as parity
 import ui_placement_ratchet as ratchet
-from ui_governance import discovery, pages, policy, registry, slots
+from ui_governance import approvals, discovery, pages, policy, registry, slots
 
 ROOT = Path(__file__).resolve().parents[2]
 HOST = "web/src/views/ConversationActions.tsx"
@@ -630,6 +630,74 @@ class InventoryTests(unittest.TestCase):
                 self.assertIn(f"must be hidden, not {value}", expanded)
         self.assertEqual(policy.failures({}, project("hidden", "hidden")), [])
         self.assertEqual(policy.failures(project("hidden", "hidden"), project("hidden", "hidden", '"web", "ios"')), [])
+
+    APPROVED_ROW = {"entry": "core/shell.example-entry", "region": "core/shell.example",
+                    "scopes": ["web:compact", "web:regular"], "default": "pinned",
+                    "approval": {"source": "#1", "date": "2026-12-20", "words": "Show it by default."}}
+
+    def test_an_approved_default_admits_only_its_own_scope_entry_and_value(self):
+        def project(value, hosts='"web"'):
+            return parity.server_projection({CATALOG + "recommendation.go": f'''
+                func publicRecommendation() assistantwire.UIPlacementRecommendation {{
+                    return recommendation([]assistantwire.UIPlacementBucket{{
+                        {{Scope: "global", RegionID: "core/shell.example", Entries: []assistantwire.UIPlacementEntry{{
+                            hostedPlacement("core/shell.example-entry", {value}, {hosts}),
+                        }}}},
+                    }})
+                }}'''})
+
+        approved = approvals.parse(json.dumps({"approved": [self.APPROVED_ROW]}))
+        self.assertEqual(policy.failures({}, project("pinned"), approved), [])
+        # Without the table the same default is refused at both sizes, as before.
+        self.assertEqual(len(policy.failures({}, project("pinned"))), 2)
+        # Another value is refused and names the approval it missed.
+        problems = policy.failures({}, project("more"), approved)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(all("must be hidden, not more (approved: pinned, #1)" in p for p in problems), problems)
+        # Another host is not approved.
+        problems = policy.failures({}, project("pinned", '"web", "android"'), approved)
+        self.assertEqual(sorted(p.split()[0] for p in problems), ["android:compact", "android:regular"], problems)
+        # It approves where an entry starts, not raising one that exists.
+        problems = policy.failures(project("hidden"), project("pinned"), approved)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(all("increases exposure: hidden -> pinned" in p for p in problems), problems)
+
+    def test_the_approved_defaults_table_names_each_row_exactly(self):
+        row = self.APPROVED_ROW
+        self.assertEqual(approvals.parse(None), {})
+        self.assertEqual(approvals.parse('{"approved": []}'), {})
+        parsed = approvals.parse(json.dumps({"approved": [row]}).encode())
+        self.assertEqual({str(key) for key in parsed}, {"web:compact core/shell.example: core/shell.example-entry",
+                                                         "web:regular core/shell.example: core/shell.example-entry"})
+        self.assertEqual(set(parsed.values()), {approvals.Approval("pinned", "#1", "2026-12-20")})
+        approval = row["approval"]
+        for name, edit in (
+            ("hidden needs no row", {"default": "hidden"}),
+            ("unknown value", {"default": "shown"}),
+            ("scope without a size", {"scopes": ["web"]}),
+            ("no scopes", {"scopes": []}),
+            ("a scope twice", {"scopes": ["web:regular", "web:regular"]}),
+            ("not a placement ID", {"entry": "shell.example-entry"}),
+            ("source without #", {"approval": {**approval, "source": "1"}}),
+            ("date out of shape", {"approval": {**approval, "date": "20-12-2026"}}),
+            ("no words", {"approval": {**approval, "words": " "}}),
+            ("approval field missing", {"approval": {"source": "#1", "date": "2026-12-20"}}),
+            ("extra field", {"note": "x"}),
+        ):
+            with self.subTest(name), self.assertRaises(ValueError):
+                approvals.parse(json.dumps({"approved": [{**row, **edit}]}))
+        for table in ('[]', '{"rows": []}', json.dumps({"approved": [row, row]})):
+            with self.subTest(table=table[:20]), self.assertRaises(ValueError):
+                approvals.parse(table)
+        # The repository's own table reads, and every row names a source and the owner's words.
+        own = approvals.parse((ROOT / approvals.PATH).read_bytes())
+        self.assertTrue(all(value.source.startswith("#") for value in own.values()))
+        before, after = approvals.parse(json.dumps({"approved": [row]})), approvals.parse(json.dumps({"approved": [
+            {**row, "scopes": ["web:regular"], "default": "more"}]}))
+        self.assertEqual(approvals.changes(before, after), [
+            "approved default removed: web:compact core/shell.example: core/shell.example-entry = pinned (#1, 2026-12-20)",
+            "approved default changed: web:regular core/shell.example: core/shell.example-entry = pinned -> more (#1, 2026-12-20)",
+        ])
 
     def test_policy_tracks_host_protection_and_removal_in_each_scope(self):
         sources = {path: (ROOT / path).read_text(encoding="utf-8") for path in ratchet.parity_paths(ROOT)}

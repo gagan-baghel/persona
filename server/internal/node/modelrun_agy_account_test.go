@@ -18,12 +18,12 @@ import (
 func warmWorkerPID(t *testing.T, fx *fakeAgyWarmFixture) int {
 	t.Helper()
 	pool := fx.node.agyPool()
-	pool.mu.Lock()
-	defer pool.mu.Unlock()
+	pool.Lock()
+	defer pool.Unlock()
 	if pool.soleWorkerLocked() == nil {
 		return 0
 	}
-	return pool.soleWorkerLocked().pid
+	return pool.soleWorkerLocked().PID()
 }
 
 func TestModelRunAgyWarmFollowsKeychainSignIn(t *testing.T) {

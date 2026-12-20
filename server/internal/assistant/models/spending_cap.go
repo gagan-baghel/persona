@@ -50,6 +50,7 @@ func (c *Component) SpendingCapRoutesWith(lim *spendcap.Limiter) {
 			}
 		}),
 		spendcap.WithNotify(c.notifySpendingCap),
+		spendcap.WithWindowStore(c.spendingCapWindowStore()),
 	)
 	c.loadSpendingCapPolicy(context.Background(), lim)
 
@@ -72,8 +73,20 @@ func (c *Component) SpendingCapRoutesWith(lim *spendcap.Limiter) {
 	)
 }
 
+func (c *Component) spendingCapWindowStore() spendcap.WindowStore {
+	if c == nil || c.host == nil {
+		return nil
+	}
+	ws, _ := c.host.Store().(spendcap.WindowStore)
+	return ws
+}
+
 func (c *Component) loadSpendingCapPolicy(ctx context.Context, lim *spendcap.Limiter) {
-	if c.host == nil {
+	if lim == nil {
+		return
+	}
+	lim.Configure(spendcap.WithWindowStore(c.spendingCapWindowStore()))
+	if c == nil || c.host == nil {
 		return
 	}
 	st := c.host.Store()
@@ -82,6 +95,9 @@ func (c *Component) loadSpendingCapPolicy(ctx context.Context, lim *spendcap.Lim
 	}
 	if err := spendcap.LoadPolicy(ctx, st, lim); err != nil {
 		c.host.Logf("spendcap: load policy: %v", err)
+	}
+	if err := lim.HydrateWindows(ctx); err != nil {
+		c.host.Logf("spendcap: hydrate windows: %v", err)
 	}
 }
 

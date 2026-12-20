@@ -443,13 +443,14 @@ func (s *tieredScan) scanEnts(l []*dirEnt, days bool, capacity int) {
 	strict := s.mode == fallbackNone
 	type candidate struct {
 		d     *dirEnt
+		path  string
 		st    fileTime
 		score float64
 	}
 	if days && s.filter == nil {
 		for _, d := range l {
-			if d.kind == KindChat && s.dayCanRank(d) && (s.skipPath == nil || !s.skipPath(d.rel)) {
-				s.scanFile(d.path, d.rel)
+			if d.kind() == KindChat && s.dayCanRank(d) && (s.skipPath == nil || !s.skipPath(d.rel)) {
+				s.scanFile(d.fullPath(s.engine.Store.Dir), d.rel)
 			}
 		}
 		return
@@ -466,15 +467,16 @@ func (s *tieredScan) scanEnts(l []*dirEnt, days bool, capacity int) {
 			if !s.eligible(d.rel) {
 				return
 			}
+			path := d.fullPath(s.engine.Store.Dir)
 			var st fileTime
-			uniform := strict && !days && d.kind != KindRecording && strings.HasSuffix(d.name, ".md")
+			uniform := strict && !days && d.kind() != KindRecording && strings.HasSuffix(d.name, ".md")
 			if (s.filter != nil || uniform) && !recordingViewFile(d.rel) {
-				st = statFile(d.path)
+				st = statFile(path)
 				if s.filter != nil && st.ok && s.filter.skip(d.rel, st) {
 					return
 				}
 			}
-			c := candidate{d: d, st: st}
+			c := candidate{d: d, path: path, st: st}
 			if uniform && st.ok {
 				c.score = fieldWeight(d.rel, "", s.ws) * searchDecay(s.now, time.Unix(0, st.mod))
 			}
@@ -508,10 +510,10 @@ func (s *tieredScan) scanEnts(l []*dirEnt, days bool, capacity int) {
 				}
 			}
 			if c.st.ok {
-				t, ok := s.engine.find.textAt(d.path, s.gen, fileStat{path: d.path, mod: c.st.mod, size: c.st.size})
+				t, ok := s.engine.find.textAt(c.path, s.gen, fileStat{path: c.path, mod: c.st.mod, size: c.st.size})
 				s.scanText(d.rel, t, ok)
 			} else {
-				s.scanFile(d.path, d.rel)
+				s.scanFile(c.path, d.rel)
 			}
 		}
 	}

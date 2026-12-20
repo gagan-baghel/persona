@@ -397,12 +397,10 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
     val resolvedJumpItem = jumpItem?.let(snapshot.canonicalItemIds::displayItemId)
     // Every Persona conversation folds a routed internal card review (web #22683), whatever the background rounds switch says.
     // In default-folded main/direction conversations the heterogeneous rounds coalesce into one unified summary (#35466);
-    // live pending asks/plans/permission steps are passed so their rounds stay fail-visible.
-    val activeSignals = remember(pendingInteractions) {
-        persona.core.domain.tasks.ActivePendingSignals(
-            activeToolUseIds = pendingInteractions.mapNotNull { it.toolUseId?.takeIf(String::isNotBlank) }.toSet(),
-            activeInteractionIds = pendingInteractions.map { it.id }.toSet(),
-        )
+    // live pending asks/plans/permission steps are passed so their rounds stay fail-visible. Open task plans must feed
+    // activePlanIds too, otherwise the "Start" card settles into settled_approval and is folded (#35946 follow-up).
+    val activeSignals = remember(pendingInteractions, taskPlans, key.sessionId) {
+        persona.core.domain.tasks.activePendingSignals(key.sessionId, pendingInteractions, taskPlans)
     }
     val backgroundFolding = if (renderStyle.compactToolSummary)
         persona.core.domain.tasks.BackgroundFolding(

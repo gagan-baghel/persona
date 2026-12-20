@@ -24,7 +24,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import ui_placement_parity as parity
-from ui_governance import discovery, slots
+from ui_governance import approvals, discovery, slots
 from ui_governance.slots import web_paths as web_graph_paths
 from ui_governance.lexical import source_without_comments
 
@@ -609,7 +609,10 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     maps the exact projection field the control's positive gate reads from the same
     entry constant; the project function is imported from that same binding; and the
     trusted facts (Go catalog + Web registry) confirm the entry is hidden and the host
-    is an approved consumer. Returns the stable entry id, or None.
+    is an approved consumer. An entry in the trusted approved-defaults table
+    (approvals.py) may start at its approved value instead of hidden, when the Go
+    catalog and the typed binding both declare that value. Returns the stable entry
+    id, or None.
     """
     ref = item.get("projectionRef")
     if not ref or not facts:
@@ -637,7 +640,13 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     if not entry_id or not isinstance(entry_id, str) or not entry_id.startswith(("core/", "module/")):
         return None
     fact = facts.get(entry_id)
-    if not fact or not fact.get("hidden"):
+    if not fact:
+        return None
+    if fact.get("hidden"):
+        expected = "hidden"
+    elif fact.get("approved") and fact.get("approved") == fact.get("default"):
+        expected = fact["approved"]
+    else:
         return None
     if path not in fact.get("hosts", ()):
         return None
@@ -646,8 +655,8 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     if not declared:
         return None
     entry_decl = next(e for e in declared["entries"] if e["const"] == const_name)
-    # The typed binding and the trusted Go/registry facts must both say hidden.
-    if entry_decl.get("defaultVisibility") != "hidden":
+    # The typed binding and the trusted Go/registry facts must both say hidden (or the approved value).
+    if entry_decl.get("defaultVisibility") != expected:
         return None
     gate = ref.get("gate") or {}
     field = gate.get("field")
@@ -664,10 +673,12 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     return entry_id
 
 
-def projection_facts(registry_text, go_defaults):
-    """Build entry -> {hidden, hosts, region} from the Web registry and trusted Go defaults.
+def projection_facts(registry_text, go_defaults, approved=None):
+    """Build entry -> {hidden, default, approved, hosts, region} from the Web registry and trusted Go defaults.
 
-    ``go_defaults`` maps ``(region, entry)`` to a parity ``Default``. Hosts are the
+    ``go_defaults`` maps ``(region, entry)`` to a parity ``Default``. ``approved`` is the
+    trusted approved-defaults table ({Key: approvals.Approval}); an entry's ``approved``
+    value is set only when every Web scope it names agrees on one value. Hosts are the
     registry region declaration's explicit ``migratedHosts`` consumer paths: the
     official way a region names the pages allowed to render its controls. Parsing each
     ``items(...)``/``surface(...)`` declaration as one balanced unit keeps a host bound
@@ -700,10 +711,17 @@ def projection_facts(registry_text, go_defaults):
         # A malformed registry is already reported by the parity registry check; the
         # correspondence check simply grants no credit.
         return facts
+    approved_web = {}
+    for key, approval in (approved or {}).items():
+        if key.host == "web":
+            approved_web.setdefault((key.region, key.entry_id), set()).add(approval.default)
     for region, entry_id in parity.web_registry(registry, set()):
         default = go_defaults.get((region, entry_id))
+        values = approved_web.get((region, entry_id), set())
         facts[entry_id] = {
             "hidden": bool(default is not None and default.default_visibility == "hidden"),
+            "default": default.default_visibility if default is not None else None,
+            "approved": next(iter(values)) if len(values) == 1 else None,
             "hosts": hosts_by_region.get(region, frozenset()),
             "region": region,
         }
@@ -1099,8 +1117,10 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
                 for key, default in projection.items():
                     if key.host == "web":
                         go_defaults[(key.region, key.entry_id)] = default
-            facts_before = projection_facts(base_registry, go_defaults)
-            facts_after = projection_facts(merged_registry, go_defaults)
+            # Approved defaults are read from the trusted base only, like the base registry above.
+            approved = approvals.parse(read([approvals.PATH]).get(approvals.PATH))
+            facts_before = projection_facts(base_registry, go_defaults, approved)
+            facts_after = projection_facts(merged_registry, go_defaults, approved)
             prior = read(discover)
             rows = catalog.row_hosts.keys() & set(discover)
             banners = catalog.banner_hosts.keys() & set(discover)

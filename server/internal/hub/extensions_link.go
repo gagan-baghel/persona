@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/extterminal"
@@ -884,7 +885,7 @@ func (h *Hub) writeKept(w http.ResponseWriter, key string) bool {
 		return false
 	}
 	for name, v := range k.header {
-		if http.CanonicalHeaderKey(name) == "X-Request-Id" {
+		if ch := http.CanonicalHeaderKey(name); ch == "X-Request-Id" || ch == causaltrace.HeaderTraceID {
 			continue
 		}
 		w.Header()[name] = slices.Clone(v)
@@ -912,6 +913,7 @@ func (k *keptRecorder) captureHeader(code int) {
 	k.status = code
 	k.header = k.Header().Clone()
 	k.header.Del("X-Request-Id")
+	k.header.Del(causaltrace.HeaderTraceID)
 }
 
 func (k *keptRecorder) WriteHeader(code int) {

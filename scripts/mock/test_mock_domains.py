@@ -616,6 +616,7 @@ MOVED = {
     "answered_via_mock": ("#22663", ()),  # MOCK_ANSWERED_VIA: its records and help line stay out of mock_hub.py
     "model_roles_mock": ("#31065", ("MODEL_ROLES_FIXTURE", "model_roles_catalog")),  # MOCK_MODEL_ROLES
     "sent_ledger_mock": ("#31065", ()),  # MOCK_AUTO_ALLOW card; the MOCK_SENT ledger routes stay in this module too
+    "telemetry_sdk_mock": ("#35954", ("MOCK_TELEMETRY_SDK", "TELEMETRY_ENVELOPES", "telemetry_envelope")),  # its route too
 }
 
 

@@ -1332,7 +1332,9 @@ func TestArtifactsPermanentDeleteUniform404GCAndAudit(t *testing.T) {
 		gotHdr := got.Header().Clone()
 		wantHdr := want.Header().Clone()
 		gotHdr.Del("X-Request-Id")
+		gotHdr.Del("X-Persona-Trace-Id")
 		wantHdr.Del("X-Request-Id")
+		wantHdr.Del("X-Persona-Trace-Id")
 		if fmt.Sprintf("%v", gotHdr) != fmt.Sprintf("%v", wantHdr) {
 			t.Fatalf("%s: header mismatch got=%v want=%v", label, gotHdr, wantHdr)
 		}

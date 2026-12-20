@@ -38,6 +38,7 @@ import { AssistantViewCard } from './AssistantViewCard';
 import { AssistantBriefCard } from './AssistantBriefCard';
 import { CardDetailsFormat, CardDetailsSheet } from './CardDetailsSheet';
 import { CardLinksView } from './CardLinksView';
+import { parseRolePipelineStageKind } from '../models/TaskCoreWire';
 import { Disclosure, DisclosureChevron } from './Disclosure';
 import { VerifyDrawerSheet } from './VerifyDrawerSheet';
 import {
@@ -1839,14 +1840,41 @@ export struct AssistantCards {
       t['permission_deferred'] === true && !Wire.text(t, 'todo_id').trim()
     ).length;
   }
+  private planPipelineSummary(task: Record<string, Object>): string {
+    const rp = Wire.object(task, 'role_pipeline');
+    if (!Wire.bool(rp, 'enabled')) return '';
+    const stages = Wire.rows(rp, 'stages');
+    if (stages.length > 0) {
+      const parts: string[] = [];
+      for (let i = 0; i < stages.length; i++) {
+        const s = stages[i];
+        const rawKind = Wire.text(s, 'kind').trim().toLowerCase();
+        const role = Wire.text(s, 'role').trim();
+        if (rawKind) {
+          const parsed = parseRolePipelineStageKind(rawKind);
+          if (typeof parsed === 'string') {
+            parts.push(tr('workflow_kind_' + parsed));
+          } else if (role) {
+            parts.push(role);
+          } else if (parsed.unknown) {
+            parts.push(parsed.unknown);
+          }
+        } else if (role) {
+          parts.push(role);
+        }
+      }
+      if (parts.length > 0) return parts.join(' › ');
+    }
+    return [tr('workflow_kind_investigate'), tr('workflow_kind_implement'), tr('workflow_kind_review')].join(' › ');
+  }
+
   private planTaskExecChoice(item: Record<string, Object>, index: number): ExecutionPermissionChoice | null {
     const pid = this.planId(item);
     const review = this.planReviewFor(pid);
     if (!review || index < 0 || index >= review.permissions.length) return null;
     const p = review.permissions[index];
     if (!p.revision && !p.reason && !p.effective) return null;
-    const ov = this.feed.planPermissionOverride(pid, index);
-    return resolveExecutionChoice(previewToOffer(p), this.machineLabel(p.machine), ov);
+    return resolveExecutionChoice(previewToOffer(p), this.machineLabel(p.machine), '');
   }
   private planReadyCount(item: Record<string, Object>): number {
     const tasks = this.planTasks(item);
@@ -2186,19 +2214,17 @@ export struct AssistantCards {
                 .fontColor(Colors.danger).flexShrink(1)
             }
             Button({ type: ButtonType.Circle }) { SymbolGlyph(IconActions.symbol('assistant_feed_start')).fontSize(Tokens.symbolFont).fontColor([IconActions.color('assistant_feed_start', true)]) }.attributeModifier(ButtonStyles.iconPrimary).accessibilityText(this.planStartButtonLabel(item)).bindTips(this.planStartButtonLabel(item)).id('assistant.plan.start')
-              .enabled(this.feed.planCanStart(this.planId(item)) && this.planTasks(item).length > 0 && !this.planAllBlocked(item))
+              .enabled(this.feed.planCanStart(this.planId(item)) && this.planTasks(item).length > 0 && !this.planAllBlocked(item) &&
+                !this.feed.planPermissionLoading[this.planId(item)] &&
+                (!this.feed.supportsPlanPermissionPreview() || this.planReviewFor(this.planId(item)) !== null))
               .onClick(() => {
                 const pid = this.planId(item);
                 const review = this.planReviewFor(pid);
                 if (this.feed.supportsPlanPermissionPreview() && review) {
-                  const snapshot = review.permissions.map((p, idx) => {
-                    const ov = this.feed.planPermissionOverride(pid, idx);
-                    const obj = previewToWireObject(p);
-                    if (ov) obj['effective'] = ov;
-                    return obj;
-                  });
+                  const snapshot = review.permissions.map((p) => previewToWireObject(p));
+                  const edits = this.feed.planPermissionTaskEdits(pid);
                   const readyOnly = this.planReadyCount(item) > 0 && this.planBlockedCount(item) > 0;
-                  void this.feed.startPlan(pid, this.feed.rememberPlan(pid), undefined, JSON.stringify(this.plan(item)), snapshot, readyOnly);
+                  void this.feed.startPlan(pid, this.feed.rememberPlan(pid), edits, JSON.stringify(this.plan(item)), snapshot, readyOnly);
                 } else {
                   void this.feed.startPlan(pid, this.feed.rememberPlan(pid), undefined, JSON.stringify(this.plan(item)));
                 }
@@ -2353,6 +2379,17 @@ export struct AssistantCards {
           .maxFontScale(Tokens.typeMaxScale('secondary'))
           .fontColor($r('sys.color.font_secondary')).constraintSize({ maxWidth: '100%' })
       }.width('100%')
+      if (!Wire.bool(task, 'readonly') && this.planPipelineSummary(task)) {
+        Text(this.planPipelineSummary(task))
+          .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('caption'))
+          .maxFontScale(Tokens.typeMaxScale('caption'))
+          .fontColor(Colors.secondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+          .id('assistant.plan.task.pipeline.' + String(index))
+      }
       if (Wire.text(task, 'why')) Text(Wire.text(task, 'why'))
         .fontSize(Tokens.typeSize('secondary', this.environment.isCompactSlab))
         .minFontScale(Tokens.typeMinScale('secondary'))

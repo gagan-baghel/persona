@@ -2,10 +2,12 @@ package transcript
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -106,18 +108,36 @@ func TestFoldBackgroundCompresses29PatrolRounds(t *testing.T) {
 }
 
 func TestFoldBackgroundHeterogeneousCategories(t *testing.T) {
+	// Each background round ends on a paired tool call/result, so its one-line paragraph is intermediate rather
+	// than a substantive final reply (which the fail-closed rule keeps visible, #35466 review #4).
+	toolTail := func(seq int, id string) []proto.Item {
+		return []proto.Item{
+			bgCall(seq, id, "Bash", `{"command":"ok"}`),
+			bgResult(seq+1, id, "ok"),
+		}
+	}
 	items := []proto.Item{
 		bgUser(1, "q1", nil), bgAssistantText(2, "a1"),
 		bgUser(10, "supervise me", &proto.MessageSource{Kind: proto.SourceSupervision}),
 		bgAssistantText(11, "supervised"),
+	}
+	items = append(items, toolTail(12, "sup-1")...)
+	items = append(items,
 		bgUser(20, "relay from peer", &proto.MessageSource{Kind: proto.SourceConversation}),
 		bgAssistantText(21, "relayed"),
+	)
+	items = append(items, toolTail(22, "relay-1")...)
+	items = append(items,
 		bgUser(30, "scheduled", &proto.MessageSource{Kind: proto.SourceScheduledTask}),
 		bgAssistantText(31, "done"),
+	)
+	items = append(items, toolTail(32, "sched-1")...)
+	items = append(items,
 		bgUser(40, "patrol", &proto.MessageSource{Kind: proto.SourcePatrol, Title: "p"}),
 		bgAssistantText(41, "patrolled"),
-		bgUser(50, "q2", nil), bgAssistantText(51, "a2"),
-	}
+	)
+	items = append(items, toolTail(42, "patrol-1")...)
+	items = append(items, bgUser(50, "q2", nil), bgAssistantText(51, "a2"))
 	got := FoldBackground(items, BackgroundFoldOptions{})
 	if len(got) != 5 { // q1,a1 + fold + q2,a2
 		t.Fatalf("want 5 items (2 exchanges + 1 fold), got %d: %+v", len(got), got)
@@ -258,15 +278,17 @@ func TestFoldBackgroundSettledApprovalFolds(t *testing.T) {
 }
 
 func TestFoldBackgroundMergesAdjacentFoldableRunsButKeepsRealTurns(t *testing.T) {
+	// Background rounds end on a paired tool call/result so the earlier one-line paragraph is intermediate; a bare
+	// non-narration final answer is a protected owner-visible reply (#35466 review #4).
 	items := []proto.Item{
 		bgUser(1, "real one", nil), bgAssistantText(2, "answer"),
 		bgUser(10, "p1", &proto.MessageSource{Kind: proto.SourcePatrol, Title: "p"}),
-		bgAssistantText(11, "x"),
+		bgAssistantText(11, "x"), bgCall(12, "p1c", "Bash", `{"command":"a"}`), bgResult(13, "p1c", "ok"),
 		bgUser(20, "p2", &proto.MessageSource{Kind: proto.SourceFollowup, Title: "follow"}),
-		bgAssistantText(21, "y"),
+		bgAssistantText(21, "y"), bgCall(22, "p2c", "Bash", `{"command":"b"}`), bgResult(23, "p2c", "ok"),
 		bgUser(30, "real two", nil), bgAssistantText(31, "answer2"),
 		bgUser(40, "p3", &proto.MessageSource{Kind: proto.SourceConversation}),
-		bgAssistantText(41, "z"),
+		bgAssistantText(41, "z"), bgCall(42, "p3c", "Bash", `{"command":"c"}`), bgResult(43, "p3c", "ok"),
 	}
 	got := FoldBackground(items, BackgroundFoldOptions{})
 	// real1, answer, fold(p1,p2), real2, answer2, fold(p3)
@@ -369,7 +391,8 @@ func TestFoldNodePageReadsRawParamsAndComposesWork(t *testing.T) {
 	}
 	items := []proto.Item{
 		bgUser(1, "real q", nil), bgAssistantText(2, "real a"), close(3),
-		bgUser(10, "p", &proto.MessageSource{Kind: proto.SourcePatrol, Title: "p"}), bgAssistantText(11, "x"), close(12),
+		bgUser(10, "p", &proto.MessageSource{Kind: proto.SourcePatrol, Title: "p"}),
+		bgAssistantText(11, "x"), bgCall(12, "np", "Bash", `{"command":"date"}`), bgResult(13, "np", "ok"), close(14),
 	}
 	raw := json.RawMessage(`{"turns":2,"fold_background":true,"fold_work":true}`)
 	got := FoldNodePage(NewFile(""), items, raw, true, 0, nil)
@@ -401,8 +424,12 @@ func TestFoldBackgroundJSONShape(t *testing.T) {
 	items := []proto.Item{
 		bgUser(10, "p", &proto.MessageSource{Kind: proto.SourcePatrol, Title: "p"}),
 		bgAssistantText(11, "x"),
+		bgCall(12, "j1", "Bash", `{"command":"date"}`), bgResult(13, "j1", "ok"),
 	}
 	got := FoldBackground(items, BackgroundFoldOptions{})
+	if len(got) != 1 || got[0].Kind != proto.KindFold {
+		t.Fatalf("tool-terminated patrol round should fold to one placeholder: %+v", got)
+	}
 	raw, err := json.Marshal(got[0])
 	if err != nil {
 		t.Fatal(err)
@@ -434,4 +461,374 @@ func TestPendingToolUseIDsFromInteractions(t *testing.T) {
 	if PendingToolUseIDsFromInteractions(nil) != nil {
 		t.Fatal("nil interactions must yield nil ids")
 	}
+}
+
+// The five tests below pin the high-confidence boundary defects ma-review found on top of PR #35970
+// (Refs #35466, Refs #28869). Each states both the protected (positive) and the still-foldable (negative) side.
+
+// Defect 1 (P1): taskPlanReceiptID must read the production plain-text "Plan <id> needs the user's Start" receipt,
+// not only JSON plan_id/id, so an open plan protects its tool-terminated background round.
+func TestFoldBackgroundTaskPlanReceiptPlainTextID(t *testing.T) {
+	const plainStart = "Plan plan-start-7 needs the user's Start on its card; nothing has started through this call.\n"
+	receiptID := func(text string) string {
+		r := bgResult(12, "p1", text)
+		return taskPlanReceiptID(&r)
+	}
+
+	t.Run("plain text id", func(t *testing.T) {
+		if got := receiptID(plainStart); got != "plan-start-7" {
+			t.Fatalf("plain-text plan id = %q want plan-start-7", got)
+		}
+	})
+
+	t.Run("plain text id after timestamp headers", func(t *testing.T) {
+		text := "Created At: 2026-12-20T01:00:00Z\nCompleted At: 2026-12-20T01:00:01Z\nOutput:\n" + plainStart
+		if got := receiptID(text); got != "plan-start-7" {
+			t.Fatalf("headed plain-text plan id = %q want plan-start-7", got)
+		}
+	})
+
+	t.Run("json plan_id still wins", func(t *testing.T) {
+		if got := receiptID(`{"plan_id":"plan-json-1","state":"open"}`); got != "plan-json-1" {
+			t.Fatalf("json plan id = %q want plan-json-1", got)
+		}
+	})
+
+	t.Run("json id fallback", func(t *testing.T) {
+		if got := receiptID(`{"id":"plan-id-fallback"}`); got != "plan-id-fallback" {
+			t.Fatalf("json id = %q want plan-id-fallback", got)
+		}
+	})
+
+	t.Run("plain prose without Start receipt yields empty", func(t *testing.T) {
+		if got := receiptID("Plan the next step carefully."); got != "" {
+			t.Fatalf("non-receipt prose id = %q want empty", got)
+		}
+	})
+
+	t.Run("nil result yields empty", func(t *testing.T) {
+		if got := taskPlanReceiptID(nil); got != "" {
+			t.Fatalf("nil result id = %q want empty", got)
+		}
+	})
+
+	planRound := func(receipt string) []proto.Item {
+		return reviewToolRound(reviewSupervisionOpening(), "plan-plain", "task_plan",
+			`{"plan_id":"plan-start-7"}`, receipt)
+	}
+
+	t.Run("plain text receipt matching active plan protects", func(t *testing.T) {
+		opts := BackgroundFoldOptions{}.WithActivePlanIDs([]string{"plan-start-7"})
+		assertNoBackgroundFold(t, "plain Start receipt", FoldBackground(planRound(plainStart), opts))
+	})
+
+	t.Run("plain text receipt with inactive plan still folds", func(t *testing.T) {
+		opts := BackgroundFoldOptions{}.WithActivePlanIDs([]string{"plan-other"})
+		if got := FoldBackground(planRound(plainStart), opts); countBackgroundFolds(got) != 1 {
+			t.Fatalf("inactive plain-text plan should fold: %+v", got)
+		}
+	})
+
+	t.Run("plain text receipt without active set folds", func(t *testing.T) {
+		if got := FoldBackground(planRound(plainStart), BackgroundFoldOptions{}); countBackgroundFolds(got) != 1 {
+			t.Fatalf("no active plan set should fold: %+v", got)
+		}
+	})
+}
+
+// Defect 2 (P1): parked/rework task_review verdicts stay visible when the receipt shows the server converted the
+// postponement/rework into an owner decision; a genuinely internal parked/rework receipt still folds.
+func TestFoldBackgroundParkedReworkEscalation(t *testing.T) {
+	escalatedReceipts := map[string]string{
+		"postpone ask phrase":   "The owner was asked whether to postpone it until tomorrow.",
+		"waits for user phrase": "The rework now waits for the user to pick a candidate.",
+		"owner_action json":     `{"verdict":"parked","owner_action":true}`,
+		"needs_user json":       `{"needs_user":true}`,
+		"legacy candidate text": "Rework started on the next model candidate.",
+	}
+	for _, verdict := range []string{"parked", "rework"} {
+		for label, receipt := range escalatedReceipts {
+			t.Run(verdict+"/"+label+" protected", func(t *testing.T) {
+				input := fmt.Sprintf(`{"verdict":%q}`, verdict)
+				items := reviewToolRound(reviewSupervisionOpening(), "rv-escal", "task_review", input, receipt)
+				assertNoBackgroundFold(t, verdict+"/"+label, FoldBackground(items, BackgroundFoldOptions{}))
+			})
+		}
+	}
+
+	internalReceipts := map[string]string{
+		"background json": `{"background":true,"verdict":"parked"}`,
+		"plain internal":  "parked internally without contacting the owner",
+	}
+	for _, verdict := range []string{"parked", "rework"} {
+		for label, receipt := range internalReceipts {
+			t.Run(verdict+"/"+label+" still folds", func(t *testing.T) {
+				input := fmt.Sprintf(`{"verdict":%q}`, verdict)
+				items := reviewToolRound(reviewSupervisionOpening(), "rv-internal", "task_review", input, receipt)
+				got := FoldBackground(items, BackgroundFoldOptions{})
+				if countBackgroundFolds(got) != 1 {
+					t.Fatalf("internal %s/%s should fold: %+v", verdict, label, got)
+				}
+			})
+		}
+	}
+
+	// Direct helper pins the escalation gate independently of classification.
+	res := bgResult(12, "rv", "The owner was asked whether to postpone it.")
+	if !taskReviewIsOwnerFacing(json.RawMessage(`{"verdict":"parked"}`), &res) {
+		t.Fatal("parked with postpone-ask receipt must be owner-facing")
+	}
+	internal := bgResult(12, "rv", `{"background":true}`)
+	if taskReviewIsOwnerFacing(json.RawMessage(`{"verdict":"rework"}`), &internal) {
+		t.Fatal("rework with an internal background receipt must not be owner-facing")
+	}
+}
+
+// Defect 3 (P1): a queued level=user supervision injection or an owner-quoted/subscribed row that also parses as an
+// injection block is an independent protected boundary; a non-user automated injection stays absorbed.
+func TestFoldBackgroundQueuedUserLevelAndOwnerInjections(t *testing.T) {
+	queued := func() proto.Item {
+		return proto.Item{ID: "q", Seq: 20, TS: reviewTS(20), Role: "user", Kind: proto.KindText,
+			Text: "queued supervision", Queued: true}
+	}
+
+	t.Run("isQueuedOwnerInput precedence", func(t *testing.T) {
+		cases := []struct {
+			name string
+			mut  func(*proto.Item)
+			want bool
+		}{
+			{"level user injection", func(it *proto.Item) {
+				it.Injected = &proto.Injected{Kind: proto.InjectedSystem, State: "supervise", Level: "user"}
+			}, true},
+			{"owner quoted with injection block", func(it *proto.Item) {
+				it.Injected = &proto.Injected{Kind: proto.InjectedSystem, State: "supervise", Level: ""}
+				it.Source = &proto.MessageSource{Kind: proto.SourceConversation, OwnerQuoted: true}
+			}, true},
+			{"owner subscribed with injection block", func(it *proto.Item) {
+				it.Injected = &proto.Injected{Kind: proto.InjectedTaskNotice, State: "needs"}
+				it.Source = &proto.MessageSource{Kind: proto.SourceNotice, OwnerSubscribed: true}
+			}, true},
+			{"non-user triage injection absorbed", func(it *proto.Item) {
+				it.Injected = &proto.Injected{Kind: proto.InjectedSystem, State: "supervise", Level: "triage"}
+			}, false},
+			{"unmarked injection absorbed", func(it *proto.Item) {
+				it.Injected = &proto.Injected{Kind: proto.InjectedSystem, State: "supervise"}
+			}, false},
+			{"plain owner text boundary", func(it *proto.Item) {}, true},
+			{"automated patrol source absorbed", func(it *proto.Item) {
+				it.Source = &proto.MessageSource{Kind: proto.SourcePatrol, Title: "p"}
+			}, false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				it := queued()
+				tc.mut(&it)
+				if got := isQueuedOwnerInput(it); got != tc.want {
+					t.Fatalf("isQueuedOwnerInput = %v want %v", got, tc.want)
+				}
+			})
+		}
+	})
+
+	toolTerminated := reviewToolRound(reviewSupervisionOpening(), "bg1", "Bash", `{"command":"date"}`, "ok")
+
+	t.Run("level user queued injection survives the tool-terminated round", func(t *testing.T) {
+		q := queued()
+		q.Text = "Supervision needs your decision"
+		q.Injected = &proto.Injected{Kind: proto.InjectedSystem, State: "supervise", Level: "user", Line: "decide"}
+		got := FoldBackground(append(append([]proto.Item{}, toolTerminated...), q), BackgroundFoldOptions{})
+		if countBackgroundFolds(got) != 1 {
+			t.Fatalf("prefix should fold once and the user injection stay raw: %+v", got)
+		}
+		found := false
+		for _, it := range got {
+			if it.Kind != proto.KindFold && it.Text == "Supervision needs your decision" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("level=user queued injection must survive raw: %+v", got)
+		}
+	})
+
+	t.Run("owner quoted queued injection survives", func(t *testing.T) {
+		q := queued()
+		q.Text = "the owner's own words"
+		q.Injected = &proto.Injected{Kind: proto.InjectedSystem, State: "supervise"}
+		q.Source = &proto.MessageSource{Kind: proto.SourceConversation, OwnerQuoted: true}
+		got := FoldBackground(append(append([]proto.Item{}, toolTerminated...), q), BackgroundFoldOptions{})
+		if countBackgroundFolds(got) != 1 {
+			t.Fatalf("prefix should fold once and the owner quote stay raw: %+v", got)
+		}
+		found := false
+		for _, it := range got {
+			if it.Kind != proto.KindFold && it.Text == "the owner's own words" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("owner-quoted queued injection must survive raw: %+v", got)
+		}
+	})
+
+	t.Run("non-user queued injection stays absorbed", func(t *testing.T) {
+		q := queued()
+		q.Injected = &proto.Injected{Kind: proto.InjectedSystem, State: "supervise", Level: "triage"}
+		got := FoldBackground(append(append([]proto.Item{}, toolTerminated...), q), BackgroundFoldOptions{})
+		if countBackgroundFolds(got) != 1 || len(got) != 1 {
+			t.Fatalf("automated queued injection must be absorbed into one fold: %+v", got)
+		}
+	})
+}
+
+// Defect 4 (P2): historical dotted Persona names (persona.<tool>, jarvis.<tool>) normalize to bare names via the
+// shared PersonaToolCall logic, so task_plan (and the other owner tools) are not skipped.
+func TestFoldBackgroundDottedPersonaToolNames(t *testing.T) {
+	t.Run("foldToolBareName normalization", func(t *testing.T) {
+		cases := []struct {
+			name string
+			want string
+		}{
+			{"persona.task_plan", "task_plan"},
+			{"jarvis.task_plan", "task_plan"},
+			{"persona.task_review", "task_review"},
+			{"jarvis.notify_user", "notify_user"},
+			{"persona.ask_escalate", "ask_escalate"},
+			{"mcp__persona__task_plan", "task_plan"},
+			{"mcp__jarvis__task_plan", "task_plan"},
+			{"task_plan", "task_plan"},
+			{"other-server.task_plan", ""}, // a dotted name on another server is not Persona's tool
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if got := foldToolBareName(proto.Item{ToolName: tc.name}); got != tc.want {
+					t.Fatalf("foldToolBareName(%q) = %q want %q", tc.name, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("dispatch envelope with dotted inner name", func(t *testing.T) {
+		env, err := json.Marshal(map[string]any{
+			"name":      "persona.task_plan",
+			"arguments": map[string]any{"plan_id": "plan-env-dot"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		use := proto.Item{ToolName: compat.FoldCallTool, ToolInput: env}
+		if got := foldToolBareName(use); got != "task_plan" {
+			t.Fatalf("envelope dotted inner name = %q want task_plan", got)
+		}
+	})
+
+	t.Run("dotted task_plan receipt protects active plan", func(t *testing.T) {
+		for _, name := range []string{"persona.task_plan", "jarvis.task_plan"} {
+			items := []proto.Item{
+				reviewSupervisionOpening(),
+				bgCall(11, "pd", name, `{}`),
+				bgResult(12, "pd", `{"plan_id":"plan-dotted-1"}`),
+			}
+			opts := BackgroundFoldOptions{}.WithActivePlanIDs([]string{"plan-dotted-1"})
+			assertNoBackgroundFold(t, name, FoldBackground(items, opts))
+		}
+	})
+
+	t.Run("dotted non-Persona task_plan does not protect", func(t *testing.T) {
+		items := []proto.Item{
+			reviewSupervisionOpening(),
+			bgCall(11, "pd", "other.task_plan", `{}`),
+			bgResult(12, "pd", `{"plan_id":"plan-dotted-1"}`),
+		}
+		opts := BackgroundFoldOptions{}.WithActivePlanIDs([]string{"plan-dotted-1"})
+		if got := FoldBackground(items, opts); countBackgroundFolds(got) != 1 {
+			t.Fatalf("other-server dotted name must not be treated as Persona task_plan: %+v", got)
+		}
+	})
+
+	t.Run("dotted owner tools still grade as owner-facing", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			tool   string
+			input  string
+			result string
+		}{
+			{"task_review", "persona.task_review", `{"verdict":"needs_user"}`, `{}`},
+			{"notify_user", "jarvis.notify_user", `{"message":"ring"}`, `{"sent":true}`},
+			{"ask_escalate", "persona.ask_escalate", `{}`, `{"background":false}`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				items := reviewToolRound(reviewSupervisionOpening(), "dot-"+tc.name, tc.tool, tc.input, tc.result)
+				assertNoBackgroundFold(t, tc.tool, FoldBackground(items, BackgroundFoldOptions{}))
+			})
+		}
+	})
+}
+
+// Defect 5 (P2): an incomplete/truncated/non-JSON task_review input (including Stored.Complete=false) fails closed
+// and keeps the round visible; a complete valid internal review still folds.
+func TestFoldBackgroundIncompleteTaskReviewFailsClosed(t *testing.T) {
+	t.Run("helper unmarshal failures fail closed", func(t *testing.T) {
+		result := bgResult(12, "rv", `{"background":true}`)
+		for _, input := range []json.RawMessage{
+			nil,
+			json.RawMessage(``),
+			json.RawMessage(`{"verdict":"parked"`), // truncated
+			json.RawMessage(`not json`),
+			json.RawMessage(`[1,2,3]`), // valid JSON but not an object
+		} {
+			if !taskReviewIsOwnerFacing(input, &result) {
+				t.Fatalf("input %q must fail closed (owner-facing)", string(input))
+			}
+		}
+	})
+
+	t.Run("helper valid internal review still folds", func(t *testing.T) {
+		result := bgResult(12, "rv", `{"background":true}`)
+		if taskReviewIsOwnerFacing(json.RawMessage(`{"verdict":"accepted"}`), &result) {
+			t.Fatal("complete accepted background review must not be owner-facing")
+		}
+	})
+
+	t.Run("Stored.Complete=false oversized call protects", func(t *testing.T) {
+		use := bgCall(11, "inc1", "task_review", `{"verdict":"accepted"}`)
+		use.Stored = &proto.StoredItem{Complete: false, SourceBytes: 900000}
+		items := []proto.Item{
+			reviewSupervisionOpening(),
+			use,
+			bgResult(12, "inc1", `{"background":true}`),
+		}
+		assertNoBackgroundFold(t, "stored incomplete", FoldBackground(items, BackgroundFoldOptions{}))
+	})
+
+	t.Run("Stored.Complete=false protects even with an error result", func(t *testing.T) {
+		use := bgCall(11, "inc1e", "task_review", `{"verdict":"accepted"}`)
+		use.Stored = &proto.StoredItem{Complete: false, SourceBytes: 900000}
+		errResult := bgResult(12, "inc1e", "tool failed")
+		errResult.IsError = true
+		items := []proto.Item{reviewSupervisionOpening(), use, errResult}
+		assertNoBackgroundFold(t, "stored incomplete + error", FoldBackground(items, BackgroundFoldOptions{}))
+	})
+
+	t.Run("truncated JSON arguments protect", func(t *testing.T) {
+		items := reviewToolRound(reviewSupervisionOpening(), "inc2", "task_review",
+			`{"verdict":"parked`, `{"background":true}`)
+		assertNoBackgroundFold(t, "truncated input", FoldBackground(items, BackgroundFoldOptions{}))
+	})
+
+	t.Run("missing arguments protect", func(t *testing.T) {
+		items := reviewToolRound(reviewSupervisionOpening(), "inc3", "task_review",
+			``, `{"background":true}`)
+		assertNoBackgroundFold(t, "empty input", FoldBackground(items, BackgroundFoldOptions{}))
+	})
+
+	t.Run("complete parked internal review still folds", func(t *testing.T) {
+		items := reviewToolRound(reviewSupervisionOpening(), "inc4", "task_review",
+			`{"verdict":"parked"}`, `{"background":true}`)
+		if got := FoldBackground(items, BackgroundFoldOptions{}); countBackgroundFolds(got) != 1 {
+			t.Fatalf("complete internal parked review should fold: %+v", got)
+		}
+	})
 }

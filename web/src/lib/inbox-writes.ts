@@ -8,15 +8,8 @@ import { itemHeaders, stampedHeaders } from "./manager-choice";
 import {
   bulkMessage,
   droppedChanges,
-  getInbox,
   inboxLookupKey,
-  inboxWriteBridge,
   itemKey,
-  itemPath,
-  itemRequest,
-  movingKey,
-  muteCovers,
-  replaceItem,
   setAllDone,
   unsentReplies,
   type DocChange,
@@ -30,6 +23,15 @@ import {
   type PolicyTier,
   type PolicyTwin,
 } from "./inbox";
+import {
+  getInbox,
+  inboxWriteBridge,
+  itemPath,
+  itemRequest,
+  movingKey,
+  muteCovers,
+  replaceItem,
+} from "./inbox-more";
 export { bulkMessage, setAllDone };
 
 /** "Move to folder…": files the item under `folder` by hand ("" in no folder), or hands it back to the model (null).

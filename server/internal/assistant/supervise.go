@@ -538,8 +538,9 @@ func supervisionFromRow(r db.TodoSupervisionRow) *Supervision {
 	}
 	v.StalledReworkRounds = v.stalledReworkRounds()
 	if len(r.InvestigationFindings) != 0 {
-		v.Investigation = &investigationFindings{}
-		_ = json.Unmarshal(r.InvestigationFindings, v.Investigation)
+		if json.Unmarshal(r.InvestigationFindings, &v.Investigation) != nil || v.Investigation == nil {
+			v.Investigation = &investigationFindings{Stale: true}
+		}
 	}
 	if len(r.AutoReview) > 0 {
 		var a storedAutoReview

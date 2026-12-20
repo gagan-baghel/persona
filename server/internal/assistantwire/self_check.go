@@ -295,10 +295,22 @@ type SelfCheckAutopullQuotaLimitDetail struct {
 	ResetAt  time.Time `json:"reset_at,omitzero"`
 }
 
+// SelfCheckIdleCapacity describes the most recent platform idle evaluation.
+type SelfCheckIdleCapacity struct {
+	EvaluatedAt  time.Time `json:"evaluated_at"`
+	Reason       string    `json:"reason"`
+	Candidates   int       `json:"candidates"`
+	Ready        int       `json:"ready"`
+	FreeMachines int       `json:"free_machines"`
+	LastWakeAt   time.Time `json:"last_wake_at,omitzero"`
+	LastTargets  int       `json:"last_targets"`
+}
+
 // SelfCheckAutopullStatus is the read-only, fail-open idle-direction autopull and
 // replenishment observability summary attached to SelfCheckReport.
 // It never affects SelfCheckReport.Actionable().
 type SelfCheckAutopullStatus struct {
+	IdleCapacity        *SelfCheckIdleCapacity             `json:"idle_capacity,omitempty"`
 	Enabled             bool                               `json:"enabled"`
 	ReplenishEnabled    bool                               `json:"replenish_enabled"`
 	OrchestrationPolicy string                             `json:"orchestration_policy"`

@@ -9,7 +9,10 @@ import {
   type PublicPlacementPatchResult,
   type PublicPlacements,
 } from "../../../lib/ui-placements-client";
-import type { UIPlacementEdit } from "../../../lib/ui-placements-edits";
+import {
+  buildUndoGroupedAdoptionEdit,
+  type UIPlacementEdit,
+} from "../../../lib/ui-placements-edits";
 import { effectiveUIPlacements } from "../../../lib/ui-placements-effective";
 import type { UIPlacementFormFactor } from "../../../lib/ui-placements-projection";
 import {
@@ -93,6 +96,7 @@ export function extractLeafChangesFromOps(
   };
 
   for (const op of operations) {
+    if (op.op === "undo_grouped_adoption") continue;
     if (op.op === "adopt_recommendation") {
       for (const conf of op.confirmed) {
         if (conf.leaf !== "binding" || !conf.target.id) continue;
@@ -279,6 +283,7 @@ export function useWorkbenchPersistence(
   const [privateConflictNotice, setPrivateConflictNotice] = useState<string | null>(null);
   const [pendingUndo, setPendingUndo] = useState<PendingSingleEditUndo | null>(null);
   const [undoing, setUndoing] = useState(false);
+  const [protectedUndoing, setProtectedUndoing] = useState(false);
   const undoSeqRef = useRef(0);
 
   useEffect(() => {
@@ -374,6 +379,7 @@ export function useWorkbenchPersistence(
         successToast?: string;
         skipHistory?: boolean;
         skipUndo?: boolean;
+        skipOptimistic?: boolean;
         undoLabel?: string;
       },
     ): Promise<PublicPlacementPatchResult | null> => {
@@ -407,7 +413,7 @@ export function useWorkbenchPersistence(
         : [];
       const patchOwner = ownerOfSnapshot(snapshot);
 
-      if (onPendingPreview && targetScope === effectiveScope) {
+      if (onPendingPreview && !opts?.skipOptimistic && targetScope === effectiveScope) {
         onPendingPreview({
           baseSnapshot: snapshot,
           scope: effectiveScope,
@@ -606,6 +612,52 @@ export function useWorkbenchPersistence(
     }
   }, [pendingUndo, runPlacementPatch, runPrivatePlacementPatch, undoing]);
 
+  const executeProtectedUndo = useCallback(async (): Promise<PublicPlacementPatchResult | null> => {
+    if (!snapshot || readOnlyReason || protectedUndoing) return null;
+    const undoOp = buildUndoGroupedAdoptionEdit(snapshot);
+    if (!undoOp) return null;
+    setProtectedUndoing(true);
+    setConflictNotice(null);
+    onPendingPreview?.(null);
+    try {
+      const result = await patchPublicUIPlacements({
+        base: snapshot,
+        formFactor,
+        scope: explicitPatchScope,
+        operations: [undoOp],
+      });
+      if (result.status === "saved") {
+        setPendingUndo(null);
+        toast(t("settings-ui-layout.protected_undo_done"), "ok");
+      } else if (result.status === "conflict") {
+        const msg = t(
+          result.reason === "outcome_unknown"
+            ? "settings-ui-layout.save_failed_reverted"
+            : "settings-ui-layout.protected_undo_conflict",
+        );
+        setConflictNotice(msg);
+        toast(msg, result.reason === "outcome_unknown" ? "error" : "info");
+      } else if (result.status === "read_only") {
+        toast(
+          t(
+            result.reason === "owner_unavailable"
+              ? "settings-ui-layout.readonly_offline_short"
+              : "settings-ui-layout.readonly_unsupported_short",
+          ),
+          "info",
+        );
+      }
+      return result;
+    } catch {
+      const msg = t("settings-ui-layout.save_failed_reverted");
+      setConflictNotice(msg);
+      toast(msg, "error");
+      return null;
+    } finally {
+      setProtectedUndoing(false);
+    }
+  }, [explicitPatchScope, formFactor, onPendingPreview, protectedUndoing, readOnlyReason, snapshot]);
+
   const clearHistory = () => {
     layoutHistoryStore.clearScope(effectiveScope);
     toast(t("settings-ui-layout.history_cleared", { scope: scopeLabelFor(effectiveScope) }), "info");
@@ -615,6 +667,7 @@ export function useWorkbenchPersistence(
     saving, privateSaving, conflictNotice, setConflictNotice, privateConflictNotice, setPrivateConflictNotice,
     runPlacementPatch, runPrivatePlacementPatch, applyLocalEdit,
     pendingUndo, undoing, executeSingleEditUndo, dismissUndo,
+    protectedUndoing, executeProtectedUndo,
     currentPayload, currentPayloadFingerprint, historyEntries, clearHistory,
     removeHistoryEntry: (entryId: string) => layoutHistoryStore.removeEntry(effectiveScope, entryId),
   };

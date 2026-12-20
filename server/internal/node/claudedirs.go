@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -63,23 +64,9 @@ type claudeDirs struct {
 
 // procEnv is what the scan keeps from a running claude's environment: its config directory, and the API endpoint
 // and model a launcher function exported (used to tell which launcher started a claude Persona did not start).
-type procEnv struct {
-	ConfigDir       string // CLAUDE_CONFIG_DIR
-	BaseURL         string // ANTHROPIC_BASE_URL
-	Model           string // ANTHROPIC_MODEL
-	FastUnavailable bool   // disabled by the environment or by a provider without fast mode
-	Vertex          bool
-	// From its command line, not its environment (offlauncher.go): Cmd says it was kept (not on Windows, scanClaudeProcesses), MCPConfig
-	// is then each --mcp-config value it was started with, NUL-separated ("" for none).
-	Cmd       bool
-	MCPConfig string
-	// Settings is the last file-path --settings argument on the command line, resolved against the process's cwd when
-	// relative and canonicalized ("" for none or inline JSON). Used by inferLauncher to attribute PATH wrappers.
-	Settings string
-	// SessionID is the session UUID named by --session-id / --resume on the command line (empty for -p one-shots).
-	// Used only as a fallback when sessions/<pid>.json is not available.
-	SessionID string
-}
+// The parser and its typed record live in the agentexec/claude core; the node aliases the same shape so scan and
+// fan-out code keeps reading its exported fields.
+type procEnv = claude.ProcEnv
 
 func newClaudeDirs() *claudeDirs {
 	return &claudeDirs{byPID: map[int]string{}, defaultPIDs: map[int]bool{}, bySession: map[string]procEnv{}, runs: map[string]claudeRun{},
@@ -1087,40 +1074,15 @@ func (n *Node) sessionRun(id string) (claudeRun, bool) {
 	return r, ok
 }
 
-var (
-	claudeConfigEnvRe = envVarRe("CLAUDE_CONFIG_DIR")
-	anthropicBaseRe   = envVarRe("ANTHROPIC_BASE_URL")
-	anthropicModelRe  = envVarRe("ANTHROPIC_MODEL")
-)
-
 // envVarRe matches NAME=value in a NUL- (/proc/<pid>/environ) or space-separated (ps -E) environment.
 func envVarRe(name string) *regexp.Regexp {
 	return regexp.MustCompile(`(?:^|[\x00\s])` + name + `=([^\x00\s]+)`)
 }
 
-// parseProcEnv picks the variables procEnv keeps out of an environment listing.
-var (
-	disableFastRe = envVarRe("CLAUDE_CODE_DISABLE_FAST_MODE")
-	bedrockRe     = envVarRe("CLAUDE_CODE_USE_BEDROCK")
-	foundryRe     = envVarRe("CLAUDE_CODE_USE_FOUNDRY")
-	vertexRe      = envVarRe("CLAUDE_CODE_USE_VERTEX")
-)
-
 func claudeEnvFlag(value string) bool { return mcpcatalog.EnvFlag(value) }
 
-func parseProcEnv(env string) procEnv {
-	get := func(re *regexp.Regexp) string {
-		if m := re.FindStringSubmatch(env); m != nil {
-			return m[1]
-		}
-		return ""
-	}
-	return procEnv{
-		ConfigDir: get(claudeConfigEnvRe), BaseURL: get(anthropicBaseRe), Model: get(anthropicModelRe),
-		FastUnavailable: claudeEnvFlag(get(disableFastRe)) || claudeEnvFlag(get(bedrockRe)) || claudeEnvFlag(get(foundryRe)),
-		Vertex:          claudeEnvFlag(get(vertexRe)),
-	}
-}
+// parseProcEnv is the node symbol the scan and white-box tests call; the parser core lives in agentexec/claude.
+func parseProcEnv(env string) procEnv { return claude.ParseProcEnv(env) }
 
 // scanClaudeProcesses maps this user's running claude processes to the variables procEnv keeps from their
 // environment and command line. Linux and macOS read the environment of the claudes in the shared walk of this user's
@@ -1195,7 +1157,8 @@ func scanClaudeProcessesPS() (map[int]procEnv, bool) {
 	return parsePSEnvChecked(string(b))
 }
 
-// parsePSEnv reads `ps -E -o pid=,command=` output: the command line is followed by the environment.
+// parsePSEnv reads `ps -E -o pid=,command=` output: the command line is followed by the environment. The pure parse
+// lives in agentexec/claude; this wrapper keeps the node's per-pid cwd resolution of a relative --settings value.
 func parsePSEnv(s string) map[int]procEnv {
 	out, _ := parsePSEnvChecked(s)
 	return out
@@ -1204,48 +1167,20 @@ func parsePSEnv(s string) map[int]procEnv {
 // parsePSEnvChecked is parsePSEnv and whether every non-empty line was a process line. A line ps printed but this
 // parser could not identify may have been a claude, so the caller must keep roots rather than omit them.
 func parsePSEnvChecked(s string) (map[int]procEnv, bool) {
-	out := map[int]procEnv{}
-	complete := true
-	for _, line := range strings.Split(s, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
+	out, complete := claude.ParsePSEnvChecked(s)
+	for pid, pe := range out {
+		if pe.Settings != "" {
+			pe.Settings = resolveProcSettingsPath(pe.Settings, procCwd(pid))
+			out[pid] = pe
 		}
-		f := strings.Fields(line)
-		if len(f) < 2 {
-			complete = false
-			continue
-		}
-		pid, err := strconv.Atoi(f[0])
-		if err != nil {
-			complete = false
-			continue
-		}
-		if !isClaudeCmd(f[1:]) {
-			continue
-		}
-		pe := parseProcEnv(line)
-		pe.Cmd, pe.MCPConfig = true, psMCPConfigs(line)
-		if s := psSettingsFlag(line); s != "" {
-			pe.Settings = resolveProcSettingsPath(s, procCwd(pid))
-		}
-		out[pid] = pe
 	}
 	return out, complete
 }
 
-// isClaudeCmd: the command line runs Claude Code — its native binary, or its script under node / bun.
-func isClaudeCmd(argv []string) bool {
-	if len(argv) == 0 {
-		return false
-	}
-	switch progName(argv[0]) {
-	case "claude":
-		return true
-	case "node", "bun":
-		return len(argv) > 1 && strings.Contains(argv[1], "claude")
-	}
-	return false
-}
+// isClaudeCmd: the command line runs Claude Code — its native binary, or its script under node / bun. The classifier
+// lives in the agentexec/claude core; the node keeps the symbol as a thin wrapper because process scans across
+// platform files call it.
+func isClaudeCmd(argv []string) bool { return claude.IsClaudeCmd(argv) }
 
 func claudeSettingsFlag(argv []string) string { return mcpcatalog.SettingsFlag(argv) }
 

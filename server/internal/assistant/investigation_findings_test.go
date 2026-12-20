@@ -53,7 +53,7 @@ func optIntoFindingReports(t *testing.T, s *Service, id string) {
 		if v.Investigation != nil {
 			return false
 		}
-		v.Investigation = &investigationFindings{}
+		v.Investigation = &investigationFindings{Required: true}
 		return true
 	}); err != nil {
 		t.Fatal(err)

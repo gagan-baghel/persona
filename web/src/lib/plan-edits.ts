@@ -23,6 +23,7 @@ export function planEditsOf(plan: TaskPlan, ultracode?: readonly boolean[]): Pla
     prompt: t.prompt,
     ultracode: ultracode?.[i] ?? t.ultracode === true,
     ...(t.workspace !== undefined ? { workspace: t.workspace } : {}),
+    ...(t.role_pipeline !== undefined ? { role_pipeline: t.role_pipeline } : {}),
   }));
 }
 
@@ -62,6 +63,9 @@ export function planEditsToSend(plan: TaskPlan, edits: PlanTaskEdit[], blocked: 
     };
     if (!e.permission) delete out.permission;
     if (out.ultracode === undefined) delete out.ultracode;
+    if (JSON.stringify(e.role_pipeline ?? null) === JSON.stringify(plan.tasks[i]?.role_pipeline ?? null)) {
+      delete out.role_pipeline;
+    }
     return out;
   });
 }

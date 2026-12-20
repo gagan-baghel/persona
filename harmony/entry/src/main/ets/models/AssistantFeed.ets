@@ -285,6 +285,7 @@ export class AssistantFeedModel {
   @Trace planPermissionErrors: Record<string, string> = {};
   @Trace planPermissionChanged: Record<string, boolean> = {};
   @Trace planPermissionOverrides: Record<string, Record<string, string>> = {};
+  private planPermissionSeq: Record<string, number> = {};
   @Trace taskCards: Record<string, Object>[] = [];
   @Trace todos: Record<string, Object>[] = [];
   @Trace directoryTodos: Record<string,Object>[] = [];
@@ -1490,6 +1491,32 @@ export class AssistantFeedModel {
     return map ? (map[String(index)] || '') : '';
   }
 
+  planPermissionTaskEdits(id: string): Record<string, Object>[] | undefined {
+    const map = this.planPermissionOverrides[id];
+    if (!map || !Object.keys(map).length) return undefined;
+    const tasks = Wire.rows(this.plan(id), 'tasks');
+    let hasEdit = false;
+    const out: Record<string, Object>[] = tasks.map((_task: Record<string, Object>, index: number) => {
+      const mode = map[String(index)];
+      if (mode && mode.trim()) {
+        hasEdit = true;
+        const patch: Record<string, Object> = {};
+        patch['permission'] = mode.trim();
+        return patch;
+      }
+      return {} as Record<string, Object>;
+    });
+    return hasEdit ? out : undefined;
+  }
+
+  private clearPlanPermissionOverrides(id: string): void {
+    const nextOv: Record<string, Record<string, string>> = {};
+    for (const k of Object.keys(this.planPermissionOverrides)) {
+      if (k !== id) nextOv[k] = this.planPermissionOverrides[k];
+    }
+    this.planPermissionOverrides = nextOv;
+  }
+
   setPlanPermissionOverride(id: string, index: number, mode: string): void {
     const next: Record<string, Record<string, string>> = {};
     for (const k of Object.keys(this.planPermissionOverrides)) next[k] = this.planPermissionOverrides[k];
@@ -1502,6 +1529,10 @@ export class AssistantFeedModel {
     if (mode && mode.trim()) row[targetKey] = mode.trim();
     next[id] = row;
     this.planPermissionOverrides = next;
+    this.planPermissionChanged = this.replaceBoolRecord(this.planPermissionChanged, id, false);
+    if (this.supportsPlanPermissionPreview()) {
+      void this.previewPlanPermissions(id, this.planPermissionTaskEdits(id));
+    }
   }
 
   private replaceBoolRecord(source: Record<string, boolean>, key: string, value: boolean): Record<string, boolean> {
@@ -1516,6 +1547,8 @@ export class AssistantFeedModel {
   async previewPlanPermissions(id: string, edits?: Record<string, Object>[]): Promise<boolean> {
     const run = this.generation, repository = this.repository;
     if (!repository || !this.current(run) || !this.supportsPlanPermissionPreview()) return false;
+    const seq = (this.planPermissionSeq[id] || 0) + 1;
+    this.planPermissionSeq[id] = seq;
     const path = this.planActionPath(id, 'permission-preview');
     this.planPermissionLoading = this.replaceBoolRecord(this.planPermissionLoading, id, true);
     this.planPermissionErrors = this.replaceStringMap(this.planPermissionErrors, id, '');
@@ -1523,22 +1556,20 @@ export class AssistantFeedModel {
       const body: Record<string, Object> = {};
       if (edits) body['tasks'] = edits;
       const response = await repository.call(path, 'POST', body);
-      if (!this.current(run)) return false;
+      if (!this.current(run) || this.planPermissionSeq[id] !== seq) return false;
       const next: Record<string, Record<string, Object>> = {};
       for (const k of Object.keys(this.planPermissionPreviews)) next[k] = this.planPermissionPreviews[k];
       next[id] = response;
       this.planPermissionPreviews = next;
-      const nextOv: Record<string, Record<string, string>> = {};
-      for (const k of Object.keys(this.planPermissionOverrides)) if (k !== id) nextOv[k] = this.planPermissionOverrides[k];
-      this.planPermissionOverrides = nextOv;
+      if (edits === undefined) this.clearPlanPermissionOverrides(id);
       return true;
     } catch (_) {
-      if (this.current(run)) {
+      if (this.current(run) && this.planPermissionSeq[id] === seq) {
         this.planPermissionErrors = this.replaceStringMap(this.planPermissionErrors, id, 'perm_preview_failed');
       }
       return false;
     } finally {
-      if (this.generation === run) {
+      if (this.generation === run && this.planPermissionSeq[id] === seq) {
         this.planPermissionLoading = this.replaceBoolRecord(this.planPermissionLoading, id, false);
       }
     }
@@ -1686,6 +1717,8 @@ export class AssistantFeedModel {
         return false;
       }
       this.setPlan(id, started); this.markUncertain(path, false);
+      this.clearPlanPermissionOverrides(id);
+      this.planPermissionChanged = this.replaceBoolRecord(this.planPermissionChanged, id, false);
       await this.refresh();
       if (!this.current(run)) return false;
       return true;
@@ -1693,10 +1726,11 @@ export class AssistantFeedModel {
       if (!this.current(run)) return false;
       const data = error as Object as Record<string, Object>;
       if (data['code'] === 'permission_preview_changed') {
+        this.clearPlanPermissionOverrides(id);
         this.planPermissionChanged = this.replaceBoolRecord(this.planPermissionChanged, id, true);
         this.error = 'perm_changed_notice';
         this.setPlanActionError(id, 'perm_changed_notice');
-        await this.previewPlanPermissions(id, edits);
+        await this.previewPlanPermissions(id);
         return false;
       }
       if (data['code'] === 'plan_overlap') {

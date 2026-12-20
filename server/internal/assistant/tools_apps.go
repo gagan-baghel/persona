@@ -11,7 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
 	"github.com/nwverse/persona/server/internal/assistant/kbtools"
-	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicecontrol"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -56,9 +55,9 @@ func (h kbToolsHost) Knowledge(ctx context.Context) (*kb.Engine, error) {
 
 func (h kbToolsHost) OutwardReader(ctx context.Context) bool { return isOutwardReader(ctx) }
 
-// CheckWrite runs knowledge.KBWriteCheckOf on the words a knowledge-base write args carry.
+// CheckWrite runs kb.WriteCheckOf on the words a knowledge-base write args carry.
 func (h kbToolsHost) CheckWrite(ctx context.Context, args json.RawMessage) error {
-	if check := knowledge.KBWriteCheckOf(ctx); check != nil {
+	if check := kb.WriteCheckOf(ctx); check != nil {
 		if text := kbtools.UpdateWriteText(args); text != "" {
 			return check(text)
 		}

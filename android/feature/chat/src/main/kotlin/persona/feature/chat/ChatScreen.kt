@@ -1000,7 +1000,7 @@ private fun ChatPage(inputs: ChatPageInputs) {
         pendingInteractions = allRequests,
     )
     // Opt latest / before_seq reads into fold_background=1 for default-folded main and direction conversations (#35466).
-    // The repository re-reads once when the hint flips on after a cold-open race; off sessions send nothing extra.
+    // Any real on/off change re-reads with the new hint so the placeholder window is rebuilt in both directions.
     LaunchedEffect(key, pageTrays.foldsBackground) {
         repository.setBackgroundFoldRequest(key, pageTrays.foldsBackground)
     }
@@ -1286,6 +1286,7 @@ private fun ChatPage(inputs: ChatPageInputs) {
         hasWithheld = hasWithheldState,
         onRevealWithheld = actions.onRevealWithheldTimeline,
         onJumpToRow = onQuestionReadJump,
+        onExpandFold = actions.onExpand,
     )
     ChatPageBodyHost(ctx)
 }

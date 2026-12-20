@@ -997,8 +997,6 @@ var reasonKeys = map[string]map[string]string{
 		"agy_companion_launcher_unsupported":  "rpc-errors.agy_companion_launcher_unsupported",
 		"inbox_launcher_unsupported":          "rpc-errors.inbox_launcher_unsupported",
 		"runtime_launcher_switch_unsupported": "rpc-errors.runtime_launcher_switch_unsupported",
-		"traex_inbox_only":                    "rpc-errors.traex_inbox_only",
-		"traex_assistant_origin":              "rpc-errors.traex_assistant_origin",
 	},
 }
 

@@ -94,6 +94,9 @@ type Host interface {
 // function means the component folds with transcript-intrinsic boundaries only (unpaired calls and terminal signals).
 type PendingInteractionsFunc func(machine, sid string) []proto.Interaction
 
+// OpenPlanIDsFunc enumerates the task-plan ids still open and awaiting the owner's Start for one session.
+type OpenPlanIDsFunc func(ctx context.Context, machine, sid string) []string
+
 // Option configures a Component at construction.
 type Option func(*Component)
 
@@ -101,6 +104,11 @@ type Option func(*Component)
 // visible during background folding.
 func WithPendingInteractions(f PendingInteractionsFunc) Option {
 	return func(c *Component) { c.pendingInteractions = f }
+}
+
+// WithOpenPlanIDs supplies the open task-plan ids used to keep a waiting Start card visible during background folding.
+func WithOpenPlanIDs(f OpenPlanIDsFunc) Option {
+	return func(c *Component) { c.openPlanIDs = f }
 }
 
 // Component is logical history and the logical write core, with the branches' book: the edit groups a send names for a
@@ -112,6 +120,7 @@ type Component struct {
 	branches            branchBook
 	logical             LogicalDeviceState
 	pendingInteractions PendingInteractionsFunc
+	openPlanIDs         OpenPlanIDsFunc
 }
 
 // New is logical history on h and the write port w, with empty books. A history-only test may pass a nil w.

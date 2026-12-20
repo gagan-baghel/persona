@@ -575,6 +575,7 @@
   "labs.health_main_chat": "ヘルスケアの継続チャット",
   "labs.main_context_menu": "メインチャットメニューでコンテキスト操作を「コンテキスト」にまとめる",
   "labs.hide_leader_view_bar": "方向会話の「フォーカス/全ログ」切替バーを隠す",
+  "labs.sidebar_derived_click_popover": "チャット行クリック時に派生作業ポップオーバーを開く",
   "labs.workspace_checkpoint_rewind": "ワークスペース・チェックポイントの巻き戻し",
   "labs.timeline_highlights": "チャットのタイムラインのハイライト",
   "labs.agents_highlights": "エージェントのハイライト",

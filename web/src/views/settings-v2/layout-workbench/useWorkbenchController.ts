@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../i18n";
-import { getOverviewPrefs, saveOverview } from "../../../lib/overview-cards";
-import { getSidebarPrefs, resetSidebarPrefs, restoreSidebarPrefs } from "../../../lib/sidebar-pages";
+import { getOverviewPrefs } from "../../../lib/overview-cards";
+import { saveOverview } from "../../../lib/overview-card-more";
+import { getSidebarPrefs, resetSidebarPrefs } from "../../../lib/sidebar-pages";
+import { restoreSidebarPrefs } from "../../../lib/sidebar-page-more";
+import {
+  buildGroupedAdoptEdit,
+  planRegionGroupedAdopt,
+  type RegionAdoptionPlan,
+} from "../../../lib/ui-placements-edits";
 import {
   uIPlacementID,
   uIPlacementRegionID,
@@ -51,6 +58,7 @@ import { useWorkbenchSidebar } from "./useWorkbenchSidebar";
 
 export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
   const [pendingPreview, setPendingPreview] = useState<PendingPublicPreview | null>(null);
+  const [pendingAdoptionRegionId, setPendingAdoptionRegionId] = useState<string | null>(null);
   const indentDebounceRef = useRef<{
     timer: ReturnType<typeof setTimeout>;
     regionId: string;
@@ -66,12 +74,12 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     snapshot, displaySnapshot, privateSnapshot, sidebarPrefs, overviewPrefs, shownManagerId,
     effectiveScope, resolvedRegions, regionsById, privateResolved, publicWritable, privateWritable,
   } = layout;
-  const { runPlacementPatch, runPrivatePlacementPatch, applyLocalEdit, saving, privateSaving } = persistence;
+  const { runPlacementPatch, runPrivatePlacementPatch, applyLocalEdit, saving, privateSaving, protectedUndoing } = persistence;
   const { restoringAll, restoringHistoryId, retryingSource } = restore;
   const { closeMenu, setConfirmClearHistory } = navigation.toolbar;
   const { pendingCopyTarget, setPendingCopyTarget } = navigation;
   const restoring = restoringAll || restoringHistoryId !== null || retryingSource !== null;
-  const canWritePlacements = publicWritable && !saving && !restoring;
+  const canWritePlacements = publicWritable && !saving && !restoring && !protectedUndoing;
   const canWritePrivate = privateWritable && !privateSaving && !restoring;
   const canResetRegion = ({ region, modified }: ResolvedWorkbenchRegion) =>
     modified && (region.owner === "navigation" || canWritePlacements);
@@ -423,6 +431,74 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     return planCopyScopeDiff(snapshot, resolvedRegions, effectiveScope, pendingCopyTarget);
   }, [effectiveScope, pendingCopyTarget, resolvedRegions, snapshot]);
 
+  const adoptionPlansByRegion = useMemo(() => {
+    const map = new Map<string, RegionAdoptionPlan>();
+    if (!snapshot) return map;
+    for (const resolved of resolvedRegions) {
+      if (resolved.region.owner !== "ui_placements") continue;
+      const excludedEntryIds = new Set<string>();
+      const visibilityLockedEntryIds = new Set<string>();
+      for (const item of resolved.region.items) {
+        if (item.hostProtected) excludedEntryIds.add(item.id);
+        if (item.visibilityLocked) visibilityLockedEntryIds.add(item.id);
+      }
+      const plan = planRegionGroupedAdopt(
+        snapshot,
+        uIPlacementRegionID(resolved.region.id),
+        effectiveScope,
+        { excludedEntryIds, visibilityLockedEntryIds },
+      );
+      if (plan.changes.length > 0) map.set(resolved.region.id, plan);
+    }
+    return map;
+  }, [effectiveScope, resolvedRegions, snapshot]);
+
+  const activeAdoptionPlan = pendingAdoptionRegionId ? adoptionPlansByRegion.get(pendingAdoptionRegionId) ?? null : null;
+  const activeAdoptionResolved = pendingAdoptionRegionId ? regionsById.get(pendingAdoptionRegionId) ?? null : null;
+
+  useEffect(() => {
+    if (pendingAdoptionRegionId && !activeAdoptionPlan) {
+      setPendingAdoptionRegionId(null);
+    }
+  }, [activeAdoptionPlan, pendingAdoptionRegionId]);
+
+  const handleOpenAdoptPreview = useCallback(
+    (regionId: string) => {
+      navigation.syncCanvasToRegion(regionId);
+      setPendingAdoptionRegionId(regionId);
+    },
+    [navigation],
+  );
+
+  const handleCloseAdoptPreview = useCallback(() => {
+    setPendingAdoptionRegionId(null);
+  }, []);
+
+  const handleConfirmGroupedAdopt = useCallback(
+    async (plan: RegionAdoptionPlan, selectedKeys: ReadonlySet<string>) => {
+      if (!snapshot) return;
+      const edit = buildGroupedAdoptEdit(plan, selectedKeys);
+      if (!edit) return;
+      const resolved = regionsById.get(plan.regionId);
+      const areaTitle = resolved ? t(resolved.region.titleKey) : plan.regionId;
+      const result = await runPlacementPatch([edit], {
+        scope: plan.scope,
+        skipUndo: true,
+        skipOptimistic: true,
+        successToast: t("settings-ui-layout.adopt_done", { area: areaTitle }),
+      });
+      if (result?.status === "saved") {
+        setPendingAdoptionRegionId(null);
+      }
+    },
+    [regionsById, runPlacementPatch, snapshot],
+  );
+
+  const protectedUndoAvailable =
+    snapshot?.protected_undo && snapshot.protected_undo.revision === snapshot.layout.revision
+      ? snapshot.protected_undo
+      : undefined;
+
   const handleRequestCopyToScope = useCallback(
     (targetScope: UIPlacementScope) => {
       closeMenu("copy");
@@ -559,7 +635,7 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     status: {
       canWritePlacements, canWritePrivate, canResetRegion, canResetIndent, canResetEntry,
       canResetPrivate: canWritePrivate && privateResolved.modified,
-      busy: saving || privateSaving || restoring || persistence.undoing,
+      busy: saving || privateSaving || restoring || persistence.undoing || protectedUndoing,
       conflictNotice: persistence.conflictNotice,
       dismissConflict: () => persistence.setConflictNotice(null),
       privateConflictNotice: persistence.privateConflictNotice,
@@ -570,6 +646,19 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       undoing: persistence.undoing,
       execute: persistence.executeSingleEditUndo,
       dismiss: persistence.dismissUndo,
+    },
+    protectedUndo: {
+      available: protectedUndoAvailable,
+      undoing: protectedUndoing,
+      execute: persistence.executeProtectedUndo,
+    },
+    adoption: {
+      plansByRegion: adoptionPlansByRegion,
+      activePlan: activeAdoptionPlan,
+      activeResolved: activeAdoptionResolved,
+      expand: handleOpenAdoptPreview,
+      closePreview: handleCloseAdoptPreview,
+      confirmAdoption: handleConfirmGroupedAdopt,
     },
     history: {
       historyEntries: persistence.historyEntries,

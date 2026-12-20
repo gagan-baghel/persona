@@ -52,6 +52,11 @@ type Hello struct {
 	// Locale is the user's language (zh-Hans / en / ja, docs/protocol/i18n.md): the assistant answers in it. "" (an older hub)
 	// is zh-Hans.
 	Locale string `json:"locale,omitempty"`
+	// PublicURL is the hub's web address as the hub runs with it now (hub.json's public_url, without the trailing
+	// slash): what the hub tells the apps its links start with, so a manager writes its links to tasks and
+	// conversations from this one, not from the copy it read at its own start (#36081). "" from a hub that has none
+	// and from an older hub; the manager then goes by its own copy.
+	PublicURL string `json:"public_url,omitempty"`
 	// Mutes are the muted spaces / agents (the hub's settings mutes) of the manager's own machines only (as
 	// fleet.mutes), so a manager has them before anything it pushes; nil from an older hub or while the hub cannot
 	// read them (fleet.mutes brings them later).

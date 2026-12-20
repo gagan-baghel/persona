@@ -463,6 +463,7 @@
   "lib-inbox-events.day_time",
   "lib-inbox-events.got_it",
   "lib-inbox-events.hand_off",
+  "lib-inbox-events.handoff_unavailable",
   "lib-inbox-events.kind_agent",
   "lib-inbox-events.kind_conclusion",
   "lib-inbox-events.kind_generic",

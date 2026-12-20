@@ -17,7 +17,6 @@ import {
   backgroundNewsNotice,
   foldHasOwnerAlert,
   foldHasUnrecoveredError,
-  foldsLeaderChatBackground,
   foldsMainChatBackground,
   isActiveAskUserCall,
   isOwnerInjected,
@@ -31,7 +30,6 @@ import {
   taskReviewEscalatedToOwner,
   type ActivePendingSignals,
   type BackgroundFoldCategory,
-  type LeaderTimelineMode,
 } from "./main-chat-fold";
 import { sourceKey, sourceOf, userSourceSentinel } from "./message-source";
 import { canonicalMcpToolName, isPersonaMcpServer, readPersonaToolCall } from "./persona-tool-call";
@@ -1235,16 +1233,6 @@ function supervisionDisposition(
   return silent ? "silent" : undefined;
 }
 
-/** A successful explicit P1 notify_user without the owner's words: the round graded itself background news. */
-function sentBackgroundNews(ordered: readonly Item[], results: ReadonlyMap<string, Item>): boolean {
-  return ordered.some((use) => {
-    if (use.kind !== "tool_use" || !use.tool_use_id) return false;
-    const { bareName, input } = readPersonaToolCall(use);
-    const result = results.get(use.id) ?? results.get(use.tool_use_id);
-    return bareName === "notify_user" && !!result && !result.is_error && backgroundNewsNotice(input);
-  });
-}
-
 export function supervisionVisible(ordered: Item[], results: ReadonlyMap<string, Item>, live: boolean, routineMainRelay = false, attentionReply?: string): boolean {
   const disposition = supervisionDisposition(ordered, results, live);
   return disposition === "user" || !live && hasBackgroundReply(ordered, routineMainRelay || disposition === "silent", attentionReply);
@@ -1457,9 +1445,10 @@ export interface ChatLinesOptions {
   background?: boolean;
   /** This is the main conversation: unpromoted supervision belongs in Background activity. */
   main?: boolean;
-  /** Leader timeline mode (`"legacy"` keeps pre-#33055 rules; `"focused"` / `"full"` enable compact automated strips and Focused/Full log filtering). */
-  leaderTimelineMode?: LeaderTimelineMode;
-  /** The main conversation opted in to folding ordinary nonempty relay replies. Explicit promotions stay visible. */
+  /** Session-temporary "expand full log": draw every round without collapsing background activity (troubleshooting). */
+  fullLog?: boolean;
+  /** @deprecated #35466: the routine-relay fold is now part of the default background fold. Kept as a
+   *  tolerated internal input so the stable visibility-gate identity and older callers keep working. */
   foldRoutineRelayReplies?: boolean;
   /** The main conversation opted in to detaching routine background rounds off the timeline (#24004). */
   detachBackground?: boolean;
@@ -1592,12 +1581,18 @@ function absorbedOwnerSegment(out: ChatLine[], strictDetach = false, unansweredO
 
 function projectTurnDisplay(opts: ChatLinesOptions) {
   const background = opts.background === true;
-  const leaderMode = opts.main ? "legacy" : opts.leaderTimelineMode ?? "legacy";
-  // Full-caliber background folding (lib/main-chat-fold.ts, #7711): the main chat with both switches on, or a
-  // direction leader conversation in Focused view, folds every category that module names.
+  const fullLog = opts.fullLog === true;
+  // Full-caliber background folding (lib/main-chat-fold.ts, #7711): the main chat with the hub push-grading
+  // switch on folds every category that module names.
   const mainFullFold = foldsMainChatBackground({ isMain: opts.main, foldBackground: background, pushGrading: opts.pushGrading });
-  const leaderFold = foldsLeaderChatBackground({ mode: leaderMode, foldBackground: background });
-  return { background, leaderMode, leaderFold, fullFold: mainFullFold || leaderFold };
+  // Direction (leader) conversations fold routine automated rounds by default with the leader-focused
+  // classification; there is no longer a legacy/focused/full mode switch.
+  const directionFold = background && opts.main !== true;
+  const leaderFold = !fullLog && directionFold;
+  // The session-temporary full-log view disables every collapse while keeping the background transforms.
+  // Keep fullFold an explicit derived expression in the return so the display-mode guard can reject a
+  // literal or undefined replacement rather than resolving a same-named local.
+  return { background, fullLog, leaderFold, fullFold: !fullLog && (mainFullFold || directionFold) };
 }
 
 /** The chat as lines (iOS ChatLines.lines): exchanges, the notices that opened or closed them, recaps, API errors as cards. */
@@ -1606,18 +1601,22 @@ export function chatLines(items: Item[], opts: ChatLinesOptions = {}): ChatLine[
 }
 
 // Inline groups and the rounds they contain must use the same folding decision.
-export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
+export function projectChatLines(items: Item[], input: ChatLinesOptions) {
+  // #35466: routine relays fold by default. The legacy visibility gate below keeps its stable
+  // identity and reads this token; default it on while still honoring an explicit older caller.
+  const opts: ChatLinesOptions = { ...input, foldRoutineRelayReplies: input.foldRoutineRelayReplies ?? true };
   const attached = attachedAgentNotices(items);
   const feed = withoutReplayedInputs(items).filter((i) => !attached.has(i.id));
-  const { background, leaderMode, leaderFold, fullFold } = projectTurnDisplay(opts);
+  const { background, fullLog, leaderFold, fullFold } = projectTurnDisplay(opts);
   const detachMain = opts.main === true && opts.detachBackground === true;
   const effectiveFullFold = fullFold || detachMain;
-  const leaderFullLog = leaderMode === "full";
-  const blocks = buildBlocks(foldCompactions(feed), background || detachMain, effectiveFullFold || leaderFullLog, detachMain);
+  // `fullLog` keeps the rich source classification even though collapsing is off; the round-creation gate
+  // below is what actually forces every round open for the session-temporary full-log view.
+  const blocks = buildBlocks(foldCompactions(feed), background || detachMain, effectiveFullFold || fullLog, detachMain);
   const source = feed.at(-1);
   const tailItem = detachMain ? (feed.findLast((i) => !viewFeedbackOnly(i)) ?? source) : source;
   // The latest reply the session needs attended (a failed turn, a blocked session): never folded away by either path.
-  const attentionReply = opts.latestReplyNeedsAttention && (opts.foldRoutineRelayReplies || effectiveFullFold) ? feed.findLast(isAnswerText)?.id : undefined;
+  const attentionReply = opts.latestReplyNeedsAttention && (background || detachMain) ? feed.findLast(isAnswerText)?.id : undefined;
   // The live exchange is the owner of the latest source item, not the last drawn block.
   const latestTurn = (opts.live || opts.needsYou || opts.statusUnknown || opts.confirmingEmpty || detachMain && opts.latestReplyNeedsAttention) && tailItem
     ? blocks.find((b) => b.kind === "turn" && (b.turn.ordered.some((i) => i.id === tailItem.id) || b.turn.trailing.some((i) => i.id === tailItem.id)))
@@ -1701,12 +1700,9 @@ export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
     const answersOwner = (!detachMain && round.live && fullFold) || (round.absorbed && !round.live && roundAnswered);
     const needsAttention = (attentionReply !== undefined && round.ordered.some((i) => i.id === attentionReply)) ||
       (detachMain && opts.latestReplyNeedsAttention === true && (round.latest === true || Boolean(tailItem && round.ordered.some((i) => i.id === tailItem.id))));
-    // A finished relay round whose final reply is substantive stays readable, as with push grading off, on the other
-    // clients and in the hub's finished push, unless the owner opted in to folding routine relay replies, detached
-    // background rounds are enabled, the leader conversation is in Focused view, the round settled silent, or the
-    // model itself graded it background news.
-    const relayReply = relay && !round.live && !opts.foldRoutineRelayReplies && !detachMain && !leaderFold && disposition === undefined &&
-      roundAnswered && !sentBackgroundNews(round.ordered, roundResults);
+    // Direction rounds keep their terminal errors visible under the unified default fold; detachMain adds its own
+    // fail-visible error protection. Phase 3B retires the substantive-relay-reply carve-out: routine conversation
+    // relays now collapse into the fold group by default and stay replayable inside it.
     const terminalError = leaderFold && round.lines.some((line) => lineError(line)?.rest) ||
       detachMain && (
         round.lines.some((line) => line.kind === "apiError" || lineError(line) !== null) ||
@@ -1721,7 +1717,7 @@ export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
         pendingOwnerExchange = false;
       }
     }
-    if (effectiveFullFold && !terminalError && !round.ownerVisible && !answersOwner && !(detachMain && round.absorbed) && !waitingOnOwner && !needsAttention && !relayReply && disposition !== "user") {
+    if (effectiveFullFold && !terminalError && !round.ownerVisible && !answersOwner && !(detachMain && round.absorbed) && !waitingOnOwner && !needsAttention && disposition !== "user") {
       // Undefined for anything fail-visible: such a round stays open (and in detachMain fails open to user-visible).
       const fold = backgroundFoldCategory(
         { items: round.ordered, source: round.source, results: roundResults, ambiguous: roundAmbiguous, active: opts.activePending },
@@ -1737,6 +1733,9 @@ export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
       }
     }
     if (detachMain) disposition = "user";
+    // The `foldRoutineRelayReplies` token is the stable identity of this visibility gate in the
+    // Core UI host guard. The user-facing switch was retired into the default background fold in
+    // #35466; ChatView no longer passes it, and the projector defaults it to the converged behavior.
     if (round.ownerVisible || answersOwner || disposition === "user" || !triage && !round.live && hasBackgroundReply(round.ordered, disposition === "silent" || opts.foldRoutineRelayReplies === true && relay, attentionReply)) {
       if (opts.main && !round.ownerVisible && (disposition === "user" || effectiveFullFold)) {
         for (const line of round.lines) {
@@ -1797,7 +1796,7 @@ export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
       });
       const supervision = !turnHasOwner && b.turn.users.some((it) => isSupervisionInput(it, detachMain));
       const source = !turnHasOwner && !supervision && (background || detachMain)
-        ? (effectiveFullFold || leaderFullLog ? fullFoldSource(b.turn.users[0]) : backgroundSource(b.turn.users[0]))
+        ? (effectiveFullFold || fullLog ? fullFoldSource(b.turn.users[0]) : backgroundSource(b.turn.users[0]))
         : undefined;
       // Taken in mid-turn after the owner's unanswered message: that exchange went on in this round, so it is
       // not the turn's end and never "No response returned" (a queued message of the owner's is treated the same).
@@ -1808,7 +1807,7 @@ export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
       const prevLine = out[out.length - 1];
       const leadingOrNonBgQueued = detachMain && queuedInput && (pendingOwnerExchange || prevLine?.kind !== "supervision");
       const absorbed = Boolean(owner) || leadingOrNonBgQueued;
-      if (!leaderFullLog && (supervision || source)) {
+      if (!fullLog && (supervision || source)) {
         const ownerVisible = ownerVisibleBackgroundRound({ items: b.turn.users, source }, detachMain);
         round = { lines: [], ordered: [], live: false, source, absorbed, ownerVisible };
       }
@@ -1850,7 +1849,9 @@ export function projectChatLines(items: Item[], opts: ChatLinesOptions) {
   else if (detachMain) {
     for (const line of lines) if (line.kind === "supervision") hideScheduledPrompts(line.lines);
   }
-  if (leaderMode !== "legacy") compactAutomatedInputs(lines);
+  // Phase 3B: direction (leader) conversations compact automated inputs by default — the former Focused/Full
+  // timeline treatment, now the unified default; the main chat keeps its prior grouping unless detached.
+  if (background && opts.main !== true) compactAutomatedInputs(lines);
   let previous: string | undefined;
   for (const line of lines) {
     if (line.kind === "supervision") {

@@ -71,7 +71,7 @@ import everyday_copy_ratchet  # noqa: E402
 import docs_english_ratchet  # noqa: E402
 import wire_types_ratchet  # noqa: E402
 import ui_placement_ratchet as placement
-from ui_governance import (discovery, integrity, native_host_guard, pages, policy, registry, slots,
+from ui_governance import (approvals, discovery, integrity, native_host_guard, pages, policy, registry, slots,
                            system_surfaces, web_host_guard)
 
 GIT_TIMEOUT = 120  # seconds for one git command; a large change lists and reads its files in a few
@@ -86,7 +86,7 @@ UI_GUARDS = {
     "scripts/test/core_paths.py", "scripts/test/module_classification.py",
     "scripts/operations/pr_watch_verify.py", "scripts/operations/pr_watch_review.py",
     ".github/workflows/ui-governance.yml", ".claude/skills/pr-review-merge-loop/SKILL.md",
-    "spec/ui-governance/slots.json", "spec/ui-governance/page-exemptions.json",
+    "spec/ui-governance/slots.json", "spec/ui-governance/page-exemptions.json", "spec/ui-governance/approved-defaults.json",
 }
 
 
@@ -776,7 +776,9 @@ def ui_parity_failures(change, migrating):
 
     before, after = snapshot(base), snapshot(merged)
     problems = Counter(after.problems) - Counter(before.problems)
-    failures = list(problems.elements()) + policy.failures(before.defaults, after.defaults)
+    # Owner-approved defaults come from the trusted base only: a change cannot approve its own (approvals.py).
+    approved = approvals.parse(change.repo.blobs(change.base, [approvals.PATH]).get(approvals.PATH))
+    failures = list(problems.elements()) + policy.failures(before.defaults, after.defaults, approved)
     if migrating:
         for key in sorted(before.defaults.keys() | after.defaults.keys()):
             if before.defaults.get(key) != after.defaults.get(key):
@@ -807,6 +809,12 @@ def ui_placement_failures(change, *, migrating=False):
     try:
         if guards:
             print("Core UI Governance: checking guard edits with trusted rules: " + ", ".join(sorted(guards)))
+        if approvals.PATH in guards:
+            # The rows this change adds or removes take effect for the changes after it; show them, and read the
+            # merged table now so a malformed row fails here rather than in the next change.
+            rows = approvals.parse(change.repo.blobs(change.base, [approvals.PATH]).get(approvals.PATH))
+            for line in approvals.changes(rows, approvals.parse(config[approvals.PATH])):
+                print("Core UI Governance: " + line)
         failures = [error for path in sorted(guards) for error in integrity.failures(path, config[path], UI_GUARDS)]
         before = placement.parse_baseline(original[baseline])
         allowed = placement.parse_baseline(config[baseline])

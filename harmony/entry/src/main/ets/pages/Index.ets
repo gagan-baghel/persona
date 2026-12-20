@@ -1420,8 +1420,8 @@ struct Index {
   }
   private showFoldInspector(): boolean { return this.cockpitBudget.showInspector; }
   private applyPostureTransitionPlan(plan: PostureTransitionPlan): void {
-    this.lastFoldPosture = plan.nextPosture; this.foldInspectorOpen = plan.inspectorOpen; this.foldInspectorUserToggled = plan.inspectorUserToggled; this.collapsed = plan.collapsed; this.foldInspectorCollapsedRail = plan.inspectorCollapsedRail;
-    if (plan.inspectorTabChanged) { this.foldWorkbenchTab = plan.inspectorTab; this.foldWorkbenchTabSignal++; }
+    this.lastFoldPosture = plan.nextPosture; this.foldInspectorOpen = plan.inspectorOpen; this.model.continuationInspectorOpen = plan.inspectorOpen; this.foldInspectorUserToggled = plan.inspectorUserToggled; this.collapsed = plan.collapsed; this.foldInspectorCollapsedRail = plan.inspectorCollapsedRail;
+    if (plan.inspectorTabChanged) { this.foldWorkbenchTab = plan.inspectorTab; this.model.continuationWorkbenchTab = plan.inspectorTab; this.foldWorkbenchTabSignal++; }
     if (plan.clearPhoneHeaderHeight) this.phoneHeaderHeight = 0;
     if (plan.clearNarrowFullscreen) { this.narrowFullscreen = false; this.environment.setComputerImmersive(false); }
   }
@@ -1431,7 +1431,7 @@ struct Index {
   private setFoldInspectorOpen(next: boolean): void {
     const l = this.activeFoldLayout;
     Motion.run(this.getUIContext(), Motion.layout(this.environment.reduceMotion), () => {
-      this.foldInspectorUserToggled = true; this.foldInspectorOpen = next;
+      this.foldInspectorUserToggled = true; this.foldInspectorOpen = next; this.model.continuationInspectorOpen = next;
       if (l.supportsInspector) { this.workstationLayout = applyInspectorOpenForPosture(this.workstationLayout, l.posture, next); if (!this.workstationHydrated) this.workstationDirty.inspectorOpen[l.posture] = true; }
       if (next && l.collapseRailForInspector && !this.collapsed) { this.foldInspectorCollapsedRail = true; this.collapsed = true; }
       else if (!next && this.foldInspectorCollapsedRail) { this.foldInspectorCollapsedRail = false; this.collapsed = false; }
@@ -2300,7 +2300,7 @@ struct Index {
     return false;
   }
   private persistFoldWorkbenchTab(tab: number): void {
-    const l = this.activeFoldLayout; this.foldWorkbenchTab = tab;
+    const l = this.activeFoldLayout; this.foldWorkbenchTab = tab; this.model.continuationWorkbenchTab = tab;
     if (l.supportsInspector) { this.workstationLayout = applyInspectorTabForPosture(this.workstationLayout, l.posture, tab); if (!this.workstationHydrated) this.workstationDirty.inspectorTabs[l.posture] = true; this.persistWorkstationLayout(); }
   }
   private switchFoldWorkbenchTab(tab: number): void {
@@ -2779,7 +2779,7 @@ struct Index {
       closeOverlays: (): void => { this.spacesShown = false; this.phoneSettingsShown = false; },
       openPickedChat: (row: ResourceRow): void => this.openPickedChat(row),
       openSpace: (space: string): void => this.openSpace(space),
-      switchFoldWorkbenchTab: (tab: number): void => this.switchFoldWorkbenchTab(tab)
+      switchFoldWorkbenchTab: (tab: number): void => this.switchFoldWorkbenchTab(tab), setFoldInspectorOpen: (open: boolean): void => this.setFoldInspectorOpen(open), setFoldWorkbenchTab: (tab: number): void => { this.persistFoldWorkbenchTab(tab); this.foldWorkbenchTabSignal++; }
     });
   }
   @Monitor('model.connected', 'model.demo', 'model.ready', 'model.pendingShareTodoRevision')

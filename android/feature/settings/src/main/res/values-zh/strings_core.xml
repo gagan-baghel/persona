@@ -518,6 +518,7 @@
     <string name="settings_layout_model_provider_example">Claude</string>
     <string name="settings_layout_toolbar">在工具栏显示</string>
     <string name="settings_layout_restore_section">恢复此区域的默认设置</string>
+    <string name="settings_layout_undo_last_change">撤销上次布局更改</string>
     <string name="settings_layout_move_up">上移</string>
     <string name="settings_layout_move_down">下移</string>
 </resources>

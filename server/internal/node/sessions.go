@@ -154,6 +154,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	cursorLinked := map[string]string{} // cursor-cli-<uuid> -> the pane row running it (cursor_pane.go)
 	livePanes := map[string]bool{}      // panes whose screens are read for a dialog
 	liveBusyAgy := map[string]bool{}
+	liveAgyPanes := map[string]bool{}
 	now := time.Now()
 	paneDeadline := now.Add(n.codexHomeListBudget())
 	// In id order, not the map's: the list is sorted by UpdatedAt with a stable sort, and rows that tie on it (live panes
@@ -540,6 +541,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 				}
 				n.agyPaneControls(&s, id)
 				s.AutoDegraded = s.PermissionMode == proto.ModeBypass && n.autoDegradedOf(s.SessionID)
+				liveAgyPanes[a.PaneID] = true
 				n.agyPaneTitleIn(&s, conversation, pass) // its conversation's title, not the terminal's (agytitle.go)
 				if s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked {
 					liveBusyAgy[a.PaneID] = true
@@ -571,6 +573,9 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			}
 		}
 		n.decorateIn(&s, pass)
+		if a.Agent == agyAgent && (agyConversations[id] != "" || s.TitleManual) {
+			n.syncAgyHerdrTitle(id, a.PaneID, agyConversations[id], s)
+		}
 		// A node restart loses in-memory picks. Only a native model change in this
 		// terminal's rollout can supersede its launch choice, never a reply's model.
 		if s.Agent == "codex" && s.CodexRoute == codexRouteTerminal && s.RequestedModel != nil &&
@@ -733,6 +738,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 	}
 	n.forgetDialogs(livePanes) // after every row that reads a pane's dialog, the tmux claudes' too
 	n.forgetAgyQueues(liveBusyAgy)
+	n.agyHerdrTitles.Prune(liveAgyPanes)
 	for _, s := range n.codexSessionsIn(seen, pass) {
 		out = append(out, s)
 	}

@@ -215,6 +215,9 @@ func NewStatusShell(enabled, replenishEnabled, activeMode, replenishActive, repl
 		LastSweepAt:         snap.LastSweepAt(),
 		Directions:          []assistantwire.SelfCheckAutopullDirection{},
 	}
+	if !snap.idle.EvaluatedAt.IsZero() {
+		out.IdleCapacity = &snap.idle
+	}
 	switch {
 	case !activeMode:
 		out.LastSweepOutcome = assistantwire.SelfCheckAutopullDisabled
