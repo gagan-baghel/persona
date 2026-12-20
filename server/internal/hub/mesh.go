@@ -12,7 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/coder/websocket"
+
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 )
 
 const (
@@ -220,6 +223,9 @@ func (h *Hub) meshPublish(force bool) {
 }
 
 func (h *Hub) meshPublishRecord(force bool, build func() *hubRecord) {
+	if h.drSelfFenced() {
+		return
+	}
 	ms := &h.mesh
 	ms.mu.Lock()
 	for ms.running {
@@ -259,7 +265,7 @@ func (h *Hub) meshPublishRecord(force bool, build func() *hubRecord) {
 // buildRecord is this hub's record as things are now (epoch and rev are set when it is published).
 func (h *Hub) buildRecord() *hubRecord {
 	port, fp := h.tlsPin()
-	rec := &hubRecord{HubID: h.hubID(), Name: h.hubName(), Version: h.version, TLSPort: port, FP: fp, PlainEndpoints: h.plainEndpoints()}
+	rec := &hubRecord{HubID: h.hubID(), Name: h.hubName(), Version: h.version, TLSPort: port, FP: fp, PlainEndpoints: h.plainEndpoints(), Instance: h.drInstance(), CenterInstance: h.drCenterInstance()}
 	rec.Endpoints = h.meshEndpoints(false)
 	ms := &h.mesh
 	ms.mu.Lock()
@@ -299,9 +305,25 @@ func (ms *meshState) linkList() []*peerLink {
 
 // Flood newer records to every link except their sender.
 func (h *Hub) meshRecord(from *peerLink, rec *hubRecord) {
-	if rec == nil || rec.HubID == "" || rec.HubID == h.hubID() {
+	if rec == nil || rec.HubID == "" {
 		return
 	}
+	peerID := rec.HubID
+	if from != nil && from.HubID != "" {
+		peerID = from.HubID
+	}
+	if fence := federation.EvaluateDRRecordFence(h.hubID(), h.drInstance(), h.group(), h.drSelfFenced(), peerID, rec); fence.Action() == federation.DRFenceSelfFence {
+		h.enterDRSelfFence(context.Background(), fence.LocalTerm(), fence.ObservedTerm(), fence.ObservedFrom(), fence.Reason())
+		if from != nil {
+			from.Close(websocket.StatusPolicyViolation, "dr self-fenced")
+		}
+		return
+	}
+	if rec.HubID == h.hubID() {
+		return
+	}
+	h.admin.dr.RememberInstance(rec.HubID, rec.Instance)
+	h.admin.dr.RememberInstance(rec.Center, rec.CenterInstance)
 	ms := &h.mesh
 	ms.mu.Lock()
 	cur := ms.records[rec.HubID]
@@ -324,7 +346,11 @@ func (h *Hub) meshRecord(from *peerLink, rec *hubRecord) {
 	for _, l := range others {
 		l.SendRecord(rec)
 	}
-	h.adoptPeerGroup(from, meshGroup{Center: rec.Center, Term: rec.Term}, "the record of "+shortID(rec.HubID)) // a larger term elsewhere wins (mesh_group.go)
+	propInst := rec.CenterInstance
+	if rec.Center == rec.HubID && rec.Instance != "" {
+		propInst = rec.Instance
+	}
+	h.adoptPeerGroupInstance(from, meshGroup{Center: rec.Center, Term: rec.Term}, propInst, "the record of "+shortID(rec.HubID)) // a larger term elsewhere wins (mesh_group.go)
 	h.meshRebuild()
 }
 

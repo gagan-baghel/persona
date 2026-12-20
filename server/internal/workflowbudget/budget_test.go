@@ -72,7 +72,7 @@ func TestDefaultsScopeNarrowingAndDigestCoalescing(t *testing.T) {
 
 	// Scope context propagation + narrowing-only inheritance across root -> child -> grandchild.
 	t0 := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
-	root := workflowbudget.NewScope("todo:r1", workflowbudget.ScopeTodoTree, "lin-1", "r1", "conv-1").
+	root := workflowbudget.NewScope("todo:r1", workflowbudget.ScopeTodoTree, rpc.LineageID("lin-1"), "r1", "conv-1").
 		WithLimits(workflowbudget.NewLimits(assistantwire.WorkflowBudgetPolicy{MaxTokens: 1000, MaxCostUSD: 5, MaxAttempts: 5, MaxDepth: 3, MaxChildren: 4}, t0.Add(2*time.Hour)))
 	child := root.Child(workflowbudget.NewLimits(assistantwire.WorkflowBudgetPolicy{MaxTokens: 400, MaxCostUSD: 10, MaxDepth: 2}, t0.Add(time.Hour)))
 	grand := child.Child(workflowbudget.NewLimits(assistantwire.WorkflowBudgetPolicy{MaxTokens: 9999, MaxDepth: 99}, t0.Add(5*time.Hour)))

@@ -1294,7 +1294,7 @@ func fromAlgoMinutes(m livealgo.Minutes) Minutes {
 		out.Points = append(out.Points, MinutesPoint{Text: p.Text, Who: p.Who})
 	}
 	for _, d := range m.Decisions {
-		out.Decisions = append(out.Decisions, MinutesItem{Text: d.Text})
+		out.Decisions = append(out.Decisions, MinutesPoint{Text: d.Text})
 	}
 	for _, a := range m.Actions {
 		out.Actions = append(out.Actions, MinutesAction{Who: a.Who, What: a.What, By: a.By,

@@ -55,6 +55,7 @@ import persona.core.contracts.api.KnowledgeEntry
 import persona.core.contracts.api.KnowledgeKind
 import persona.spacepro.R
 import persona.spacepro.state.SpatialKnowledgeFilesModel
+import persona.spacepro.state.SpatialKnowledgeNoticeKind
 import persona.spacepro.state.SpatialKnowledgeState
 import persona.spacepro.state.SpatialKnowledgeWriteModel
 
@@ -572,9 +573,13 @@ private fun SpatialKnowledgeDetailPane(
         }
 
         knowledge.feedback?.let { fb ->
+            val bannerAllowsUndo = hasUndo && (
+                fb.noticeKind == SpatialKnowledgeNoticeKind.MilestoneSaved ||
+                    fb.noticeKind == SpatialKnowledgeNoticeKind.MilestoneRemoved
+                )
             SpatialKnowledgeFeedbackBanner(
                 feedback = fb,
-                canUndo = hasUndo,
+                canUndo = bannerAllowsUndo,
                 undoBusy = knowledge.savingEntry,
                 onUndo = { callbacks.onUndoTreeEdit(resolvedId) },
                 onDismiss = callbacks.onDismissFeedback,

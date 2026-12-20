@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -102,19 +103,31 @@ internal fun SpatialGitPillButton(
         val contentColor = when (tone) {
             SpatialGitButtonTone.Neutral -> palette.primaryInk
             SpatialGitButtonTone.Primary -> palette.onAccent
-            SpatialGitButtonTone.DangerSubtle -> palette.dangerAccent
+            SpatialGitButtonTone.DangerSubtle -> if (palette.isDark) Color(0xFFFFB4AE) else palette.dangerAccent
             SpatialGitButtonTone.DangerSolid -> palette.onDangerAccent
+        }
+        val subtleDangerBorder = if (tone == SpatialGitButtonTone.DangerSubtle) {
+            Modifier.border(
+                width = 1.dp,
+                color = palette.dangerAccent.copy(alpha = if (palette.isDark) 0.5f else 0.3f),
+                shape = RoundedCornerShape(SpatialTokens.PillRadius),
+            )
+        } else {
+            Modifier
         }
         Button(
             onClick = onClick,
             size = ButtonDefaults.Regular,
-            modifier = modifier.spatialCompactHitTarget().then(selectionSemantics),
+            modifier = modifier
+                .spatialCompactHitTarget()
+                .then(subtleDangerBorder)
+                .then(selectionSemantics),
             colors = ButtonDefaults.buttonColors(
                 containerColor = containerColor,
                 contentColor = contentColor,
             ),
         ) {
-            Text(text = label, style = spatialMetaStyle(), maxLines = 1)
+            Text(text = label, style = spatialMetaStyle(), color = contentColor, maxLines = 1)
         }
     } else {
         Box(

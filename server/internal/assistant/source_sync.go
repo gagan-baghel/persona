@@ -112,6 +112,9 @@ func (s *Service) sourceSyncLoop(ctx context.Context) {
 }
 
 func (s *Service) sweepSourceSync(ctx context.Context, b *BusHub, source sourceSyncQueue, store sourceSyncCleanup) error {
+	if b.drQuarantined() {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	at := time.Now().UTC().Truncate(time.Microsecond)

@@ -1,13 +1,16 @@
 package persona.core.contracts
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import persona.core.contracts.api.AssistantConfigUpdate
 import persona.core.contracts.api.AssistantConfigUpdateSerializer
@@ -123,5 +126,34 @@ class AssistantConfigUpdateSplitSerializerTest {
         val decoded = JsonCodec.decodeFromJsonElement(AssistantConfigUpdateSerializer, json)
         assertEquals("m", decoded.machineId)
         assertEquals(20, decoded.idleReleaseMinutes)
+    }
+
+    @Test fun strictJsonAcceptsKnownFieldsOwnedByOtherProjectionGroups() {
+        // ma-review P2: with ignoreUnknownKeys=false (including a default Json), each
+        // projection must not mistake another group's known wire key for an unknown key.
+        val strict = Json { ignoreUnknownKeys = false }
+        val json = buildJsonObject {
+            put("main_tasks_quiet", true)
+            put("orchestration_policy", "autonomous")
+            put("idle_release_minutes", 45)
+        }
+        val decoded = strict.decodeFromJsonElement(AssistantConfigUpdateSerializer, json)
+        assertEquals(true, decoded.mainTasksQuiet)
+        assertEquals(persona.core.contracts.api.OrchestrationPolicy.Autonomous, decoded.orchestrationPolicy)
+        assertEquals(45, decoded.idleReleaseMinutes)
+    }
+
+    @Test fun strictJsonStillRejectsGenuinelyUnknownTopLevelKeys() {
+        val strict = Json { ignoreUnknownKeys = false }
+        val json = buildJsonObject {
+            put("machine_id", "m")
+            put("unknown_future_flag", true)
+        }
+        try {
+            val _ = strict.decodeFromJsonElement(AssistantConfigUpdateSerializer, json)
+            fail("strict Json must reject a key absent from the flattened 88-name descriptor")
+        } catch (expected: kotlinx.serialization.SerializationException) {
+            assertTrue(expected.message.orEmpty().contains("unknown_future_flag"))
+        }
     }
 }

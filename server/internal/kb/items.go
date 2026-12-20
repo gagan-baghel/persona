@@ -278,6 +278,9 @@ func (e *Engine) bodylessItemsFiltered(ctx context.Context, kinds []string, excl
 	filter := bodylessFilter{observedSince: observedSince, hide: hide}
 	sel := e.selection()
 	var memo VisibilityMemo
+	// Only source filters need legacy chat attribution. Resolve each chat at most once per request.
+	needOwner := excludeSource != "" || (sel != nil && len(sel.Items) != 0)
+	owners := make(map[string]string)
 	var out []*Item
 	for _, k := range kinds {
 		switch k {
@@ -296,7 +299,14 @@ func (e *Engine) bodylessItemsFiltered(ctx context.Context, kinds []string, excl
 			if strings.TrimSpace(it.URL) == "" || itemHasBody(it) || it.BodyHash != "" {
 				continue
 			}
-			owner := e.itemSource(it)
+			owner := it.Source
+			if needOwner && owner == "" && it.Where != "" {
+				var known bool
+				if owner, known = owners[it.Where]; !known {
+					owner = e.itemSource(it)
+					owners[it.Where] = owner
+				}
+			}
 			if excludeSource != "" && owner == excludeSource {
 				continue
 			}

@@ -3,6 +3,7 @@ package assistantwire
 import (
 	"time"
 
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -52,7 +53,7 @@ type WorkflowBudgetPolicy struct {
 
 type WorkflowBudgetSnapshot struct {
 	WorkflowID          WorkflowID             `json:"workflow_id"`
-	Lineage             string                 `json:"lineage_id,omitempty"`
+	LineageID           rpc.LineageID          `json:"lineage_id,omitempty"`
 	RootTodoID          wireids.TodoID         `json:"root_todo_id,omitempty"`
 	OriginConversation  wireids.ConversationID `json:"origin_conversation,omitempty"`
 	ScopeKind           BudgetScopeKind        `json:"scope_kind"`
@@ -89,6 +90,7 @@ type WorkflowBudgetResumeRequest struct {
 	AddTokens             int64   `json:"add_tokens,omitempty"`
 	AddCostUSD            float64 `json:"add_cost_usd,omitempty"`
 	AddAttempts           int     `json:"add_attempts,omitempty"`
+	AddDepth              int     `json:"add_depth,omitempty"`
 	AddChildren           int     `json:"add_children,omitempty"`
 	ExtendDeadlineSeconds int64   `json:"extend_deadline_seconds,omitempty"`
 	Note                  string  `json:"note,omitempty"`
@@ -98,3 +100,13 @@ type WorkflowBudgetListResponse struct {
 	Policy WorkflowBudgetPolicy     `json:"policy"`
 	Items  []WorkflowBudgetSnapshot `json:"items"`
 }
+
+var workflowBudgetRoutes = []string{
+	"GET /api/v1/settings/workflow-budget",
+	"PUT /api/v1/settings/workflow-budget",
+	"GET /api/v1/assistant/budgets",
+	"GET /api/v1/assistant/budgets/{workflow_id}",
+	"POST /api/v1/assistant/budgets/{workflow_id}/resume",
+}
+
+func init() { Routes = append(Routes, workflowBudgetRoutes...) }

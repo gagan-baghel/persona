@@ -82,7 +82,7 @@ func SupportsConfirmedMode(machineEngine string, launch assistantwire.ResolvedLa
 		(host == "" || host == proto.EngineHerdrBoth || proto.IsEngineHost(host) && !proto.RuntimeEngine(host))
 	if mode == proto.ModeBypass {
 		return terminal && (fit.Agent == "claude" || fit.Agent == "codex" || fit.Agent == "agy") ||
-			fit.Agent == "agy" && host == proto.HostAgy
+			fit.Agent == "agy" && (host == proto.HostAgy || host == "companion")
 	}
 	return fit.Agent == "claude" && !fit.AutoAccept && terminal
 }

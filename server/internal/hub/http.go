@@ -1763,6 +1763,7 @@ type client struct {
 
 	hub            *Hub
 	conn           *websocket.Conn
+	frameMu        sync.Mutex // held for each data frame writeWS writes (rejectClientHello: client_admission.go)
 	out            chan []byte
 	bootstrap      *socketBootstrap
 	mu             sync.Mutex

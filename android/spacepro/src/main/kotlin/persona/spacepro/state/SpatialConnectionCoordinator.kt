@@ -96,6 +96,8 @@ internal class SpatialConnectionCoordinator(
     private val parityCoordinator: SpatialParityCoordinator,
     private val knowledgeAndFilesCoordinator: SpatialKnowledgeAndFilesCoordinator,
     private val knowledgeCoordinator: SpatialKnowledgeCoordinator? = null,
+    private val extensionsCoordinator: SpatialExtensionsCoordinator? = null,
+    private val extensionMarketsCoordinator: SpatialExtensionMarketsCoordinator? = null,
     private val sessionGitWriteCoordinator: SpatialSessionGitWriteCoordinator? = null,
     private val savedPromptsCoordinator: SpatialSavedPromptsCoordinator,
     private val starredMessagesCoordinator: SpatialStarredMessagesCoordinator,
@@ -617,6 +619,8 @@ internal class SpatialConnectionCoordinator(
                             todos = demoTodos,
                             tokenUsage = SpatialParityCodecs.demoTokenUsage(demoToday),
                             extensions = SpatialParityCodecs.demoExtensions(localizedContext),
+                            extensionsCanInstall = true,
+                            extensionsMarketsEnabled = true,
                             subscriptions = SpatialParityCodecs.demoSubscriptions(),
                             machineLoads = demoLoads,
                             machineMetrics = demoMachineMetrics,
@@ -1502,6 +1506,8 @@ internal class SpatialConnectionCoordinator(
         approvalCoordinator.clearForTeardownLocked()
         knowledgeAndFilesCoordinator.clearLocked()
         knowledgeCoordinator?.clearLocked()
+        extensionsCoordinator?.clearLocked()
+        extensionMarketsCoordinator?.clearLocked()
         sessionGitWriteCoordinator?.clearLocked()
         savedPromptsCoordinator.clearLocked()
         starredMessagesCoordinator.clearLocked()
@@ -1555,6 +1561,8 @@ internal class SpatialConnectionCoordinator(
                 inboxDoneHistory = emptyList(),
                 inboxDoneHistoryLoading = false,
                 knowledge = SpatialKnowledgeState(),
+                extensions = SpatialExtensionsState(),
+                extensionMarkets = SpatialExtensionMarketsState(),
                 sessionFilesBySession = emptyMap(),
                 resolvingInteractionIds = emptySet(),
                 interactionAckResetGenerations = emptyMap(),

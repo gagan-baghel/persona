@@ -690,6 +690,33 @@ time (`s.store().(placementAuditStore)`), so the other shards would run without 
 branch; such a method belongs in a testkit file, and `TestAssistantShardTags` refuses it in a tagged file. The tags
 are temporary: remove them once the root package's tests are under 250,000 lines.
 
+### Shard tags for the node root package's tests (#33387)
+
+The `server/internal/node` root package is split with the same opt-in shard mechanism. The W10-1e0 pilot tags two
+disjoint clusters, `cursoracp` (the eight `cursoracp*_test.go` files) and `t3codebridge` (the eleven
+`t3codebridge*_test.go` files), each with the exclusive clause below; every other node test file stays untagged.
+
+```go
+//go:build !node_shard || node_cursoracp
+```
+
+A build without `node_shard` is unchanged and compiles every file. `-tags node_shard` alone compiles the sources,
+the untagged tests and the shared testkit with no cluster; add one cluster tag to compile that cluster's tests too:
+
+```sh
+cd server
+go test -tags node_shard,node_cursoracp -run '^TestCursorACP' ./internal/node
+go test -tags node_shard,node_t3codebridge -run 'TestT3Code' ./internal/node
+```
+
+Helpers shared by a cluster and an untagged test (the fake cursor ACP server and its trace/queue/peer helpers) live
+in the single untagged `testkit_node_shard_test.go`, which every shard compiles and which must hold no Test,
+Benchmark, Fuzz or Example function. `TestNodeShardTags` and `TestNodeShardRefs`
+(`server/internal/archguard/node_shard_test.go`, `node_shard_refs_test.go`), with planted self-tests, enforce the
+clause form/cluster list, the helper-only testkit and the source-level cross-shard reference rule. The root-package
+size ratchet does not count the gofmt-mandated shard header/blank separator or a helper-only `testkit_*` file. The
+tags are temporary, like the assistant ones.
+
 ## Go build cache across worktrees
 
 Unless `-trimpath` is set, Go's build cache key for a package includes the package's absolute directory. The same

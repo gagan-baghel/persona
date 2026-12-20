@@ -68,6 +68,8 @@ func (h *Manager) Run(ctx context.Context) error {
 	}
 	defer close(h.stopped)
 	h.ctx = ctx
+	h.refreshLocalDRQuarantine(ctx)
+	h.roleMemberApplied.Store(h.isMember())
 	h.startMail()
 	h.initAgents()
 	h.startConnectorGate(ctx) // the connectors' registry, with the gate's rules: connector_gate and the user's own
@@ -499,7 +501,6 @@ func (h *Manager) Hello(res json.RawMessage) {
 	if json.Unmarshal(res, &hl) != nil {
 		return
 	}
-	was := h.isMember()
 	var before []string
 	if old := h.hello.Load(); old != nil {
 		before = old.Assistant.Machines
@@ -510,7 +511,12 @@ func (h *Manager) Hello(res json.RawMessage) {
 		go h.runLoop(h.extensions.runtimeContext(nil), h.syncAgentSkillsEverywhere)
 	}
 	h.isMemberNow.Store(hl.Assistant.Standby)
-	if was != hl.Assistant.Standby && h.startedNow() && h.extensions != nil {
+	wasDR := h.drQuarantinedNow.Swap(hl.Assistant.DRQuarantine)
+	if !hl.Assistant.DRQuarantine && (wasDR || h.drLocalQuarantined.Load()) {
+		h.refreshLocalDRQuarantine(context.Background())
+	}
+	nowMember := h.isMember()
+	if h.roleMemberApplied.Swap(nowMember) != nowMember && h.startedNow() && h.extensions != nil {
 		go h.runLoop(h.extensions.runtimeContext(nil), h.extensions.roleChanged) // a member's center runs what runs once (mesh_group.go)
 		go func() {
 			defer h.containPanic()

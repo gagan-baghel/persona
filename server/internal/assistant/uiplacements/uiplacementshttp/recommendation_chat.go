@@ -32,6 +32,15 @@ const (
 	messageEdit   assistantwire.UIPlacementID       = "core/message.edit"
 )
 
+// messageBackgroundActivity is the unified non-user background-activity fold toggle (#36137). It is a two-state
+// switch rather than the usual pinned/more/hidden menu: hidden folds background rounds into a compact row (the
+// default, matching assistant.main_background_folded's unset/on default), pinned expands them in full. Its single
+// truth is bridged to assistant.main_background_folded by background_activity_bridge.go.
+const messageBackgroundActivity assistantwire.UIPlacementID = "core/message.background-activity"
+
+// messageProcessBlocks is the region hosting the background-activity fold switch.
+const messageProcessBlocks assistantwire.UIPlacementRegionID = "core/message.process-blocks"
+
 func globalChatBuckets() []assistantwire.UIPlacementBucket {
 	return []assistantwire.UIPlacementBucket{
 		{
@@ -212,8 +221,9 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 			},
 		},
 		{
-			Scope: "global", RegionID: "core/message.process-blocks",
+			Scope: "global", RegionID: messageProcessBlocks,
 			Entries: []assistantwire.UIPlacementEntry{
+				hostedPlacement(messageBackgroundActivity, hidden, "web", "ios", "macos", "android", "harmony"),
 				hostedPlacement("core/message.thinking-block", pinned, "web", "ios"),
 				hostedPlacement("core/message.work-steps", pinned, "web", "ios"),
 				hostedPlacement("core/message.answer-body", pinned, "web", "ios", "macos"),
@@ -343,6 +353,9 @@ func presentationRecommendation(public assistantwire.UIPlacementRecommendation) 
 			Visibilities: menu,
 		})
 	}
+	// The background-activity fold is one global two-state switch (#36137): hidden folds, pinned expands. The global
+	// choice layers onto every host/form-factor scope and is validated on the negotiated PATCH path.
+	rec.EntryChoices = append(rec.EntryChoices, backgroundActivityChoice())
 	return withDigest(rec)
 }
 

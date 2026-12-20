@@ -4,7 +4,9 @@ A managed placement normally starts hidden (policy.failures). When its whole reg
 parent gate that is **provably off by default**, the gate's new sub-placements may declare their target visibility
 (``more`` or ``pinned``) without an approved-defaults row. The gate's default state is never taken from the change
 under review: feature stages are read from the trusted Git base's ``spec/features.yaml`` (``dev``/``beta`` are off on
-the default ``stable`` channel; ``stable``/``deprecated`` ship on), and opt-in modules are read from the trusted
+the default ``stable`` channel; ``stable``/``deprecated`` ship on; ``removed`` ships on only when
+``removed.graduated`` is true, while ``removed.graduated: false`` is a withdrawal that never graduated and stays off),
+and opt-in modules are read from the trusted
 ``modapi.OptInModules`` list. A PR cannot add a fake feature to its own copy of features.yaml and claim it is off.
 
 When a gate graduates (its stage moves to an on state, its id disappears, or its binding is removed), the
@@ -16,6 +18,7 @@ import json
 import re
 from typing import NamedTuple
 
+from .lexical import source_without_comments
 from .parity import Key
 
 PATH = "spec/ui-governance/parent-gates.json"
@@ -25,7 +28,8 @@ FEATURES_PATH = "spec/features.yaml"
 MODAPI_PATH = "server/internal/modapi/modapi.go"
 
 # Stages that are off for a fresh manager on the default stable channel (docs/architecture/feature-channels.md).
-# stable and deprecated ship on; removed means the switch is gone and must be treated as graduated/on.
+# stable and deprecated ship on. A removed feature is on only when its removed.graduated flag is true; an explicit
+# false is a withdrawal that never graduated and stays off, and a missing/malformed flag cannot prove it off.
 OFF_STAGES = frozenset({"dev", "beta"})
 ON_STAGES = frozenset({"stable", "deprecated"})
 
@@ -37,6 +41,11 @@ GATE_STRING = re.compile(r"^(feature|module):([a-z0-9][a-z0-9_-]*)$")
 # owns the schema; this small line reader avoids a YAML dependency in the sparse CI guard.
 FEATURE_ID_LINE = re.compile(r"^ {2}-\s+id:\s*([A-Za-z0-9_-]+)\s*(?:#.*)?$")
 STAGE_LINE = re.compile(r"^ {4}stage:\s*([a-z]+)\s*(?:#.*)?$")
+# A removed entry carries "    removed: {graduated: true}" inline (the tree's shape) or the equivalent nested block
+# "    removed:\n      graduated: false". Only an explicit boolean is trusted; anything else stays unclassified.
+REMOVED_KEY_LINE = re.compile(r"^ {4}removed:\s*(.*?)\s*$")
+GRADUATED_INLINE = re.compile(r"\bgraduated:\s*(true|false)\b")
+GRADUATED_NESTED_LINE = re.compile(r"^ {6}graduated:\s*(true|false)\s*(?:#.*)?$")
 OPT_IN_BLOCK = re.compile(r"func\s+OptInModules\s*\(\s*\)\s*\[\]string\s*\{(.*?)\}", re.S)
 STRING_LITERAL = re.compile(r'"([^"]+)"')
 
@@ -130,18 +139,104 @@ def feature_stages(data):
     return stages
 
 
+def strip_yaml_comment(line):
+    """Remove a trailing YAML ``#`` comment while respecting quoted scalars.
+
+    A ``#`` starts a comment only at column 0 or when preceded by whitespace (the YAML rule); a ``#`` inside a
+    single- or double-quoted scalar is literal. The sparse gate reader needs this so a comment such as
+    ``removed: # graduated: false`` cannot be mistaken for the value and hide the real nested ``graduated: true``.
+    """
+    in_single = in_double = False
+    escaped = False
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if in_double:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_double = False
+        elif in_single:
+            if char == "'":
+                # YAML escapes an apostrophe inside single quotes by doubling it.
+                if index + 1 < len(line) and line[index + 1] == "'":
+                    index += 2
+                    continue
+                in_single = False
+        elif char == '"':
+            in_double = True
+        elif char == "'":
+            in_single = True
+        elif char == "#" and (index == 0 or line[index - 1].isspace()):
+            return line[:index]
+        index += 1
+    return line
+
+
+def feature_removed_graduated(data):
+    """{feature id: bool} for ``stage: removed`` entries with an explicit boolean ``removed.graduated``.
+
+    Only well-formed ``true``/``false`` values are recorded. A missing ``removed`` block, a missing ``graduated`` key
+    or a non-boolean value is absent from the map, so :func:`gate_state` fails closed instead of guessing. The
+    registry's format check owns full YAML validation; this sparse reader supports the inline flow mapping the tree
+    uses (``removed: {graduated: true}``) and the equivalent nested block form.
+    """
+    if data is None:
+        return {}
+    text = data.decode("utf-8") if isinstance(data, bytes) else data
+    flags = {}
+    current = None
+    nested_removed = False
+    for raw_line in text.splitlines():
+        # Drop trailing YAML comments first (quote-aware): a decoy "graduated: false" in a comment must not be read
+        # as the real flag, and must not prevent the nested block value from being seen.
+        line = strip_yaml_comment(raw_line)
+        if match := FEATURE_ID_LINE.match(line):
+            current = match.group(1)
+            nested_removed = False
+            continue
+        if current is None:
+            continue
+        removed_match = REMOVED_KEY_LINE.match(line)
+        if removed_match:
+            rest = removed_match.group(1)
+            nested_removed = False
+            inline = GRADUATED_INLINE.search(rest)
+            if inline:
+                flags[current] = inline.group(1) == "true"
+            elif rest.strip() == "":
+                # Block form:
+                #     removed:
+                #       graduated: false
+                nested_removed = True
+            continue
+        if nested_removed:
+            if line.startswith("    ") and not line.startswith("      "):
+                # A sibling field at the entry's four-space indent closes the removed block.
+                nested_removed = False
+            elif match := GRADUATED_NESTED_LINE.match(line):
+                flags[current] = match.group(1) == "true"
+                nested_removed = False
+    return flags
+
+
 def opt_in_modules(data):
     """The trusted module ids OptInModules() returns; {} when the Go source is absent or unreadable."""
     if data is None:
         return frozenset()
     text = data.decode("utf-8") if isinstance(data, bytes) else data
-    match = OPT_IN_BLOCK.search(text)
+    # Drop // and /* */ comments first so a commented-out OptInModules cannot be read as the authority. The shared
+    # lexer keeps quoted strings (double quotes, raw backtick literals) intact, including // or /* inside them.
+    clean = source_without_comments(text)
+    match = OPT_IN_BLOCK.search(clean)
     if not match:
         return frozenset()
     return frozenset(STRING_LITERAL.findall(match.group(1)))
 
 
-def gate_state(gate, stages, opt_in):
+def gate_state(gate, stages, opt_in, removed=None):
     """Classify a gate against trusted base facts.
 
     Returns ("off", detail) only when the gate is objectively default-off; ("on", detail) when it is known to ship
@@ -155,7 +250,17 @@ def gate_state(gate, stages, opt_in):
             return "off", f"stage {stage}"
         if stage in ON_STAGES:
             return "on", f"stage {stage} ships on by default"
-        # removed / any future stage: the switch no longer keeps the feature hidden.
+        if stage == "removed":
+            graduated = (removed or {}).get(gate.id)
+            if graduated is True:
+                return "on", "stage removed with removed.graduated: true (the feature graduated and stayed on)"
+            if graduated is False:
+                return "off", "stage removed with removed.graduated: false (the withdrawal never graduated)"
+            return "unknown", (
+                f'feature "{gate.id}" is stage removed but the trusted base {FEATURES_PATH} has no explicit '
+                "removed.graduated true/false; a removed gate must prove whether it stayed on")
+        # Any other stage is not a known default-off stage; the feature registry's enum makes this unreachable for
+        # valid manifests, and treating it as on refuses the gate rather than assuming it is off.
         return "on", f"stage {stage} is not a default-off stage"
     if gate.id in opt_in:
         return "off", "an opt-in module (manifest default off)"
@@ -177,7 +282,8 @@ class Evaluation(NamedTuple):
         return (getattr(self, "gate_names", None) or {}).get((region, entry or ""))
 
 
-def evaluate(before, after, base_stages, after_stages, base_opt_in, after_opt_in):
+def evaluate(before, after, base_stages, after_stages, base_opt_in, after_opt_in,
+             base_removed=None, after_removed=None):
     """Resolve the candidate bindings against the trusted base and detect off->on/unbound transitions.
 
     ``before``/``after`` are parsed binding lists from the base and merged manifests. Gate state for the allow rule
@@ -186,7 +292,7 @@ def evaluate(before, after, base_stages, after_stages, base_opt_in, after_opt_in
     problems = []
     regions, entries, gate_names = set(), set(), {}
     for binding in after:
-        state, detail = gate_state(binding.gate, base_stages, base_opt_in)
+        state, detail = gate_state(binding.gate, base_stages, base_opt_in, base_removed)
         if state == "off":
             gate_names[binding.pair] = str(binding.gate)
             if binding.entry is None:
@@ -222,10 +328,10 @@ def evaluate(before, after, base_stages, after_stages, base_opt_in, after_opt_in
     for binding in (*before, *after):
         referenced.setdefault(str(binding.gate), binding.gate)
     for gate in referenced.values():
-        base_state, base_detail = gate_state(gate, base_stages, base_opt_in)
+        base_state, base_detail = gate_state(gate, base_stages, base_opt_in, base_removed)
         if base_state != "off":
             continue
-        after_state, after_detail = gate_state(gate, after_stages, after_opt_in)
+        after_state, after_detail = gate_state(gate, after_stages, after_opt_in, after_removed)
         if after_state == "off":
             continue
         reason = f"parent gate {gate} graduated from {base_detail} to {after_detail}"
@@ -236,7 +342,7 @@ def evaluate(before, after, base_stages, after_stages, base_opt_in, after_opt_in
     # 2. A binding the change removes un-gates its region/entry even when the switch itself stays off.
     for binding in before:
         if binding.pair not in after_by_pair:
-            state, detail = gate_state(binding.gate, base_stages, base_opt_in)
+            state, detail = gate_state(binding.gate, base_stages, base_opt_in, base_removed)
             if state == "off":
                 add_graduation(binding, f"parent_gate {binding.gate} binding was removed while {detail}")
     return Evaluation(frozenset(regions), frozenset(entries), problems, graduations, gate_names)
@@ -246,13 +352,27 @@ def is_gated(key, evaluation):
     return key.region in evaluation.regions or (key.region, key.entry_id) in evaluation.entries
 
 
-def graduation_failures(graduations, defaults):
+def graduation_failures(graduations, defaults, approved=None, budgets=None):
     """One unified exposure-gate line per non-hidden entry under a graduating/unbound binding.
 
     ``defaults`` is the merged snapshot's ``{Key: parity.Default}``. The check is intentionally exhaustive: every
     entry with a non-hidden default under the affected region (or exact entry) is named, so a graduation cannot quietly
     promote a whole region's exposure.
+
+    ``approved`` is the **trusted-base** ``{Key: approvals.Approval}`` table. A row exempts the one exposure line only
+    when it matches the full scope key (host and form factor), region and entry and the exact non-hidden default; the
+    caller must read it from the Git base, never from the graduating change's own copy, so a row added in the same PR
+    cannot approve its own exposure.
+
+    ``budgets`` is the **trusted-base** ``budgets.BudgetTable``. A ``pinned`` entry is likewise exempt when the whole
+    region/scope's merged pinned total fits the base budget (a standalone region's slot or a high-density swap); an
+    over-budget graduation still emits the line and is blocked. ``more`` is never covered by a pinned budget.
     """
+    approved = approved or {}
+    totals = None
+    if budgets is not None:
+        from .budgets import pinned_totals  # local import: budgets imports parity only
+        totals = pinned_totals(defaults)
     lines = []
     for event in graduations:
         binding = event.binding
@@ -266,10 +386,19 @@ def graduation_failures(graduations, defaults):
                 continue
             if default.default_visibility == "hidden":
                 continue
+            approval = approved.get(key)
+            if approval is not None and approval.default == default.default_visibility:
+                continue
+            if (budgets is not None and default.default_visibility == "pinned"):
+                scope = f"{key.host}:{key.form_factor}"
+                limit = budgets.budget_for(key.region, scope)
+                if limit is not None and totals.get((key.region, scope), 0) <= limit:
+                    continue
             lines.append(
                 f"{key} is {default.default_visibility} by default under a parent gate that is no longer "
                 f"default-off: {event.reason}. The graduation exposure gate requires an explicit owner decision "
-                "(lower the default to hidden, or land a public permalink approval before exposure ships; #36134)")
+                "(lower the default to hidden, or land a public permalink approval in the trusted base before the "
+                "graduation change ships; #36134)")
     return lines
 
 
@@ -289,6 +418,7 @@ def context_from_change(change):
     repo = change.repo
     base_blobs = repo.blobs(change.base, [FEATURES_PATH, MODAPI_PATH, PATH])
     base_features = feature_stages(base_blobs.get(FEATURES_PATH))
+    base_removed = feature_removed_graduated(base_blobs.get(FEATURES_PATH))
     base_modules = opt_in_modules(base_blobs.get(MODAPI_PATH))
     base_bindings = parse(base_blobs.get(PATH))
 
@@ -300,6 +430,8 @@ def context_from_change(change):
     if any(data is conflict for data in (feature_data, module_data, gates_data)):
         raise ValueError("parent gate input conflicts with the base; resolve the merge conflict and retry")
     after_features = feature_stages(feature_data)
+    after_removed = feature_removed_graduated(feature_data)
     after_modules = opt_in_modules(module_data)
     after_bindings = parse(gates_data)
-    return base_bindings, after_bindings, base_features, after_features, base_modules, after_modules
+    return (base_bindings, after_bindings, base_features, after_features, base_modules, after_modules,
+            base_removed, after_removed)

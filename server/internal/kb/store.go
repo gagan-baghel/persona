@@ -250,7 +250,7 @@ type Item struct {
 	Where    string    `json:"where,omitempty"` // where it came from (a chat id, "calendar"…)
 	Projects []string  `json:"projects,omitempty"`
 	Note     string    `json:"note,omitempty"`
-	Seen     time.Time `json:"seen"`
+	Seen     time.Time `json:"seen"`              // first discovery in the KB, preserved on updates
 	Signals  []string  `json:"signals,omitempty"` // kbwire.Signal*: why it concerns the owner, as the source told
 	// The fields below come only from sources that know them (the Lark user sync); kbwire.Item says what each means.
 	// An item without a CanonicalKey is collected exactly as before them (CollectItems).

@@ -52,16 +52,17 @@ type peerInfo struct {
 	// PlainEndpoints: http:// addresses the other hub may use without TLS (mesh.plaintext, peer_plain.go).
 	PlainEndpoints []string `json:"plain_endpoints,omitempty"`
 	Token          string   `json:"token"` // the credential the sender issued to the other hub
-	// Center and Term: the sender's group (mesh_group.go). The hub that used the code joins the code's group.
-	Center string `json:"center,omitempty"`
-	Term   int64  `json:"term,omitempty"`
+	// Center, Term, and Instance: the sender's group (mesh_group.go). The hub that used the code joins the code's group.
+	Center   string `json:"center,omitempty"`
+	Term     int64  `json:"term,omitempty"`
+	Instance string `json:"instance,omitempty"`
 }
 
 func (h *peer) selfPeerInfo() peerInfo {
 	port, fp := h.tlsPin()
 	g := h.group()
 	info := peerInfo{HubID: h.hubID(), Name: h.hubName(), Version: h.version(), FP: fp, TLSPort: port, Center: g.Center, Term: g.Term,
-		PlainEndpoints: h.plainEndpoints()}
+		Instance: h.Host.DRCenterInstance(), PlainEndpoints: h.plainEndpoints()}
 	for _, e := range h.endpointList() {
 		if e.Scheme == "https" {
 			info.Endpoints = append(info.Endpoints, e.URL)
@@ -224,6 +225,9 @@ func (h *peer) joinPeer(ctx context.Context, raw string) (*db.Peer, error) {
 	if center == "" {
 		center = got.HubID
 	}
+	if got.Instance != "" {
+		h.Host.RememberDRCenterInstance(center, got.Instance)
+	}
 	if err := h.savePeer(ctx, p, meshGroup{center, got.Term}); err != nil {
 		return nil, err
 	}
@@ -383,6 +387,13 @@ func (h *peer) servePeerPair(w http.ResponseWriter, r *http.Request) {
 	if had && old.CredentialID != cred.ID {
 		h.forgetToken(old.CredentialID)
 		h.closePeerLinksOf(old.CredentialID)
+	}
+	if req.Instance != "" {
+		if req.Center != "" {
+			h.Host.RememberDRCenterInstance(req.Center, req.Instance)
+		} else {
+			h.Host.RememberDRCenterInstance(req.HubID, req.Instance)
+		}
 	}
 	h.peerSaved(peer)
 	h.logf("mesh: paired with %q (%s)", peer.Name, peer.HubID)

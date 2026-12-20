@@ -237,9 +237,9 @@ internal class SpatialParityCoordinator(
                         }
                     }.getOrNull()
                 }
-                val extensionsDeferred = async {
+                val extensionsListingDeferred = async {
                     if (extMgmt == null) null
-                    else runCatching { extMgmt.listing().extensions }.getOrNull()
+                    else runCatching { extMgmt.listing() }.getOrNull()
                 }
                 val subscriptionsDeferred = async {
                     if (extMgmt == null) null
@@ -274,7 +274,7 @@ internal class SpatialParityCoordinator(
                 val inboxItems = inboxDeferred.await()
                 val todos = todosDeferred.await()
                 val usage = usageDeferred.await()
-                val extensions = extensionsDeferred.await()
+                val extensionsListing = extensionsListingDeferred.await()
                 val subscriptions = subscriptionsDeferred.await()
                 val metricsResult = metricsDeferred.await()
                 val metricsOutcome = metricsResult?.getOrNull()
@@ -293,7 +293,9 @@ internal class SpatialParityCoordinator(
                         inboxItems = inboxItems,
                         todos = todos,
                         usage = usage,
-                        extensions = extensions,
+                        extensions = extensionsListing?.extensions,
+                        extensionsCanInstall = extensionsListing?.canInstall,
+                        extensionsMarketsEnabled = extensionsListing?.markets,
                         subscriptions = subscriptions,
                         fullMetrics = fullMetrics,
                         freshlyDecodedIds = freshlyDecodedIds,
@@ -340,6 +342,8 @@ internal class SpatialParityCoordinator(
         todos: List<Todo>? = null,
         usage: TokenUsageSummary? = null,
         extensions: List<persona.core.contracts.api.HubExtension>? = null,
+        extensionsCanInstall: Boolean? = null,
+        extensionsMarketsEnabled: Boolean? = null,
         subscriptions: List<persona.core.contracts.api.SubscriptionSummaryLine>? = null,
         fullMetrics: Map<String, persona.core.contracts.MachineMetrics>? = null,
         freshlyDecodedIds: Set<String>? = null,
@@ -615,6 +619,8 @@ internal class SpatialParityCoordinator(
                     directions = prev.directions,
                     tokenUsage = usage ?: prev.tokenUsage,
                     extensions = extensions ?: prev.extensions,
+                    extensionsCanInstall = extensionsCanInstall ?: prev.extensionsCanInstall,
+                    extensionsMarketsEnabled = extensionsMarketsEnabled ?: prev.extensionsMarketsEnabled,
                     subscriptions = subscriptions ?: prev.subscriptions,
                     machineLoads = mergedLoads,
                     machineMetrics = mergedMetrics,

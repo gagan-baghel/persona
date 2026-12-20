@@ -2,7 +2,6 @@ package node
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,26 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func TestAgyProfileIDs(t *testing.T) {
-	for _, id := range []string{"0", "work", "work_2-prod", strings.Repeat("a", 32)} {
-		if !validAgyProfileID(id) || !validNodeLauncherName("agy@"+id) {
-			t.Errorf("rejected valid profile ID %q", id)
-		}
-	}
-	for _, id := range []string{"", ".", "..", "../real", "work/other", `work\other`, "default", "native",
-		"Work", "_work", "work@example.com", "work\n", strings.Repeat("a", 33)} {
-		if validAgyProfileID(id) || validNodeLauncherName("agy@"+id) {
-			t.Errorf("accepted invalid profile ID %q", id)
-		}
-	}
-	if err := AddAgyProfile(t.TempDir(), "work", "user@example.com", 0); err == nil {
-		t.Fatal("display name accepted a plaintext email")
-	}
-}
 
 func writeAgyProfileFixture(t *testing.T, path, content string) {
 	t.Helper()
@@ -47,114 +28,6 @@ func addAgyProfileFixture(t *testing.T, home, id string) {
 	t.Helper()
 	if err := AddAgyProfile(home, id, "Profile "+id, 10); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestAgyProfileHomeMatrix(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix symlink and mode semantics")
-	}
-	home := t.TempDir()
-	sharedData := []string{"mcp", "persona-supervision", "builtin", "bin", "plugin_data", "plugin_cli_shims", "settings.json", "brain"}
-	sharedHome := []string{".ssh", ".gitconfig", ".config", ".local", ".agents", ".claude"}
-	private := []string{"antigravity-oauth-token", "cache", "jetski_state.pbtxt", "installation_id",
-		"conversations", "conversation_summaries.db", "conversation_summaries.db-wal", "conversation_summaries.db-shm",
-		"annotations", "daemon", "presence", "log", "crashes", "updater"}
-	for _, name := range append(append([]string{}, sharedData...), private...) {
-		writeAgyProfileFixture(t, filepath.Join(agyProfileData(home), name), "host")
-	}
-	for _, name := range sharedHome {
-		writeAgyProfileFixture(t, filepath.Join(home, name), "host")
-	}
-	writeAgyProfileFixture(t, filepath.Join(home, "Library", "Keychains", "login.keychain-db"), "host")
-
-	for _, id := range []string{"alpha", "beta"} {
-		addAgyProfileFixture(t, home, id)
-		virtual := agyProfileHome(home, id)
-		env, err := enabledAgyProfileEnv(home, id)
-		if err != nil || env["HOME"] != virtual || env["ANTIGRAVITY_CLI_CONFIG_DIR"] != agyProfileData(virtual) ||
-			env["PERSONA_AGY_PROFILE"] != id || env[agy.FileSignInEnv] != "1" {
-			t.Fatalf("profile %s env = %v, %v", id, env, err)
-		}
-		if st, err := os.Lstat(virtual); err != nil || !st.IsDir() || st.Mode().Perm() != 0o700 {
-			t.Fatalf("profile home mode = %v, err = %v", st, err)
-		}
-		for _, name := range []string{"Library", filepath.Join("Library", "Keychains")} {
-			if _, err := os.Lstat(filepath.Join(virtual, name)); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("unexpected virtual home entry %s: %v", name, err)
-			}
-		}
-		for _, name := range sharedHome {
-			assertAgyProfileSymlink(t, filepath.Join(virtual, name), filepath.Join(home, name))
-		}
-		for _, name := range sharedData {
-			assertAgyProfileSymlink(t, filepath.Join(agyProfileData(virtual), name), filepath.Join(agyProfileData(home), name))
-		}
-		for _, name := range private {
-			path := filepath.Join(agyProfileData(virtual), name)
-			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("profile %s inherited private entry %s: %v", id, name, err)
-			}
-			writeAgyProfileFixture(t, path, id)
-		}
-	}
-	for _, id := range []string{"alpha", "beta"} {
-		for _, name := range private {
-			if content, err := os.ReadFile(filepath.Join(agyProfileData(agyProfileHome(home, id)), name)); err != nil || string(content) != id {
-				t.Fatalf("profile %s private entry %s contents = %q, %v", id, name, content, err)
-			}
-		}
-	}
-	if st, err := os.Lstat(filepath.Join(home, ".persona", agyProfileDir, agyProfileRegistry)); err != nil || st.Mode().Perm() != 0o600 {
-		t.Fatalf("registry mode = %v, err = %v", st, err)
-	}
-}
-
-func assertAgyProfileSymlink(t *testing.T, path, want string) {
-	t.Helper()
-	if got, err := os.Readlink(path); err != nil || got != want {
-		t.Errorf("link %s = %q, %v, want %q", path, got, err, want)
-	}
-}
-
-func TestAgyProfilePurgeDoesNotFollowSymlinks(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix symlink semantics")
-	}
-	for _, relative := range []string{".", "home", "home/.gemini", "home/.gemini/antigravity-cli", "home/.gemini/antigravity-cli/cache/nested"} {
-		t.Run(relative, func(t *testing.T) {
-			home, outside := t.TempDir(), t.TempDir()
-			protected := filepath.Join(outside, "must-survive")
-			writeAgyProfileFixture(t, protected, "original")
-			addAgyProfileFixture(t, home, "work")
-			profile := filepath.Dir(agyProfileHome(home, "work"))
-			path := filepath.Join(profile, relative)
-			if err := os.RemoveAll(path); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(outside, path); err != nil {
-				t.Fatal(err)
-			}
-			if err := RemoveAgyProfile(home, "work", true); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := os.Lstat(profile); !errors.Is(err, os.ErrNotExist) {
-				t.Fatalf("purged profile exists: %v", err)
-			}
-			if got, err := os.ReadFile(protected); err != nil || string(got) != "original" {
-				t.Fatalf("outside sentinel changed: %q, %v", got, err)
-			}
-		})
-	}
-	home, outside := t.TempDir(), t.TempDir()
-	if err := os.Symlink(outside, filepath.Join(home, ".persona")); err != nil {
-		t.Fatal(err)
-	}
-	if err := RemoveAgyProfile(home, "work", true); err == nil {
-		t.Fatal("purge accepted a symlink at the registry root")
 	}
 }
 

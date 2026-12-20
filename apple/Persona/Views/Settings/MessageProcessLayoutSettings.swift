@@ -110,6 +110,7 @@ struct MessageProcessLayoutSettings: View {
 private extension MessageProcessBlock {
     var title: LocalizedStringResource {
         switch self {
+        case .backgroundActivity: "Background activity"
         case .thinking: "Thinking Process"
         case .workSteps: "Work Steps"
         case .answer: "Assistant Reply"

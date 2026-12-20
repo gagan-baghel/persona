@@ -11,6 +11,11 @@ type ProcessBlock = Extract<ShellContribution, { role: "display-mode"; region: "
 
 export const MESSAGE_PROCESS_BLOCKS_REGION = "core/message.process-blocks" satisfies ProcessBlock["region"];
 
+// The background-activity leaf is the unified non-user fold switch (#36137), not one of the vertical process blocks
+// rendered by this projection. It is registered in the same region for governance/parity and defaults hidden; the
+// Interface Layout canvas binds it in Phase 2. Keeping it out of DEFAULT_PROCESS_BLOCK_ORDER avoids rendering it as a
+// turn block here.
+export const MESSAGE_BACKGROUND_ACTIVITY = "core/message.background-activity" satisfies ProcessBlock["id"];
 export const MESSAGE_THINKING_BLOCK = "core/message.thinking-block" satisfies ProcessBlock["id"];
 export const MESSAGE_WORK_STEPS = "core/message.work-steps" satisfies ProcessBlock["id"];
 export const MESSAGE_ANSWER_BODY = "core/message.answer-body" satisfies ProcessBlock["id"];
@@ -20,6 +25,7 @@ export const MESSAGE_TURN_CHANGES = "core/message.turn-changes" satisfies Proces
 export const messageProcessBlocksPlacementBinding = {
   region: MESSAGE_PROCESS_BLOCKS_REGION,
   entries: {
+    [MESSAGE_BACKGROUND_ACTIVITY]: { defaultVisibility: "hidden" as UIPlacementVisibility },
     [MESSAGE_THINKING_BLOCK]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [MESSAGE_WORK_STEPS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [MESSAGE_ANSWER_BODY]: { defaultVisibility: "pinned" as UIPlacementVisibility, nonHideable: true },

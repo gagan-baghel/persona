@@ -88,3 +88,49 @@ func GroupActive(tasks [][]LinkedAgent, m admissionline.GroupMatcher, sessionsBy
 	}
 	return n
 }
+
+type directionEntry struct {
+	id          string
+	planPending bool
+	agents      []LinkedAgent
+}
+
+type DirectionEntries []directionEntry
+
+func (entries *DirectionEntries) Add(id string, pending bool, agents []LinkedAgent) {
+	*entries = append(*entries, directionEntry{id: id, planPending: pending, agents: agents})
+}
+
+func (entries DirectionEntries) Active(sessionsByMachine map[string]map[string]proto.Session, sessionReadOK map[string]bool, canonical func(string) string, seenWorking func(string, string) bool) (int, map[string]bool) {
+	countedTodos := map[string]bool{}
+	live := 0
+	for _, item := range entries {
+		if item.planPending {
+			if item.id != "" {
+				countedTodos[item.id] = true
+			}
+			live++
+			continue
+		}
+		for _, a := range item.agents {
+			canon := canonical(a.machine)
+			inFlight := false
+			if sessionReadOK[canon] {
+				if sess, ok := sessionsByMachine[canon][a.session]; ok && SessionInFlight(sess) {
+					inFlight = true
+				}
+			} else if seenWorking(a.machine, a.session) {
+				inFlight = true
+			}
+			if inFlight {
+				if item.id != "" {
+					countedTodos[item.id] = true
+				}
+				live++
+				break
+			}
+		}
+	}
+
+	return live, countedTodos
+}

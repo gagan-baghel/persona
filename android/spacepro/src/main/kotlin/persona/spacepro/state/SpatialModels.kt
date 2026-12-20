@@ -1,5 +1,7 @@
 package persona.spacepro.state
 
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import persona.core.contracts.AgentState
 import persona.core.contracts.ImagePayload
 import persona.core.contracts.Interaction
@@ -16,6 +18,12 @@ import persona.core.contracts.TodoState
 import persona.core.contracts.api.AgentWorkspace
 import persona.core.contracts.api.ComputerOs
 import persona.core.contracts.api.ConnectionState
+import persona.core.contracts.api.ExtensionCatalog
+import persona.core.contracts.api.ExtensionDependent
+import persona.core.contracts.api.ExtensionDetail
+import persona.core.contracts.api.ExtensionFailedMember
+import persona.core.contracts.api.ExtensionOperation
+import persona.core.contracts.api.ExtensionPreview
 import persona.core.contracts.api.HubExtension
 import persona.core.contracts.api.ItemsErrorKind
 import persona.core.contracts.api.KnowledgeDetailResponse
@@ -385,6 +393,8 @@ data class HubParitySnapshot(
     val directions: List<DirectionSummary> = emptyList(),
     val tokenUsage: TokenUsageSummary = TokenUsageSummary(),
     val extensions: List<HubExtension> = emptyList(),
+    val extensionsCanInstall: Boolean = false,
+    val extensionsMarketsEnabled: Boolean = false,
     val subscriptions: List<SubscriptionSummaryLine> = emptyList(),
     val machineLoads: Map<String, MetricSample> = emptyMap(),
     val machineMetrics: Map<String, persona.core.contracts.MachineMetrics> = emptyMap(),
@@ -541,6 +551,7 @@ enum class SpatialKnowledgeNoticeKind {
     LessonConflict,
     TopicsCurationUpdated,
     InvalidTargetDate,
+    LessonTooLong,
 }
 
 data class SpatialKnowledgeFeedback(
@@ -595,6 +606,149 @@ data class SpatialKnowledgeState(
     val feedback: SpatialKnowledgeFeedback? = null,
     val loading: Boolean = false,
     val error: String? = null,
+)
+
+/** Structured outcome notices for Wave 33 Native Extensions Manager. */
+enum class SpatialExtensionNoticeKind {
+    Enabled,
+    Disabled,
+    CascadeDisabled,
+    AutoUpgradeSaved,
+    GlobalAutoUpgradeSaved,
+    ContributionSaved,
+    ConfigSaved,
+    ConfigConflict,
+    SecretSaved,
+    SecretCleared,
+    HandoffRuleRemoved,
+    Unsupported,
+}
+
+data class SpatialExtensionFeedback(
+    val noticeKind: SpatialExtensionNoticeKind? = null,
+    val detail: String? = null,
+    val isError: Boolean = false,
+)
+
+/** Inline 2-step confirmation prompt for disabling an extension with enabled dependents or pack members. */
+data class SpatialExtensionCascadePrompt(
+    val extensionId: String,
+    val extensionName: String,
+    val dependents: List<ExtensionDependent>,
+    val isPack: Boolean = false,
+)
+
+/** Preserved extension configuration conflict state after `409 settings_moved` or dirty refresh divergence. */
+data class SpatialExtensionConfigConflict(
+    val extensionId: String,
+    val latestRevision: String? = null,
+    val latestConfig: JsonObject? = null,
+    val latestLoaded: Boolean = false,
+    val immediatePath: List<String>? = null,
+    val immediateValue: JsonElement? = null,
+)
+
+/** State for Wave 33 Native Extensions Manager (detail inspection, lifecycle, schema config, write-only secrets, contributions, schedules, handoff rules). */
+data class SpatialExtensionsState(
+    val selectedExtensionId: String? = null,
+    val selectedDetail: ExtensionDetail? = null,
+    val detailLoading: Boolean = false,
+    val detailError: String? = null,
+    val draftConfig: JsonObject = JsonObject(emptyMap()),
+    val numberInputs: Map<String, String> = emptyMap(),
+    val numberErrors: Map<String, String> = emptyMap(),
+    val fieldErrors: Map<String, String> = emptyMap(),
+    val configConflict: SpatialExtensionConfigConflict? = null,
+    val pendingCascade: SpatialExtensionCascadePrompt? = null,
+    val globalAutoUpgradesSupported: Boolean = true,
+    val globalAutoUpgradesLoaded: Boolean = false,
+    val globalAutoUpgrades: Boolean? = null,
+    val togglingGlobalAutoUpgrades: Boolean = false,
+    val mutatingExtension: Boolean = false,
+    val savingConfig: Boolean = false,
+    val mutatingContributionKeys: Set<String> = emptySet(),
+    val mutatingSecretNames: Set<String> = emptySet(),
+    val removingHandoffIds: Set<String> = emptySet(),
+    val secretSaveEpoch: Long = 0L,
+    val configSaveEpoch: Long = 0L,
+    val feedback: SpatialExtensionFeedback? = null,
+)
+
+/** Top-level tab inside the Extensions workbench (Wave 34). */
+enum class SpatialExtensionsTab { Installed, Market }
+
+/** Structured outcome notices for Wave 34 Native Extension Markets, Catalog Discovery & Uninstall. */
+enum class SpatialMarketNoticeKind {
+    MarketAdded,
+    MarketRemoved,
+    MarketRefreshed,
+    MarketTokenSaved,
+    MarketTokenCleared,
+    Installed,
+    Upgraded,
+    Uninstalled,
+    PreviewExpired,
+    OperationCanceled,
+    OperationRetried,
+    Unsupported,
+}
+
+data class SpatialMarketFeedback(
+    val noticeKind: SpatialMarketNoticeKind? = null,
+    val detail: String? = null,
+    val isError: Boolean = false,
+)
+
+/** 2-step confirmation state for uninstalling a market-installed extension or pack. */
+data class SpatialUninstallPrompt(
+    val extensionId: String,
+    val extensionName: String,
+    val isPack: Boolean = false,
+    val resolvingPack: Boolean = false,
+    val keepData: Boolean = true,
+    val includeMembers: Boolean = false,
+    val cascadeDependents: List<ExtensionDependent> = emptyList(),
+    val awaitingCascade: Boolean = false,
+)
+
+/** Structured report for `409 partial_uninstall` when some pack members could not be removed. */
+data class SpatialPartialUninstallReport(
+    val extensionName: String,
+    val removed: List<String>,
+    val failed: List<ExtensionFailedMember>,
+    val remaining: List<String>,
+)
+
+/** Post-uninstall cleanup warnings left for the user (operation succeeded). */
+data class SpatialRemovalWarningsNotice(
+    val extensionName: String,
+    val warnings: List<String>,
+)
+
+/** State for Wave 34 Native Extension Markets, Catalog Discovery, Consent Preview, Stepped Operations & Uninstall. */
+data class SpatialExtensionMarketsState(
+    val activeTab: SpatialExtensionsTab = SpatialExtensionsTab.Installed,
+    val catalog: ExtensionCatalog? = null,
+    val catalogLoading: Boolean = false,
+    val catalogError: String? = null,
+    val searchQuery: String = "",
+    val selectedMarketId: String? = null,
+    val marketsRegistryOpen: Boolean = false,
+    val marketActionBusy: Boolean = false,
+    val marketAddEpoch: Long = 0L,
+    val marketTokenEpoch: Long = 0L,
+    val previewTargetMarket: String? = null,
+    val previewTargetId: String? = null,
+    val previewUpgradeOf: String? = null,
+    val previewing: Boolean = false,
+    val activePreview: ExtensionPreview? = null,
+    val committingPreview: Boolean = false,
+    val activeOperation: ExtensionOperation? = null,
+    val uninstallPrompt: SpatialUninstallPrompt? = null,
+    val uninstalling: Boolean = false,
+    val partialUninstall: SpatialPartialUninstallReport? = null,
+    val removalWarnings: SpatialRemovalWarningsNotice? = null,
+    val feedback: SpatialMarketFeedback? = null,
 )
 
 enum class SpatialSessionFilesTab { Changes, Browse }
@@ -878,6 +1032,8 @@ data class SpatialUiState(
     val inboxDoneHistory: List<InboxItemSummary> = emptyList(),
     val inboxDoneHistoryLoading: Boolean = false,
     val knowledge: SpatialKnowledgeState = SpatialKnowledgeState(),
+    val extensions: SpatialExtensionsState = SpatialExtensionsState(),
+    val extensionMarkets: SpatialExtensionMarketsState = SpatialExtensionMarketsState(),
     val sessionFilesBySession: Map<SessionKey, SpatialSessionFilesState> = emptyMap(),
     val secondOpinions: Map<String, SpatialSecondOpinionState> = emptyMap(),
     val savedPrompts: SpatialSavedPromptsState = SpatialSavedPromptsState(),

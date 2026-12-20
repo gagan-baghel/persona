@@ -132,7 +132,7 @@ type KBListParams struct {
 	Offset          int          `json:"offset,omitempty"` // default 0; pages reflect the current ranking, without a snapshot
 	Since           string       `json:"since,omitempty"`  // RFC 3339: only entities updated at or after it
 	BodylessOnly    bool         `json:"bodyless_only,omitempty"`
-	ObservedSince   string       `json:"observed_since,omitempty"` // RFC 3339: lower bound on max(at, seen)
+	ObservedSince   string       `json:"observed_since,omitempty"` // RFC 3339: inclusive lower bound on max(event/update time, first seen)
 	ExcludeSource   string       `json:"exclude_source,omitempty"` // bodyless_only: optional source id to skip
 }
 
@@ -255,7 +255,7 @@ type KBBodylessItemsParams struct {
 	Kinds         []KBEntityKind `json:"kinds,omitempty"`          // default: docs, meetings
 	ExcludeSource string         `json:"exclude_source,omitempty"` // optional connector/source id to skip
 	Limit         int            `json:"limit,omitempty"`          // default 500, at most 2000
-	ObservedSince string         `json:"observed_since,omitempty"` // optional RFC 3339 lower bound on max(at, seen)
+	ObservedSince string         `json:"observed_since,omitempty"` // optional RFC 3339 inclusive lower bound on max(event/update time, first seen)
 }
 
 // KBBodylessItem is one link-only knowledge-base item returned by kb.bodyless_items.
@@ -265,7 +265,7 @@ type KBBodylessItem struct {
 	Source string       `json:"source,omitempty"`
 	URL    string       `json:"url"`
 	At     string       `json:"at,omitempty"`   // RFC 3339 UTC when known
-	Seen   string       `json:"seen,omitempty"` // RFC 3339 UTC when known
+	Seen   string       `json:"seen,omitempty"` // first discovery in the KB, RFC 3339 UTC when known
 }
 
 // KBBodylessItemsResult is kb.bodyless_items' answer.

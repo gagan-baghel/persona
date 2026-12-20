@@ -91,6 +91,11 @@ type Host interface {
 	FleetRegroup()
 	InstallGroup(cur, next Group, why string)
 	ProposeGroupLocked(cur, g Group, promote bool) (Group, error)
+	DRSelfFenced() bool
+	DRCenterInstance() string
+	RememberDRCenterInstance(hubID, instance string)
+	CheckDRPeerHello(peerHubID string, hello Hello) error
+	ApplyDRPeerHello(l *Link) error
 
 	MeshTouch()
 	MeshRebuild()

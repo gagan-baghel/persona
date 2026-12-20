@@ -1613,6 +1613,10 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 				s.logf("task %s: pre-start failure: %v", task.ID, ferr)
 			}
 		}
+		if sctx, err = budgetRuntime(s).ReserveAgentStart(sctx, machine, self, task.ID); err != nil {
+			failBeforeStart(err.Error())
+			return "", err
+		}
 		if !reusingTodo {
 			startRun, err = s.queueTodoRun(sctx, task.ID, false, nil)
 			if err != nil {

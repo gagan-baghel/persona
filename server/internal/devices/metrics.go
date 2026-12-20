@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/usagemeter"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Machine monitoring (docs/server/machines.md) is the manager's: every node sends a sample every 10 s (sysmon); the manager
@@ -387,6 +388,7 @@ func (d *Devices) forgetMachine(id string) {
 		return
 	}
 	d.usage.forget(id)
+	d.liveRate.forget(id)
 	d.metrics.forget(id)
 }
 
@@ -750,7 +752,8 @@ func keyOf(b proto.UsageBucket) usageKey {
 }
 
 type machineUsage struct {
-	buckets map[usageKey]proto.UsageBucket
+	buckets        map[usageKey]proto.UsageBucket
+	sessionBuckets map[usageKey]map[string]proto.UsageCounts
 	// dirs: what the node resolved its directories to (usage_projects.go), the latest of each.
 	dirs map[string]proto.UsageDir
 	load float64
@@ -774,17 +777,33 @@ func (u *usageBook) apply(machine string, params json.RawMessage, now time.Time)
 // applyWithDeltas takes a node's "usage" notification and returns the newly
 // observed positive token deltas without double-counting replayed snapshots.
 func (u *usageBook) applyWithDeltas(machine string, params json.RawMessage, now time.Time) (bool, []proto.UsageBucket) {
+	ok, deltas, _ := u.applyWithSessionDeltas(machine, params, now)
+	return ok, deltas
+}
+
+type sessionUsage struct {
+	machine     wireids.MachineID
+	sessionID   wireids.SessionID
+	agent       string
+	byModel     map[string]proto.UsageCounts
+	incremental bool
+}
+
+// applyWithSessionDeltas takes a node's "usage" notification and returns both
+// bucket-level deltas (for global spendcap) and per-session usage reports
+// (rolling window totals for file-metered agents; additive deltas for runtime-metered agents).
+func (u *usageBook) applyWithSessionDeltas(machine string, params json.RawMessage, now time.Time) (bool, []proto.UsageBucket, []sessionUsage) {
 	var p struct {
-		Buckets   []proto.UsageBucket `json:"buckets"`
-		Full      bool                `json:"full"`
-		Add       bool                `json:"add"`
-		Load      float64             `json:"load"`
-		CPUs      int                 `json:"cpus"`
-		Launchers bool                `json:"launchers"`
-		Dirs      []proto.UsageDir    `json:"dirs"`
+		Buckets   []proto.UsageReportBucket `json:"buckets"`
+		Full      bool                      `json:"full"`
+		Add       bool                      `json:"add"`
+		Load      float64                   `json:"load"`
+		CPUs      int                       `json:"cpus"`
+		Launchers bool                      `json:"launchers"`
+		Dirs      []proto.UsageDir          `json:"dirs"`
 	}
 	if json.Unmarshal(params, &p) != nil || p.Full && p.Add {
-		return false, nil
+		return false, nil, nil
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -805,6 +824,7 @@ func (u *usageBook) applyWithDeltas(machine string, params json.RawMessage, now 
 		for k := range m.buckets {
 			if k.agent == "" || usagemeter.FileMetered(k.agent) {
 				delete(m.buckets, k)
+				delete(m.sessionBuckets, k)
 			}
 		}
 	}
@@ -817,6 +837,7 @@ func (u *usageBook) applyWithDeltas(machine string, params json.RawMessage, now 
 	for k := range m.buckets {
 		if k.minute < cutoff {
 			delete(m.buckets, k)
+			delete(m.sessionBuckets, k)
 		}
 	}
 	for _, x := range usableDirs(p.Dirs) {
@@ -827,8 +848,11 @@ func (u *usageBook) applyWithDeltas(machine string, params json.RawMessage, now 
 			m.dirs[x.Dir] = x
 		}
 	}
+	var touched map[string]string
 	var deltas []proto.UsageBucket
-	for _, b := range p.Buckets {
+	var sessionUsages []sessionUsage
+	for _, rb := range p.Buckets {
+		b := rb.UsageBucket
 		k := keyOf(b)
 		if b.Minute < cutoff && !p.Add {
 			continue
@@ -836,6 +860,25 @@ func (u *usageBook) applyWithDeltas(machine string, params json.RawMessage, now 
 		if p.Add {
 			if b.Input > 0 || b.Output > 0 || b.CacheRead > 0 || b.CacheWrite > 0 {
 				deltas = append(deltas, b)
+			}
+			for sid, c := range rb.Sessions {
+				if sid == "" || (c.Input <= 0 && c.Output <= 0 && c.CacheRead <= 0 && c.CacheWrite <= 0) {
+					continue
+				}
+				sessionUsages = append(sessionUsages, sessionUsage{
+					machine:   wireids.MachineID(machine),
+					sessionID: wireids.SessionID(sid),
+					agent:     b.Agent,
+					byModel: map[string]proto.UsageCounts{
+						b.Model: {
+							Input:      max(c.Input, 0),
+							Output:     max(c.Output, 0),
+							CacheRead:  max(c.CacheRead, 0),
+							CacheWrite: max(c.CacheWrite, 0),
+						},
+					},
+					incremental: true,
+				})
 			}
 			old := m.buckets[k]
 			b.Input += old.Input
@@ -860,13 +903,74 @@ func (u *usageBook) applyWithDeltas(machine string, params json.RawMessage, now 
 			if delta.Input > 0 || delta.Output > 0 || delta.CacheRead > 0 || delta.CacheWrite > 0 {
 				deltas = append(deltas, delta)
 			}
+			if len(rb.Sessions) > 0 {
+				if m.sessionBuckets == nil {
+					m.sessionBuckets = map[usageKey]map[string]proto.UsageCounts{}
+				}
+				prevSess := m.sessionBuckets[k]
+				for sid, c := range rb.Sessions {
+					if sid == "" {
+						continue
+					}
+					if p.Full || prevSess == nil || prevSess[sid] != c {
+						if touched == nil {
+							touched = map[string]string{}
+						}
+						touched[sid] = b.Agent
+					}
+				}
+				m.sessionBuckets[k] = maps.Clone(rb.Sessions)
+			} else if m.sessionBuckets != nil {
+				delete(m.sessionBuckets, k)
+			}
 		}
 		m.buckets[k] = b
 	}
 	if !p.Add {
 		m.load, m.cpus, m.at, m.launchers = p.Load, p.CPUs, now, p.Launchers
+		if len(touched) > 0 {
+			sums := make(map[string]map[string]proto.UsageCounts, len(touched))
+			for bk, sessMap := range m.sessionBuckets {
+				for sid := range touched {
+					if c, ok := sessMap[sid]; ok {
+						in, out, cr, cw := max(c.Input, 0), max(c.Output, 0), max(c.CacheRead, 0), max(c.CacheWrite, 0)
+						if in+out+cr+cw == 0 {
+							continue
+						}
+						perModel := sums[sid]
+						if perModel == nil {
+							perModel = map[string]proto.UsageCounts{}
+							sums[sid] = perModel
+						}
+						cur := perModel[bk.model]
+						cur.Input += in
+						cur.Output += out
+						cur.CacheRead += cr
+						cur.CacheWrite += cw
+						perModel[bk.model] = cur
+					}
+				}
+			}
+			for sid, agent := range touched {
+				perModel := sums[sid]
+				if len(perModel) == 0 {
+					continue
+				}
+				sessionUsages = append(sessionUsages, sessionUsage{
+					machine:   wireids.MachineID(machine),
+					sessionID: wireids.SessionID(sid),
+					agent:     agent,
+					byModel:   perModel,
+				})
+			}
+		}
 	}
-	return true, deltas
+	if len(sessionUsages) > 1 {
+		sort.Slice(sessionUsages, func(i, j int) bool {
+			return sessionUsages[i].sessionID < sessionUsages[j].sessionID
+		})
+	}
+	return true, deltas, sessionUsages
 }
 
 // forget drops a machine's usage: it is no longer one of the machines.

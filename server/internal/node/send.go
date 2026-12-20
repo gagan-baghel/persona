@@ -337,6 +337,9 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		if kind == "claude" && ps != nil && ps.Agent == "" {
 			n.leaveLimitQuestion(ctx, id, pane) // the switch moves it off its usage limit: Claude Code's question about it goes
 		}
+		if h, _ := n.hosts.Pane(pane); h != nil && !drivesScreen(h) {
+			opts.Steer = false // botmux queues it as a turn of its own: no Escape to press, no screen to read (#36072)
+		}
 		if opts.Steer || (kind == "claude" && host.ParsePane(pane).Kind == host.Tmux && ownerDeliveryOf(ctx) != nil) {
 			// Never press Escape or send an outside owner's go-ahead into an unseen dialog (#5965).
 			opts.readBox = true

@@ -108,7 +108,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			// Every non-working -> working edge except unblocking an interactive blocked turn (StatusBlocked) or recovering from a transient Unknown blip during the same turn (wasWorking) starts a new clarification answer turn, including reaped/stopped/reopened StatusOffline sessions.
 			approvalStart := prev != proto.StatusBlocked && !wasWorking
 			if approvalStart {
-				s.onAutopullTurnWorking(machine, sess.SessionID, sess.WokeByTask)
+				s.autopull.OnTurnWorking(s.autopullCanonMachine(machine), sess.SessionID, sess.WokeByTask)
 			}
 			s.inOrder(func() {
 				if approvalStart {
@@ -176,7 +176,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 	s.availability().AvailSweep(machine, list, now) // the waits of conversations no longer listed (availability/availability.go)
 	s.pruneGoneQuiet(machine)                       // the verdicts and Stops of task Agents no longer listed (silent_turns.go)
 	s.pruneGoneUpstream(machine, list)
-	s.pruneAutopullGoneTurns(machine, list)
+	s.autopull.PruneGoneTurns(s.autopullCanonMachine(machine), list)
 	s.observeIdleSessions(machine, list, connected)
 	if !connected.IsZero() {
 		s.reconcileAgentSendReplyWaits(machine, list, now)
@@ -243,7 +243,7 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time)
 	}
 	ctx := context.Background()
 	background := backgroundRunning(sess)
-	s.onAutopullTurnEndSeen(machine, sess.SessionID, background)
+	s.autopull.OnTurnEndSeen(s.autopullCanonMachine(machine), sess.SessionID, background)
 	end := s.endSupervisionTurn(ctx, sess.SessionID, now, background || limitTakenUp(sess, now))
 	s.notifyFinished(machine, sess.SessionID, s.turnsBook().Ended(machine+"/"+sess.SessionID, now, background), end)
 	s.suggestTurnEnded(machine, sess) // the next message, when nothing else suggests it (suggest_next.go)

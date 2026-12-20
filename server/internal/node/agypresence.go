@@ -329,14 +329,6 @@ func procLocksHeld(data []byte) map[lockedFile]bool {
 	return panebind.LocksHeld(data)
 }
 
-// procLockedFile is the file one /proc/locks line holds a FLOCK WRITE lock on.
-func procLockedFile(raw []byte) (lockedFile, bool) { return panebind.LockedFile(raw) }
-
-// agyTranscriptWrittenAt returns the latest modification time across a conversation's exported transcripts.
-func agyTranscriptWrittenAt(dir, conversation string) time.Time {
-	return panebind.TranscriptWrittenAt(dir, conversation, agyTranscriptPath, agyFullTranscriptPath)
-}
-
 // agyPresenceHeld reports whether an agy in a terminal appears to hold conversation open under dir without flock.
 func agyPresenceHeld(dir, conversation string) bool {
 	return agyPresenceHeldWith(dir, conversation, nil)

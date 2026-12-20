@@ -1,5 +1,7 @@
 package persona.spacepro.state
 
+import java.time.LocalDate
+import java.time.format.DateTimeParseException
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -326,12 +328,28 @@ object SpatialKnowledgeWriteModel {
         return text.substring(0, end) + "…"
     }
 
-    /** Validates an optional YYYY-MM-DD milestone target date string (blank is allowed). */
+    /** Validates an optional YYYY-MM-DD milestone target date string (blank is allowed; impossible calendar dates rejected). */
     fun isValidTargetDate(raw: String): Boolean {
         val t = raw.trim()
         if (t.isEmpty()) return true
-        return TARGET_DATE_REGEX.matches(t)
+        if (!TARGET_DATE_REGEX.matches(t)) return false
+        return try {
+            LocalDate.parse(t)
+            true
+        } catch (_: DateTimeParseException) {
+            false
+        }
     }
+
+    /** Server clips project lesson text at 200 Unicode runes (`server/internal/assistant/task_lessons_routes.go`). */
+    const val MAX_LESSON_RUNES = 200
+
+    fun lessonRuneCount(raw: String): Int {
+        val t = raw.trim()
+        return t.codePointCount(0, t.length)
+    }
+
+    fun isValidLessonText(raw: String): Boolean = lessonRuneCount(raw) in 1..MAX_LESSON_RUNES
 
     private val TARGET_DATE_REGEX = Regex("""^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$""")
 
@@ -626,6 +644,7 @@ internal class SpatialKnowledgeCoordinator(
     private var detailSeq: Long = 0L
     private var lessonsJob: Job? = null
     private var lessonsSeq: Long = 0L
+    private var lessonsMutationSeq: Long = 0L
     private var curationReadJob: Job? = null
     private var curationReadSeq: Long = 0L
     private var curationWriteJob: Job? = null
@@ -646,7 +665,7 @@ internal class SpatialKnowledgeCoordinator(
         listJob?.cancel(); listJob = null; listSeq++
         searchJob?.cancel(); searchJob = null; searchSeq++
         detailJob?.cancel(); detailJob = null; detailSeq++
-        lessonsJob?.cancel(); lessonsJob = null; lessonsSeq++
+        lessonsJob?.cancel(); lessonsJob = null; lessonsSeq++; lessonsMutationSeq++
         curationReadJob?.cancel(); curationReadJob = null; curationReadSeq++
         curationWriteJob?.cancel(); curationWriteJob = null; curationWriteSeq++
         writeJob?.cancel(); writeJob = null
@@ -1714,6 +1733,7 @@ internal class SpatialKnowledgeCoordinator(
         val key = "${KnowledgeKind.Projects.wire}/$cleanId"
         val hubGen: Long
         val seq: Long
+        val mutSeq: Long
         val connection: OkHttpHubConnection?
         val isDemo: Boolean
         val scope: CoroutineScope
@@ -1722,12 +1742,15 @@ internal class SpatialKnowledgeCoordinator(
             hubGen = currentGenLocked()
             if (expectedHubGen != null && hubGen != expectedHubGen) return
             if (state.value.knowledge.selectedEntryKey != key) return
+            // Suppress reloads while a lesson mutation is in flight so a pre-write GET can never overwrite mutation output.
+            if (lessonMutationJobs.isNotEmpty() || state.value.knowledge.mutatingLessonIds.isNotEmpty()) return
             connection = activeLiveConnectionLocked()
             isDemo = isDemoLocked()
             scope = activeScopeLocked() ?: defaultScope
             repo = if (isDemo) null else activeRepositoryLocked(hubGen)
             lessonsJob?.cancel()
             seq = ++lessonsSeq
+            mutSeq = lessonsMutationSeq
             state.update {
                 it.copy(
                     knowledge = it.knowledge.copy(
@@ -1740,7 +1763,15 @@ internal class SpatialKnowledgeCoordinator(
 
         if (isDemo) {
             synchronized(hubStorageLock) {
-                if (currentGenLocked() != hubGen || lessonsSeq != seq || state.value.knowledge.selectedEntryKey != key) return
+                if (
+                    currentGenLocked() != hubGen ||
+                    lessonsSeq != seq ||
+                    lessonsMutationSeq != mutSeq ||
+                    lessonMutationJobs.isNotEmpty() ||
+                    state.value.knowledge.selectedEntryKey != key
+                ) {
+                    return
+                }
                 val list = demoLessonsForLocked(cleanId)
                 state.update { current ->
                     current.copy(
@@ -1760,7 +1791,7 @@ internal class SpatialKnowledgeCoordinator(
 
         if (repo == null) {
             synchronized(hubStorageLock) {
-                if (currentGenLocked() == hubGen && lessonsSeq == seq) {
+                if (currentGenLocked() == hubGen && lessonsSeq == seq && lessonsMutationSeq == mutSeq) {
                     state.update { it.copy(knowledge = it.knowledge.copy(lessonsLoading = false)) }
                 }
             }
@@ -1772,7 +1803,16 @@ internal class SpatialKnowledgeCoordinator(
             val err = result.exceptionOrNull()
             if (err is CancellationException) throw err
             synchronized(hubStorageLock) {
-                if (currentGenLocked() != hubGen || activeLiveConnectionLocked() !== connection || lessonsSeq != seq) return@launch
+                if (
+                    currentGenLocked() != hubGen ||
+                    activeLiveConnectionLocked() !== connection ||
+                    lessonsSeq != seq ||
+                    lessonsMutationSeq != mutSeq ||
+                    lessonMutationJobs.isNotEmpty() ||
+                    state.value.knowledge.mutatingLessonIds.isNotEmpty()
+                ) {
+                    return@launch
+                }
                 lessonsJob = null
                 result.onSuccess { list ->
                     state.update { current ->
@@ -1805,7 +1845,14 @@ internal class SpatialKnowledgeCoordinator(
             }
         }
         synchronized(hubStorageLock) {
-            if (currentGenLocked() == hubGen && activeLiveConnectionLocked() === connection && lessonsSeq == seq) {
+            if (
+                currentGenLocked() == hubGen &&
+                activeLiveConnectionLocked() === connection &&
+                lessonsSeq == seq &&
+                lessonsMutationSeq == mutSeq &&
+                lessonMutationJobs.isEmpty() &&
+                state.value.knowledge.mutatingLessonIds.isEmpty()
+            ) {
                 if (job.isActive) lessonsJob = job
             } else {
                 job.cancel()
@@ -1823,6 +1870,22 @@ internal class SpatialKnowledgeCoordinator(
         val cleanLesson = lessonId.trim()
         val cleanText = newText.trim()
         if (cleanProject.isEmpty() || cleanLesson.isEmpty() || cleanText.isEmpty()) return
+        if (!SpatialKnowledgeWriteModel.isValidLessonText(cleanText)) {
+            synchronized(hubStorageLock) {
+                if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+                state.update {
+                    it.copy(
+                        knowledge = it.knowledge.copy(
+                            feedback = SpatialKnowledgeFeedback(
+                                noticeKind = SpatialKnowledgeNoticeKind.LessonTooLong,
+                                isError = true,
+                            ),
+                        ),
+                    )
+                }
+            }
+            return
+        }
         mutateProjectLesson(
             projectId = cleanProject,
             lessonId = cleanLesson,
@@ -1871,11 +1934,12 @@ internal class SpatialKnowledgeCoordinator(
             isDemo = isDemoLocked()
             scope = activeScopeLocked() ?: defaultScope
             repo = if (isDemo) null else activeRepositoryLocked(hubGen)
-            // Cancel any stale background lesson read so it cannot overwrite the mutation response.
-            lessonsJob?.cancel(); lessonsJob = null; lessonsSeq++
+            // Cancel any stale background lesson read and advance mutation fence so reloads cannot overwrite mutation output.
+            lessonsJob?.cancel(); lessonsJob = null; lessonsSeq++; lessonsMutationSeq++
             state.update {
                 it.copy(
                     knowledge = it.knowledge.copy(
+                        lessonsLoading = false,
                         mutatingLessonIds = it.knowledge.mutatingLessonIds + lessonId,
                         lessonsError = null,
                         feedback = null,
@@ -1943,6 +2007,7 @@ internal class SpatialKnowledgeCoordinator(
             synchronized(hubStorageLock) {
                 if (currentGenLocked() != hubGen || activeLiveConnectionLocked() !== connection) return@launch
                 lessonMutationJobs.remove(lessonId)
+                lessonsMutationSeq++
                 result.onSuccess { outcome ->
                     state.update { current ->
                         if (current.knowledge.selectedEntryKey != key) {
@@ -2281,7 +2346,7 @@ internal class SpatialKnowledgeCoordinator(
 
     private fun cancelEntryScopedJobsLocked() {
         detailJob?.cancel(); detailJob = null; detailSeq++
-        lessonsJob?.cancel(); lessonsJob = null; lessonsSeq++
+        lessonsJob?.cancel(); lessonsJob = null; lessonsSeq++; lessonsMutationSeq++
         writeJob?.cancel(); writeJob = null
         linkJobs.values.forEach { it.cancel() }; linkJobs.clear()
         lessonMutationJobs.values.forEach { it.cancel() }; lessonMutationJobs.clear()

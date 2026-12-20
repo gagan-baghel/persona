@@ -178,11 +178,20 @@ func (s *Service) takeOver(ctx context.Context, conversation string, t *PlanTask
 		} else if !planning {
 			t.ReadonlyOwnerApproved = s.freshReadonlyContinuation(ctx, taskapp.AuditedStartMachine(ctx), conversation, todo, t)
 			if !t.ReadonlyOwnerApproved {
+				s.observeReadonlyGuard(todo, conversation)
 				return i18n.Err(dispatchmatch.ReadonlyScopeOwnerErrorKey(todo.closedForGood()), i18n.Args{"todo": id})
 			}
 		}
+	} else if err != nil {
+		s.observeReadonlyGuard(todo, conversation)
 	}
 	return err
+}
+
+func (s *Service) observeReadonlyGuard(todo Todo, caller string) {
+	if caller == cmp.Or(supervisorOf(todo), todo.DirectionID) {
+		s.autopull.ObserveGuard(todo.ID, caller, false)
+	}
 }
 
 func (s *Service) freshReadonlyContinuation(ctx context.Context, machine, conversation string, todo Todo, t *PlanTask) bool {

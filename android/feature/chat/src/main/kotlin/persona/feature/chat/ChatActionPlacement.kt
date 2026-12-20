@@ -57,6 +57,24 @@ enum class ComposerTool(val id: UIPlacementID, @StringRes val label: Int, val de
     }
 }
 
+/**
+ * Process-block region registration (#36137). The unified non-user background-activity fold switch is a two-state
+ * control (hidden folds, pinned expands) and defaults hidden; the conversation canvas binds its control in a later
+ * phase. Only the leaf the server binds to Android is declared here, so the registry stays in exact parity.
+ */
+enum class MessageProcessBlock(
+    val id: UIPlacementID,
+    val defaultVisibility: UIPlacementVisibility = UIPlacementVisibility.Hidden,
+) {
+    BackgroundActivity(UIPlacementID("core/message.background-activity"));
+
+    companion object {
+        val region = UIPlacementRegion(
+            UIPlacementRegionID("core/message.process-blocks"), entries.mapTo(mutableSetOf()) { it.id },
+        )
+    }
+}
+
 /** The accepted public layout is usable during a write. A read-only or unavailable Hub uses the native controls. */
 internal fun UIPlacementEditorState.chatActionsSnapshot(): UIPlacementSnapshot? =
     snapshot.takeIf { access == UIPlacementAccess.Ready || access == UIPlacementAccess.Saving }

@@ -24,7 +24,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import ui_placement_parity as parity
-from ui_governance import approvals, discovery, gates, slots
+from ui_governance import approvals, budgets, discovery, gates, slots
 from ui_governance.slots import web_paths as web_graph_paths
 from ui_governance.lexical import source_without_comments
 
@@ -612,7 +612,9 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     is an approved consumer. An entry in the trusted approved-defaults table
     (approvals.py) may start at its approved value instead of hidden, when the Go
     catalog and the typed binding both declare that value. An entry covered by a
-    parent gate proven off by default in the trusted base (gates.py) may likewise start
+    trusted-base region pinned budget (budgets.py) may start at its pinned value on the
+    same terms. An entry covered by a parent gate proven off by default in the trusted
+    base (gates.py) may likewise start
     at the non-hidden value the Go catalog and typed binding both declare. Returns the
     stable entry id, or None.
     """
@@ -651,6 +653,10 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     elif fact.get("gate") and fact.get("default") in ("more", "pinned"):
         # The parent gate is proven default-off by the trusted base; the catalog value it declares is the expected one.
         expected = fact["default"]
+    elif fact.get("budget") and fact.get("default") == "pinned":
+        # The trusted-base region pinned budget objectively covers this entry's pinned default (a free low-density
+        # slot or a high-density swap); the catalog and typed binding both declare pinned.
+        expected = "pinned"
     else:
         return None
     if path not in fact.get("hosts", ()):
@@ -678,14 +684,15 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     return entry_id
 
 
-def projection_facts(registry_text, go_defaults, approved=None, gated=None):
-    """Build entry -> {hidden, default, approved, gate, hosts, region} from the Web registry and trusted Go defaults.
+def projection_facts(registry_text, go_defaults, approved=None, gated=None, budget_entries=None):
+    """Build entry -> {hidden, default, approved, gate, budget, hosts, region} from the Web registry and trusted Go defaults.
 
     ``go_defaults`` maps ``(region, entry)`` to a parity ``Default``. ``approved`` is the
     trusted approved-defaults table ({Key: approvals.Approval}); an entry's ``approved``
     value is set only when every Web scope it names agrees on one value. ``gated`` is a
     ``gates.Evaluation`` whose trusted-off region/entry bindings authorize the declared
-    non-hidden default. Hosts are the
+    non-hidden default. ``budget_entries`` is the frozenset of ``(region, entry)`` pairs
+    that ``budgets.covered_entries`` proves the trusted-base pinned budget covers. Hosts are the
     registry region declaration's explicit ``migratedHosts`` consumer paths: the
     official way a region names the pages allowed to render its controls. Parsing each
     ``items(...)``/``surface(...)`` declaration as one balanced unit keeps a host bound
@@ -741,6 +748,7 @@ def projection_facts(registry_text, go_defaults, approved=None, gated=None):
             "default": default.default_visibility if default is not None else None,
             "approved": next(iter(values)) if len(values) == 1 else None,
             "gate": gate_name,
+            "budget": (region, entry_id) in (budget_entries or frozenset()),
             "hosts": hosts_by_region.get(region, frozenset()),
             "region": region,
         }
@@ -1131,13 +1139,19 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
             # snapshot/policy check that runs before this guard; here we only read
             # the effective Go defaults to corroborate the typed binding.
             go_defaults = {}
+            web_projection = {}
             if go_sources:
                 projection = parity.server_projection(go_sources)
+                web_projection = projection
                 for key, default in projection.items():
                     if key.host == "web":
                         go_defaults[(key.region, key.entry_id)] = default
             # Approved defaults are read from the trusted base only, like the base registry above.
             approved = approvals.parse(read([approvals.PATH]).get(approvals.PATH))
+            # Region pinned budgets are likewise trusted-base only; they credit the pinned controls the capacity
+            # contract objectively admits (a free low-density slot or a high-density swap).
+            budget_table = budgets.parse(read([budgets.PATH]).get(budgets.PATH))
+            budget_entries = budgets.covered_entries(budget_table, web_projection)
             # Parent gates: candidate bindings, trusted-base feature/module state. A malformed or conflicting gate
             # input is a verification error here, matching the parity gate's fail-closed handling.
             gate_evaluation = None
@@ -1145,8 +1159,8 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
                 gate_evaluation = gates.evaluate(*gates.context_from_change(change))
             except (ValueError, KeyError, TypeError, AttributeError) as error:
                 raise ValueError(f"parent gate input cannot be verified ({error})") from error
-            facts_before = projection_facts(base_registry, go_defaults, approved, gate_evaluation)
-            facts_after = projection_facts(merged_registry, go_defaults, approved, gate_evaluation)
+            facts_before = projection_facts(base_registry, go_defaults, approved, gate_evaluation, budget_entries)
+            facts_after = projection_facts(merged_registry, go_defaults, approved, gate_evaluation, budget_entries)
             prior = read(discover)
             rows = catalog.row_hosts.keys() & set(discover)
             banners = catalog.banner_hosts.keys() & set(discover)

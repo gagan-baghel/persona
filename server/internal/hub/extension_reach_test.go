@@ -517,7 +517,7 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"GET /api/v1/assistant/start-defaults":                             "manager",
 		"PUT /api/v1/assistant/start-defaults":                             "manager",
 		"POST /api/v1/assistant/start-defaults/preview":                    "manager",
-		"GET /api/v1/assistant/machine-resources":                          "manager", "POST /api/v1/assistant/placement/recommend": "manager",
+		"GET /api/v1/assistant/machine-resources":                          "manager", "GET /api/v1/assistant/machine-capabilities": "manager", "POST /api/v1/assistant/placement/recommend": "manager",
 		"GET /api/v1/assistant/placement/pending":           "manager",
 		"PUT /api/v1/assistant/placement/machine-verdicts":  "manager",
 		"GET /api/v1/assistant/placement/audit":             "manager",

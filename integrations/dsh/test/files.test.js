@@ -37,7 +37,7 @@ async function setup(t, opts = {}) {
   const wakes = []
   const rt = createDshFiles({
     persistence: st,
-    readJson: (path) => json.get(path),
+    readJson: (path) => json.get(path.replaceAll('\\', '/')),
     mtime: (path) => st.sessions.get(path.replace('/store/', ''))?.at,
     wake: opts.noWake ? undefined : async () => { wakes.push(Date.now()) },
   }, { home: HOME, socketPath: n.path, pushDelayMs: 5, retryMs: 20, diskEveryMs: 0 })

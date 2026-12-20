@@ -876,6 +876,9 @@ func (s *Service) QueueWake(_ context.Context, to, from, fromTitle, tool, wakeRe
 
 // RunConversationPatrol executes one level-triggered conversation reconciliation sweep.
 func (s *Service) RunConversationPatrol(ctx context.Context, now time.Time) reconcile.PatrolReport {
+	if h := s.hello(ctx).Assistant; h.Standby || h.DRQuarantine {
+		return reconcile.PatrolReport{}
+	}
 	p := s.relays.patrol.Load()
 	if p == nil {
 		p = reconcile.NewConversationPatrol(conversationPatrolSource{s})

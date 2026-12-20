@@ -178,6 +178,7 @@ var readCallMethodList = []string{
 	"storage.list",
 	"network.list",
 	"skills.list",
+	proto.MethodMachineCapabilityManifest,
 }
 
 // IsReadCallMethod reports whether a node RPC method is a side-effect-free read that is safe to
@@ -666,6 +667,7 @@ var MetricsRoutes = []string{
 	"GET /api/v1/metrics",
 	"GET /api/v1/machines/{id}/metrics",
 	"GET /api/v1/machines/{id}/usage",
+	"GET /api/v1/machines/live-rate", // fleet five-second live TPS/RPM (devices/liverate.go, #36157)
 	"GET /api/v1/usage",
 	"GET /api/v1/usage/days",
 	"GET /api/v1/usage/day", // one day by machine and by model (usage_day.go)

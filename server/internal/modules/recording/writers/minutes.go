@@ -1035,7 +1035,7 @@ func fromExtMinutes(m *minutesalgo.Minutes) *Minutes {
 		out.Points = append(out.Points, MinutesPoint{Text: p.Text, At: p.At, Photo: p.Photo, Artifact: p.Artifact, Who: p.Who})
 	}
 	for _, x := range m.Decisions {
-		out.Decisions = append(out.Decisions, MinutesItem{Text: x.Text, At: x.At, Photo: x.Photo, Artifact: x.Artifact})
+		out.Decisions = append(out.Decisions, MinutesPoint(x))
 	}
 	for _, x := range m.Actions {
 		out.Actions = append(out.Actions, MinutesAction{ID: string(x.ID), Who: x.Who, What: x.What, By: x.By, DueDate: x.DueDate, At: x.At, Photo: x.Photo, Artifact: x.Artifact})
@@ -1068,7 +1068,7 @@ func toExtMinutesForRender(m *Minutes) *minutesalgo.Minutes {
 		out.Points = append(out.Points, minutesalgo.BuiltPoint{Text: p.Text, At: p.At, Photo: p.Photo, Artifact: p.Artifact, Who: p.Who})
 	}
 	for _, x := range m.Decisions {
-		out.Decisions = append(out.Decisions, minutesalgo.BuiltItem{Text: x.Text, At: x.At, Photo: x.Photo, Artifact: x.Artifact})
+		out.Decisions = append(out.Decisions, minutesalgo.BuiltPoint(x))
 	}
 	for _, x := range m.Actions {
 		out.Actions = append(out.Actions, minutesalgo.BuiltAction{ID: minutesalgo.ActionID(x.ID), Who: x.Who, What: x.What, By: x.By, DueDate: x.DueDate, At: x.At, Photo: x.Photo, Artifact: x.Artifact})

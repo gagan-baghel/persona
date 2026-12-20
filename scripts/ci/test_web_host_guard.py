@@ -1020,6 +1020,61 @@ export function TaskOutcomesProbe({{ p, setFilter }}) {{
                 new, _ = guard.page_entries(files, self.parse, owners, catalog, projection_facts=facts)
                 self.assertEqual(not guard.violations(old, new), credited)
 
+    def test_projection_credit_takes_a_trusted_base_budget_default_when_both_sides_declare_it(self):
+        catalog = slots.local()
+        owners = guard.discovery.Ownership("")
+        button = ('<button type="button" data-ui-placement={TASK_OUTCOMES_FILTERS} '
+                  'onClick={() => setFilter("all")}>All</button>')
+        # A budget-covered pinned entry is credited exactly like an approved/gated one; an uncovered pinned fact is not.
+        for binding, default, budget, credited in (
+            ("pinned", "pinned", True, True),
+            ("pinned", "pinned", False, False),       # no trusted-base budget covers it
+            ("pinned", "more", True, False),           # Go catalog declares another value
+            ("hidden", "pinned", True, False),         # typed binding disagrees
+        ):
+            with self.subTest(binding=binding, default=default, budget=budget):
+                facts = {self.PROJECTION_ENTRY: {"hidden": default == "hidden", "default": default,
+                                                 "approved": None, "gate": None, "budget": budget,
+                                                 "hosts": frozenset({self.PROJECTION_HOST}),
+                                                 "region": "core/usage.task-outcomes"}}
+                files = self._projection_files(button, binding_default=binding)
+                old, _ = guard.page_entries({}, self.parse, owners, catalog, projection_facts=facts)
+                new, _ = guard.page_entries(files, self.parse, owners, catalog, projection_facts=facts)
+                self.assertEqual(not guard.violations(old, new), credited)
+
+    def test_projection_facts_label_budget_coverage_from_trusted_base_entries(self):
+        from ui_governance.parity import Key, Default
+        registry = '''export const WEB_UI_PLACEMENT_REGISTRY = {
+  "core/usage.task-outcomes": [
+    {
+      ...items("core/usage.task-outcomes",
+        "core/usage.task-outcomes.filters"),
+      migratedHosts: ["web/src/views/assistant/TaskOutcomesProbe.tsx"],
+    },
+  ],
+} as const;'''
+        go = {("core/usage.task-outcomes", "core/usage.task-outcomes.filters"): Default(True, "pinned")}
+        budget_entries = frozenset({("core/usage.task-outcomes", "core/usage.task-outcomes.filters")})
+        facts = guard.projection_facts(registry, go, None, None, budget_entries)
+        self.assertTrue(facts[self.PROJECTION_ENTRY]["budget"])
+        self.assertEqual(facts[self.PROJECTION_ENTRY]["default"], "pinned")
+        # Without the covered-pair set the fact carries no budget credit.
+        self.assertFalse(guard.projection_facts(registry, go)
+                         [self.PROJECTION_ENTRY]["budget"])
+        # The scope-aware helper withholds coverage when a scope is over the base budget.
+        from ui_governance import budgets
+        table = budgets.parse(json.dumps({"regions": [{
+            "region": "core/usage.task-outcomes", "tier": "standalone-low-density",
+            "pinned_budget": {"web:compact": 1, "web:regular": 1}}]}))
+        defaults = {
+            Key("core/usage.task-outcomes", "core/usage.task-outcomes.filters", "web", "compact"):
+                Default(True, "pinned"),
+            Key("core/usage.task-outcomes", "core/usage.task-outcomes.filters", "web", "regular"):
+                Default(True, "pinned"),
+        }
+        self.assertIn(("core/usage.task-outcomes", "core/usage.task-outcomes.filters"),
+                      budgets.covered_entries(table, defaults))
+
     def test_projection_facts_label_a_resolved_gate_and_withhold_it_on_graduation(self):
         from ui_governance import gates
         from ui_governance.parity import Default

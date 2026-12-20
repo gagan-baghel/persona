@@ -1490,6 +1490,14 @@ func (s *Service) releaseHolds(list []proto.Session) {
 	for id, g := range b.pending {
 		if h, ok := g.hold.Release(list); ok {
 			g.hold = h
+			if g.deadlineWake() {
+				g.NotBefore = time.Time{}
+				s.updateSupervisePending(func(p map[string]superviseSignal) {
+					if p[id].Key == g.Key {
+						p[id] = g
+					}
+				})
+			}
 			b.pending[id] = g
 			s.scheduleDigestLocked(time.Now())
 		}

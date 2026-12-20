@@ -35,6 +35,7 @@ import (
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
+	"github.com/nwverse/persona/server/internal/workflowbudget"
 )
 
 // ---- starting and dismissing a plan ----
@@ -1729,7 +1730,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	var lost startLinkLost
 	var quota *gatewayQuotaWaitError
 	var wsWait *workspaceBusyQueueError
-	if err != nil && !errors.As(err, &quota) && !errors.As(err, &wsWait) && !errors.As(err, &blocked) {
+	if err != nil && !errors.As(err, &quota) && !errors.As(err, &wsWait) && !errors.As(err, &blocked) && !workflowbudget.IsPaused(err) {
 		s.humanSent.planGrants.Drop(t.planID, t.planIndex, t.TodoID)
 	}
 	if !t.reconnectReplay && !t.startWithoutReplay() && errors.As(err, &lost) && lost.back {
@@ -1742,7 +1743,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		ctx = rctx
 		mid, sid, err = s.startTaskAgent(ctx, &t, retry)
 	} else if !t.reconnectReplay && t.startAttempt == nil && !t.startWithoutReplay() && err != nil && ctx.Err() == nil && !models.StartStalled(err) &&
-		!errors.As(err, &quota) && !errors.As(err, &wsWait) && !errors.As(err, &blocked) {
+		!errors.As(err, &quota) && !errors.As(err, &wsWait) && !errors.As(err, &blocked) && !workflowbudget.IsPaused(err) {
 		// The machine's link dropped (a node restarting, a tunnel blinking): try once more after a moment. Any other
 		// launcher failure may move a flexible task, after verifying its directory on the destination.
 		// An unknown result (the wait ran out or the link dropped while the answer was out) already went through
@@ -1803,6 +1804,10 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	}
 	if errors.As(err, &duplicate) {
 		s.handleDuplicateQueuedStart(ctx, &t, duplicate)
+		return
+	}
+	if pe, ok := workflowbudget.AsPaused(err); ok && pe.IsWorkflowPaused() {
+		parkBudgetPausedTask(s, ctx, planID, conversation, i, t, pe, retry)
 		return
 	}
 	if errors.As(err, &blocked) {
@@ -2904,7 +2909,7 @@ func failedStart(err error) bool {
 	var quota *gatewayQuotaWaitError
 	var wsWait *workspaceBusyQueueError
 	return err != nil && !errors.As(err, &quota) && !errors.As(err, &wsWait) && !isAdmissionDenied(err) &&
-		!errors.Is(err, errGatewayTaskHandled)
+		!errors.Is(err, errGatewayTaskHandled) && !workflowbudget.IsPaused(err)
 }
 
 // A plan may reach its first terminal after one or more personal Agent turns.

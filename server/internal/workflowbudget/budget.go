@@ -25,8 +25,13 @@ import (
 )
 
 const (
-	maxCostUSD       = 1e9
-	maxDigestPending = 256
+	maxCostUSD               = 1e9
+	maxPolicyCostUSD         = 1_000_000.0
+	maxPolicyTokens          = int64(1_000_000_000_000_000)
+	maxPolicyDeadlineSeconds = int64(10 * 365 * 86400)
+	maxPolicySmallInt        = 1_000_000
+	maxDigestPending         = 256
+	maxChargedChildren       = 4096
 )
 
 type (
@@ -100,7 +105,7 @@ func (l Limits) Narrow(c Limits) Limits {
 
 type Scope struct {
 	workflow       assistantwire.WorkflowID
-	lineage        string
+	lineage        rpc.LineageID
 	rootTodo       wireids.TodoID
 	originConv     wireids.ConversationID
 	scopeKind      ScopeKind
@@ -110,7 +115,7 @@ type Scope struct {
 	hasOverride    bool
 }
 
-func NewScope(workflow assistantwire.WorkflowID, kind ScopeKind, lineage string, rootTodo wireids.TodoID, originConv wireids.ConversationID) Scope {
+func NewScope(workflow assistantwire.WorkflowID, kind ScopeKind, lineage rpc.LineageID, rootTodo wireids.TodoID, originConv wireids.ConversationID) Scope {
 	return Scope{workflow: workflow, scopeKind: kind, lineage: lineage, rootTodo: rootTodo, originConv: originConv}
 }
 func (s Scope) WithLimits(l Limits) Scope { s.rootLimits = l; return s }
@@ -123,24 +128,75 @@ func (s Scope) Child(tighter Limits) Scope {
 	return s
 }
 func (s Scope) WorkflowID() assistantwire.WorkflowID       { return s.workflow }
-func (s Scope) Lineage() string                            { return s.lineage }
+func (s Scope) LineageID() rpc.LineageID                   { return s.lineage }
 func (s Scope) RootTodoID() wireids.TodoID                 { return s.rootTodo }
 func (s Scope) OriginConversation() wireids.ConversationID { return s.originConv }
 func (s Scope) ScopeKind() ScopeKind                       { return s.scopeKind }
 func (s Scope) Depth() int                                 { return s.depth }
 func (s Scope) Limits() Limits                             { return s.rootLimits.Narrow(s.overrideLimits) }
 
+// WorkflowIDForLineage maps a causal rpc.LineageID to its canonical workflow budget identifier.
+func WorkflowIDForLineage(lin rpc.LineageID) assistantwire.WorkflowID {
+	raw := strings.TrimSpace(string(lin))
+	if raw == "" {
+		return ""
+	}
+	if strings.HasPrefix(raw, "todo:") || strings.HasPrefix(raw, "a2a:") || strings.HasPrefix(raw, "lin:") {
+		return assistantwire.WorkflowID(raw)
+	}
+	if strings.HasPrefix(raw, "lin_") {
+		return assistantwire.WorkflowID("lin:" + strings.TrimPrefix(raw, "lin_"))
+	}
+	return assistantwire.WorkflowID("lin:" + raw)
+}
+
 type scopeCtxKey struct{}
 
+// WithScope attaches s to ctx and propagates its causal lineage_id onto outbound RPC calls
+// via rpc.WithLineageIfUnset so cross-hop work shares the same W3-1 lineage.
 func WithScope(ctx context.Context, s Scope) context.Context {
-	return context.WithValue(cmp.Or(ctx, context.Background()), scopeCtxKey{}, s)
+	ctx = cmp.Or(ctx, context.Background())
+	if s.lineage == "" {
+		if caller := rpc.CallerLineage(ctx); rpc.ValidLineageID(caller) {
+			s.lineage = caller
+		} else if s.workflow != "" && rpc.ValidLineageID(rpc.LineageID(s.workflow)) {
+			s.lineage = rpc.LineageID(s.workflow)
+		}
+	}
+	ctx = context.WithValue(ctx, scopeCtxKey{}, s)
+	if rpc.ValidLineageID(s.lineage) {
+		ctx = rpc.WithLineageIfUnset(ctx, s.lineage)
+	}
+	return ctx
 }
-func ScopeFromContext(ctx context.Context) (Scope, bool) {
+
+// ExplicitScopeFromContext extracts ONLY an explicit workflow budget Scope attached via WithScope.
+// Unlike ScopeFromContext, it never falls back to ambient HTTP/RPC causaltrace lineage IDs.
+func ExplicitScopeFromContext(ctx context.Context) (Scope, bool) {
 	if ctx == nil {
 		return Scope{}, false
 	}
-	s, ok := ctx.Value(scopeCtxKey{}).(Scope)
-	return s, ok && s.workflow != ""
+	if s, ok := ctx.Value(scopeCtxKey{}).(Scope); ok && s.workflow != "" {
+		if s.lineage == "" {
+			if caller := rpc.CallerLineage(ctx); rpc.ValidLineageID(caller) {
+				s.lineage = caller
+			}
+		}
+		return s, true
+	}
+	return Scope{}, false
+}
+
+// ScopeFromContext extracts an explicit workflow budget Scope from ctx, or falls back to
+// an incoming W3-1 causal rpc.CallerLineage(ctx) when present.
+func ScopeFromContext(ctx context.Context) (Scope, bool) {
+	if s, ok := ExplicitScopeFromContext(ctx); ok {
+		return s, true
+	}
+	if lin := rpc.CallerLineage(ctx); rpc.ValidLineageID(lin) {
+		return NewScope(WorkflowIDForLineage(lin), ScopeLineage, lin, "", ""), true
+	}
+	return Scope{}, false
 }
 
 type ReservationRequest struct {
@@ -222,6 +278,12 @@ func (e *PausedError) Snapshot() Snapshot {
 		return Snapshot{}
 	}
 	return e.snapshot
+}
+
+// IsWorkflowPaused reports whether the shared workflow itself transitioned to (or is in) paused state,
+// as opposed to a child-only tighter override denial that leaves the parent workflow active.
+func (e *PausedError) IsWorkflowPaused() bool {
+	return e != nil && e.snapshot.State() == StatePaused
 }
 func (e *PausedError) RPCError() *rpc.Error {
 	return &rpc.Error{Code: assistantwire.CodeWorkflowBudgetPaused, Message: e.Error()}
@@ -393,25 +455,27 @@ type breakerCacheEntry struct {
 }
 
 type Controller struct {
-	mu             sync.Mutex
-	store          Store
-	mode           Mode
-	limits         Limits
-	clock          func() time.Time
-	log            *slog.Logger
-	digestStore    DigestStore
-	digestInterval time.Duration
-	digest         *Digest
-	breakers       map[assistantwire.WorkflowID]breakerCacheEntry
-	clearedRev     map[assistantwire.WorkflowID]int64
+	mu              sync.Mutex
+	store           Store
+	mode            Mode
+	limits          Limits
+	clock           func() time.Time
+	log             *slog.Logger
+	digestStore     DigestStore
+	digestInterval  time.Duration
+	digest          *Digest
+	breakers        map[assistantwire.WorkflowID]breakerCacheEntry
+	clearedRev      map[assistantwire.WorkflowID]int64
+	chargedChildren map[string]struct{}
 }
 
 func NewController(store Store, opts ...Option) *Controller {
 	c := &Controller{
 		store: store, mode: ParseMode(os.Getenv("PERSONA_WORKFLOW_BUDGET_MODE")),
 		limits: DefaultLimits(), clock: time.Now, log: slog.Default(),
-		breakers:   map[assistantwire.WorkflowID]breakerCacheEntry{},
-		clearedRev: map[assistantwire.WorkflowID]int64{},
+		breakers:        map[assistantwire.WorkflowID]breakerCacheEntry{},
+		clearedRev:      map[assistantwire.WorkflowID]int64{},
+		chargedChildren: map[string]struct{}{},
 	}
 	for _, o := range opts {
 		if o != nil {
@@ -421,6 +485,53 @@ func NewController(store Store, opts ...Option) *Controller {
 	c.digest = NewDigest(c.digestStore, c.digestInterval)
 	return c
 }
+
+// HasStore reports whether c is backed by a database store.
+func (c *Controller) HasStore() bool { return c != nil && c.store != nil }
+
+// ChildCharged reports whether todoID has already been counted against children_spawned in this process.
+func (c *Controller) ChildCharged(todoID string) bool {
+	if c == nil || todoID == "" {
+		return false
+	}
+	c.mu.Lock()
+	_, ok := c.chargedChildren[todoID]
+	c.mu.Unlock()
+	return ok
+}
+
+// MarkChildCharged records that todoID has already consumed its one-time children_spawned increment.
+func (c *Controller) MarkChildCharged(todoID string) {
+	if c == nil || todoID == "" {
+		return
+	}
+	c.mu.Lock()
+	if len(c.chargedChildren) >= maxChargedChildren {
+		clear(c.chargedChildren)
+	}
+	c.chargedChildren[todoID] = struct{}{}
+	c.mu.Unlock()
+}
+
+func (c *Controller) reconcileBreakersForModeLocked() {
+	switch c.mode {
+	case ModeOff:
+		clear(c.breakers)
+	case ModeEnforce:
+		for wf, e := range c.breakers {
+			if e.state == breakerreg.StateDegraded {
+				delete(c.breakers, wf)
+			}
+		}
+	case ModeShadow:
+		for wf, e := range c.breakers {
+			if e.state == breakerreg.StatePaused {
+				delete(c.breakers, wf)
+			}
+		}
+	}
+}
+
 func (c *Controller) Mode() Mode {
 	if c == nil {
 		return ModeOff
@@ -435,15 +546,7 @@ func (c *Controller) SetMode(m Mode) {
 	}
 	c.mu.Lock()
 	c.mode = ParseMode(m.String())
-	if c.mode == ModeOff {
-		clear(c.breakers)
-	} else if c.mode == ModeEnforce {
-		for wf, e := range c.breakers {
-			if e.state == breakerreg.StateDegraded {
-				delete(c.breakers, wf)
-			}
-		}
-	}
+	c.reconcileBreakersForModeLocked()
 	c.mu.Unlock()
 }
 func (c *Controller) Digest() *Digest {
@@ -463,11 +566,84 @@ func (c *Controller) Policy() assistantwire.WorkflowBudgetPolicy {
 	return p
 }
 
+// ValidatePolicy validates and normalizes a WorkflowBudgetPolicy payload.
+func ValidatePolicy(p assistantwire.WorkflowBudgetPolicy) (assistantwire.WorkflowBudgetPolicy, error) {
+	mode := strings.ToLower(strings.TrimSpace(string(p.Mode)))
+	switch mode {
+	case "":
+		p.Mode = assistantwire.BudgetModeShadow
+	case string(assistantwire.BudgetModeShadow), string(assistantwire.BudgetModeEnforce), string(assistantwire.BudgetModeOff):
+		p.Mode = assistantwire.BudgetMode(mode)
+	default:
+		return assistantwire.WorkflowBudgetPolicy{}, fmt.Errorf("workflowbudget: invalid mode %q", p.Mode)
+	}
+	if p.MaxTokens < 0 || p.MaxTokens > maxPolicyTokens {
+		return assistantwire.WorkflowBudgetPolicy{}, errors.New("workflowbudget: max_tokens out of range")
+	}
+	if p.DefaultDeadlineSeconds < 0 || p.DefaultDeadlineSeconds > maxPolicyDeadlineSeconds {
+		return assistantwire.WorkflowBudgetPolicy{}, errors.New("workflowbudget: default_deadline_seconds out of range")
+	}
+	if p.MaxAttempts < 0 || p.MaxAttempts > maxPolicySmallInt || p.MaxDepth < 0 || p.MaxDepth > maxPolicySmallInt || p.MaxChildren < 0 || p.MaxChildren > maxPolicySmallInt {
+		return assistantwire.WorkflowBudgetPolicy{}, errors.New("workflowbudget: max_attempts, max_depth, and max_children must be between 0 and 1000000")
+	}
+	if math.IsNaN(p.MaxCostUSD) || math.IsInf(p.MaxCostUSD, 0) || p.MaxCostUSD < 0 || p.MaxCostUSD > maxPolicyCostUSD {
+		return assistantwire.WorkflowBudgetPolicy{}, errors.New("workflowbudget: max_cost_usd must be finite and between 0 and 1000000")
+	}
+	return p, nil
+}
+
+// ValidateResumeRequest validates non-negative finite bounds on a resume request payload.
+func ValidateResumeRequest(req assistantwire.WorkflowBudgetResumeRequest) error {
+	if req.AddTokens < 0 || req.AddTokens > maxPolicyTokens {
+		return errors.New("workflowbudget: add_tokens out of range")
+	}
+	if math.IsNaN(req.AddCostUSD) || math.IsInf(req.AddCostUSD, 0) || req.AddCostUSD < 0 || req.AddCostUSD > maxPolicyCostUSD {
+		return errors.New("workflowbudget: add_cost_usd must be finite and between 0 and 1000000")
+	}
+	if req.AddAttempts < 0 || req.AddAttempts > maxPolicySmallInt || req.AddChildren < 0 || req.AddChildren > maxPolicySmallInt || req.AddDepth < 0 || req.AddDepth > maxPolicySmallInt {
+		return errors.New("workflowbudget: add_attempts, add_children, and add_depth must be between 0 and 1000000")
+	}
+	if req.ExtendDeadlineSeconds < 0 || req.ExtendDeadlineSeconds > maxPolicyDeadlineSeconds {
+		return errors.New("workflowbudget: extend_deadline_seconds out of range")
+	}
+	return nil
+}
+
+// SetPolicy validates and applies mode and default limits atomically.
+func (c *Controller) SetPolicy(p assistantwire.WorkflowBudgetPolicy) error {
+	norm, err := ValidatePolicy(p)
+	if err != nil {
+		return err
+	}
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	c.mode = ParseMode(string(norm.Mode))
+	c.limits = NewLimits(norm, time.Time{})
+	c.reconcileBreakersForModeLocked()
+	c.mu.Unlock()
+	return nil
+}
+
+// LoadPolicy hydrates a persisted WorkflowBudgetPolicy from st into c.
+func LoadPolicy(ctx context.Context, st DigestStore, c *Controller) error {
+	if st == nil || c == nil {
+		return nil
+	}
+	var saved assistantwire.WorkflowBudgetPolicy
+	ok, err := st.Setting(ctx, assistantwire.WorkflowBudgetPolicySettingKey, &saved)
+	if err != nil || !ok {
+		return err
+	}
+	return c.SetPolicy(saved)
+}
+
 func (c *Controller) dbScope(sc Scope, mode Mode, defaults Limits) db.WorkflowBudgetScope {
 	eff := defaults.Narrow(sc.rootLimits)
 	pol := eff.policy
 	pol.Mode = assistantwire.BudgetMode(mode.String())
-	return db.WorkflowBudgetScope{WorkflowID: sc.workflow, Lineage: sc.lineage, RootTodoID: sc.rootTodo, OriginConversation: sc.originConv, ScopeKind: assistantwire.BudgetScopeKind(sc.scopeKind.String()), Policy: pol, DeadlineAt: eff.deadline}
+	return db.WorkflowBudgetScope{WorkflowID: sc.workflow, LineageID: sc.lineage, RootTodoID: sc.rootTodo, OriginConversation: sc.originConv, ScopeKind: assistantwire.BudgetScopeKind(sc.scopeKind.String()), Policy: pol, DeadlineAt: eff.deadline}
 }
 
 func (c *Controller) putBreakerLocked(wf assistantwire.WorkflowID, entry breakerCacheEntry) {
@@ -547,7 +723,7 @@ func (c *Controller) RecordSessionUsage(ctx context.Context, sc Scope, m wireids
 	return c.recordUsage(ctx, sc, "node_session", m, s, d, inc)
 }
 func (c *Controller) ReconcileTranscriptUsage(ctx context.Context, sc Scope, m wireids.MachineID, s wireids.SessionID, d UsageDelta) (Snapshot, error) {
-	return c.recordUsage(ctx, sc, "transcript_session", m, s, d, false)
+	return c.recordUsage(ctx, sc, "transcript_session", m, s, d, true)
 }
 func (c *Controller) RecordModelUsage(ctx context.Context, sc Scope, d UsageDelta) (Snapshot, error) {
 	return c.recordUsage(ctx, sc, "", "", "", d, false)
@@ -611,8 +787,8 @@ func (c *Controller) Resume(ctx context.Context, wf assistantwire.WorkflowID, re
 	if c == nil || c.store == nil || wf == "" {
 		return Snapshot{}, false, nil
 	}
-	if req.AddTokens < 0 || req.AddCostUSD < 0 || math.IsNaN(req.AddCostUSD) || math.IsInf(req.AddCostUSD, 0) || req.AddAttempts < 0 || req.AddChildren < 0 || req.ExtendDeadlineSeconds < 0 {
-		return Snapshot{}, false, errors.New("workflowbudget: resume bumps must be finite and non-negative")
+	if err := ValidateResumeRequest(req); err != nil {
+		return Snapshot{}, false, err
 	}
 	snap, ok, err := c.store.ResumeWorkflowBudget(ctx, wf, req)
 	if err == nil && ok {

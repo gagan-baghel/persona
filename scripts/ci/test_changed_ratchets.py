@@ -24,7 +24,7 @@ import sleep_ratchet  # noqa: E402
 import ui_placement_ratchet as placement
 import web_font_ratchet  # noqa: E402
 import wire_types_ratchet  # noqa: E402
-from ui_governance import (approvals, discovery, gates, native_host_guard as native, pages, registry, slots,
+from ui_governance import (approvals, budgets, discovery, gates, native_host_guard as native, pages, registry, slots,
                            web_host_guard as web)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
@@ -2326,6 +2326,14 @@ class CoreUIGovernanceTests(CommandCase):
         "    stage: beta\n"
     )
 
+    GRADUATION_APPROVAL_ROW = {
+        "entry": "core/conversation.chat-width", "region": "core/conversation.header",
+        "scopes": ["web:compact"], "default": "pinned",
+        "approval": {"source": "#36134", "date": "2026-12-20",
+                     "words": "Owner approved the pinned default when the gate graduated.",
+                     "url": "https://github.com/nwverse/persona/issues/36134"},
+    }
+
     def placement_failures_direct(self):
         change = changed_ratchets.Change(changed_ratchets.Repository(self.repo), "main", "change")
         out = io.StringIO()
@@ -2492,6 +2500,249 @@ class CoreUIGovernanceTests(CommandCase):
         found, _ = self.placement_failures_direct()
         self.assertIn("binding was removed while", found)
         self.assertIn("core/conversation.chat-width", found)
+
+    def test_module_opt_in_removal_alone_still_runs_the_graduation_gate(self):
+        # A PR that only removes a module id from OptInModules() changes no placement file; the MODAPI_PATH trigger
+        # must still run ui_parity_failures() so the graduating module's visible entries are enumerated.
+        modapi = gates.MODAPI_PATH
+        modapi_source = (
+            "package modapi\n\n"
+            "func OptInModules() []string {\n"
+            '\treturn []string{"execution-pools", "personal-todos"}\n'
+            "}\n")
+
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(modapi, modapi_source)
+            self.gate_manifest(gate="module:execution-pools")
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.write(modapi, modapi_source.replace('"execution-pools", ', ""))
+        self.commit("Remove execution-pools from OptInModules without touching placements")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("graduation exposure gate", found)
+        self.assertIn("module:execution-pools", found)
+        self.assertIn("core/conversation.chat-width", found)
+
+    def test_removed_graduated_false_is_still_off_and_does_not_graduate(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest()
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta",
+                  "stage: removed\n    removed: {graduated: false}")
+        self.commit("Withdraw gate_lab as removed without graduating it")
+        found, _ = self.placement_failures_direct()
+        self.assertNotIn("graduation exposure gate", found, found)
+
+    def test_removed_graduated_true_graduates_like_a_shipped_stage(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest()
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta",
+                  "stage: removed\n    removed: {graduated: true}")
+        self.commit("Mark gate_lab removed and graduated")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("graduation exposure gate", found)
+        self.assertIn("web:compact core/conversation.header: core/conversation.chat-width", found)
+
+    def test_graduation_is_exempted_by_an_approval_already_in_the_trusted_base(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            # Bind the gate to the one entry under test so the seeded region's other real entries stay out of scope.
+            self.gate_manifest(entry="core/conversation.chat-width")
+            self.chat_width("pinned")
+            self.write(approvals.PATH, json.dumps({"approved": [self.GRADUATION_APPROVAL_ROW]}))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta", "stage: stable")
+        self.commit("Graduate gate_lab after the exact approval already landed on base")
+        found, _ = self.placement_failures_direct()
+        self.assertNotIn("graduation exposure gate", found, found)
+        self.assertNotIn("core/conversation.chat-width", found, found)
+
+    def test_graduation_still_blocks_when_the_approval_row_is_added_in_the_same_change(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest(entry="core/conversation.chat-width")
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta", "stage: stable")
+        # A well-formed, publicly linked row added by the graduation PR itself must not approve its own exposure.
+        self.write(approvals.PATH, json.dumps({"approved": [self.GRADUATION_APPROVAL_ROW]}))
+        self.commit("Graduate gate_lab and add the matching approval in the same PR")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("graduation exposure gate", found)
+        self.assertIn("web:compact core/conversation.header: core/conversation.chat-width", found)
+
+    def seed_budget_manifest(self, mutate=None):
+        """Copy the authoritative real budget manifest into the synthetic repo, optionally mutating it."""
+        data = json.loads((ROOT / budgets.PATH).read_text(encoding="utf-8"))
+        if mutate is not None:
+            mutate(data)
+        self.write(budgets.PATH, json.dumps(data))
+        return data
+
+    def set_header_compact_budget(self, value):
+        def mutate(data):
+            for row in data["regions"]:
+                if row["region"] == "core/conversation.header":
+                    row["pinned_budget"]["web:compact"] = value
+        return mutate
+
+    def test_region_budget_manifest_passes_the_full_parity_gate_on_the_real_tree(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.seed_budget_manifest()
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        change = changed_ratchets.Change(changed_ratchets.Repository(self.repo), "main", "change")
+        failures = changed_ratchets.ui_parity_failures(change, False)
+        self.assertEqual(failures, [], failures)
+
+    def test_budget_admits_a_new_pinned_entry_within_the_trusted_base_capacity(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            # The trusted base already holds one compact header pinned slot of capacity.
+            self.seed_budget_manifest(self.set_header_compact_budget(1))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.chat_width("pinned")
+        self.commit("Pin chat-width within the trusted region budget")
+        found, _ = self.placement_failures_direct()
+        self.assertNotIn("exceed the trusted-base pinned_budget", found, found)
+        self.assertNotIn("core/conversation.chat-width is newly supported", found, found)
+
+    def test_high_density_net_pinned_increase_is_blocked_by_the_budget(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            # The real high-density header compact budget is the baseline count: zero server-pinned compact entries.
+            self.seed_budget_manifest()
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.chat_width("pinned")
+        self.commit("Net-add a compact pinned entry beyond the frozen high-density budget")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("core/conversation.header web:compact", found)
+        self.assertIn("exceed the trusted-base pinned_budget 0", found)
+        self.assertIn("core/conversation.chat-width", found)
+
+    def test_same_pr_budget_raise_cannot_self_approve_a_pinned_entry(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.seed_budget_manifest()  # trusted base keeps header web:compact at 0
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.chat_width("pinned")
+        # The same PR tries to enlarge the high-density budget and pin the new control.
+        self.seed_budget_manifest(self.set_header_compact_budget(1))
+        self.commit("Raise the header budget and pin chat-width together")
+        found, printed = self.placement_failures_direct()
+        # The allow decision still reads the trusted base (0), so the entry is blocked...
+        self.assertIn("exceed the trusted-base pinned_budget 0", found)
+        # ...and the high-density budget raise itself is rejected by the manifest diff rule.
+        self.assertIn("core/conversation.header web:compact: core-high-density pinned_budget cannot rise 0 -> 1", found)
+        self.assertIn("region budget changed", printed)
+
+    def test_budget_manifest_high_density_change_is_validated_as_a_guard_edit(self):
+        def seed():
+            self.seed_parity()
+            self.seed_budget_manifest()
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # Re-tier a high region to low and raise its budget in the same edit.
+        data = json.loads((self.repo / budgets.PATH).read_text(encoding="utf-8"))
+        for row in data["regions"]:
+            if row["region"] == "core/navigation.mobile-tab-bar":
+                row["tier"] = budgets.TIER_LOW
+                row["pinned_budget"]["web:compact"] = 1
+        self.write(budgets.PATH, json.dumps(data))
+        self.commit("Downgrade a high-density region to low")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("cannot be re-tiered to standalone-low-density", found)
+
+    def test_budget_only_manifest_edit_runs_parity_coverage(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.seed_budget_manifest()
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # A budget-only change that under-counts a real pinned scope must still run the parity coverage check.
+        data = json.loads((self.repo / budgets.PATH).read_text(encoding="utf-8"))
+        for row in data["regions"]:
+            if row["region"] == "core/composer.actions":
+                row["pinned_budget"]["web:compact"] = 0
+        self.write(budgets.PATH, json.dumps(data))
+        self.commit("Under-count composer actions in the budget manifest only")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("core/composer.actions web:compact", found)
+        self.assertIn("exceed the declared pinned_budget 0", found)
+
+    def test_graduation_is_covered_by_a_trusted_base_budget(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest(entry="core/conversation.chat-width")
+            self.chat_width("pinned")
+            self.seed_budget_manifest(self.set_header_compact_budget(1))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta", "stage: stable")
+        self.commit("Graduate gate_lab while the base budget covers the pinned entry")
+        found, _ = self.placement_failures_direct()
+        self.assertNotIn("graduation exposure gate", found, found)
+        self.assertNotIn("core/conversation.chat-width", found, found)
+
+    def test_graduation_still_blocks_when_the_budget_is_exceeded(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest(entry="core/conversation.chat-width")
+            self.chat_width("pinned")
+            self.seed_budget_manifest()  # header web:compact budget stays 0
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta", "stage: stable")
+        self.commit("Graduate gate_lab with an over-capacity pinned entry")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("graduation exposure gate", found)
+        self.assertIn("web:compact core/conversation.header: core/conversation.chat-width", found)
 
     def test_existing_defaults_survive_formatting_and_can_be_lowered_but_not_raised(self):
         self.on_main(self.seed_parity)

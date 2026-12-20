@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/conversationtopics/topicprogress"
+	"github.com/nwverse/persona/server/internal/assistant/dbpools"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/duphints"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
@@ -27,12 +28,14 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/softfail"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/wireids"
+	"github.com/nwverse/persona/server/internal/workflowbudget"
 )
 
 // Tasks dispatched from an assistant conversation (docs/assistant/unified-entry.md, #930). The assistant hands the user a plan
@@ -348,7 +351,8 @@ type PlanTask struct {
 	preservePermission bool
 	// spawnedSubagent marks a worker-spawned child session (task_spawn): never serialized, and suppresses
 	// parent-feed startup notices that belong only to primary task starts.
-	spawnedSubagent bool
+	spawnedSubagent    bool
+	budgetChildCharged bool
 	// freshRerun is set only by the owner handoff route after resolving the task's original request.
 	freshRerun bool
 	// handoffLauncherSwitch marks a continuation whose launcher or agent kind changed (not only machine);
@@ -482,6 +486,7 @@ type taskSettleTimer struct {
 }
 
 type tasksState struct {
+	budget         atomic.Pointer[workflowbudget.Controller]
 	agentSendWaits agentSendWaitTracker
 	mu             sync.Mutex
 	closedTurnLogs []closedTurnLog // least recently seen first, protected by mu
@@ -1740,4 +1745,117 @@ func (t *PlanTask) launchPick() models.StartPick {
 
 func (t PlanTask) storedLaunch() models.StartPick {
 	return planproposal.StoredLaunch(t.launchPick(), t.callerPick, t.startFilled.Preset, t.startFilled.Effort, t.startFilled.Ultracode, t.startFilled.AgyMode, t.startNamed, t.CallerPermission)
+}
+
+type workflowBudgetHost struct{ s *Service }
+
+func (h workflowBudgetHost) Canonical(m string) string          { return h.s.canonical(m) }
+func (h workflowBudgetHost) Lang(ctx context.Context) i18n.Lang { return h.s.lang(ctx) }
+func (h workflowBudgetHost) MainConversation(ctx context.Context) string {
+	return h.s.settings(ctx).Main
+}
+func (h workflowBudgetHost) ModelPrice(m string) *proto.ModelPrice { return h.s.models().ModelPrice(m) }
+func (h workflowBudgetHost) TodoLookup(id string) (string, string, bool, bool) {
+	t, ok := h.s.todoNow(id)
+	return t.PartOf, t.Origin, len(t.Agents) > 0, ok
+}
+func (h workflowBudgetHost) TaskOf(ctx context.Context, m, sid string) (string, string, bool) {
+	t, ok := h.s.taskOf(ctx, h.s.canonical(m), sid)
+	return t.ID, t.Origin, ok
+}
+func (h workflowBudgetHost) A2ALaunchParent(ctx context.Context, m, sid string) (string, string, string, bool) {
+	st, err := h.s.a2aStore()
+	if err != nil {
+		return "", "", "", false
+	}
+	rows, err := st.A2ALaunchesForTargets(ctx, m, []string{sid})
+	if err != nil || len(rows) == 0 {
+		return "", "", "", false
+	}
+	return rows[0].ID, rows[0].SourceMachine, rows[0].SourceSession, true
+}
+func (h workflowBudgetHost) IsExempt(ctx context.Context, m, sid string) bool {
+	if sid == "" {
+		return false
+	}
+	if h.s.isMain(ctx, sid) || h.s.supervisionRoleOf(ctx, sid).IsMain() || h.s.supervisionRoleOf(ctx, sid).IsLeader() {
+		return true
+	}
+	_, sup := h.s.activeSupervisor(ctx, sid)
+	return sup || (m != "" && h.s.isAssistantConversation(ctx, m, sid))
+}
+func (h workflowBudgetHost) AppendFeedNoticeOnce(ctx context.Context, id, conv, ref, text string) {
+	_, _ = h.s.appendFeedOnce(ctx, id, conv, feedNotice, ref, noticeBody{Text: text})
+}
+func (h workflowBudgetHost) StartAsyncWrite(fn func(context.Context)) {
+	h.s.startEventWrite(func() {
+		wctx, cancel := context.WithTimeout(db.Background(h.s.runCtx()), db.BackgroundWriteTimeout)
+		defer cancel()
+		fn(wctx)
+	})
+}
+
+func budgetCtrl(s *Service) *workflowbudget.Controller {
+	if s == nil {
+		return nil
+	}
+	if c := s.tasks.budget.Load(); c != nil {
+		return c
+	}
+	st, _ := s.store().(workflowbudget.Store)
+	dst, _ := s.store().(workflowbudget.DigestStore)
+	c := workflowbudget.NewController(st, workflowbudget.WithDigest(dst, time.Hour))
+	if s.tasks.budget.CompareAndSwap(nil, c) {
+		dbpools.SetWorkflowBudgetProbe(c.BreakerSnapshots)
+		return c
+	}
+	return s.tasks.budget.Load()
+}
+
+func budgetRuntime(s *Service) *workflowbudget.Runtime {
+	if s == nil {
+		return nil
+	}
+	return workflowbudget.NewRuntime(budgetCtrl(s), workflowBudgetHost{s})
+}
+
+func parkBudgetPausedTask(s *Service, ctx context.Context, planID, conv string, i int, t PlanTask, pe *workflowbudget.PausedError, retry bool) {
+	now := time.Now().UTC()
+	q := TaskQueue{Key: budgetPauseQueueKey, Reason: workflowbudget.PausedQueueReason(s.lang(ctx), pe.Dimension()), Attempt: 1, QueuedAt: now, NextAt: now.Add(24 * time.Hour), Retry: retry}
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
+	defer cancel()
+	_ = s.patchPlanTask(pctx, planID, i, func(pt *PlanTask) { pt.run, pt.Queue, pt.Error, pt.ErrorCode, pt.ErrorArgs = t.run, &q, "", "", nil })
+	budgetRuntime(s).EmitPausedNotice(pctx, conv, t.TodoID, pe)
+}
+
+func wakeBudgetPausedTask(s *Service, ctx context.Context, p *TaskPlan, i int, pt PlanTask, force bool) {
+	todo, ok := s.todoNow(pt.TodoID)
+	if !ok || todo.DoneAt != nil || todo.Cancelled() || (pt.RequestGate != "" && todo.ReopenedAt != nil && todo.ReopenedAt.After(pt.Queue.QueuedAt)) {
+		_ = s.patchPlanTask(ctx, p.ID, i, func(t *PlanTask) { t.Queue = nil })
+		return
+	}
+	if !force && !budgetRuntime(s).IsPauseCleared(ctx, p.Conversation, pt.TodoID) {
+		return
+	}
+	if pt.RequestGate != "" {
+		s.startPlanTaskAsync(p.ID, p.Conversation, i, pt, pt.Queue.Retry, nil)
+		return
+	}
+	s.retryQueuedStart(ctx, p, i, pt)
+}
+
+func wakeBudgetPausedTasks(s *Service, ctx context.Context, wf assistantwire.WorkflowID) {
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
+	defer cancel()
+	if err := s.ensureTodosLoaded(wctx); err != nil {
+		return
+	}
+	rt := budgetRuntime(s)
+	for _, p := range s.queueCandidatePlans(wctx) {
+		for i, pt := range p.Tasks {
+			if p.State == planStarted && pt.Queue != nil && pt.Queue.Key == budgetPauseQueueKey && !pt.Queue.Claimed && rt.TodoWorkflowID(wctx, p.Conversation, pt.TodoID) == wf {
+				wakeBudgetPausedTask(s, wctx, p, i, pt, true)
+			}
+		}
+	}
 }

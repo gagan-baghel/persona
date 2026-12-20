@@ -244,7 +244,8 @@ reads it.
 > new default-off surfaces should use a [parent gate](#parent-gates) instead, and the table is removed after the
 > parent-gate work (step 1) and region pinned budgets (step 2) migrate its rows. The single row present at the freeze
 > (`core/shell.side-workspace-new-tab`, #35887) is grandfathered and keeps its legacy shape; the base-diff check only
-> validates rows the change adds or modifies.
+> validates rows the change adds or modifies. The objective replacement is the
+> [region pinned budget](#region-pinned-budgets) manifest; approvals remain a compatibility path while the two coexist.
 
 - The checker reads the table from the trusted Git base, like the two manifests. A row counts only for changes after
   the one that adds it, so a change cannot approve its own default. Add the row in a change of its own; the checker
@@ -274,20 +275,62 @@ entry binding covers only the named entry. This is the supported path for a defa
 
 - **The gate state is read from the trusted Git base, never from the change under review.** Feature stages come from
   the base's [`spec/features.yaml`](../../spec/features.yaml): `dev` and `beta` are off on the default stable
-  channel, while `stable` and `deprecated` ship on and `removed` means the switch has graduated. Optional-module
+  channel, while `stable` and `deprecated` ship on. A `removed` feature ships on only when its
+  `removed.graduated` flag is `true`; `removed.graduated: false` is a withdrawal that never graduated and stays off,
+  and a missing or malformed flag cannot prove the gate off and fails closed. Optional-module
   state comes from the base's `OptInModules()` list in `server/internal/modapi/modapi.go`; every other module is on
   by default. A PR cannot add a fake feature to its own copy of `features.yaml`, reclassify a stable feature as beta
   in the same change, or point at a gate the base does not know: each resolves to `on` or `unknown` and fails closed.
 - **Graduation gate.** When a referenced gate moves off→on in the merge (a stage upgrade to stable/deprecated, the id
   disappearing, or an opt-in module leaving the list), or a binding is removed while the gate stays off, the checker
   enumerates **every** supported, non-hidden default under the bound region or entry and fires one unified exposure-gate
-  block per entry. The owner must explicitly lower the default to hidden or land a public permalink approval before the
-  exposure ships. A simultaneous "add the pinned entry and flip the feature to stable" is caught, because graduation is
-  evaluated for gates referenced on either side.
+  block per entry. The owner must explicitly lower the default to hidden, land a public permalink approval, or keep the
+  entry inside its trusted-base [region pinned budget](#region-pinned-budgets) before the exposure ships. An
+  [approved-defaults](#approved-defaults) row exempts the line only when it already exists in the
+  trusted Git base and exactly matches the scope key, region, entry and non-hidden default; a row the graduation PR
+  adds itself is read from the head and cannot approve its own exposure. A simultaneous "add the pinned entry and flip
+  the feature to stable" is caught, because graduation is evaluated for gates referenced on either side.
 - A graduating gate also withholds the Web projection credit for its non-hidden controls, so the host guard cannot
   keep crediting them while the exposure gate is open.
 - Parent gates do not weaken any other rule: existing entries still cannot increase exposure, protected entries stay
   immutable, and a gate that is on or unreadable in the trusted base is a verification failure.
+
+### Region pinned budgets
+
+[`region-budgets.json`](../../spec/ui-governance/region-budgets.json) is the objective default-visible capacity model
+for every managed `core/*` region. [`budgets.py`](../../scripts/ci/ui_governance/budgets.py) parses and enforces it,
+isomorphic in shape and trust model to the parent-gates manifest. Each row names a `region`, its `tier`, and a
+`pinned_budget` map of `host:form_factor` scopes (`web:compact`, `ios:regular`, …) to a non-negative integer. The
+budget counts entries whose projected default is `pinned`; `hidden` and `more` are not counted.
+
+- **`core-high-density` regions** (conversation header, composer actions, sidebar conversations, conversation chrome,
+  …) carry the trusted-baseline pinned count as their budget with **zero free slots**. A new or promoted `pinned`
+  entry is allowed only as a one-in-one-out swap: the merged region/scope total must stay at or below the trusted-base
+  limit. Raising a high-density budget, removing one of its scopes or rows, or downgrading the tier is rejected in the
+  manifest diff.
+- **`standalone-low-density` regions** (the standalone side-workspace surface today) may hold a small bounded budget,
+  capped at **two** pinned entries per scope. Growth inside the cap is allowed; a third pinned entry is blocked. This
+  gives `core/shell.side-workspace-new-tab` a budget home at its `side_workspace` graduation without adding another
+  frozen approval row.
+- **Completeness.** The candidate manifest must cover every `core/*` region and scope that projects a pinned default in
+  the merged tree, and each declared limit must be at least the merged count. A missing region/scope or an under-count
+  fails closed. The table is generated from the real server projection, so the checked-in manifest is the truthful
+  baseline rather than an aspirational quota.
+- **Trusted Git base.** The allow and graduation decisions read the budget table from the **trusted base**
+  (`change.base`), never from the change under review; the head table is validated only for completeness and for the
+  base→head diff. A PR that pins a new control and simultaneously raises its own region budget therefore still reads
+  the old limit and is blocked. Malformed JSON, negative or non-integer limits, duplicate region/scope keys, unknown
+  tiers or scopes, and an over-cap low-density limit all fail closed.
+- **Integration.** `policy.failures()` uses the base budget for `default_visibility == "pinned"` totals and increments,
+  including hidden/`more`→`pinned` promotions, and emits one precise over-budget line naming the region, scope, current
+  total, trusted limit and the new/promoted entries. `graduation_failures()` exempts a graduating pinned entry only when
+  its trusted-base scope has room; `more` is never budget-exempt. The Web host guard credits a budget-covered pinned
+  default on the same basis. Parent gates, protected-entry rules and the conservative `more` logic are unchanged;
+  approved-defaults rows remain a compatible transition path.
+- **Exit conditions for the frozen table.** The objective model replaces the frozen `approved-defaults.json` whitelist
+  only once every grandfathered row is represented by a budget or a parent gate and the budget rules cover the same
+  decisions. The frozen table and its approval-url checks are then removed in a later step; until then both mechanisms
+  coexist and either can authorize a transition.
 
 ### Apple system hosts
 
@@ -386,7 +429,9 @@ remains a finding. Credit never erases a duplicate mount of the same identity.
    binding and is one of its declared projection builders; and the trusted facts (the Go catalog defaults plus the Web
    registry `migratedHosts`) confirm the entry is hidden and this file is an approved consumer host. An entry with an
    [approved default](#approved-defaults) may declare that value instead of `hidden` when the Go catalog and the
-   binding agree on it. An entry under a [parent gate](#parent-gates) proven default-off in the trusted base may
+   binding agree on it. An entry covered by a trusted-base [region pinned budget](#region-pinned-budgets) may likewise
+   declare its matching `pinned` value when every Web scope of the entry is within the budget. An entry under a
+   [parent gate](#parent-gates) proven default-off in the trusted base may
    likewise declare its matching `more`/`pinned` value; a gate that graduates in the change withholds the credit. The
    control is then bound to the stable entry id.
 2. **Stable `.map` data instances** (`dataInstance` extracted by
@@ -501,8 +546,9 @@ candidate guards. A parent predating the page manifest grants zero exemptions.
 
 The [change checker](../../scripts/ci/changed_ratchets.py) protects itself, the whole
 [governance package](../../scripts/ci/ui_governance/), placement scripts and baseline, the slot and page
-manifests, the approved-defaults table and the parent-gates manifest, classification readers, ratchet helper, CI and
-merge entry points, review guidance, verifier and workflow. Guard edits trigger trusted placement parity. The
+manifests, the approved-defaults table, the parent-gates manifest and the region pinned-budget manifest, classification
+readers, ratchet helper, CI and merge entry points, review guidance, verifier and workflow. Guard edits trigger trusted
+placement parity. The
 manifests also have dedicated checks for slot losses, host moves and page eligibility. Deleting, blanking or
 redirecting a guard fails.
 The [integrity checks](../../scripts/ci/ui_governance/integrity.py) reject a smaller protection list,

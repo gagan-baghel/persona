@@ -163,8 +163,8 @@ nonisolated extension SDKTelemetry {
 
     @MainActor private static func start() {
         SentrySDK.start(options: options())
-        RequestClientMetadata.traceparent.withLock { $0 = { currentTraceparent() } }
-        ErrorReports.handOff.withLock { $0 = { report in capture(report) } }
+        RequestClientMetadata.traceparent = { currentTraceparent() }
+        ErrorReports.handOff.take = { report in capture(report) }
         lastScreen.withLock { $0 = nil }
         recordLaunch()
         let pid = getpid()
@@ -203,8 +203,8 @@ nonisolated extension SDKTelemetry {
 
     /// The server no longer offers it: the app's own reports again, and what the SDK kept to send goes too.
     @MainActor private static func stop() {
-        ErrorReports.handOff.withLock { $0 = nil }
-        RequestClientMetadata.traceparent.withLock { $0 = nil }
+        ErrorReports.handOff.take = nil
+        RequestClientMetadata.traceparent = nil
         SentrySDK.close()
         let kept = URL(fileURLWithPath: Options().cacheDirectoryPath).appending(path: "io.sentry", directoryHint: .isDirectory)
         Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: kept) }

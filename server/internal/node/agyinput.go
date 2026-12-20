@@ -47,18 +47,10 @@ const (
 	agyInputQuiet = agyinput.Quiet
 	// agyInputMaxAge: task logs not written for longer are not looked at.
 	agyInputMaxAge = agyinput.MaxAge
-	// agyInputTail is how much of a task log's end is read: the prompt and the lines before it.
-	agyInputTail = agyinput.Tail
-	// agyInputOutputLines: at most this many lines before the prompt go on the card.
-	agyInputOutputLines = agyinput.OutputLines
-	// agyInputTranscriptTail: the transcript's end searched for a task's description.
-	agyInputTranscriptTail = agyinput.TranscriptTail
 	// agyInputStartKeep: how long a pane's agy start time is kept before it is read again.
 	agyInputStartKeep = agyinput.StartKeep
 	// agyInputSendWait bounds finding agy's language server and its answer to the line.
 	agyInputSendWait = agyinput.SendWait
-	// agyInputMaxProcs: at most this many processes under a pane are looked at for agy's language server.
-	agyInputMaxProcs = agyinput.MaxProcs
 	// agyInputScanKeep: how long the card list takes one reading of a pane's processes.
 	agyInputScanKeep = agyinput.ScanKeep
 )
@@ -296,12 +288,6 @@ func agyLogPrompt(path string, size int64) (prompt, output string, secret, ok bo
 	return agyinput.LogPrompt(path, size)
 }
 
-// cutLast is strings.Cut at sep's last occurrence.
-func cutLast(s, sep string) (before, after string, found bool) { return agyinput.CutLast(s, sep) }
-
-// agyLastLines is the end of s without its blank lines.
-func agyLastLines(s string, lines, limit int) string { return agyinput.LastLines(s, lines, limit) }
-
 // agyPaneStart is when the agy running pane started, zero when that cannot be told (kept agyInputStartKeep).
 func (n *Node) agyPaneStart(ctx context.Context, pane string, now time.Time) time.Time {
 	if s, ok := n.cx.input.started(pane, now); ok {
@@ -371,12 +357,6 @@ func (n *Node) agyTaskCommand(conversation, task string) string {
 func agyTaskCommandAt(r io.ReaderAt, size int64, conversation, task string) string {
 	return agyinput.TaskCommandAt(r, size, conversation, task)
 }
-
-// agyTaskDescRe is the description line of a task's start step.
-var agyTaskDescRe = agyinput.TaskDescRe
-
-// agyClip is s cut to at most n characters, an ellipsis marking the cut.
-func agyClip(s string, n int) string { return agyinput.Clip(s, n) }
 
 // commandInputAnswer types the owner's answer to a command-input card into its task (codexAnswer hands it over).
 // Not now and a hand-back type nothing, and the same prompt is not asked again; a line goes only into the prompt the
@@ -590,9 +570,6 @@ func (n *Node) agyCompanionDriving(conversation string) bool {
 
 // errAgyUnconfirmed mirrors the leaf sentinel for root callers.
 var errAgyUnconfirmed = agyinput.ErrUnconfirmed
-
-// agyLSCodeRe is the Connect error-code matcher used by root tests/seams.
-var agyLSCodeRe = agyinput.LSCodeRe
 
 // messages is what conversation's messages directory says of its tasks now: the files not read yet are read once.
 func (s *agyInputs) messages(conversation, dir string, now time.Time) agyConvSeen {

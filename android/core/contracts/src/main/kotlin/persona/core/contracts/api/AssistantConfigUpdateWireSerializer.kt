@@ -180,22 +180,56 @@ object AssistantConfigUpdateSerializer : KSerializer<AssistantConfigUpdate> {
         AssistantConfigUpdateLifecycleCompactGroup.serializer().descriptor,
     )
 
+    /** Wire names owned by each projection group, in descriptor order. */
+    private val groupKeySets: List<Set<String>> = groupDescriptors().map { descriptor ->
+        buildSet {
+            for (index in 0 until descriptor.elementsCount) {
+                add(descriptor.getElementName(index))
+            }
+        }
+    }
+
+    private val allKnownKeys: Set<String> = groupKeySets.flatten().toSet()
+
     override fun deserialize(decoder: Decoder): AssistantConfigUpdate {
         val jsonDecoder = decoder as? JsonDecoder
             ?: throw SerializationException("AssistantConfigUpdate requires JSON")
         val obj = jsonDecoder.decodeJsonElement() as? JsonObject
             ?: throw SerializationException("AssistantConfigUpdate requires a JSON object")
         val json = jsonDecoder.json
-        val machine = json.decodeFromJsonElement(AssistantConfigUpdateMachineGroup.serializer(), obj)
-        val conversation = json.decodeFromJsonElement(AssistantConfigUpdateConversationGroup.serializer(), obj)
-        val permissions = json.decodeFromJsonElement(AssistantConfigUpdatePermissionsGroup.serializer(), obj)
-        val supervisionMemory = json.decodeFromJsonElement(AssistantConfigUpdateSupervisionMemoryGroup.serializer(), obj)
-        val orchestrationPrompts = json.decodeFromJsonElement(AssistantConfigUpdateOrchestrationPromptsGroup.serializer(), obj)
-        val kernelHighlights = json.decodeFromJsonElement(AssistantConfigUpdateKernelHighlightsGroup.serializer(), obj)
-        val todosV = json.decodeFromJsonElement(AssistantConfigUpdateTodosV2Group.serializer(), obj)
-        val behaviorNamingCache = json.decodeFromJsonElement(AssistantConfigUpdateBehaviorNamingCacheGroup.serializer(), obj)
-        val lifecycleCompact = json.decodeFromJsonElement(AssistantConfigUpdateLifecycleCompactGroup.serializer(), obj)
+        // Each projection only knows its own slice of the flat 88-key object. Feed it
+        // that slice so a key owned by another group is not seen as unknown when the
+        // caller's Json is strict (ignoreUnknownKeys = false). Genuinely unknown top-level
+        // keys keep the generated serializer's strict behavior: let a group decoder raise
+        // the canonical kotlinx error for the first one.
+        if (!json.configuration.ignoreUnknownKeys) {
+            val unknownKey = obj.keys.firstOrNull { it !in allKnownKeys }
+            if (unknownKey != null) {
+                // Let a small group decoder raise kotlinx's canonical strict unknown-key
+                // error for the first key the flattened descriptor does not own.
+                val probe = JsonObject(mapOf(unknownKey to obj.getValue(unknownKey)))
+                val _ = json.decodeFromJsonElement(AssistantConfigUpdateMachineGroup.serializer(), probe)
+            }
+        }
+        val machine = json.decodeFromJsonElement(AssistantConfigUpdateMachineGroup.serializer(), selectGroup(obj, 0))
+        val conversation = json.decodeFromJsonElement(AssistantConfigUpdateConversationGroup.serializer(), selectGroup(obj, 1))
+        val permissions = json.decodeFromJsonElement(AssistantConfigUpdatePermissionsGroup.serializer(), selectGroup(obj, 2))
+        val supervisionMemory = json.decodeFromJsonElement(AssistantConfigUpdateSupervisionMemoryGroup.serializer(), selectGroup(obj, 3))
+        val orchestrationPrompts = json.decodeFromJsonElement(AssistantConfigUpdateOrchestrationPromptsGroup.serializer(), selectGroup(obj, 4))
+        val kernelHighlights = json.decodeFromJsonElement(AssistantConfigUpdateKernelHighlightsGroup.serializer(), selectGroup(obj, 5))
+        val todosV = json.decodeFromJsonElement(AssistantConfigUpdateTodosV2Group.serializer(), selectGroup(obj, 6))
+        val behaviorNamingCache = json.decodeFromJsonElement(AssistantConfigUpdateBehaviorNamingCacheGroup.serializer(), selectGroup(obj, 7))
+        val lifecycleCompact = json.decodeFromJsonElement(AssistantConfigUpdateLifecycleCompactGroup.serializer(), selectGroup(obj, 8))
         return buildUpdate(machine, conversation, permissions, supervisionMemory, orchestrationPrompts, kernelHighlights, todosV, behaviorNamingCache, lifecycleCompact)
+    }
+
+    private fun selectGroup(obj: JsonObject, groupIndex: Int): JsonObject {
+        val keys = groupKeySets[groupIndex]
+        val selected = LinkedHashMap<String, kotlinx.serialization.json.JsonElement>()
+        for ((key, value) in obj) {
+            if (key in keys) selected[key] = value
+        }
+        return JsonObject(selected)
     }
 
     override fun serialize(encoder: Encoder, value: AssistantConfigUpdate) {

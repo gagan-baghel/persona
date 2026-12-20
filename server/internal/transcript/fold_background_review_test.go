@@ -185,8 +185,10 @@ func TestReview3_OwnerFacingToolOutcomes(t *testing.T) {
 		{"explicit P1 background news folds", "n4", "notify_user", `{"push_level":"P1"}`, `{"sent":true}`, true, proto.FoldCategorySupervision},
 		{"task_review needs_user protected", "r1", "task_review", `{"verdict":"needs_user"}`, `{"needs":true}`, false, ""},
 		{"task_review accepted user_check protected", "r2", "task_review", `{"verdict":"accepted","user_check":true}`, `{"background":true}`, false, ""},
-		{"task_review accepted unmarked receipt protected", "r3", "task_review", `{"verdict":"accepted"}`, `{"message":"accepted"}`, false, ""},
-		{"task_review accepted legacy unparseable receipt protected", "r4", "task_review", `{"verdict":"accepted"}`, `the review is accepted`, false, ""},
+		// Plan A (#36137): an autonomous accepted closeout folds even without an explicit background marker or a
+		// parseable receipt — the receipt marker and a prose conclusion no longer split a background run.
+		{"task_review accepted unmarked receipt folds", "r3", "task_review", `{"verdict":"accepted"}`, `{"message":"accepted"}`, true, proto.FoldCategorySettledApproval},
+		{"task_review accepted legacy unparseable receipt folds", "r4", "task_review", `{"verdict":"accepted"}`, `the review is accepted`, true, proto.FoldCategorySettledApproval},
 		{"task_review accepted background receipt folds", "r5", "task_review", `{"verdict":"accepted"}`, `{"background":true}`, true, proto.FoldCategorySettledApproval},
 		{"ask_escalate owner-bound false protected", "e1", "ask_escalate", `{}`, `{"background":false}`, false, ""},
 		{"ask_escalate unrecognized owner text protected", "e2", "ask_escalate", `{}`, `Escalated to the owner for a decision.`, false, ""},
@@ -214,23 +216,29 @@ func TestReview3_OwnerFacingToolOutcomes(t *testing.T) {
 	}
 }
 
-// #4 (P1): a substantive final reply of a scheduled run or ordinary relay is preserved; the documented silent /
-// narration / tool-terminal exceptions still fold.
+// #4 (Plan A, #36137): a substantive final prose reply inside a non-user background round is background activity too
+// and folds by default; a prose conclusion no longer splits a contiguous background run. The genuine hard boundaries
+// (an explicitly user-visible supervision finish) still protect the round, and narration / heartbeat / blank closes
+// continue to fold.
 func TestReview4_SubstantiveFinalReply(t *testing.T) {
-	t.Run("scheduled substantive answer protected", func(t *testing.T) {
+	t.Run("scheduled substantive answer folds as background", func(t *testing.T) {
 		items := []proto.Item{
 			bgUser(10, "scheduled run", &proto.MessageSource{Kind: proto.SourceScheduledTask}),
 			bgAssistantText(11, "The scheduled report is ready with three findings."),
 		}
-		assertNoBackgroundFold(t, "scheduled answer", FoldBackground(items, BackgroundFoldOptions{}))
+		if got := FoldBackground(items, BackgroundFoldOptions{}); countBackgroundFolds(got) != 1 {
+			t.Fatalf("scheduled answer is background activity and must fold: %+v", got)
+		}
 	})
 
-	t.Run("ordinary relay substantive answer protected", func(t *testing.T) {
+	t.Run("ordinary relay substantive answer folds as background", func(t *testing.T) {
 		items := []proto.Item{
 			bgUser(10, "relay result", &proto.MessageSource{Kind: proto.SourceConversation}),
 			bgAssistantText(11, "Here is the answer the other conversation produced."),
 		}
-		assertNoBackgroundFold(t, "relay answer", FoldBackground(items, BackgroundFoldOptions{}))
+		if got := FoldBackground(items, BackgroundFoldOptions{}); countBackgroundFolds(got) != 1 {
+			t.Fatalf("relay answer is background activity and must fold: %+v", got)
+		}
 	})
 
 	t.Run("scheduled intermediate narration still folds", func(t *testing.T) {
@@ -246,7 +254,7 @@ func TestReview4_SubstantiveFinalReply(t *testing.T) {
 		}
 	})
 
-	t.Run("silent supervision finish quiets a trailing answer", func(t *testing.T) {
+	t.Run("silent supervision finish plus trailing prose folds", func(t *testing.T) {
 		items := []proto.Item{
 			reviewSupervisionOpening(),
 			bgCall(11, "fin", "supervision_finish", `{}`),

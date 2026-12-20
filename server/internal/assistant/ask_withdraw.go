@@ -110,6 +110,7 @@ func (s *Service) toolAskUserWithdraw(ctx context.Context, machine, self string,
 					s.forgetAskLater(ctx, ix.ID)
 					s.publish(context.WithoutCancel(ctx))
 				}
+				s.autopull.ObserveCard(ix, "cancelled", proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn})
 				s.logf("ask_user %s: withdrawn by its conversation %s", ix.ID, short(self))
 			},
 		)
@@ -136,6 +137,7 @@ func (s *Service) deliverWithdrawnQuestion(q *question, ix proto.Interaction, ca
 	select {
 	case q.answer <- cancelRes:
 		if record {
+			s.autopull.ObserveCard(ix, "cancelled", proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn})
 			s.questions.recordTerminalLocked(ix, "cancelled", reason)
 		}
 		return true

@@ -233,5 +233,11 @@
   "placement_auto_selected_hub": "自动选机（没有其他可用电脑在线，回退到运行 Persona 服务器的电脑）：{headroom}",
   "placement_auto_selected_bare": "自动选机",
   "placement_auto_selected_hub_bare": "自动选机（没有其他可用电脑在线，回退到运行 Persona 服务器的电脑）",
-  "auto_machine_local_bound": "这个任务绑定了本机目录、工作区或终端窗格，无法切换为自动选机。"
+  "auto_machine_local_bound": "这个任务绑定了本机目录、工作区或终端窗格，无法切换为自动选机。",
+  "placement_hit_manifest_unavailable": "尚未获取到节点能力清单",
+  "placement_hit_cli_missing": "缺少所需 CLI {required}",
+  "placement_hit_cli_version_mismatch": "CLI 版本 {actual} 不满足 {required}",
+  "placement_hit_repo_missing": "缺少所需代码仓库 {required}",
+  "placement_hit_egress_mismatch": "网络出口 {actual} 不匹配要求的 {required}",
+  "placement_hit_skill_fingerprint_mismatch": "共享技能指纹 {actual} 不匹配要求的 {required}"
 }
