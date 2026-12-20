@@ -31,6 +31,19 @@ func (w *visitorWorld) boundToVisitor(session string) bool {
 	})
 }
 
+// visitorNames says whether anything the visitor's conversation holds names session: one of their to-dos (its title,
+// notes or start error, as its card shows them), or what was sent to the visitor (how many answers, since sentBefore).
+func (w *visitorWorld) visitorNames(session string, sentBefore int) bool {
+	todos, err := w.db.ListTodos(w.t.Context())
+	must(w.t, err)
+	w.hub.vmu.Lock()
+	sent := w.hub.sent
+	w.hub.vmu.Unlock()
+	return sent != sentBefore || slices.ContainsFunc(todos, func(r db.TodoRow) bool {
+		return r.Origin == w.full && strings.Contains(r.Title+r.Notes+r.StartError, session)
+	})
+}
+
 // stoppedNow is what the computers were asked to stop so far.
 func (w *visitorWorld) stoppedNow() []string {
 	w.hub.vmu.Lock()
@@ -42,7 +55,8 @@ func (w *visitorWorld) stoppedNow() []string {
 // id of its own. Answered for the owner first, the visitor's start is refused: nothing kept, bound or stopped, and the
 // owner's Agent keeps mail_list, also after a restart. Answered for the visitor first, while the owner's start had not
 // answered yet, the visitor's is stopped and refused with nothing kept or bound, and the owner's is refused too (its
-// session stopped: start it again); nothing of it is the visitor's.
+// session stopped: start it again); nothing of it is the visitor's. Either way nothing the visitor's conversation holds
+// names that session: no to-do card of theirs, and nothing sent to the visitor.
 func TestVisitorStartsAnsweredUnderAnOwnersConcurrentStart(t *testing.T) {
 	for _, first := range []string{"the owner's", "the visitor's"} {
 		t.Run(first+" answered first", func(t *testing.T) {
@@ -62,6 +76,9 @@ func TestVisitorStartsAnsweredUnderAnOwnersConcurrentStart(t *testing.T) {
 			if first == "the visitor's" {
 				outer, inner = ownerStart, visitorStart
 			}
+			w.hub.vmu.Lock()
+			sentBefore := w.hub.sent
+			w.hub.vmu.Unlock()
 			var innerOut string
 			var innerRefused, nested bool
 			w.hub.on(func(string, string) {
@@ -76,8 +93,9 @@ func TestVisitorStartsAnsweredUnderAnOwnersConcurrentStart(t *testing.T) {
 			if first == "the visitor's" {
 				vOut, vRefused, oOut, oRefused = innerOut, innerRefused, outerOut, outerRefused
 			}
-			if !nested || !vRefused || strings.Contains(vOut, id) || w.keptStart(id) != "" || w.boundToVisitor(id) {
-				t.Errorf("the visitor's start answered under %s: refused %v, kept %q, bound %v: %s", id, vRefused, w.keptStart(id), w.boundToVisitor(id), vOut)
+			if !nested || !vRefused || strings.Contains(vOut, id) || w.keptStart(id) != "" || w.boundToVisitor(id) || w.visitorNames(id, sentBefore) {
+				t.Errorf("the visitor's start answered under %s: refused %v, kept %q, bound %v, named to the visitor %v: %s", id, vRefused,
+					w.keptStart(id), w.boundToVisitor(id), w.visitorNames(id, sentBefore), vOut)
 			}
 			if stopped := slices.Contains(w.stoppedNow(), id); first == "the owner's" && (stopped || oRefused || !strings.Contains(oOut, id)) {
 				t.Errorf("answered for the owner first: stopped %v, the owner's start refused %v: %s", stopped, oRefused, oOut)
