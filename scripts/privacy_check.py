@@ -319,6 +319,22 @@ RESERVED_DOMAINS = ("example.com", "example.net", "example.org")
 RESERVED_TLDS = {"example", "test", "invalid", "localhost"}
 # Published by the installer and operational docs, so it is not an operator-private value (#18376).
 SERVICE_ACCOUNT_HOMES = frozenset({"persona"})
+# "runner" is the fixed account on every GitHub-hosted runner. Third-party prebuilt frameworks
+# embed its public CI build paths (Sentry 9.37.1's /Users/runner/work/sentry-cocoa/...), which
+# made the iOS bundle gate report a 13-char "private value" (/Users/runner) on a public
+# dependency (#36079). It is only treated as a shared CI account while a CI harness is active, so
+# a developer machine whose account happens to be named "runner" keeps the home-path check.
+CI_RUNNER_HOMES = frozenset({"runner"})
+
+
+def public_home_user(user):
+    """A home account name that cannot identify one operator: shipped service accounts and the
+    shared CI runner account (only inside a CI harness)."""
+    if user in SERVICE_ACCOUNT_HOMES:
+        return True
+    if user in CI_RUNNER_HOMES and os.environ.get("GITHUB_ACTIONS") == "true":
+        return True
+    return False
 
 
 def reserved(value):
@@ -365,7 +381,7 @@ def term_sources():
                and all(path and APP_ID_KEY.fullmatch(path[-1]) for path in paths)}
     found = {(AppIdentifier(v) if v in app_ids else v): where for v, where in found.items()}
     user = os.path.basename(HOME)
-    if len(user) >= 3 and user not in SERVICE_ACCOUNT_HOMES:
+    if len(user) >= 3 and not public_home_user(user):
         for v in ("/Users/" + user, "/home/" + user):
             found.setdefault(v, set()).add("the home directory")
     return {v: sorted(found[v]) for v in sorted(found, key=len, reverse=True)}, public, waivable

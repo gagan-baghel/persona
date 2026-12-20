@@ -5,10 +5,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -694,7 +694,7 @@ func CheckPush(p string) error {
 	case "", assistantwire.PushAsked:
 		return nil
 	}
-	return fmt.Errorf("跑完推送 %q 不认识（\"\" 每次 / \"asked\" 只在它自己提醒时）", p)
+	return i18n.Err("assistant-schedule.bad_push", i18n.Args{"push": strconv.Quote(p)})
 }
 
 // PushArg parses a scheduling tool's push argument ("", "every", or "asked").
@@ -715,10 +715,10 @@ func PushIn(raw map[string]json.RawMessage) (push string, has bool, err error) {
 		return "", false, nil
 	}
 	if bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-		return "", true, errors.New(`跑完推送不能是 null（"" 每次 / "asked" 只在它自己提醒时）`)
+		return "", true, i18n.Err("assistant-schedule.push_null")
 	}
 	if err := json.Unmarshal(v, &push); err != nil {
-		return "", true, fmt.Errorf("跑完推送要是字符串：%w", err)
+		return "", true, i18n.Err("assistant-schedule.push_not_string", i18n.Args{"error": err.Error()})
 	}
 	return push, true, CheckPush(push)
 }

@@ -1,11 +1,15 @@
 // Package recordingext is the standalone recording standard extension.
 //
-// This is the Wave B2-3a skeleton (Tracking #34719): it owns the extension
-// manifest, the stdio program entry point and the extension-side kbport.Store
-// contract. The recording writers still live in server/internal/modules/recording
-// and keep running unchanged; they move behind this port in later B2-3b..B2-5
-// PRs. The extension is registered default-off as a transitional
-// builtin_standard until that migration completes.
+// Wave B state (Tracking #34719): the extension owns the manifest, the stdio
+// program entry point, the domain-neutral kbport.Store and sessionport.Port
+// contracts, and the pure algorithm packages (echo, livealgo, materialalgo,
+// minutesalgo, recapalgo). The Core side binds the store through
+// server/internal/kb/kbdocadapt and the session port through
+// server/internal/meetingsession/meetingsessionapp.PortAdapter. The runtime
+// writers, the write-path cutover, the HTTP routes and the audio WebSocket
+// still run in server/internal/modules/recording; moving them behind these
+// ports is the Wave C runtime cutover. The extension remains registered
+// default-off as a transitional builtin_standard until that migration lands.
 //
 // The package is the extension composition root and its built-in subcommand
 // entry. Run owns the stdio lifecycle (the manifest probe plus a
@@ -39,14 +43,15 @@ const (
 //go:embed manifest.json
 var Manifest []byte
 
-// Program builds the recording extension program. B2-3a ships the skeleton and
-// the in-process kbport contract only: it serves the stdio handshake and
-// declares no RPC namespace or tool yet, so it adds no public contract ID.
-// The manifest's single events/kb.changed subscription reuses the frozen
-// "events" point and kb.read scope; the platform rejects a manifest with zero
-// contributions (extension "contributes: nothing"), and the event handler and
-// the kbport-backed writers arrive in the B2-3b..B2-5 PRs. The kbport.Store is
-// bound host-side by server/internal/kb/kbdocadapt.
+// Program builds the recording extension program. Wave B ships the stdio
+// handshake and the kbport/sessionport contracts plus the pure algorithm
+// packages; it declares no RPC namespace or tool yet, so it adds no public
+// contract ID. The manifest's single events/kb.changed subscription reuses
+// the frozen "events" point and kb.read scope; the platform rejects a manifest
+// with zero contributions (extension "contributes: nothing"), and the event
+// handler and the runtime writers arrive with the Wave C cutover. The
+// kbport.Store is bound host-side by server/internal/kb/kbdocadapt and the
+// sessionport.Port by meetingsessionapp.PortAdapter.
 func Program() ext.Program {
 	return ext.Program{
 		ID:       extensionID,

@@ -12,7 +12,7 @@ When the matter is unclear, call `task_plan` with the proposed tasks and `previe
 
 ## Placement
 
-- Omit `machine` for automatic placement unless a specific computer is required (explicit owner choice, local-only checkout, or backend/container workspace); `placement_constraints` then narrows it: `os` (linux, darwin, windows), `capabilities` (up to 16), `require_hub` (default false: the hub is excluded), `workload` (light, standard, heavy), `candidate_machines` (up to 32).
+- Omit `machine` for automatic placement unless a specific computer is required (explicit owner choice, local-only checkout, or backend/container workspace); `placement_constraints` then narrows it: `os` (linux, darwin, windows), `capabilities` (up to 16), `require_hub` (default false: the hub is excluded), `workload` (light, standard, heavy), `candidate_machines` (up to 32), plus optional manifest constraints: `required_clis` (up to 16, e.g. `go>=1.24`), `required_repo_origin` (canonical `host/owner/repo`), `required_egress_class`, and `required_skill_fingerprint`.
 - `pool` is a pool id or alias; it picks the computer. `machine_policy` is `fixed` (default) or `flexible` (overflow and health-based moves for portable work).
 - `cwd` is an absolute or `~/` directory; omit it for scratch, backend or container workspaces.
 - When `<persona-context>` lists collaboration roles, match the task to their descriptions and pass the best-matching handle in `tier`. If none fits, omit `tier` to use the configured dispatch fallback. Persona tries the role’s ordered fallback configurations on the selected computer. Set `model`, `effort`, or `speed` only if explicitly requested by the user, and pass a requested model name verbatim.

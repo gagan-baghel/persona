@@ -2,6 +2,8 @@ package assistantwire
 
 import (
 	"encoding/json"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/buswire"
@@ -130,7 +132,7 @@ type KBListParams struct {
 	Offset          int          `json:"offset,omitempty"` // default 0; pages reflect the current ranking, without a snapshot
 	Since           string       `json:"since,omitempty"`  // RFC 3339: only entities updated at or after it
 	BodylessOnly    bool         `json:"bodyless_only,omitempty"`
-	ObservedSince   string       `json:"observed_since,omitempty"` // RFC 3339: lower bound on max(at, seen)
+	ObservedSince   string       `json:"observed_since,omitempty"` // RFC 3339: inclusive lower bound on max(event/update time, first seen)
 	ExcludeSource   string       `json:"exclude_source,omitempty"` // bodyless_only: optional source id to skip
 }
 
@@ -158,13 +160,48 @@ type KBRecentResult struct {
 }
 
 type KBGetParams struct {
-	Kind        KBEntityKind `json:"kind"`
-	ID          KBEntityID   `json:"id"`
-	RecentChars *int         `json:"recent_chars,omitempty"` // default 12000; 0 omits recent messages; at most 20000
+	Kind        KBEntityKind   `json:"kind"`
+	ID          KBEntityID     `json:"id,omitempty"`
+	IDs         []wire.KBDocID `json:"ids,omitempty"`
+	IncludeBody bool           `json:"include_body,omitempty"`
+	RecentChars *int           `json:"recent_chars,omitempty"` // default 12000; 0 omits recent messages; at most 20000
 }
 
+// Validate distinguishes a single entity from an ordered document batch.
+func (p *KBGetParams) Validate() string {
+	if p.IDs != nil {
+		if p.Kind != "docs" || p.ID != "" || p.RecentChars != nil || len(p.IDs) == 0 || len(p.IDs) > 32 {
+			return "expected docs with 1 to 32 ids and no id or recent_chars"
+		}
+		for _, id := range p.IDs {
+			if strings.TrimSpace(string(id)) == "" || utf8.RuneCountInString(string(id)) > 256 {
+				return "each document id must have 1 to 256 characters"
+			}
+		}
+		return ""
+	}
+	if !p.Kind.Valid() || strings.TrimSpace(p.ID.String()) == "" {
+		return "kind and id are required"
+	}
+	if p.IncludeBody {
+		return "include_body requires ids"
+	}
+	if p.RecentChars == nil {
+		n := 12000
+		p.RecentChars = &n
+	}
+	if *p.RecentChars < 0 || *p.RecentChars > 20000 {
+		return "recent_chars must be between 0 and 20000"
+	}
+	return ""
+}
+
+type KBGetDocument = wire.KBGetDocument
+type KBDocID = wire.KBDocID
+
 type KBGetResult struct {
-	Detail *kbwire.Detail `json:"detail"`
+	Detail    *kbwire.Detail       `json:"detail"`
+	Documents []wire.KBGetDocument `json:"documents,omitempty"`
 }
 
 type KBDayParams struct {
@@ -218,7 +255,7 @@ type KBBodylessItemsParams struct {
 	Kinds         []KBEntityKind `json:"kinds,omitempty"`          // default: docs, meetings
 	ExcludeSource string         `json:"exclude_source,omitempty"` // optional connector/source id to skip
 	Limit         int            `json:"limit,omitempty"`          // default 500, at most 2000
-	ObservedSince string         `json:"observed_since,omitempty"` // optional RFC 3339 lower bound on max(at, seen)
+	ObservedSince string         `json:"observed_since,omitempty"` // optional RFC 3339 inclusive lower bound on max(event/update time, first seen)
 }
 
 // KBBodylessItem is one link-only knowledge-base item returned by kb.bodyless_items.
@@ -228,7 +265,7 @@ type KBBodylessItem struct {
 	Source string       `json:"source,omitempty"`
 	URL    string       `json:"url"`
 	At     string       `json:"at,omitempty"`   // RFC 3339 UTC when known
-	Seen   string       `json:"seen,omitempty"` // RFC 3339 UTC when known
+	Seen   string       `json:"seen,omitempty"` // first discovery in the KB, RFC 3339 UTC when known
 }
 
 // KBBodylessItemsResult is kb.bodyless_items' answer.

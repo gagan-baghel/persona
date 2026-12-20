@@ -263,7 +263,7 @@ describe("Assistant Needs you / In progress trays", () => {
     await act(async () => row.querySelector<HTMLButtonElement>("button[data-needs-title]")!.click());
     expect(getPanel()).toEqual({ kind: "task", todo: step.id });
 
-    const option = [...row.querySelectorAll("button")].find((button) => button.textContent === "Stable");
+    const option = [...row.querySelectorAll("[data-decision-option]")].find((label) => label.textContent === "Stable")?.closest("button");
     expect(option).toBeDefined();
     await act(async () => option!.click());
     const answers = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/accept") && init?.method === "POST");
@@ -317,7 +317,7 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(row.closest("[data-needs-supervisor]")?.getAttribute("data-needs-supervisor")).toBe(supervisor === conversation ? undefined : supervisor);
     expect(host.querySelector('[data-needs-row="task:dismissed-review"]')).toBeNull();
     expect(host.querySelector('[data-needs-row="task:held-review"]')).toBeNull();
-    const option = [...row.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Release only");
+    const option = [...row.querySelectorAll("[data-decision-option]")].find((label) => label.textContent === "Release only")?.closest("button");
     expect(option).toBeDefined();
     await act(async () => option!.click());
     const sends = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/tasks/release-review/accept") && init?.method === "POST");
@@ -973,6 +973,11 @@ describe("Assistant Needs you / In progress trays", () => {
     const reads: string[] = [];
     const answer = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (url, init) => {
+      // W2-S5b: the cold row read tries /tasks/{id} first ({ task } envelope).
+      if (String(url).includes("/tasks/f-long")) {
+        reads.push(String(url));
+        return new Response(JSON.stringify({ task: long }), { headers: { "Content-Type": "application/json" } });
+      }
       if (!String(url).includes("/todos/f-long")) return answer(url, init);
       reads.push(String(url));
       return new Response(JSON.stringify({ todo: long }), { headers: { "Content-Type": "application/json" } });

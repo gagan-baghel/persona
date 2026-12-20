@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"runtime"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -78,6 +80,10 @@ type Client struct {
 	Uncompressed bool
 	// ManagerLanes enables framing for a manager that offers assistantwire.CapabilityBusLanes in HelloParams.
 	ManagerLanes bool
+	// QueryNodeTraces optionally fans out MethodDebugTraceQuery to connected worker nodes.
+	QueryNodeTraces func(ctx context.Context, q assistantwire.TraceQuery) ([]assistantwire.TraceSpan, []assistantwire.TraceSourceStatus, bool)
+	// TraceRing optionally overrides causaltrace.Default() for tests.
+	TraceRing *causaltrace.Ring
 
 	// Tests can override the probe schedule, message limit, and wall clock.
 	probeOver, probeEvery time.Duration
@@ -109,6 +115,10 @@ func (c *Client) logf(format string, args ...any) {
 	if c.Logf != nil {
 		c.Logf(format, args...)
 	}
+}
+
+func (c *Client) slog() *slog.Logger {
+	return causaltrace.NewLogfAdapter(c.logf, "bus")
 }
 
 // InstanceTag returns this client's stable per-instance tag sent in X-Persona-Bus-Instance.
@@ -174,7 +184,7 @@ func (c *Client) waitStandby(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-resume:
-		c.logf("bus: resumed from superseded standby; reconnecting")
+		c.slog().Info("resumed from superseded standby; reconnecting", slog.String("event", "standby_resumed"))
 		return nil
 	}
 }
@@ -204,12 +214,21 @@ func (c *Client) Run(ctx context.Context) error {
 			c.mu.Unlock()
 			if c.epochMode().IsObserve() {
 				c.observedSuperseded.Add(1)
-				c.logf("bus: [observe] would enter standby: superseded by epoch=%d (mine=%d, by=%q, reason=%q)",
-					rep.parsed.Epoch(), sessionEpoch, rep.parsed.By(), rep.reason)
+				c.slog().Warn("[observe] would enter standby",
+					slog.String("event", "superseded_observe"),
+					slog.Int64("epoch", rep.parsed.Epoch()),
+					slog.Int64("mine_epoch", sessionEpoch),
+					slog.String("by", rep.parsed.By()),
+					slog.String("reason", rep.reason),
+				)
 			} else {
 				c.enforcedStandby.Add(1)
-				c.logf("bus: [enforce] superseded by epoch=%d (mine=%d, by=%q): standing by to break 4001 loop",
-					rep.parsed.Epoch(), sessionEpoch, rep.parsed.By())
+				c.slog().Warn("[enforce] standing by to break 4001 loop",
+					slog.String("event", "superseded_enforce"),
+					slog.Int64("epoch", rep.parsed.Epoch()),
+					slog.Int64("mine_epoch", sessionEpoch),
+					slog.String("by", rep.parsed.By()),
+				)
 				if c.OnSuperseded != nil {
 					c.OnSuperseded(rep.parsed)
 				}
@@ -224,7 +243,10 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 		}
 		if c.StopWhenRevoked && (errors.Is(err, ErrRevoked) || c.StopWhenRejected && errors.Is(err, ErrRejected)) {
-			c.logf("bus: the hub refused this token: %v; not trying again", err)
+			c.slog().Warn("the hub refused this token; not trying again",
+				slog.String("event", "token_revoked"),
+				slog.Any("reason", err),
+			)
 			if !errors.Is(err, ErrRevoked) {
 				err = fmt.Errorf("%w (%v)", ErrRevoked, err)
 			}
@@ -237,14 +259,20 @@ func (c *Client) Run(ctx context.Context) error {
 		} else {
 			delay += min(delay, most-delay)
 		}
-		c.logf("bus: the connection to the hub ended: %v; again in %s", err, wait)
+		c.slog().Warn(fmt.Sprintf("the connection to the hub ended; again in %s", wait),
+			slog.String("event", "disconnected"),
+			slog.Duration("wait", wait),
+			slog.Int64("wait_ms", wait.Milliseconds()),
+			slog.Bool("rejected", rejected),
+			slog.Any("reason", err),
+		)
 		slept, err := c.pause(ctx, wait, reach, rejected)
 		if err != nil {
 			return err
 		}
 		if slept {
 			delay = first
-			c.logf("bus: the computer slept; reconnecting now")
+			c.slog().Info("the computer slept; reconnecting now", slog.String("event", "sleep_wake"))
 		}
 	}
 }
@@ -308,7 +336,7 @@ func (c *Client) pause(ctx context.Context, d time.Duration, reach func(context.
 				return true, nil
 			}
 			if recovered {
-				c.logf("bus: the hub answers again; trying now")
+				c.slog().Info("the hub answers again; trying now", slog.String("event", "hub_recovered"))
 				return false, nil
 			}
 		}
@@ -406,11 +434,21 @@ func (c *Client) runSession(ctx context.Context) (helloed bool, sessionEpoch int
 			}
 		case assistantwire.MethodDebugGoroutineDump:
 			return captureGoroutineDump(), nil
+		case assistantwire.MethodDebugTraceQuery:
+			return c.handleTraceQuery(ctx, params)
 		}
 		if answer == nil {
 			return nil, fmt.Errorf("no handler for %s", method)
 		}
-		return answer(ctx, method, params)
+		spanCtx, endSpan := causaltrace.StartSpan(ctx, c.TraceRing, causaltrace.ProcessManager, c.InstanceTag(), "bus", method, rpc.CallerTrace(ctx), string(rpc.CallerLineage(ctx)))
+		res, reqErr := answer(spanCtx, method, params)
+		errCode := ""
+		var re *rpc.Error
+		if errors.As(reqErr, &re) {
+			errCode = re.Code
+		}
+		endSpan(reqErr, errCode)
+		return res, reqErr
 	}
 	onHello := c.OnHello
 	if c.OnConnecting != nil {
@@ -421,7 +459,7 @@ func (c *Client) runSession(ctx context.Context) (helloed bool, sessionEpoch int
 	go func() {
 		err := conn.Keepalive(sctx, p, orDefault(c.PingEvery, PingEvery), orDefault(c.PingTimeout, PingTimeout))
 		if sctx.Err() == nil {
-			c.logf("bus: %v: hanging up", err)
+			c.slog().Warn("keepalive failed; hanging up", slog.String("event", "keepalive_timeout"), slog.Any("reason", err))
 			_ = ws.CloseNow()
 		}
 	}()
@@ -594,16 +632,29 @@ func (c *Client) Call(ctx context.Context, method string, params, out any) error
 	if p == nil {
 		return ErrOffline
 	}
+	ctx = rpc.WithTraceIfUnset(ctx, causaltrace.TraceparentOf(ctx))
+	ctx = rpc.WithLineageIfUnset(ctx, rpc.LineageID(causaltrace.LineageOf(ctx)))
 	return p.Call(ctx, method, params, out)
 }
 
 // Notify sends the hub a one-way event on the current connection (ErrOffline while there is none).
 func (c *Client) Notify(event string, params any) error {
+	return c.NotifyContext(context.Background(), event, params)
+}
+
+// NotifyContext sends the hub a one-way event on the current connection (ErrOffline while there is none),
+// propagating any active causal traceparent and lineage_id from ctx onto the wire envelope.
+func (c *Client) NotifyContext(ctx context.Context, event string, params any) error {
 	p := c.Peer()
 	if p == nil {
 		return ErrOffline
 	}
-	return p.Notify(event, params)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx = rpc.WithTraceIfUnset(ctx, causaltrace.TraceparentOf(ctx))
+	ctx = rpc.WithLineageIfUnset(ctx, rpc.LineageID(causaltrace.LineageOf(ctx)))
+	return p.NotifyContext(ctx, event, params)
 }
 
 const (

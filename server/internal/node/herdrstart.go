@@ -77,10 +77,6 @@ func withHerdrSession(env []string, session string) []string {
 	return herdr.WithSession(env, session)
 }
 
-func herdrServerArgv(shell, bin string, env []string) []string {
-	return herdr.ServerArgv(shell, bin, env, shellQuote)
-}
-
 func herdrMissingDetail(err, startErr error) string {
 	return herdr.MissingDetail(err, startErr)
 }

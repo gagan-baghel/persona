@@ -9,7 +9,7 @@ import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { api, ApiError, enc, errorText } from "./api";
 import type { InboxSuggestionAttempt, SuggestionAction } from "./inbox-events";
-import { actedText, actOnSuggestion, type AgentConfirmOptions } from "./inbox-suggestion";
+import { actedText, actOnSuggestion, type AgentConfirmOptions } from "./inbox-suggestion-acts";
 import type { InboxStoredSources } from "./inbox-sources-wire";
 import { itemHeaders, sameManager, stampedHeaders } from "./manager-choice";
 import type { OutboxImage } from "./outbox";

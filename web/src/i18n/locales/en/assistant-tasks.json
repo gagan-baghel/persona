@@ -358,6 +358,5 @@
   "plan_machine_pinned_local": "Pinned to this computer ({reason}).",
   "placement_headroom_memory": "{free} free RAM",
   "placement_headroom_active": "{count} active",
-  "placement_headroom_load": "load {load}/{cores} cores",
-  "plan_permission_adjust_task": "Adjust this task"
+  "placement_headroom_load": "load {load}/{cores} cores"
 }

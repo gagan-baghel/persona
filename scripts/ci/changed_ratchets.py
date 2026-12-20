@@ -71,8 +71,8 @@ import everyday_copy_ratchet  # noqa: E402
 import docs_english_ratchet  # noqa: E402
 import wire_types_ratchet  # noqa: E402
 import ui_placement_ratchet as placement
-from ui_governance import (discovery, integrity, native_host_guard, pages, policy, registry, slots,
-                           system_surfaces, web_host_guard)
+from ui_governance import (budgets, discovery, gates, integrity, native_host_guard, pages, policy,
+                           registry, slots, system_surfaces, web_host_guard)
 
 GIT_TIMEOUT = 120  # seconds for one git command; a large change lists and reads its files in a few
 LS_TREE_CHUNK = 500  # paths per git ls-tree call, well under any command-line limit
@@ -87,7 +87,22 @@ UI_GUARDS = {
     "scripts/operations/pr_watch_verify.py", "scripts/operations/pr_watch_review.py",
     ".github/workflows/ui-governance.yml", ".claude/skills/pr-review-merge-loop/SKILL.md",
     "spec/ui-governance/slots.json", "spec/ui-governance/page-exemptions.json",
+    # Step 3a (#36134) disconnected the approved-defaults runtime while keeping the path guarded and the file present
+    # so the frozen merge-base checker stayed green. Step 3b deletes the file but keeps this literal: the base checker
+    # that GitHub runs for 3b is still the 3a checker, which enforces the full base set. The literal is removed only
+    # in the immediate Step 3c cleanup once the 3b checker (whose narrowing rule subtracts RETIRED_GUARD_PATHS) is the
+    # trusted base.
+    "spec/ui-governance/approved-defaults.json",
+    "spec/ui-governance/parent-gates.json", "spec/ui-governance/region-budgets.json",
 }
+# Forward-only retirement mechanism for #36134 Step 3b. It names exactly the two transitional paths so the checker
+# that landed in 3a recognizes their one-time physical deletion instead of reporting a guard/config removal. Step 3b
+# keeps this set (and the UI_GUARDS literal above) so the frozen 3a base checker stays green; the narrowing protected
+# set and the missing/integrity loops consult it. Step 3c removes this set, the literal and these exemptions.
+RETIRED_GUARD_PATHS = frozenset({
+    "spec/ui-governance/approved-defaults.json",
+    "scripts/ci/ui_governance/approvals.py",
+})
 
 
 class CheckError(Exception):
@@ -760,7 +775,7 @@ def ui_parity_failures(change, migrating):
     tree = change.repo.run(["ls-tree", "-r", "--name-only", "-z", change.base, "--", parity.WEB_VIEWS, parity.CATALOG])
     candidates = tree.decode("utf-8", "surrogateescape").split("\0") + change.touched
     bindings = {path for path in candidates if parity.web_binding(path) or parity.catalog_source(path)}
-    paths = parity.SOURCES | bindings
+    paths = parity.SOURCES | bindings | {budgets.PATH}
     merged = ui_merged(change, paths)
     base = change.repo.blobs(change.base, paths)
     missing = parity.SOURCES - base.keys()
@@ -776,7 +791,24 @@ def ui_parity_failures(change, migrating):
 
     before, after = snapshot(base), snapshot(merged)
     problems = Counter(after.problems) - Counter(before.problems)
-    failures = list(problems.elements()) + policy.failures(before.defaults, after.defaults)
+    # Region pinned budgets are trusted-base only for the allow/graduation rules; the candidate table is used
+    # solely for completeness/truthfulness of the manifest this change proposes.
+    base_budgets = budgets.parse(change.repo.blobs(change.base, [budgets.PATH]).get(budgets.PATH))
+    candidate_budgets = budgets.parse(merged.get(budgets.PATH))
+    # Parent gates: the binding may be the change's own, but whether the gate is off by default is read from the
+    # trusted base features.yaml / opt-in module list (gates.py). A graduation transition is reported separately.
+    gate_context = gates.context_from_change(change)
+    gate_evaluation = gates.evaluate(*gate_context)
+    failures = list(problems.elements()) + policy.failures(before.defaults, after.defaults, gate_evaluation,
+                                                           base_budgets)
+    failures.extend(gate_evaluation.problems)
+    # Graduation is exempt only by a fitting trusted-base pinned budget; the caller passes the base copy.
+    failures.extend(gates.graduation_failures(gate_evaluation.graduations, after.defaults, base_budgets))
+    # The proposed budget manifest must cover every pinned region/scope in the merged tree and never under-count it.
+    failures.extend(budgets.coverage_problems(candidate_budgets, after.defaults))
+    # Its base->head diff must not raise/freeze-high-density or reserve unearned headroom for a new high-density row or
+    # scope; the merged defaults supply the actual pinned count for the zero-free-slot rule.
+    failures.extend(budgets.change_problems(base_budgets, candidate_budgets, after.defaults))
     if migrating:
         for key in sorted(before.defaults.keys() | after.defaults.keys()):
             if before.defaults.get(key) != after.defaults.get(key):
@@ -794,24 +826,43 @@ def ui_placement_failures(change, *, migrating=False):
         path in parity.SOURCES or parity.web_binding(path) or parity.catalog_source(path) for path in change.touched)
     baseline = placement.BASELINE_REL
     legacy = {path for path in change.touched if placement.legacy_source(path)}
-    if not check_parity and not legacy and not guards:
+    # A feature-stage flip, a parent-gate binding edit or an OptInModules() change must run the graduation gate even
+    # when no placement source changed: graduating a gate is itself the exposure decision the gate exists to catch.
+    gate_inputs = {gates.PATH, gates.FEATURES_PATH, gates.MODAPI_PATH} & set(change.touched)
+    if not check_parity and not legacy and not guards and not gate_inputs:
         return [], []
     original = change.repo.blobs(change.base, [baseline])
     if baseline not in original:
         raise CheckError(f"{baseline}: missing base UI placement configuration; restore it and retry")
     config = ui_merged(change, {baseline} | guards)
-    missing = [path for path, data in config.items() if data is None or not data.strip()
-               or (change.head, path) in change.repo.symlinks]
+    missing = [path for path, data in config.items()
+               if path not in RETIRED_GUARD_PATHS
+               and (data is None or not data.strip()
+                    or (change.head, path) in change.repo.symlinks)]
     if missing:
         return [f"{path}: the merge removes UI placement configuration or a guard" for path in missing], []
     try:
         if guards:
             print("Core UI Governance: checking guard edits with trusted rules: " + ", ".join(sorted(guards)))
-        failures = [error for path in sorted(guards) for error in integrity.failures(path, config[path], UI_GUARDS)]
+        if budgets.PATH in guards:
+            # Show the manifest's base->head diff; the objective diff rules (high-density freeze, low cap, and the
+            # zero-headroom check against merged counts) run in ui_parity_failures, which has the merged defaults.
+            base_budget_rows = budgets.parse(change.repo.blobs(change.base, [budgets.PATH]).get(budgets.PATH))
+            candidate_budget_rows = budgets.parse(config[budgets.PATH])
+            for line in budgets.changes(base_budget_rows, candidate_budget_rows):
+                print("Core UI Governance: " + line)
+        # Retired guard files are deleted in this change and have no head content to validate; the missing-check
+        # above already exempts them as the sanctioned one-time removal. The protected set passed to the narrowing
+        # rule excludes the same retired paths so the follow-up that drops their UI_GUARDS literals is not rejected
+        # as "cannot narrow UI_GUARDS" (#36134 P2).
+        active_guards = guards - RETIRED_GUARD_PATHS
+        protected_guards = UI_GUARDS - RETIRED_GUARD_PATHS
+        failures = [error for path in sorted(active_guards)
+                    for error in integrity.failures(path, config[path], protected_guards)]
         before = placement.parse_baseline(original[baseline])
         allowed = placement.parse_baseline(config[baseline])
         failures.extend(placement.baseline_raises(before, allowed))
-        if check_parity:
+        if check_parity or gate_inputs:
             failures.extend(ui_parity_failures(change, migrating))
         edited = {p for p in before.keys() | allowed.keys() if before.get(p) != allowed.get(p)}
         paths = sorted(legacy | edited)

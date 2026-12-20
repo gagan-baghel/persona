@@ -630,10 +630,7 @@ func (s *Service) taskWorkspaceOccupant(ctx context.Context, machine, cwd, excep
 			return &t, ownerDir
 		}
 	}
-	for _, t := range s.todosOf(ctx, "*") {
-		if t.ID == except || t.DoneAt != nil || t.Cancelled() {
-			continue
-		}
+	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool { return t.ID != except && t.DoneAt == nil && !t.Cancelled() }) {
 		for _, a := range t.Agents {
 			if s.effectiveBoardMachine(a.MachineID) == machine && overlaps(a.Cwd) && s.taskAgentHoldsWorkspace(ctx, a) {
 				return &t, a.Cwd

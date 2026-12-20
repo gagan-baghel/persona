@@ -74,6 +74,11 @@ type Options struct {
 	// UsageOwners snapshots direction membership once per background write batch.
 	// Managers without the assistant never ask a node for session identities.
 	UsageOwners func(context.Context) (UsageOwnerLookup, error)
+	// OnSessionUsage observes per-session coding-agent usage from live node usage notifications.
+	// byModel maps model name to token counts: when incremental is false, counts are cumulative
+	// across the node's rolling window for (machine, sessionID); when incremental is true, counts
+	// are a single additive delta.
+	OnSessionUsage func(ctx context.Context, machine wireids.MachineID, sessionID wireids.SessionID, agent string, byModel map[string]proto.UsageCounts, incremental bool)
 	// PackageHub supplies the bound address, TLS transport and manager credential for confirmed development packages.
 	PackageHub func() *bus.Client
 	Hub        Host
@@ -244,8 +249,9 @@ type Devices struct {
 	packages nodePackages // the node builds for the machines' platforms (packages.go)
 	switches linkSwitches // the switches of ssh computers to Persona Link (link_switch.go)
 
-	metrics metricsBook // the machines' monitoring (metrics.go)
-	usage   usageBook   // their token usage (metrics.go)
+	metrics  metricsBook  // the machines' monitoring (metrics.go)
+	usage    usageBook    // their token usage (metrics.go)
+	liveRate liveRateBook // their five-second live-rate rings (liverate.go, #36157)
 	// usageWrites: the usage notifications to store, in order (usage.go's usageLoop); usageWait: how long it takes the
 	// ones that come after one to store them together (usageGather as New found it).
 	usageWrites chan usageWrite
@@ -815,6 +821,9 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	if p.Method == proto.MethodTelemetrySpans {
 		return nil, errReservedTelemetrySpans
 	}
+	if p.Method == proto.MethodDebugTraceQuery {
+		return nil, errReservedDebugTraceQuery
+	}
 	m := d.machineByID(p.MachineID)
 	if m == nil {
 		return nil, &rpc.Error{Code: devicewire.CodeNoDevice, Message: fmt.Sprintf("no machine %q", p.MachineID)}
@@ -830,9 +839,10 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(p.TimeoutMS)*time.Millisecond)
 		defer cancel()
 	}
-	// The trace the hub's call carried goes on to the node, where a send's span starts under it (rpc.CallerTrace).
-	ctx = rpc.WithTrace(ctx, rpc.CallerTrace(ctx))
-	d.handedTrace(m.cfg.ID, rpc.CallerTrace(ctx)) // its node may relay spans of that trace (node_spans.go)
+	// The trace and lineage the hub's call carried go on to the node (rpc.CallerTrace / causaltrace).
+	var handedTP string
+	ctx, handedTP = propagateNodeTrace(ctx)
+	d.handedTrace(m.cfg.ID, handedTP) // its node may relay spans of that trace (node_spans.go)
 	params := p.Params
 	if len(params) == 0 {
 		params = json.RawMessage(`{}`)
@@ -1300,6 +1310,9 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	if strings.HasPrefix(method, "net.") {
 		return nil, errReservedNetMethod
 	}
+	if method == proto.MethodDebugTraceQuery {
+		return nil, errReservedDebugTraceQuery
+	}
 	m := d.machineByID(id)
 	if m == nil {
 		return nil, ErrNoMachine
@@ -1378,6 +1391,8 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	} else if isForegroundCallNodeRead(method, params) {
 		defer d.enterForegroundRead(m)()
 	}
+	ctx, handedTP := propagateNodeTrace(ctx)
+	d.handedTrace(m.cfg.ID, handedTP)
 	var out json.RawMessage
 	_, routeMeta, err := m.callWithSessionLane(ctx, method, params, func(callParams json.RawMessage) error {
 		out = nil

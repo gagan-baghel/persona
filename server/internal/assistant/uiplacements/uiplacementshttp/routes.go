@@ -41,13 +41,29 @@ type handler struct {
 	initialPublic func() []assistantwire.UIPlacementBucket
 	public        assistantwire.UIPlacementRecommendation
 	presentation  assistantwire.UIPlacementRecommendation
+	// backgroundActivity bridges the core/message.background-activity leaf to the canonical
+	// assistant.main_background_folded setting. Nil in unit tests and deployments without the
+	// assistant profile seam; the catalog and generic placement behavior still work without it.
+	backgroundActivity *BackgroundActivityBridge
 }
 
-// Routes binds each exact resource to this Manager and its independently stored owner records.
-func Routes(bind func(string, http.HandlerFunc), manager string, store func() Store, publish func(context.Context, assistantwire.UIPlacementInvalidation), initialPublic func() []assistantwire.UIPlacementBucket) {
+// RouteOption configures optional handler seams.
+type RouteOption func(*handler)
+
+// WithBackgroundActivityBridge installs the single-source bridge for the background-activity leaf.
+func WithBackgroundActivityBridge(bridge *BackgroundActivityBridge) RouteOption {
+	return func(h *handler) { h.backgroundActivity = bridge }
+}
+
+// Routes binds each exact resource to this Manager and its independently stored owner records. The variadic options
+// keep the historical five-argument call sites (including tests) unchanged.
+func Routes(bind func(string, http.HandlerFunc), manager string, store func() Store, publish func(context.Context, assistantwire.UIPlacementInvalidation), initialPublic func() []assistantwire.UIPlacementBucket, options ...RouteOption) {
 	h := handler{manager: assistantwire.UIPlacementManagerID(manager), store: store, publish: publish,
 		initialPublic: initialPublic, public: publicRecommendation()}
 	h.presentation = presentationRecommendation(h.public)
+	for _, option := range options {
+		option(&h)
+	}
 	bind(assistantwire.RouteUIPlacementsGet, h.serve)
 	bind(assistantwire.RouteUIPlacementsPatch, h.serve)
 	bind(assistantwire.RoutePrivatePlacementsGet, h.serve)
@@ -107,6 +123,37 @@ func (view placementView) record(raw json.RawMessage) uiplacementsadapt.Record {
 	return uiplacementsadapt.Record{Stored: raw, EntryPresentation: view.unified}
 }
 
+// committedBackgroundVisibility resolves the managed leaf's effective visibility from a committed placement row with
+// the same adapter projection the read path uses. The fold toggle is one global product decision, so the global sheet
+// is authoritative; a form-factor sheet is only a fallback for rows that project no global bucket. ok is false when
+// the row cannot be read or the leaf is absent from every projection. This reads the stored placement result only: it
+// deliberately does not apply canonical reconciliation, so callers can diff two committed placement states.
+func committedBackgroundVisibility(raw json.RawMessage, view placementView) (assistantwire.UIPlacementVisibility, bool) {
+	state, err := uiplacementsadapt.Read(view.record(raw), view.recommendation)
+	if err != nil {
+		return "", false
+	}
+	var fallback assistantwire.UIPlacementVisibility
+	var haveFallback bool
+	for _, bucket := range state.Effective {
+		if bucket.RegionID != messageProcessBlocks {
+			continue
+		}
+		for _, entry := range bucket.Entries {
+			if entry.ID != messageBackgroundActivity {
+				continue
+			}
+			if bucket.Scope == "global" {
+				return entry.Visibility, true
+			}
+			if !haveFallback {
+				fallback, haveFallback = entry.Visibility, true
+			}
+		}
+	}
+	return fallback, haveFallback
+}
+
 // A Manager can be rebound to another Hub. A previously accepted layout belongs to its original complete owner.
 func settingKey(owner assistantwire.UIPlacementOwnerRef) string {
 	return strings.Join([]string{"ui_placements", string(owner.Kind), owner.HubScope, owner.ManagerID.String()}, "/")
@@ -144,6 +191,12 @@ func (h handler) get(w http.ResponseWriter, r *http.Request, st Store, owner ass
 		unavailable(w)
 		return
 	}
+	// The canonical fold bool wins on every read (legacy and negotiated presentation views), so historical rows and
+	// rows edited from another side converge. A canonical read failure leaves the stored projection usable; the
+	// settings layer serves its last-good value.
+	if h.backgroundActivity != nil && owner.Kind == assistantwire.UIPlacementOwnerKindHubPublic {
+		_ = h.backgroundActivity.Reconcile(ctx, &state)
+	}
 	apierr.WriteJSON(w, state)
 }
 
@@ -160,7 +213,13 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 		reject(w, assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeInvalidOperation})
 		return
 	}
+	if !validateBackgroundActivityOps(req.Operations) {
+		reject(w, assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeInvalidOperation})
+		return
+	}
 	var result uiplacementsadapt.Record
+	var beforeVis assistantwire.UIPlacementVisibility
+	var beforeOK bool
 	_, err = st.UpdateSetting(r.Context(), settingKey(owner), func(current json.RawMessage) (json.RawMessage, error) {
 		switch {
 		case req.Owner != owner:
@@ -170,6 +229,9 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 		case len(current) == 0:
 			result.Rejection = &assistantwire.UIPlacementRejection{Code: assistantwire.UIPlacementRejectCodeRevisionConflict, Reread: true}
 		default:
+			// Capture the pre-commit placement visibility from the same row the adapter patches, so the post-commit
+			// sync can tell a leaf move (clear/adopt/undo) from an unrelated edit.
+			beforeVis, beforeOK = committedBackgroundVisibility(current, view)
 			update, err := uiplacementsadapt.Patch(view.record(current), view.recommendation, req, newRevision())
 			if err != nil {
 				return nil, err
@@ -192,6 +254,33 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 		scopes := result.Scopes
 		if len(scopes) == 0 {
 			scopes = changedScopes(req.Operations)
+		}
+		// Converge the canonical profile bool with the committed placement leaf on both wire views. The placement
+		// row remains the generic layout/revision record; read-side reconciliation makes the bool authoritative.
+		//
+		// Sync from the committed result rather than the request op: clear_override, adopt_recommendation and
+		// undo_grouped_adoption do not carry the final visibility, and the adapter resolves it. An explicit leaf
+		// set always expresses intent (including a same-value rewrite that must win over an out-of-band canonical
+		// change); every other batch syncs only when the committed leaf actually moved, so an unrelated layout edit
+		// never clobbers a fold value changed from another surface.
+		if h.backgroundActivity != nil && owner.Kind == assistantwire.UIPlacementOwnerKindHubPublic {
+			afterVis, afterOK := committedBackgroundVisibility(result.Stored, view)
+			requestedVis, explicitSet := backgroundActivityVisibility(req.Operations)
+			touched := backgroundActivityTouched(req.Operations)
+			moved := afterOK && beforeOK && beforeVis != afterVis
+			// Explicit leaf edits always express intent; target-less grouped undo is caught by the move diff.
+			if (touched || moved) && afterOK {
+				if err := h.backgroundActivity.SetVisibility(r.Context(), afterVis); err != nil {
+					unavailable(w)
+					return
+				}
+			} else if explicitSet {
+				// Projection unreadable but the validated request carries the value; preserve the direct-write seam.
+				if err := h.backgroundActivity.SetVisibility(r.Context(), requestedVis); err != nil {
+					unavailable(w)
+					return
+				}
+			}
 		}
 		notify(r.Context(), h.publish, assistantwire.UIPlacementInvalidation{
 			Owner: owner, Revision: result.Receipt.Layout.Revision, Scopes: scopes,

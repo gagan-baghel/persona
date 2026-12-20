@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/breakerreg"
 	"github.com/nwverse/persona/server/internal/db"
@@ -30,11 +31,18 @@ type extensionLeaseAgeReader interface {
 // manager's store and ext its extensions, each type-asserted: a store that is not a database (none, a test's) gives
 // the bare report.
 func HealthDeep(ctx context.Context, store, ext any, probes ...breakerreg.Probe) assistantwire.HealthDeepReport {
+	return HealthDeepWithDevices(ctx, store, ext, nil, probes...)
+}
+
+// HealthDeepWithDevices is HealthDeep plus a strictly report-only fleet capability drift rollup
+// read from devs' in-memory cache. Capability drift never flips OK or DBReachable.
+func HealthDeepWithDevices(ctx context.Context, store, ext, devs any, probes ...breakerreg.Probe) assistantwire.HealthDeepReport {
 	now := time.Now().UTC()
 	rep := assistantwire.HealthDeepReport{
-		OK:          true,
-		DBReachable: true,
-		Timestamp:   now,
+		OK:              true,
+		DBReachable:     true,
+		CapabilityDrift: placement.FleetDriftFromDevices(devs, now),
+		Timestamp:       now,
 	}
 	if len(probes) > 0 {
 		var reg breakerreg.Registry

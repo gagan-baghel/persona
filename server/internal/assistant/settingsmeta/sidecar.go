@@ -122,6 +122,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 		"promise_check", "idle_auto_compact", "agy_idle_auto_compact", "kb_topics", "tool_folding",
 		"auto_supervision_messages", "stale_todo_enabled",
 	)
+	assistant(advanced, medium, off, "idle_auto_compact_main_leads_only")
 	assistant(advanced, high, on, "start_requested_tasks")
 	assistant(basic, medium, off, "supervised_tasks_quiet_unread", "fold_routine_relay_replies", "main_background_to_notifications", "interject_background")
 	add(account, experimental, medium, "policy:disabled_segment_rotation", settings.AutoFreshSegmentKey)

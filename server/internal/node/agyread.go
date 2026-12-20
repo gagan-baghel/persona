@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -31,9 +30,6 @@ import (
 const (
 	agySnapshotsKept        = agytranscript.SnapshotsKept
 	agySnapshotBudget       = agytranscript.SnapshotBudget
-	agyAppendAnchor         = agytranscript.AppendAnchor
-	agyPartialLineLimit     = agytranscript.PartialLineLimit
-	agyExportSettle         = agytranscript.ExportSettle
 	agyAppendVerifyInterval = agytranscript.AppendVerifyInterval
 )
 
@@ -45,14 +41,10 @@ var errAgyExportChanged = agytranscript.ErrExportChanged
 type (
 	agyStep            = agytranscript.AgyStep
 	agyToolCall        = agytranscript.AgyToolCall
-	agyStepUsage       = agytranscript.AgyStepUsage
-	agyStepTurnError   = agytranscript.AgyStepTurnError
 	agyStepMemo        = agytranscript.AgyStepMemo
 	agyTranscriptUsage = agytranscript.AgyTranscriptUsage
 	agyHistory         = agytranscript.AgyHistory
 	agyRevision        = agytranscript.AgyRevision
-	agyFold            = agytranscript.AgyFold
-	agyCheckpoint      = agytranscript.AgyCheckpoint
 	agyTurnEvidence    = agytranscript.AgyTurnEvidence
 	agyMedia           = agytranscript.AgyMedia
 	agyPreview         = agytranscript.AgyPreview
@@ -234,31 +226,13 @@ func (n *Node) agyReadSnapshot(root *os.Root, key, conversation string, previous
 			rev.SetRewrite(agyDigest(fmt.Sprintf("%s:%x", old.Rewrite(), rev.Hash())))
 		}
 	}
-	var receipts map[string]bool
-	if receiptsFile != nil {
-		data, readErr := root.ReadFile(agyWakeReceipts)
-		latest, statErr := root.Lstat(agyWakeReceipts)
-		if readErr != nil || statErr != nil || !sameAgyExport(receiptsFile, latest) {
-			files.SetReceipts(nil)
-		}
-		if readErr == nil {
-			receipts = make(map[string]bool)
-			for row := range strings.SplitSeq(string(data), "\n") {
-				if row = strings.TrimRight(row, "\r"); row != "" {
-					receipts[row] = true
-				}
-			}
-		}
+	receipts, stableReceipts := transcriptindex.ReadWakeReceipts(root, agyWakeReceipts, receiptsFile, sameAgyExport)
+	if !stableReceipts {
+		files.SetReceipts(nil)
 	}
 	h := mapAgySteps(steps, info.ModTime(), receipts)
 	markTextLang(h.Items())
-	h.SetToken(empty.Token())
-	if rev.Branch() != "" || rev.Native() != "" || rev.Rewrite() != "" {
-		h.SetToken(h.Token() + (":" + rev.Branch() + ":" + rev.Native() + ":" + rev.Rewrite()))
-	}
-	if h.ObservedWakeRevision() != "" {
-		h.SetToken(h.Token() + (":wake:" + h.ObservedWakeRevision()))
-	}
+	h.SetToken(transcriptindex.BuildAgyHistoryToken(empty.Token(), rev.Branch(), rev.Native(), rev.Rewrite(), h.ObservedWakeRevision()))
 
 	n.mu.Lock()
 	n.agyRevisions.put(revisionKey, rev)
@@ -278,10 +252,12 @@ func (n *Node) agyRememberSnapshot(key string, files *agyPaneFiles, primary, ful
 		n.agySnapshotBytes -= old.weight
 		n.agySnapshots.delete(key)
 	}
-	weight := 2*primary.File().Size() + 1024*int64(cap(primary.Fold().Steps())+cap(h.Items()))
+	var fullSize int64
+	var fullStepsCap int
 	if full != nil {
-		weight += 2*full.File().Size() + 1024*int64(cap(full.Fold().Steps()))
+		fullSize, fullStepsCap = full.File().Size(), cap(full.Fold().Steps())
 	}
+	weight := transcriptindex.AgySnapshotWeight(primary.File().Size(), cap(primary.Fold().Steps()), cap(h.Items()), fullSize, fullStepsCap, full != nil)
 	if weight > agySnapshotBudget {
 		return
 	}
@@ -361,47 +337,20 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 	return agytranscript.MapHistory(steps, fallback, receipts)
 }
 
-func agyFilterRetriedInputs(steps []agyStep, retries *agyinput.Retries) []agyStep {
-	return agytranscript.FilterRetriedInputs(steps, retries)
-}
-
 func agyPrepareInputs(steps []agyStep, steered *agyinput.Steered, retrySets ...*agyinput.Retries) []agyStep {
 	return agytranscript.PrepareInputs(steps, steered, retrySets...)
 }
 
-func agyExportedWork(step agyStep) bool  { return agytranscript.ExportedWork(step) }
-func agyExplicitInput(step agyStep) bool { return agytranscript.ExplicitInput(step) }
-func agyStepIndex(step agyStep) int      { return agytranscript.StepIndex(step) }
-
-func isAgyInterruptedStep(step agyStep) bool { return agytranscript.InterruptedErrorStep(step) }
-func isAgyCancelledErrorStep(step agyStep) bool {
-	return agytranscript.CancelledErrorStep(step)
-}
-
 func isAgyCompactCommand(text string) bool { return agytext.IsCompactCommand(text) }
-func agyWorkspaceCwd(raw string) string    { return agytext.WorkspaceCwd(raw) }
-func agySystemMessageMeta(raw string) (string, string) {
-	return agytext.SystemMessageMeta(raw)
-}
-func agyUserText(text string) string     { return compat.CleanAgyUserText(text) }
-func agyToolOutput(text string) string   { return agytext.ToolOutput(text) }
-func agyAssistantText(raw string) string { return agytext.AssistantText(raw) }
+func agyUserText(text string) string       { return compat.CleanAgyUserText(text) }
+func agyToolOutput(text string) string     { return agytext.ToolOutput(text) }
 func agyAttachedImagePaths(text string) map[string]bool {
 	return agytext.AttachedImagePaths(text)
 }
 func agyImagePath(ref string) string { return agytext.ImagePath(ref) }
 func trimAgySpace(s string) string   { return agytext.TrimJSSpace(s) }
 
-func containsFileScheme(s string) bool         { return filelinks.ContainsFileScheme(s) }
-func agyLocalFileURLToPath(dest string) string { return filelinks.LocalFileURLToPath(dest) }
-
-func agyTool(name string, raw []byte) (string, []byte) {
-	return agyinput.ToolInput(name, raw, false)
-}
-
-func agyToolInput(name string, raw []byte, truncated bool) (string, []byte) {
-	return agyinput.ToolInput(name, raw, truncated)
-}
+func containsFileScheme(s string) bool { return filelinks.ContainsFileScheme(s) }
 
 func nextAgyPreviews(previous map[string]agyPreview, rows []proto.Session) map[string]agyPreview {
 	return agytranscript.NextPreviews(previous, rows)

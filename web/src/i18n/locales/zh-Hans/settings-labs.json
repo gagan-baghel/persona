@@ -178,6 +178,8 @@
   "sidebar_derived_nav_activation": "立即生效，作用于侧栏、任务详情与当前打开的对话。",
   "sidebar_derived_nav_rollback": "关闭后立即恢复默认侧边栏与导航布局，不会修改任何对话、待办或会话数据。",
   "sidebar_derived_nav_saved": "已保存，已连接的浏览器将立即同步更新。",
+  "sidebar_derived_click_popover_title": "单击对话行时弹出派生工作浮窗",
+  "sidebar_derived_click_popover_hint": "开启（默认）：单击对话行进入对话，并同时打开派生 Agent 与关联待办浮窗。关闭：单击只进入对话，改用行尾的派生数量入口打开浮窗。",
   "sidebar_derived_nav_preview_off": "关闭：主对话、普通对话与 Agent 在同一列上下排列。",
   "sidebar_derived_nav_preview_on": "开启：主对话置顶，下方分为「对话」「派发任务」「本机会话」三栏，并在旁侧浮窗与顶部关系栏中联动。",
   "sidebar_derived_nav_preview_chat": "周报整理",

@@ -220,6 +220,9 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 		callerPermission := asked
 		t.CallerPermission = &callerPermission
 		if err := s.enforceReadonlyRole(ctx, t, rolePolicies); err != nil {
+			if prior, ok := s.todoNow(cmp.Or(strings.TrimSpace(t.Continues), strings.TrimSpace(t.ReuseTodo))); ok {
+				s.observeReadonlyGuard(prior, sessionID)
+			}
 			return "", fmt.Errorf("task %d: %w", i+1, err)
 		}
 		t.Continues, t.ContinuesWhy = strings.TrimSpace(t.Continues), clip(oneLine(t.ContinuesWhy), 300)
@@ -1080,7 +1083,7 @@ func applyPlanEdit(t *PlanTask, e PlanTask) error {
 		&t.Machine, &t.MachinePolicy, e.Machine, e.MachinePolicy, t.workspaceLocality(e.Workspace),
 		&t.Title, &t.Prompt, &t.Cwd, &t.Launcher, &t.Model, &t.Tier, &t.Effort, &t.Speed, &t.Permission,
 		e.Title, e.Prompt, e.Cwd, e.Launcher, e.Model, e.Tier, e.Effort, e.Speed, e.Permission,
-		&t.CallerPermission, &t.ForceMachine, &t.ForceReason, e.ForceMachine, e.ForceReason,
+		&t.CallerPermission, &t.ForceMachine, &t.ForceReason, &t.Repo, e.ForceMachine, e.ForceReason,
 		func() {
 			t.Resolved, t.Reroute, t.Placement, t.schedulerForceAudited, t.schedulerWarnings = nil, nil, nil, false, nil
 		},

@@ -34,7 +34,7 @@ import (
 type JoinOptions struct {
 	Hub, Code   string
 	Lang        i18n.Lang // "" → the terminal's language
-	Dir         string    // "" → assistant.DefaultManagerDir(id)
+	Dir         string    // "" → managerconf.DefaultManagerDir(id)
 	DatabaseURL string    // "" → its own Postgres in Docker, made by install (Docker must be there: checked first)
 	Fingerprint string    // the hub's TLS pin, for an https hub with its own certificate
 	// CheckDocker says why Docker can't make its database (nil: it can); nil checks this machine.
@@ -70,7 +70,7 @@ func (o JoinOptions) language() i18n.Lang {
 	return i18n.Terminal()
 }
 
-func Join(ctx context.Context, o JoinOptions) (string, *assistant.ManagerConfig, error) {
+func Join(ctx context.Context, o JoinOptions) (string, *managerconf.ManagerConfig, error) {
 	l := o.language()
 	hub, code, err := joinAddress(ctx, o)
 	if err != nil {
@@ -105,22 +105,22 @@ func Join(ctx context.Context, o JoinOptions) (string, *assistant.ManagerConfig,
 	if err != nil {
 		return "", nil, err
 	}
-	c := assistant.ManagerConfig{ID: j.ID, Name: j.Name, Hub: hub, HubID: j.HubID, Token: j.Token,
+	c := managerconf.ManagerConfig{ID: j.ID, Name: j.Name, Hub: hub, HubID: j.HubID, Token: j.Token,
 		Fingerprint: o.Fingerprint, DatabaseURL: o.DatabaseURL}
 	dir := o.Dir
 	if dir == "" {
-		dir = assistant.DefaultManagerDir(j.ID)
+		dir = managerconf.DefaultManagerDir(j.ID)
 	}
-	if old, err := assistant.ReadManagerConfig(dir); err == nil && old.ID != j.ID {
+	if old, err := managerconf.ReadManagerConfig(dir); err == nil && old.ID != j.ID {
 		// The directory is another manager's: keep both, this one in its own.
-		dir = assistant.DefaultManagerDir(j.ID)
+		dir = managerconf.DefaultManagerDir(j.ID)
 	}
 	if dir != o.Dir {
 		if err := admitJoinDir(ctx, dir, c.DatabaseURL, l); err != nil {
 			return "", nil, err
 		}
 	}
-	if old, err := assistant.ReadManagerConfig(dir); err == nil && c.DatabaseURL == "" {
+	if old, err := managerconf.ReadManagerConfig(dir); err == nil && c.DatabaseURL == "" {
 		// Installed again in the same place: the same database.
 		c.DatabaseURL, c.DatabaseContainer = old.DatabaseURL, old.DatabaseContainer
 	} else if err == nil && old.DatabaseContainer != "" && o.Warn != nil {
@@ -135,8 +135,8 @@ func Join(ctx context.Context, o JoinOptions) (string, *assistant.ManagerConfig,
 	if warn == nil {
 		warn = os.Stderr
 	}
-	if err := assistant.WriteManagerConfigTo(dir, c, warn); err != nil {
-		return "", nil, withTerminalCause(i18n.T(l, "manager-cli.join_config_write_failed", i18n.Args{"path": filepath.Join(dir, assistant.ManagerFile), "error": err}), err)
+	if err := managerconf.WriteManagerConfigTo(dir, c, warn); err != nil {
+		return "", nil, withTerminalCause(i18n.T(l, "manager-cli.join_config_write_failed", i18n.Args{"path": filepath.Join(dir, managerconf.File), "error": err}), err)
 	}
 	return dir, &c, nil
 }
@@ -292,7 +292,7 @@ func hasDatabase(dir string) bool {
 	if dir == "" {
 		return false
 	}
-	c, err := assistant.ReadManagerConfig(dir)
+	c, err := managerconf.ReadManagerConfig(dir)
 	return err == nil && c.DatabaseURL != ""
 }
 

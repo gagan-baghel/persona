@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"github.com/coder/websocket"
@@ -30,6 +31,7 @@ func EnableManagerLanes(p *rpc.Peer) {
 		assistantwire.MethodHello,
 		assistantwire.MethodHealthDeep,
 		assistantwire.MethodDebugGoroutineDump,
+		assistantwire.MethodDebugTraceQuery,
 	}, nil)
 }
 
@@ -57,7 +59,7 @@ func (c *Client) upgradeManagerLanes(ctx context.Context, p *rpc.Peer, res json.
 	defer cancel()
 	if err := p.UpgradeLanes(ctx); err != nil {
 		// A refusal leaves JSON lines. A late grant still switches both directions in rpc.Peer.
-		c.logf("bus: lanes: %v", err)
+		c.slog().Warn("lanes upgrade fallback", slog.String("event", "lanes_fallback"), slog.Any("reason", err))
 	}
 }
 

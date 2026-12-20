@@ -1399,7 +1399,9 @@ func (e *Engine) repairLarkSyncSenders(src Source, sc SourceChat, cut time.Time,
 	}
 	s.notify(KindChat, id, "messages")
 	s.notify(KindChat, id, "metadata")
-	s.SearchIndexPurge()
+	if droppedCount > 0 {
+		s.SearchIndexPurge()
+	}
 	if finalChat.ID != "" {
 		e.index(KindChat, finalChat.ID, finalChat.Name, finalChat.Tagging, finalChat.OneLine, finalChat.LastAt)
 	}

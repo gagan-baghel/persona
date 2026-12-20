@@ -546,13 +546,14 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 					params["wait_updates"], params["call_id"] = true, waitID
 				}
 			}
+			tvOwner := n.captureToolViewOwner(viewSession)
 			if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
 				res = proto.TextResult("Persona hub error: "+err.Error(), true)
 			}
 			if res.IsError && res.ErrorKind == toolschema.Outdated {
 				localext.EvictSession(&n.toolVisibility, mcpSID)
 			}
-			n.toolViews.stripResult(viewSession, req.Name, &res)
+			n.stripToolViewsForOwner(tvOwner, req.Name, &res)
 			resp = res
 		default:
 			if strings.HasPrefix(req.Kind, "bundle_update.") && (n.guestOrUnloadedAssistantSockCaller(ctx, c)) {

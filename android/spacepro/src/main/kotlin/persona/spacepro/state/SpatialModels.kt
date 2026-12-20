@@ -1,5 +1,7 @@
 package persona.spacepro.state
 
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import persona.core.contracts.AgentState
 import persona.core.contracts.ImagePayload
 import persona.core.contracts.Interaction
@@ -12,24 +14,46 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.SessionReviewStateResponse
 import persona.core.contracts.Todo
+import persona.core.contracts.TodoDecision
+import persona.core.contracts.TodoDecisionBatchResult
 import persona.core.contracts.TodoState
+import persona.core.contracts.api.AgentWorkspace
+import persona.core.contracts.api.TodoHistoryCursor
 import persona.core.contracts.api.ComputerOs
 import persona.core.contracts.api.ConnectionState
+import persona.core.contracts.api.ExtensionCatalog
+import persona.core.contracts.api.ExtensionDependent
+import persona.core.contracts.api.ExtensionDetail
+import persona.core.contracts.api.ExtensionFailedMember
+import persona.core.contracts.api.ExtensionOperation
+import persona.core.contracts.api.ExtensionPreview
 import persona.core.contracts.api.HubExtension
 import persona.core.contracts.api.ItemsErrorKind
 import persona.core.contracts.api.KnowledgeDetailResponse
 import persona.core.contracts.api.KnowledgeEntry
 import persona.core.contracts.api.KnowledgeHit
 import persona.core.contracts.api.KnowledgeKind
+import persona.core.contracts.api.KnowledgeProjectTreeUndo
+import persona.core.contracts.api.ProjectLesson
 import persona.core.contracts.api.SessionDirectory
 import persona.core.contracts.api.SessionFileContent
+import persona.core.contracts.api.SessionGitBranch
 import persona.core.contracts.api.SessionGitCommit
 import persona.core.contracts.api.SessionGitDiff
+import persona.core.contracts.api.SessionGitPullRequest
+import persona.core.contracts.api.SessionGitStashEntry
 import persona.core.contracts.api.SessionGitStatus
+import persona.core.contracts.api.SessionGitWriteErrorCode
 import persona.core.contracts.api.SubscriptionSummaryLine
 import persona.core.contracts.api.UsageDay
 import persona.core.contracts.api.UsageHours
 import persona.core.contracts.api.UsageProjects
+import persona.core.contracts.api.WorktreeCreateRequest
+import persona.core.contracts.api.WorktreeCreated
+import persona.core.contracts.api.WorktreeDeletionPreview
+import persona.core.contracts.api.WorktreeDeletionResult
+import persona.core.contracts.api.WorktreePrepare
+import persona.core.contracts.api.WorktreeSource
 import persona.core.contracts.parseTime
 import persona.core.contracts.state
 import persona.spacepro.photo.PendingPhoto
@@ -369,9 +393,12 @@ data class TokenUsageSummary(
 data class HubParitySnapshot(
     val inboxItems: List<InboxItemSummary> = emptyList(),
     val todos: List<Todo> = emptyList(),
+    val todoClosedCursors: List<TodoHistoryCursor> = emptyList(),
     val directions: List<DirectionSummary> = emptyList(),
     val tokenUsage: TokenUsageSummary = TokenUsageSummary(),
     val extensions: List<HubExtension> = emptyList(),
+    val extensionsCanInstall: Boolean = false,
+    val extensionsMarketsEnabled: Boolean = false,
     val subscriptions: List<SubscriptionSummaryLine> = emptyList(),
     val machineLoads: Map<String, MetricSample> = emptyMap(),
     val machineMetrics: Map<String, persona.core.contracts.MachineMetrics> = emptyMap(),
@@ -515,21 +542,309 @@ data class SpatialSessionReviewState(
     val pickerOpen: Boolean = false,
 )
 
+/** Structured outcome notices for Wave 32 Writable Knowledge Workbench & Project Lessons. */
+enum class SpatialKnowledgeNoticeKind {
+    EntrySaved,
+    MilestoneSaved,
+    MilestoneRemoved,
+    TreeUndone,
+    LinkRemoved,
+    LinkRestored,
+    LessonUpdated,
+    LessonDeleted,
+    LessonConflict,
+    TopicsCurationUpdated,
+    InvalidTargetDate,
+    LessonTooLong,
+}
+
+data class SpatialKnowledgeFeedback(
+    val noticeKind: SpatialKnowledgeNoticeKind? = null,
+    val detail: String? = null,
+    val isError: Boolean = false,
+)
+
+data class SpatialKnowledgeTreeUndo(
+    val entryKey: String,
+    val undo: KnowledgeProjectTreeUndo,
+)
+
+/** Preserved unsaved lesson draft when a 409 `lesson_changed` conflict supersedes the edited lesson ID. */
+data class SpatialKnowledgeLessonConflictDraft(
+    val entryKey: String,
+    val lessonId: String,
+    val text: String,
+)
+
 data class SpatialKnowledgeState(
     val selectedKind: KnowledgeKind = KnowledgeKind.Projects,
+    val selectedTag: String? = null,
+    val availableTags: List<String> = emptyList(),
     val entries: List<KnowledgeEntry> = emptyList(),
     val searchQuery: String = "",
     val searchHits: List<KnowledgeHit> = emptyList(),
     val searching: Boolean = false,
     val searchError: String? = null,
     val selectedEntryKey: String? = null,
+    val selectedEntryQuery: String? = null,
     val selectedDetail: KnowledgeDetailResponse? = null,
     val detailLoading: Boolean = false,
+    val savingEntry: Boolean = false,
+    val entrySaveEpoch: Long = 0L,
+    val milestoneSaveEpoch: Long = 0L,
+    val pendingTreeUndo: SpatialKnowledgeTreeUndo? = null,
+    val mutatingLinkKeys: Set<String> = emptySet(),
+    val lessonsSupported: Boolean = true,
+    val lessonsLoaded: Boolean = false,
+    val lessonsLoading: Boolean = false,
+    val lessonsEnabled: Boolean = false,
+    val lessons: List<ProjectLesson> = emptyList(),
+    val lessonsError: String? = null,
+    val mutatingLessonIds: Set<String> = emptySet(),
+    val lessonSaveEpoch: Long = 0L,
+    val lessonConflictDraft: SpatialKnowledgeLessonConflictDraft? = null,
+    val topicsCurationSupported: Boolean = true,
+    val topicsCurationLoaded: Boolean = false,
+    val topicsCurationEnabled: Boolean? = null,
+    val togglingTopicsCuration: Boolean = false,
+    val feedback: SpatialKnowledgeFeedback? = null,
     val loading: Boolean = false,
     val error: String? = null,
 )
 
+/** Structured outcome notices for Wave 33 Native Extensions Manager. */
+enum class SpatialExtensionNoticeKind {
+    Enabled,
+    Disabled,
+    CascadeDisabled,
+    AutoUpgradeSaved,
+    GlobalAutoUpgradeSaved,
+    ContributionSaved,
+    ConfigSaved,
+    ConfigConflict,
+    SecretSaved,
+    SecretCleared,
+    HandoffRuleRemoved,
+    Unsupported,
+}
+
+data class SpatialExtensionFeedback(
+    val noticeKind: SpatialExtensionNoticeKind? = null,
+    val detail: String? = null,
+    val isError: Boolean = false,
+)
+
+/** Inline 2-step confirmation prompt for disabling an extension with enabled dependents or pack members. */
+data class SpatialExtensionCascadePrompt(
+    val extensionId: String,
+    val extensionName: String,
+    val dependents: List<ExtensionDependent>,
+    val isPack: Boolean = false,
+)
+
+/** Preserved extension configuration conflict state after `409 settings_moved` or dirty refresh divergence. */
+data class SpatialExtensionConfigConflict(
+    val extensionId: String,
+    val latestRevision: String? = null,
+    val latestConfig: JsonObject? = null,
+    val latestLoaded: Boolean = false,
+    val immediatePath: List<String>? = null,
+    val immediateValue: JsonElement? = null,
+)
+
+/** State for Wave 33 Native Extensions Manager (detail inspection, lifecycle, schema config, write-only secrets, contributions, schedules, handoff rules). */
+data class SpatialExtensionsState(
+    val selectedExtensionId: String? = null,
+    val selectedDetail: ExtensionDetail? = null,
+    val detailLoading: Boolean = false,
+    val detailError: String? = null,
+    val draftConfig: JsonObject = JsonObject(emptyMap()),
+    val numberInputs: Map<String, String> = emptyMap(),
+    val numberErrors: Map<String, String> = emptyMap(),
+    val fieldErrors: Map<String, String> = emptyMap(),
+    val configConflict: SpatialExtensionConfigConflict? = null,
+    val pendingCascade: SpatialExtensionCascadePrompt? = null,
+    val globalAutoUpgradesSupported: Boolean = true,
+    val globalAutoUpgradesLoaded: Boolean = false,
+    val globalAutoUpgrades: Boolean? = null,
+    val togglingGlobalAutoUpgrades: Boolean = false,
+    val mutatingExtension: Boolean = false,
+    val savingConfig: Boolean = false,
+    val mutatingContributionKeys: Set<String> = emptySet(),
+    val mutatingSecretNames: Set<String> = emptySet(),
+    val removingHandoffIds: Set<String> = emptySet(),
+    val secretSaveEpoch: Long = 0L,
+    val configSaveEpoch: Long = 0L,
+    val feedback: SpatialExtensionFeedback? = null,
+)
+
+/** Top-level tab inside the Extensions workbench (Wave 34). */
+enum class SpatialExtensionsTab { Installed, Market }
+
+/** Structured outcome notices for Wave 34 Native Extension Markets, Catalog Discovery & Uninstall. */
+enum class SpatialMarketNoticeKind {
+    MarketAdded,
+    MarketRemoved,
+    MarketRefreshed,
+    MarketTokenSaved,
+    MarketTokenCleared,
+    Installed,
+    Upgraded,
+    Uninstalled,
+    PreviewExpired,
+    OperationCanceled,
+    OperationRetried,
+    Unsupported,
+}
+
+data class SpatialMarketFeedback(
+    val noticeKind: SpatialMarketNoticeKind? = null,
+    val detail: String? = null,
+    val isError: Boolean = false,
+)
+
+/** 2-step confirmation state for uninstalling a market-installed extension or pack. */
+data class SpatialUninstallPrompt(
+    val extensionId: String,
+    val extensionName: String,
+    val isPack: Boolean = false,
+    val resolvingPack: Boolean = false,
+    val keepData: Boolean = true,
+    val includeMembers: Boolean = false,
+    val cascadeDependents: List<ExtensionDependent> = emptyList(),
+    val awaitingCascade: Boolean = false,
+)
+
+/** Structured report for `409 partial_uninstall` when some pack members could not be removed. */
+data class SpatialPartialUninstallReport(
+    val extensionName: String,
+    val removed: List<String>,
+    val failed: List<ExtensionFailedMember>,
+    val remaining: List<String>,
+)
+
+/** Post-uninstall cleanup warnings left for the user (operation succeeded). */
+data class SpatialRemovalWarningsNotice(
+    val extensionName: String,
+    val warnings: List<String>,
+)
+
+/** State for Wave 34 Native Extension Markets, Catalog Discovery, Consent Preview, Stepped Operations & Uninstall. */
+data class SpatialExtensionMarketsState(
+    val activeTab: SpatialExtensionsTab = SpatialExtensionsTab.Installed,
+    val catalog: ExtensionCatalog? = null,
+    val catalogLoading: Boolean = false,
+    val catalogError: String? = null,
+    val searchQuery: String = "",
+    val selectedMarketId: String? = null,
+    val marketsRegistryOpen: Boolean = false,
+    val marketActionBusy: Boolean = false,
+    val marketAddEpoch: Long = 0L,
+    val marketTokenEpoch: Long = 0L,
+    val previewTargetMarket: String? = null,
+    val previewTargetId: String? = null,
+    val previewUpgradeOf: String? = null,
+    val previewing: Boolean = false,
+    val activePreview: ExtensionPreview? = null,
+    val committingPreview: Boolean = false,
+    val activeOperation: ExtensionOperation? = null,
+    val uninstallPrompt: SpatialUninstallPrompt? = null,
+    val uninstalling: Boolean = false,
+    val partialUninstall: SpatialPartialUninstallReport? = null,
+    val removalWarnings: SpatialRemovalWarningsNotice? = null,
+    val feedback: SpatialMarketFeedback? = null,
+)
+
+/** Structured outcome notices for Wave 35 Deep Todos Workbench. */
+enum class SpatialTodoNoticeKind {
+    Saved,
+    PriorityUpdated,
+    DueUpdated,
+    DueCleared,
+    SeenUpdated,
+    Deleted,
+    HistoryLoaded,
+    HistoryUpToDate,
+    DecisionRecorded,
+    BatchSubmitted,
+    BatchPartial,
+    WatchChecked,
+    WatchStopped,
+    Unsupported,
+}
+
+data class SpatialTodoFeedback(
+    val noticeKind: SpatialTodoNoticeKind? = null,
+    val detail: String? = null,
+    val count: Int = 0,
+    val failedCount: Int = 0,
+    val isError: Boolean = false,
+)
+
+/** Per-to-do decision log state (`GET /api/v1/todos/{id}/decisions?all=1`). */
+data class SpatialTodoDecisionsEntry(
+    val loading: Boolean = false,
+    val loaded: Boolean = false,
+    val supported: Boolean = true,
+    val items: List<TodoDecision> = emptyList(),
+    val error: String? = null,
+    val adding: Boolean = false,
+    val saveEpoch: Long = 0L,
+)
+
+/** Staged explicit option or custom reply for one round in the Batch Pending Decisions queue. */
+data class SpatialBatchDecisionDraft(
+    val option: String? = null,
+    val reply: String? = null,
+) {
+    val isReady: Boolean get() = !option.isNullOrBlank() || !reply.isNullOrBlank()
+}
+
+/** State for Wave 35 Deep Todos Workbench (edit, priority, due, seen, delete, Done history, decisions, batch queue & watch controls). */
+data class SpatialTodosWorkbenchState(
+    val mutatingTodoIds: Set<String> = emptySet(),
+    val editSaveEpoch: Long = 0L,
+    val historyTodos: List<Todo> = emptyList(),
+    /** Client-side paging progress per manager key (`""` for default manager); `null` value means exhausted. */
+    val historyCursorProgress: Map<String, TodoHistoryCursor?> = emptyMap(),
+    val historyLoading: Boolean = false,
+    val historyError: String? = null,
+    val decisionsByTodoId: Map<String, SpatialTodoDecisionsEntry> = emptyMap(),
+    val batchQueueOpen: Boolean = false,
+    val batchDraftsByRoundKey: Map<String, SpatialBatchDecisionDraft> = emptyMap(),
+    val submittingBatch: Boolean = false,
+    val batchResultsByRoundKey: Map<String, TodoDecisionBatchResult> = emptyMap(),
+    val feedback: SpatialTodoFeedback? = null,
+)
+
 enum class SpatialSessionFilesTab { Changes, Browse }
+
+enum class SpatialGitWriteNoticeKind {
+    Committed,
+    Pulled,
+    PullUpToDate,
+    Pushed,
+    SwitchedBranch,
+    CreatedBranch,
+    Stashed,
+    AppliedStash,
+    PoppedStash,
+    DroppedStash,
+    CreatedPullRequest,
+    MergedPullRequest,
+    AutoMergeEnabled,
+    AutoMergeDisabled,
+}
+
+data class SpatialGitWriteFeedback(
+    val noticeKind: SpatialGitWriteNoticeKind? = null,
+    val detail: String? = null,
+    val errorCode: SessionGitWriteErrorCode? = null,
+    val errorRaw: String? = null,
+    val conflictFiles: List<String> = emptyList(),
+    val readOnly403: Boolean = false,
+    val hubUnsupported: Boolean = false,
+)
 
 data class SpatialSessionFilesState(
     val activeTab: SpatialSessionFilesTab = SpatialSessionFilesTab.Changes,
@@ -560,7 +875,180 @@ data class SpatialSessionFilesState(
     val previewError: String? = null,
     val previewTooLarge: Boolean = false,
     val previewBinary: Boolean = false,
+    val gitWriteSupported: Boolean = false,
+    val gitWriteBusy: Boolean = false,
+    val gitWriteFeedback: SpatialGitWriteFeedback? = null,
+    val gitBranches: List<SessionGitBranch> = emptyList(),
+    val gitDefaultBranch: String? = null,
+    val gitBranchesLoading: Boolean = false,
+    val gitBranchesLoaded: Boolean = false,
+    val gitStashes: List<SessionGitStashEntry> = emptyList(),
+    val gitStashesLoading: Boolean = false,
+    val gitStashesLoaded: Boolean = false,
+    val gitPullRequest: SessionGitPullRequest? = null,
+    val gitPullRequestLoading: Boolean = false,
+    val gitPullRequestLoaded: Boolean = false,
+    val gitPullRequestError: SpatialGitWriteFeedback? = null,
 )
+
+/** Whether this headset holds full-device worktree mutation access on a given computer. */
+enum class SpatialWorktreeAccess {
+    Checking,
+    Full,
+    ReadOnly,
+}
+
+/** Structured outcome notices for Wave 31 native Worktree Manager actions. */
+enum class SpatialWorktreeNoticeKind {
+    Created,
+    Renamed,
+    Removed,
+    PresetSaved,
+}
+
+data class SpatialWorktreeFeedback(
+    val noticeKind: SpatialWorktreeNoticeKind? = null,
+    val detail: String? = null,
+    val isError: Boolean = false,
+)
+
+/** Stable identity of a single engine worktree on a computer (folders and labels are never identities). */
+data class SpatialWorktreeTarget(
+    val machineId: String,
+    val workspaceId: String,
+    val kind: String,
+    val cwd: String,
+    val label: String,
+) {
+    val key: String get() = "$machineId\u0000$kind\u0000$workspaceId\u0000$cwd"
+}
+
+enum class SpatialWorktreeCreatePhase {
+    Preparing,
+    Ready,
+    PrepareFailed,
+    Sending,
+    Pending,
+    Unknown,
+    Refused,
+    Created,
+}
+
+data class SpatialWorktreeDraft(
+    val name: String = "",
+    val branch: String = "",
+    val path: String = "",
+    val pathEdited: Boolean = false,
+    val automaticName: Boolean = false,
+    val note: String = "",
+    val baseRef: String = "",
+    val presetId: String = "",
+    val source: WorktreeSource? = null,
+    val basicMode: Boolean = false,
+) {
+    val hasAdvancedComposerFields: Boolean
+        get() = name.isNotBlank() || note.isNotBlank() || baseRef.isNotEmpty() || presetId.isNotEmpty() || source != null
+}
+
+/** Localized client-side or protocol-guard error kinds for Worktree Manager surfaces. */
+enum class SpatialWorktreeErrorKind {
+    BranchRequired,
+    BranchLeadingDash,
+    BranchInvalidChars,
+    BranchInvalidPattern,
+    BranchInvalidEdges,
+    BranchInvalidPart,
+    PathRequired,
+    BaseRefMissing,
+    Unsupported,
+    PreviewMismatch,
+    RenameUncertain,
+    DeleteUncertain,
+    Unavailable,
+}
+
+data class SpatialWorktreeCreateSession(
+    val target: SpatialWorktreeTarget,
+    val phase: SpatialWorktreeCreatePhase = SpatialWorktreeCreatePhase.Preparing,
+    val prepare: WorktreePrepare? = null,
+    val prepareError: String? = null,
+    val prepareOutdated: Boolean = false,
+    val basicFallbackAvailable: Boolean = false,
+    val draft: SpatialWorktreeDraft = SpatialWorktreeDraft(),
+    val operationId: String? = null,
+    val lockedRequest: WorktreeCreateRequest? = null,
+    val created: WorktreeCreated? = null,
+    val errorKind: SpatialWorktreeErrorKind? = null,
+    val error: String? = null,
+    val searchQuery: String = "",
+    val searchingSources: Boolean = false,
+    val sources: List<WorktreeSource> = emptyList(),
+    val sourcesMessage: String? = null,
+    val savingPreset: Boolean = false,
+    val presetSaveEpoch: Long = 0L,
+) {
+    val locked: Boolean
+        get() = operationId != null && phase in setOf(
+            SpatialWorktreeCreatePhase.Sending,
+            SpatialWorktreeCreatePhase.Pending,
+            SpatialWorktreeCreatePhase.Unknown,
+            SpatialWorktreeCreatePhase.Created,
+        )
+    val sending: Boolean get() = phase == SpatialWorktreeCreatePhase.Sending
+}
+
+enum class SpatialWorktreeMutationPhase {
+    Idle,
+    Renaming,
+    Previewing,
+    Ready,
+    Deleting,
+    Checking,
+    Uncertain,
+    Removed,
+}
+
+data class SpatialWorktreeMutationSession(
+    val target: SpatialWorktreeTarget,
+    val phase: SpatialWorktreeMutationPhase = SpatialWorktreeMutationPhase.Idle,
+    val preview: WorktreeDeletionPreview? = null,
+    val result: WorktreeDeletionResult? = null,
+    val errorKind: SpatialWorktreeErrorKind? = null,
+    val error: String? = null,
+    val dispatched: Boolean = false,
+) {
+    val busy: Boolean
+        get() = phase in setOf(
+            SpatialWorktreeMutationPhase.Renaming,
+            SpatialWorktreeMutationPhase.Previewing,
+            SpatialWorktreeMutationPhase.Deleting,
+            SpatialWorktreeMutationPhase.Checking,
+        )
+}
+
+data class SpatialWorktreeMachineState(
+    val loading: Boolean = false,
+    val loaded: Boolean = false,
+    val complete: Boolean = true,
+    val failedSources: Set<String> = emptySet(),
+    val workspaces: List<AgentWorkspace> = emptyList(),
+    val access: SpatialWorktreeAccess = SpatialWorktreeAccess.Checking,
+    val accessProbeFailed: Boolean = false,
+    val error: String? = null,
+    val feedback: SpatialWorktreeFeedback? = null,
+)
+
+data class SpatialWorktreesState(
+    val byMachine: Map<String, SpatialWorktreeMachineState> = emptyMap(),
+    val createBySourceKey: Map<String, SpatialWorktreeCreateSession> = emptyMap(),
+    val mutationByTargetKey: Map<String, SpatialWorktreeMutationSession> = emptyMap(),
+    val activeCreateSourceKey: String? = null,
+    val activeRenameTargetKey: String? = null,
+    val activeDeleteTargetKey: String? = null,
+) {
+    fun machine(machineId: String): SpatialWorktreeMachineState =
+        byMachine[machineId] ?: SpatialWorktreeMachineState()
+}
 
 /** Surface that owns the active inline dictation capture, preventing cross-window shortcut interruption. */
 enum class SpatialDictationOwner {
@@ -610,6 +1098,9 @@ data class SpatialUiState(
     val inboxDoneHistory: List<InboxItemSummary> = emptyList(),
     val inboxDoneHistoryLoading: Boolean = false,
     val knowledge: SpatialKnowledgeState = SpatialKnowledgeState(),
+    val extensions: SpatialExtensionsState = SpatialExtensionsState(),
+    val extensionMarkets: SpatialExtensionMarketsState = SpatialExtensionMarketsState(),
+    val todosWorkbench: SpatialTodosWorkbenchState = SpatialTodosWorkbenchState(),
     val sessionFilesBySession: Map<SessionKey, SpatialSessionFilesState> = emptyMap(),
     val secondOpinions: Map<String, SpatialSecondOpinionState> = emptyMap(),
     val savedPrompts: SpatialSavedPromptsState = SpatialSavedPromptsState(),
@@ -617,6 +1108,7 @@ data class SpatialUiState(
     val highlightedMessageTarget: HighlightedMessageTarget? = null,
     val agentLifecycle: SpatialAgentLifecycleState = SpatialAgentLifecycleState(),
     val terminalPanes: SpatialTerminalPanesState = SpatialTerminalPanesState(),
+    val worktrees: SpatialWorktreesState = SpatialWorktreesState(),
     val drafts: Map<SessionKey, String> = emptyMap(),
     /** Monotonic per-session composer generation bumped on programmatic send, restore, receipt-clear, and photo attach/remove. */
     val composerGenerations: Map<SessionKey, Long> = emptyMap(),

@@ -337,6 +337,5 @@
   "plan_machine_pinned_local": "このコンピューターに固定されています（{reason}）。",
   "placement_headroom_memory": "空きメモリ {free}",
   "placement_headroom_active": "稼働中 {count} 件",
-  "placement_headroom_load": "負荷 {load}/{cores} コア",
-  "plan_permission_adjust_task": "このタスクを調整"
+  "placement_headroom_load": "負荷 {load}/{cores} コア"
 }

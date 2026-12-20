@@ -245,7 +245,7 @@ import { canFileSessionToDirection } from "../../../lib/direction-sessions-gate"
 import { canHandoffDirection } from "../../../lib/direction-handoff-gate";
 import { CHAT_PLACE_BOTTOM_GAP, chatPlaceIn, dropChatPlace, firstLineInView, handoffFrom, openTask, type HandoffFrom } from "../../../lib/handoff";
 import { mainChatReturnPosition } from "../../../lib/main-chat-return";
-import { externalOpening, openerOf } from "../../../lib/conversation-origins";
+import { externalOpening, openerOf } from "../../../lib/conversation-origin-reads";
 import { usePersona } from "../../assistant/Persona";
 import { agentLabel } from "../../../lib/mentions";
 import { ChatStageContext, ChatTail, useChatBar, useComposerAction } from "../../../core/ChatSlots";

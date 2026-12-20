@@ -38,10 +38,13 @@ type fileState struct {
 	Off     int64
 	Parser  tokenuse.Parser
 	// Skip marks the latest non-More request as not counted; At/AtSession name
-	// its bucket so its More records add to the same request.
+	// its bucket so its More records add to the same request. AtNanos is the
+	// counted request's Unix nanos, used when a later More chunk omits its own
+	// timestamp (tokenuse.Record.TimeNanos is 0 then).
 	Skip      bool
 	At        Key
 	AtSession string
+	AtNanos   int64
 	Zst       LiveStamp
 }
 
@@ -99,6 +102,10 @@ type meter struct {
 	// directory (the root binds session-state + DirKey).
 	CwdDir func(*BackfillFile) string
 	Dirs   *DirBook
+	// Live is the optional five-second sliding-window rate ring (#36157). The
+	// live node meter attaches it; backfill meters leave it nil so historical
+	// scans never feed live telemetry.
+	Live *LiveRate
 	// Open is the opener seam; nil uses Host.Open.
 	Open OpenFunc
 }
@@ -111,6 +118,26 @@ func NewMeter() *Meter {
 		Dirty:   map[Key]bool{},
 		Counted: map[string]int64{},
 	}
+}
+
+// NewLiveMeter is NewMeter with the five-second live-rate ring attached for the
+// running node. Historical backfill meters use NewMeter and leave Live nil.
+func NewLiveMeter() *Meter {
+	m := NewMeter()
+	m.Live = NewLiveRate()
+	return m
+}
+
+// LiveEvery is the live-rate frame cadence.
+const LiveEvery = 5 * time.Second
+
+// LiveFrame drains the ring for one tick and returns the frame to send, or nil
+// when idle/unchanged. It is safe to call from the meter's scan loop.
+func (m *Meter) LiveFrame(now time.Time) *proto.LiveRateFrame {
+	if m.Live == nil {
+		return nil
+	}
+	return m.Live.Drain(now)
 }
 
 func (m *Meter) opener() OpenFunc {
@@ -197,7 +224,11 @@ func (m *Meter) ScanZst(f Path, cutoff time.Time) {
 func (m *Meter) Add(uf *File, r tokenuse.Record, cutoff time.Time) {
 	if r.More {
 		if !uf.Skip {
-			m.AddTo(uf.At, uf.AtSession, r.Tokens, false)
+			whenNanos := r.TimeNanos
+			if whenNanos <= 0 {
+				whenNanos = uf.AtNanos // a timestamp-less More chunk belongs to its request's bucket
+			}
+			m.AddTo(uf.At, uf.AtSession, r.Tokens, false, whenNanos)
 		}
 		return
 	}
@@ -237,11 +268,13 @@ func (m *Meter) Add(uf *File, r tokenuse.Record, cutoff time.Time) {
 	}
 	uf.Skip, uf.At = false, Key{Minute: minute, Model: model, Launcher: launcher, Agent: r.Agent, Dir: uf.Dir}
 	uf.AtSession = session
-	m.AddTo(uf.At, session, r.Tokens, true)
+	uf.AtNanos = r.TimeNanos
+	m.AddTo(uf.At, session, r.Tokens, true, r.TimeNanos)
 }
 
-// AddTo adds t to bucket k, counting a request when request is true.
-func (m *Meter) AddTo(k Key, session string, t tokenuse.Tokens, request bool) {
+// AddTo adds t to bucket k, counting a request when request is true. whenNanos
+// is the record time used by the five-second live-rate ring.
+func (m *Meter) AddTo(k Key, session string, t tokenuse.Tokens, request bool, whenNanos int64) {
 	b := m.Buckets[k]
 	if b == nil {
 		b = &proto.UsageReportBucket{UsageBucket: proto.UsageBucket{Minute: k.Minute, Model: k.Model, Launcher: k.Launcher, Agent: k.Agent, Dir: k.Dir}}
@@ -253,6 +286,9 @@ func (m *Meter) AddTo(k Key, session string, t tokenuse.Tokens, request bool) {
 	}
 	b.Add(session, m.Sessions, delta)
 	m.Dirty[k] = true
+	if m.Live != nil {
+		m.Live.Observe(whenNanos, k.Model, k.Launcher, session, t.Output, request)
+	}
 }
 
 // Prune drops buckets and dedupe keys older than cutoff and files no longer

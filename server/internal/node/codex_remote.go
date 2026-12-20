@@ -123,7 +123,7 @@ type codexRemote struct {
 	// models: the efforts each model takes, from model/list (codex_effort.go); nil until read.
 	models map[string]codexModelEfforts
 	// slow: loaded threads whose last thread/read timed out; read again only after codexRetryWait (codex_backoff.go).
-	slow map[string]codexRetry
+	slow map[string]codexSlowRetry
 	// seen: what the refreshes learned about each loaded thread, listed or not; an id is forgotten once it is no
 	// longer loaded, so this follows the loaded list.
 	seen map[string]codexSeen
@@ -740,7 +740,7 @@ dispatch:
 			delete(c.discardedStarts, raw)
 		}
 	}
-	slow := map[string]codexRetry{}
+	slow := map[string]codexSlowRetry{}
 	seen := make(map[string]codexSeen, len(known))
 	for raw := range known { // threads no longer loaded are forgotten
 		if b, ok := c.slow[raw]; timedOut[raw] {

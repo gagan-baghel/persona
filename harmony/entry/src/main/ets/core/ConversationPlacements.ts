@@ -105,6 +105,15 @@ const messageActions: readonly UIPlacementOption[] = [
   { id: 'core/message.send-to-main', label: 'side_send_to_main', defaultVisibility: 'hidden', unboundVisibility: 'more', fixedOrder: true },
 ];
 
+// Process blocks share the core/message.process-blocks region. The background-activity leaf is the unified
+// non-user fold switch (#36137), not a vertical block; it registers hidden by default and the Interface
+// Layout canvas binds its two states in a later phase.
+export const messageProcessBlocks: readonly UIPlacementOption[] = [
+  { id: 'core/message.background-activity', label: 'background_activity', defaultVisibility: 'hidden' },
+];
+
+export const messageProcessBlocksRegion = 'core/message.process-blocks';
+
 export const modelID = 'core/composer.model';
 const composerActions: readonly UIPlacementOption[] = [
   { id: 'core/composer.open-attachments', label: 'attach', defaultVisibility: 'pinned' },

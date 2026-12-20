@@ -24,7 +24,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import ui_placement_parity as parity
-from ui_governance import discovery, slots
+from ui_governance import budgets, discovery, gates, slots
 from ui_governance.slots import web_paths as web_graph_paths
 from ui_governance.lexical import source_without_comments
 
@@ -609,7 +609,12 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     maps the exact projection field the control's positive gate reads from the same
     entry constant; the project function is imported from that same binding; and the
     trusted facts (Go catalog + Web registry) confirm the entry is hidden and the host
-    is an approved consumer. Returns the stable entry id, or None.
+    is a recognized consumer. An entry covered by a
+    trusted-base region pinned budget (budgets.py) may start at its pinned value on the
+    same terms. An entry covered by a parent gate proven off by default in the trusted
+    base (gates.py) may likewise start
+    at the non-hidden value the Go catalog and typed binding both declare. Returns the
+    stable entry id, or None.
     """
     ref = item.get("projectionRef")
     if not ref or not facts:
@@ -637,7 +642,18 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     if not entry_id or not isinstance(entry_id, str) or not entry_id.startswith(("core/", "module/")):
         return None
     fact = facts.get(entry_id)
-    if not fact or not fact.get("hidden"):
+    if not fact:
+        return None
+    if fact.get("hidden"):
+        expected = "hidden"
+    elif fact.get("gate") and fact.get("default") in ("more", "pinned"):
+        # The parent gate is proven default-off by the trusted base; the catalog value it declares is the expected one.
+        expected = fact["default"]
+    elif fact.get("budget") and fact.get("default") == "pinned":
+        # The trusted-base region pinned budget objectively covers this entry's pinned default (a free low-density
+        # slot or a high-density swap); the catalog and typed binding both declare pinned.
+        expected = "pinned"
+    else:
         return None
     if path not in fact.get("hosts", ()):
         return None
@@ -646,8 +662,8 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     if not declared:
         return None
     entry_decl = next(e for e in declared["entries"] if e["const"] == const_name)
-    # The typed binding and the trusted Go/registry facts must both say hidden.
-    if entry_decl.get("defaultVisibility") != "hidden":
+    # The typed binding and the trusted Go/registry facts must both say hidden or the objectively authorized value.
+    if entry_decl.get("defaultVisibility") != expected:
         return None
     gate = ref.get("gate") or {}
     field = gate.get("field")
@@ -664,10 +680,13 @@ def projection_credit(item, path, module, summaries, parse, locate, read, facts)
     return entry_id
 
 
-def projection_facts(registry_text, go_defaults):
-    """Build entry -> {hidden, hosts, region} from the Web registry and trusted Go defaults.
+def projection_facts(registry_text, go_defaults, gated=None, budget_entries=None):
+    """Build entry -> {hidden, default, gate, budget, hosts, region} from the Web registry and trusted Go defaults.
 
-    ``go_defaults`` maps ``(region, entry)`` to a parity ``Default``. Hosts are the
+    ``go_defaults`` maps ``(region, entry)`` to a parity ``Default``. ``gated`` is a
+    ``gates.Evaluation`` whose trusted-off region/entry bindings authorize the declared
+    non-hidden default. ``budget_entries`` is the frozenset of ``(region, entry)`` pairs
+    that ``budgets.covered_entries`` proves the trusted-base pinned budget covers. Hosts are the
     registry region declaration's explicit ``migratedHosts`` consumer paths: the
     official way a region names the pages allowed to render its controls. Parsing each
     ``items(...)``/``surface(...)`` declaration as one balanced unit keeps a host bound
@@ -700,10 +719,24 @@ def projection_facts(registry_text, go_defaults):
         # A malformed registry is already reported by the parity registry check; the
         # correspondence check simply grants no credit.
         return facts
+    # A gate that graduates in this same change must not keep crediting its non-hidden controls; the graduation gate
+    # in changed_ratchets reports the exposure, and the host guard withholds the projection credit too.
+    graduating_pairs = set()
+    for event in getattr(gated, "graduations", ()) or ():
+        graduating_pairs.add(event.binding.pair)
     for region, entry_id in parity.web_registry(registry, set()):
         default = go_defaults.get((region, entry_id))
+        gate_name = None
+        if gated is not None:
+            name = gated.gate_name(region, entry_id) or gated.gate_name(region, None)
+            pair_graduates = (region, entry_id) in graduating_pairs or (region, "") in graduating_pairs
+            if name and not pair_graduates:
+                gate_name = name
         facts[entry_id] = {
             "hidden": bool(default is not None and default.default_visibility == "hidden"),
+            "default": default.default_visibility if default is not None else None,
+            "gate": gate_name,
+            "budget": (region, entry_id) in (budget_entries or frozenset()),
             "hosts": hosts_by_region.get(region, frozenset()),
             "region": region,
         }
@@ -1094,13 +1127,26 @@ def check(change, config, discover=(), owners=None, catalog=None, *, exact=True,
             # snapshot/policy check that runs before this guard; here we only read
             # the effective Go defaults to corroborate the typed binding.
             go_defaults = {}
+            web_projection = {}
             if go_sources:
                 projection = parity.server_projection(go_sources)
+                web_projection = projection
                 for key, default in projection.items():
                     if key.host == "web":
                         go_defaults[(key.region, key.entry_id)] = default
-            facts_before = projection_facts(base_registry, go_defaults)
-            facts_after = projection_facts(merged_registry, go_defaults)
+            # Region pinned budgets are trusted-base only; they credit the pinned controls the capacity
+            # contract objectively admits (a free low-density slot or a high-density swap).
+            budget_table = budgets.parse(read([budgets.PATH]).get(budgets.PATH))
+            budget_entries = budgets.covered_entries(budget_table, web_projection)
+            # Parent gates: candidate bindings, trusted-base feature/module state. A malformed or conflicting gate
+            # input is a verification error here, matching the parity gate's fail-closed handling.
+            gate_evaluation = None
+            try:
+                gate_evaluation = gates.evaluate(*gates.context_from_change(change))
+            except (ValueError, KeyError, TypeError, AttributeError) as error:
+                raise ValueError(f"parent gate input cannot be verified ({error})") from error
+            facts_before = projection_facts(base_registry, go_defaults, gate_evaluation, budget_entries)
+            facts_after = projection_facts(merged_registry, go_defaults, gate_evaluation, budget_entries)
             prior = read(discover)
             rows = catalog.row_hosts.keys() & set(discover)
             banners = catalog.banner_hosts.keys() & set(discover)

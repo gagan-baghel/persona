@@ -4,30 +4,21 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/agentexec/claude/peer"
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 )
 
-// claudeEnvelopeRe is Claude Code 2.1.326's parser of the cross-session envelope (its jl), with the attribute order
-// and the from-mode classes it accepts; an envelope it does not match carries no from-mode.
-var claudeEnvelopeRe = regexp.MustCompile(`^<cross-session-message(?: from="([A-Za-z0-9%:_/.\\-]+)")?(?: from-session="([A-Za-z0-9_-]{1,80})")?(?: hop-chain="([0-9a-f]{24}(?:,[0-9a-f]{24}){0,31})")?(?: from-name="([^"<>\n\r]+)")?(?: from-mode="(bypass|prompting)")?(?: from-plugin="([^"<>\n\r]+)")?>\n([\s\S]*)\n</cross-session-message>$`)
+// The envelope parser/take rule live in agentexec/claude/peer; the fake inbox
+// reuses the exact core expression so its fixture behavior cannot drift.
+var claudeEnvelopeRe = peer.EnvelopeRe
 
-// claudeTakes is what a Claude Code 2.1.326 session of class (bypass / prompting), with crossSessionInbound unset,
-// does with a peer message: a stated from-mode is taken only when it is the session's class; with none stated a
-// bypass session holds it and a prompting one takes it.
-func claudeTakes(class, content string) bool {
-	m := claudeEnvelopeRe.FindStringSubmatch(content)
-	if m != nil && m[5] != "" {
-		return m[5] == class
-	}
-	return class != peerModeBypass
-}
+func claudeTakes(class, content string) bool { return peer.Takes(class, content) }
 
 // fakeInbox is a Claude Code peer inbox as 2.1.308 runs one (claudepeer.go): a socket or pipe whose connections are
 // one JSON object per line; the first line must be {"type":"auth","token":…} where the inbox requires auth; a user

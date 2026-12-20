@@ -540,26 +540,7 @@ func lastCodexSample(path string) (codexLimitSample, bool) {
 		}
 		buf = buf[i+1:]
 	}
-	for end := len(buf); end > 0; {
-		start := bytes.LastIndexByte(buf[:end], '\n') + 1
-		if s, ok := parseCodexRateLimits(buf[start:end]); ok {
-			return s, true
-		}
-		end = start - 1
-	}
-	return codexLimitSample{}, false
-}
-
-type codexLimitWindow struct {
-	UsedPercent   *float64 `json:"used_percent"`
-	WindowMinutes *int     `json:"window_minutes"`
-	ResetsAt      *int64   `json:"resets_at"`
-}
-
-// parseCodexRateLimits reads one rollout line; ok only for a token_count event of Codex's own limit that carries at
-// least one window with a length.
-func parseCodexRateLimits(line []byte) (codexLimitSample, bool) {
-	s, ok := usagequota.ParseCodexRateLimits(line)
+	s, ok := usagequota.LastCodexSampleFromTail(buf)
 	if !ok {
 		return codexLimitSample{}, false
 	}

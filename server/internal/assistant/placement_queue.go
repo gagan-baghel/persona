@@ -164,25 +164,16 @@ func (s *Service) hasActivePlacementLease(now time.Time) bool {
 
 // normalizePlacementConstraints validates and normalizes optional placement_constraints on t.
 func (s *Service) normalizePlacementConstraints(ctx context.Context, t *PlanTask) error {
-	c := t.PlacementConstraints
-	if c == nil {
-		return nil
-	}
-	osName, workload, caps, err := admissionline.NormalizePlatformConstraints(c.OS, c.Workload, c.Capabilities, placementMaxCapabilities, placementMaxTagRunes)
-	if err != nil {
-		return err
-	}
-	candidates, err := admissionline.NormalizeCandidateMachines(c.CandidateMachines, placementMaxCandidates, func(v string) string {
+	normalized, err := admissionline.NormalizePlacementConstraints(t.PlacementConstraints, placementMaxCapabilities, placementMaxCandidates, placementMaxTagRunes, func(v string) string {
 		if m, ok := s.machineByName(ctx, v); ok {
 			return m.ID
 		}
 		return v
 	})
-	if err != nil {
-		return err
+	if err == nil {
+		t.PlacementConstraints = normalized
 	}
-	t.PlacementConstraints = &assistantwire.PlacementConstraints{OS: osName, RequireHub: c.RequireHub, Workload: workload, Capabilities: caps, CandidateMachines: candidates}
-	return nil
+	return err
 }
 
 func (s *Service) isHubDevice(ctx context.Context, d Device) bool {
@@ -203,27 +194,10 @@ func (s *Service) machineMatchesPlacementConstraintsWith(ctx context.Context, t 
 		m, _, _ = s.devs.MachineResources(d.ID)
 	}
 	isHub := s.isHubMachine(ctx, d, m)
-	if t.spaceWorkspace() && (t.Machine == "" || s.canonical(d.ID) != s.canonical(t.Machine)) {
-		return "space_host_fixed", nil, errors.New("a Space workspace cannot move to another computer")
-	}
-	c := t.PlacementConstraints
-	requireHub := c != nil && c.RequireHub
-	if !requireHub && isHub && !allowHubFallback {
-		return "hub_excluded", nil, errors.New("automatic placement excludes the hub computer unless require_hub is true")
-	}
-	if requireHub && !isHub {
-		return "hub_required", nil, errors.New("placement_constraints.require_hub requires the hub computer")
-	}
-	if c != nil && len(c.CandidateMachines) > 0 && !admissionline.MatchesCandidateMachine(c.CandidateMachines, d.ID, d.Name, s.canonical) {
-		return "not_candidate", nil, fmt.Errorf("computer %q is not in placement_constraints.candidate_machines", firstNonEmpty(d.Name, d.ID))
-	}
-	if key, args, err := admissionline.CheckTaskDedicatedMachine(firstNonEmpty(d.Name, d.ID), s.admissionSettings(ctx), d.ID, s.canonical, c); err != nil {
+	if key, args, err := admissionline.CheckPlacementHardConstraints(t.spaceWorkspace(), t.Machine, d.ID, d.Name, machinePlatformOS(m), machinePlatformArch(m), isHub, allowHubFallback, s.admissionSettings(ctx), s.canonical, t.PlacementConstraints); err != nil {
 		return key, args, err
 	}
-	if c != nil {
-		return admissionline.CheckPlatformConstraints(firstNonEmpty(d.Name, d.ID), machinePlatformOS(m), machinePlatformArch(m), isHub, c.OS, c.Capabilities)
-	}
-	return "", nil, nil
+	return placementrank.EvaluateTaskManifestConstraints(s.devs, d.ID, firstNonEmpty(d.Name, d.ID), t.TodoID, t.PlacementConstraints, s.logf)
 }
 
 func (s *Service) devicePassesPlacementHardConstraints(ctx context.Context, pt PlanTask, d Device, allowHubFallback, checkPresence bool, pl *placement) (eligible, structurallyEligible bool) {
@@ -596,7 +570,7 @@ func (s *Service) fallbackTaskLauncher(ctx context.Context, pt PlanTask, machine
 // recommendPlanMachine is the read-only portion of placement. An owner
 // reviewing permissions and a queued task use the same constraints and ranking.
 func (s *Service) recommendPlanMachine(ctx context.Context, pt PlanTask, pl *placement) (Device, bool, bool) {
-	pctx := context.WithValue(ctx, placementKey{}, pl)
+	pctx := placementrank.WithManifestConstraints(context.WithValue(ctx, placementKey{}, pl), pt.PlacementConstraints)
 	nonHubEligible := false
 	// Candidate filtering must match what assignPendingPlacement enforces. checkPresence is only relaxed on a second
 	// pass for tasks without any launcher or tier: fitLauncher swaps a default launcher a computer lacks instead of
@@ -624,7 +598,7 @@ func (s *Service) recommendPlanMachine(ctx context.Context, pt PlanTask, pl *pla
 		tryHub := func(checkPresence bool) (*placement, Device, bool) {
 			hubPl := newPlacement("auto", "enforce")
 			hubPl.TaskID = pt.TodoID
-			hubCtx := context.WithValue(ctx, placementKey{}, hubPl)
+			hubCtx := placementrank.WithManifestConstraints(context.WithValue(ctx, placementKey{}, hubPl), pt.PlacementConstraints)
 			hubAlt, hubOK := s.recommendMachine(hubCtx, "", func(d Device) bool {
 				if !s.isHubDevice(hubCtx, d) {
 					return false
@@ -1345,6 +1319,7 @@ func (s *Service) placementRoutes() {
 				cp := *item.pt.PlacementConstraints
 				cp.Capabilities = slices.Clone(cp.Capabilities)
 				cp.CandidateMachines = slices.Clone(cp.CandidateMachines)
+				cp.RequiredCLIs = slices.Clone(cp.RequiredCLIs)
 				constraints = &cp
 			}
 			tasks = append(tasks, assistantwire.PlacementPendingTask{

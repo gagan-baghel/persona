@@ -125,6 +125,14 @@ func ReportDoctorBreakers(ctx context.Context, get func(context.Context, string)
 	}
 	var body struct {
 		Breakers []assistantwire.BreakerSnapshot `json:"breakers"`
+		Manager  *struct {
+			CapabilityDrift *assistantwire.FleetCapabilityDriftSummary `json:"capability_drift"`
+		} `json:"manager"`
+		Managers map[string]struct {
+			Report *struct {
+				CapabilityDrift *assistantwire.FleetCapabilityDriftSummary `json:"capability_drift"`
+			} `json:"report"`
+		} `json:"managers"`
 	}
 	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body)
 	resp.Body.Close()
@@ -132,6 +140,9 @@ func ReportDoctorBreakers(ctx context.Context, get func(context.Context, string)
 	switch {
 	case resp.StatusCode == http.StatusNotFound, (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusServiceUnavailable) && (decodeErr != nil || len(body.Breakers) == 0):
 		infoFn(item, i18n.T(l, "hub-doctor.breakers_unavailable"))
+		if decodeErr == nil && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusServiceUnavailable) {
+			ReportDoctorCapabilityDrift(extractDoctorCapabilityDrift(body.Manager, body.Managers), l, okFn, infoFn, noteFn)
+		}
 		return
 	case resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable:
 		infoFn(item, i18n.T(l, "hub-doctor.breakers_http", i18n.Args{"status": resp.StatusCode}))
@@ -160,4 +171,34 @@ func ReportDoctorBreakers(ctx context.Context, get func(context.Context, string)
 	default:
 		okFn(item, i18n.T(l, "hub-doctor.breakers_ok", i18n.Args{"count": len(body.Breakers)}))
 	}
+	ReportDoctorCapabilityDrift(extractDoctorCapabilityDrift(body.Manager, body.Managers), l, okFn, infoFn, noteFn)
+}
+
+func extractDoctorCapabilityDrift(
+	mgr *struct {
+		CapabilityDrift *assistantwire.FleetCapabilityDriftSummary `json:"capability_drift"`
+	},
+	mgrs map[string]struct {
+		Report *struct {
+			CapabilityDrift *assistantwire.FleetCapabilityDriftSummary `json:"capability_drift"`
+		} `json:"report"`
+	},
+) *assistantwire.FleetCapabilityDriftSummary {
+	if mgr != nil && mgr.CapabilityDrift != nil {
+		return mgr.CapabilityDrift
+	}
+	if len(mgrs) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(mgrs))
+	for id := range mgrs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		if sec := mgrs[id]; sec.Report != nil && sec.Report.CapabilityDrift != nil {
+			return sec.Report.CapabilityDrift
+		}
+	}
+	return nil
 }

@@ -27,12 +27,16 @@ func EntryTime(en Entry, byModified bool) time.Time {
 	return en.Updated
 }
 
-// EntryObservedAt is the later of an entry's event/update time and the last time the source observed it.
+// EntryObservedAt returns the later of the event or update time and first discovery in the KB.
 func EntryObservedAt(en Entry) time.Time {
-	if en.Updated.After(en.Seen) {
-		return en.Updated
+	return observedAt(en.Updated, en.Seen)
+}
+
+func observedAt(updated, firstSeen time.Time) time.Time {
+	if updated.After(firstSeen) {
+		return updated
 	}
-	return en.Seen
+	return firstSeen
 }
 
 // FilterObservedSince drops entries whose max(updated, seen) is before since. A zero since keeps every entry.
@@ -75,13 +79,5 @@ func (f bodylessFilter) allows(kind string, it *Item, memo *VisibilityMemo) bool
 			return false
 		}
 	}
-	return f.observedSince.IsZero() || !bodylessObservedAt(it).Before(f.observedSince)
-}
-
-// bodylessObservedAt is the later of the item's event time and the last time the source observed it.
-func bodylessObservedAt(it *Item) time.Time {
-	if it.At.After(it.Seen) {
-		return it.At
-	}
-	return it.Seen
+	return f.observedSince.IsZero() || !observedAt(it.At, it.Seen).Before(f.observedSince)
 }

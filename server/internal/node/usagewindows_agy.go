@@ -374,12 +374,6 @@ func (n *Node) backfillAgyWrapperLaunchers(view map[string]proto.UsageNodeAccoun
 	}
 }
 
-// dedupeAgyUsage keeps the newest sample per account, using an unambiguous email when a key is missing.
-// A tied runtime sample wins. Launchers from deduplicated sources are preserved on the surviving sample.
-func dedupeAgyUsage(accounts map[string]proto.UsageNodeAccount) {
-	usagequota.DedupeAgyUsage(accounts)
-}
-
 func agyUsageEmail(name string) string {
 	return usagequota.AgyUsageEmail(name)
 }

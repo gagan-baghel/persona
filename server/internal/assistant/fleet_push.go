@@ -160,11 +160,11 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	s.fleet.mu.Unlock()
 	verdict, took := s.turnsBook().Settle(machine+"/"+id, gen, sess, sess.Archived || agentState(sess, s.seenAt(machine, id)) == proto.StateIdle, s.muted(machine, id), pushed, time.Now(), t.backgroundHold())
 	if verdict == donealert.FinishHold {
-		s.holdAutopullQuietTurn(machine, id)
+		s.autopull.HoldQuietTurn(s.autopullCanonMachine(machine), id)
 		return // background work still running: its mark waits for how it ends
 	}
 	if verdict == donealert.FinishStale {
-		s.clearAutopullStaleTurns(machine, id)
+		s.autopull.ClearStaleTurns(s.autopullCanonMachine(machine), id)
 		return // superseded by a newer turn or state change
 	}
 	// A supervision turn about a failed start ended: what it left of the start ends too (start_remedy.go, #2570).
@@ -184,7 +184,7 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 	// A turn woken by internal idle-direction autopull during quiet hours suppresses every non-P0
 	// turn-end push and chat copy (normal finish, unconfirmed relay hold, or failed/cut-off turn).
 	s.clearAutopullReplenishTurn(machine, id)
-	if s.consumeAutopullQuietTurn(machine, id) {
+	if s.autopull.ConsumeQuietTurn(s.autopullCanonMachine(machine), id) {
 		return
 	}
 	if verdict != donealert.FinishPush {

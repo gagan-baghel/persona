@@ -1,7 +1,6 @@
 package node
 
 import (
-	"context"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
@@ -42,9 +41,3 @@ func parseLocalUsageFile(data []byte, now time.Time) (proto.UsageAccount, bool) 
 }
 
 func validLocalUsageText(s string) bool { return usagequota.ValidLocalUsageText(s) }
-
-// readLocalUsageFiles is the root white-box entry for the POSIX scan; the
-// implementation lives in the orchestrator leaf (with the build-tagged files).
-func readLocalUsageFiles(ctx context.Context, stateDir string, now time.Time) map[string]proto.UsageNodeAccount {
-	return orchestrator.ReadLocalUsageFiles(ctx, stateDir, now)
-}

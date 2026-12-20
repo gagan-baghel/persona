@@ -8617,9 +8617,9 @@ type KBHandle struct {
 
 // KBListParams: kb.list: one kind's entities, ranked; pages are not a snapshot (deduplicate, read again when needed).
 // With bodyless_only, kind may be empty for docs and meetings or name docs, meetings or events; untitled link-only
-// stubs are included, sensitive entries hidden from the caller are omitted before paging, limit defaults to 500 and
-// may be at most 2000, and observed_since filters on max(at, seen). bodyless_only cannot be combined with body_state,
-// tag or since; exclude_source is valid only with bodyless_only.
+// stubs are included, sensitive entries hidden from the caller are omitted before paging, and limit defaults to 500
+// and may be at most 2000. bodyless_only cannot be combined with body_state, tag or since; exclude_source is valid
+// only with bodyless_only.
 type KBListParams struct {
 	Kind string `json:"kind,omitempty"`
 	// Match any listed body state before pagination. An empty list allows all states.
@@ -8633,7 +8633,10 @@ type KBListParams struct {
 	Since string `json:"since,omitempty"`
 	// Return only URL-bearing items with no stored body content or body hash.
 	BodylessOnly bool `json:"bodyless_only,omitempty"`
-	// An optional RFC 3339 lower bound on max(at, seen), inclusive; empty or omitted disables it.
+	// Both list modes include entries whose updated (event or update time) or seen (first discovery in the KB) is at or
+	// after this RFC 3339 time. Repeated links and edits that leave both times unchanged cannot move an entry past a
+	// newer cutoff. Periodically page through the full list with time filters omitted to reconcile current state. Empty
+	// disables this filter.
 	ObservedSince string `json:"observed_since,omitempty"`
 	// With bodyless_only, an optional connector/source id to skip.
 	ExcludeSource string `json:"exclude_source,omitempty"`
@@ -8661,7 +8664,7 @@ type KBEntry struct {
 	Relevance int       `json:"relevance"`
 	Tags      []string  `json:"tags,omitempty"`
 	Updated   time.Time `json:"updated"`
-	// When the source last observed the item; absent when unknown.
+	// When the KB first stored this item. Later sightings preserve this time. Omitted when unknown.
 	Seen                time.Time `json:"seen,omitzero"`
 	BodyState           string    `json:"body_state,omitempty"`
 	BodyBytes           int       `json:"body_bytes,omitempty"`
@@ -8721,16 +8724,27 @@ type KBRecentResult struct {
 	NextOffset *int      `json:"next_offset,omitempty"`
 }
 
-// KBGetParams: kb.get: one entity, with its most recent messages (recent_chars, none is 12000; 0 leaves them out).
-// Live agents are not in it.
+// KBGetParams: kb.get: ordered document batches by ids with optional bodies, or one entity, with its most recent
+// messages (recent_chars, none is 12000; 0 leaves them out). Live agents are not in it.
 type KBGetParams struct {
-	Kind        string `json:"kind"`
-	ID          string `json:"id"`
-	RecentChars *int   `json:"recent_chars,omitempty"`
+	Kind        string    `json:"kind"`
+	ID          string    `json:"id,omitempty"`
+	IDs         []KBDocID `json:"ids,omitempty"`
+	IncludeBody bool      `json:"include_body,omitempty"`
+	RecentChars *int      `json:"recent_chars,omitempty"`
 }
 
 type KBGetResult struct {
-	Detail KBDetail `json:"detail"`
+	Detail    KBDetail        `json:"detail"`
+	Documents []KBGetDocument `json:"documents,omitempty"`
+}
+
+type KBGetDocument struct {
+	ID       KBDocID `json:"id"`
+	Status   string  `json:"status"`
+	Title    string  `json:"title,omitempty"`
+	Revision int64   `json:"revision,omitempty"`
+	Body     string  `json:"body,omitempty"`
 }
 
 type KBDetail struct {
@@ -9616,6 +9630,7 @@ type KBRegenerateRecapResult struct {
 // The same params again change nothing; a recording the user deleted is not made again (deleted). A recording with
 // minutes is kept past recording_days, its minutes until minutes_days.
 type KBPutRecordingParams struct {
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
 	// A UUID the extension picks; one derived from its own source id makes a retry land on the same recording.
 	ID    KBRecordingID `json:"id"`
 	Title string        `json:"title,omitempty"`
@@ -9641,7 +9656,7 @@ type KBRecordingMinutes struct {
 	Where     string            `json:"where,omitempty"`
 	Attendees []string          `json:"attendees,omitempty"`
 	Points    []KBMinutesPoint  `json:"points,omitempty"`
-	Decisions []KBMinutesItem   `json:"decisions,omitempty"`
+	Decisions []KBMinutesPoint  `json:"decisions,omitempty"`
 	Actions   []KBMinutesAction `json:"actions,omitempty"`
 	Open      []KBMinutesItem   `json:"open,omitempty"`
 	// An i18n code: what the minutes are written in.
@@ -9650,7 +9665,7 @@ type KBRecordingMinutes struct {
 	Markdown string `json:"markdown"`
 }
 
-// KBMinutesItem: A decision or an open question of the minutes.
+// KBMinutesItem: an open question of the minutes.
 type KBMinutesItem struct {
 	Text string `json:"text"`
 	// Seconds from the recording's start.
@@ -9660,7 +9675,7 @@ type KBMinutesItem struct {
 	Artifact int `json:"artifact,omitempty"`
 }
 
-// KBMinutesPoint: A point discussed; who only when the source names the person.
+// KBMinutesPoint: A point or decision. Include who only when the source names the person.
 type KBMinutesPoint struct {
 	Text string `json:"text"`
 	// Seconds from the recording's start.
@@ -16237,6 +16252,7 @@ var newDef = map[string]func() any{
 	"KBRecentResult":                      func() any { return new(KBRecentResult) },
 	"KBGetParams":                         func() any { return new(KBGetParams) },
 	"KBGetResult":                         func() any { return new(KBGetResult) },
+	"KBGetDocument":                       func() any { return new(KBGetDocument) },
 	"KBDetail":                            func() any { return new(KBDetail) },
 	"KBDetailSpeakers":                    func() any { return new(KBDetailSpeakers) },
 	"KBDetailSpeakerPerson":               func() any { return new(KBDetailSpeakerPerson) },

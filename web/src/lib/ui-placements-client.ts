@@ -9,10 +9,15 @@ import { privatePlacementOwner, publicPlacementOwner, publicPlacementSource } fr
 import { webUIPlacementScope, type UIPlacementFormFactor } from "./ui-placements-projection";
 import {
   uIPlacementManagerID, uIPlacementScope, type UIPlacementBucket, type UIPlacementLayout, type UIPlacementOp, type UIPlacementOwnerRef,
-  type UIPlacementPatch, type UIPlacementReceipt, type UIPlacementRecommendation, type UIPlacementRevision, type UIPlacementScope,
+  type UIPlacementPatch, type UIPlacementProtectedUndo, type UIPlacementReceipt, type UIPlacementRecommendation, type UIPlacementRevision, type UIPlacementScope,
 } from "./ui-placements-wire";
 
-export type PublicPlacements = { layout: UIPlacementLayout; recommendation: UIPlacementRecommendation; effective?: UIPlacementBucket[] };
+export type PublicPlacements = {
+  layout: UIPlacementLayout;
+  recommendation: UIPlacementRecommendation;
+  effective?: UIPlacementBucket[];
+  protected_undo?: UIPlacementProtectedUndo;
+};
 export type PrivatePlacements = PublicPlacements;
 
 export type PublicPlacementReadOnlyReason = "not_ready" | "unsupported" | "owner_unavailable" | "owner_changed";
@@ -70,11 +75,11 @@ function previewConflict(
   base: PublicPlacements, current: PublicPlacements, operations: readonly UIPlacementOp[],
 ): PublicPlacementPatchResult | undefined {
   for (const op of operations) {
-    if (op.op !== "adopt_recommendation") continue;
+    if (op.op !== "adopt_recommendation" && op.op !== "undo_grouped_adoption") continue;
     if (op.revision !== base.layout.revision || op.revision !== current.layout.revision) {
       return { status: "conflict", reason: "revision_conflict" };
     }
-    if (op.recommendation_digest !== base.recommendation.digest || op.recommendation_digest !== current.recommendation.digest) {
+    if (op.op === "adopt_recommendation" && (op.recommendation_digest !== base.recommendation.digest || op.recommendation_digest !== current.recommendation.digest)) {
       return { status: "conflict", reason: "recommendation_conflict" };
     }
   }
@@ -149,7 +154,15 @@ function createPlacementStore(config: PlacementStoreConfig) {
         throw new Error(`Invalid ${config.label} UI placements response`);
       }
       if (started < connection.observation) return snapshot;
-      const next = { layout: answer.layout, recommendation: answer.recommendation, effective: connection.view ? answer.effective : undefined };
+      const undo = answer.protected_undo;
+      const next: PublicPlacements = {
+        layout: answer.layout,
+        recommendation: answer.recommendation,
+        effective: connection.view ? answer.effective : undefined,
+        ...(undo?.revision === answer.layout.revision
+          ? { protected_undo: Array.isArray(undo.scopes) ? { revision: undo.revision, scopes: undo.scopes } : { revision: undo.revision } }
+          : {}),
+      };
       connection.observation = started;
       const statusChanged = setReadOnly(undefined, true);
       cache.set(key + connection.view, next);
@@ -220,7 +233,9 @@ function createPlacementStore(config: PlacementStoreConfig) {
     const scoped: UIPlacementOp[] = operations.map((edit) =>
       edit.op === "adopt_recommendation"
         ? { ...edit, confirmed: edit.confirmed.map((row) => ({ ...row, target: { ...row.target, scope: target } })) }
-        : { ...edit, target: { ...edit.target, scope: target } },
+        : edit.op === "undo_grouped_adoption"
+          ? edit
+          : { ...edit, target: { ...edit.target, scope: target } },
     );
     const req = { owner: connection.owner, revision: base.layout.revision, operations: scoped };
     let result = previewConflict(base, snapshot, scoped) ?? await sendPatch(connection, req);

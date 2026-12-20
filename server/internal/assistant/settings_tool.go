@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/settingcard"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/settings/doneclose"
+	"github.com/nwverse/persona/server/internal/assistant/settings/idlecompact"
 	"github.com/nwverse/persona/server/internal/assistant/spacereview"
 	"github.com/nwverse/persona/server/internal/assistant/tooltelemetry"
 	"github.com/nwverse/persona/server/internal/assistant/triagepace"
@@ -250,7 +251,12 @@ func (s *Service) setModuleSwitch(ctx context.Context, raw json.RawMessage) (*ow
 }
 
 func (s *Service) layoutSetting() uiplacementshttp.Setting {
-	return uiplacementshttp.NewSetting(s.managerIdentity(), s.hello, s.uiPlacementsStore, s.publishPlacements)
+	// A fresh bridge over the same canonical store seam is safe: the fold merge is an atomic row update inside
+	// UpdateSetting, and each bridge only serializes its own read-modify-write. This keeps the Service struct free of
+	// a new field (the assistant root ratchet counts fields) while linking persona_settings to main_background_folded.
+	bridge := uiplacementshttp.NewStoreBackgroundActivityBridge(s.uiPlacementsStore, s.settingsChanged)
+	return uiplacementshttp.NewSetting(s.managerIdentity(), s.hello, s.uiPlacementsStore, s.publishPlacements).
+		WithBackgroundActivityBridge(bridge)
 }
 
 func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
@@ -343,6 +349,9 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 		{Setting: settings.ManagerEntry("assistant.idle_auto_compact", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.idleAutoCompact(ctx)), nil },
 			set: s.setIdleAutoCompact},
+		s.offByDefaultBoolSetting("assistant.idle_auto_compact_main_leads_only",
+			"assistant-settings_tool.change_idle_auto_compact_main_leads_only", getSet,
+			func(v *Settings) **bool { return &v.IdleAutoCompactMainLeadsOnly }),
 		s.autoFreshSegmentSetting(getSet),
 		{Setting: settings.ManagerEntry("assistant.idle_auto_compact_minutes", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.idleAutoCompactMinutes(ctx)), nil },
@@ -1287,14 +1296,14 @@ func (s *Service) setIntSetting(ctx context.Context, raw json.RawMessage, valid 
 }
 
 func (s *Service) setIdleAutoCompactMinutes(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-	return s.setIntSetting(ctx, raw, func(v int) bool { return v >= minIdleAutoCompactMinutes && v <= maxIdleAutoCompactMinutes },
+	return s.setIntSetting(ctx, raw, func(v int) bool { return v >= idlecompact.MinMinutes && v <= idlecompact.MaxMinutes },
 		"assistant-settings_tool.bad_idle_auto_compact_minutes", s.idleAutoCompactMinutes(ctx), true, "assistant-settings_tool.idle_auto_compact_unchanged", "assistant-settings_tool.change_idle_auto_compact_minutes", false,
 		func(v *Settings) **int { return &v.IdleAutoCompactMinutes }, "assistant-settings_tool.idle_auto_compact_saved")
 }
 
 func (s *Service) setIdleAutoCompactTokens(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
 	// Saving the default is a change while unset: a saved value is also the main chat's release-time threshold.
-	return s.setIntSetting(ctx, raw, func(v int) bool { return v >= minIdleAutoCompactTokens && v <= maxIdleAutoCompactTokens },
+	return s.setIntSetting(ctx, raw, func(v int) bool { return v >= idlecompact.MinTokens && v <= idlecompact.MaxTokens },
 		"assistant-settings_tool.bad_idle_auto_compact_tokens", s.idleAutoCompactTokens(ctx), s.settings(ctx).IdleAutoCompactTokens != nil, "assistant-settings_tool.idle_auto_compact_unchanged", "assistant-settings_tool.change_idle_auto_compact_tokens", true,
 		func(v *Settings) **int { return &v.IdleAutoCompactTokens }, "assistant-settings_tool.idle_auto_compact_saved")
 }
@@ -1400,7 +1409,7 @@ func (s *Service) setAgyIdleAutoCompactTokens(ctx context.Context, raw json.RawM
 }
 
 func (s *Service) setIdleReleaseMinutes(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
-	return s.setIntSetting(ctx, raw, func(v int) bool { return v >= minIdleReleaseMinutes && v <= maxIdleReleaseMinutes },
+	return s.setIntSetting(ctx, raw, func(v int) bool { return v >= idlecompact.MinReleaseMinutes && v <= idlecompact.MaxReleaseMinutes },
 		"assistant-settings_tool.bad_idle_release_minutes", s.idleReleaseMinutes(ctx), true, "assistant-settings_tool.idle_release_unchanged", "assistant-settings_tool.change_idle_release_minutes", false,
 		func(v *Settings) **int { return &v.IdleReleaseMinutes }, "assistant-settings_tool.idle_release_saved")
 }

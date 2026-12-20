@@ -569,6 +569,15 @@ internal object SpatialParityCodecs {
                     "Bridges team inbox messages, calendar summaries, and review threads.",
                 ),
                 contributes = mapOf("connectors" to listOf("inbox", "calendar")),
+                market = "official",
+                upgrade = persona.core.contracts.api.ExtensionUpgrade(
+                    id = "feishu-connector",
+                    name = str(persona.spacepro.R.string.spacepro_demo_ext_feishu_name, "Feishu Connector"),
+                    market = "official",
+                    from = "2.1.0",
+                    to = "2.2.0",
+                    state = "needs_permission",
+                ),
             ),
             persona.core.contracts.api.HubExtension(
                 id = "github-connector",

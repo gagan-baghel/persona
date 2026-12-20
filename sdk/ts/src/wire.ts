@@ -8941,9 +8941,9 @@ export interface KBHandle {
 /**
  * kb.list: one kind's entities, ranked; pages are not a snapshot (deduplicate, read again when needed). With
  * bodyless_only, kind may be empty for docs and meetings or name docs, meetings or events; untitled link-only stubs
- * are included, sensitive entries hidden from the caller are omitted before paging, limit defaults to 500 and may be
- * at most 2000, and observed_since filters on max(at, seen). bodyless_only cannot be combined with body_state, tag or
- * since; exclude_source is valid only with bodyless_only.
+ * are included, sensitive entries hidden from the caller are omitted before paging, and limit defaults to 500 and may
+ * be at most 2000. bodyless_only cannot be combined with body_state, tag or since; exclude_source is valid only with
+ * bodyless_only.
  */
 export interface KBListParams {
   kind?: KBKind;
@@ -8958,7 +8958,12 @@ export interface KBListParams {
   since?: string;
   /** Return only URL-bearing items with no stored body content or body hash. */
   bodyless_only?: boolean;
-  /** An optional RFC 3339 lower bound on max(at, seen), inclusive; empty or omitted disables it. */
+  /**
+   * Both list modes include entries whose updated (event or update time) or seen (first discovery in the KB) is at or
+   * after this RFC 3339 time. Repeated links and edits that leave both times unchanged cannot move an entry past a
+   * newer cutoff. Periodically page through the full list with time filters omitted to reconcile current state. Empty
+   * disables this filter.
+   */
   observed_since?: string;
   /** With bodyless_only, an optional connector/source id to skip. */
   exclude_source?: string;
@@ -8986,7 +8991,7 @@ export interface KBEntry {
   relevance: number;
   tags?: string[];
   updated: string;
-  /** When the source last observed the item; absent when unknown. */
+  /** When the KB first stored this item. Later sightings preserve this time. Omitted when unknown. */
   seen?: string;
   body_state?: string;
   body_bytes?: number;
@@ -9055,17 +9060,29 @@ export interface KBRecentResult {
 }
 
 /**
- * kb.get: one entity, with its most recent messages (recent_chars, none is 12000; 0 leaves them out). Live agents are
- * not in it.
+ * kb.get: ordered document batches by ids with optional bodies, or one entity, with its most recent messages
+ * (recent_chars, none is 12000; 0 leaves them out). Live agents are not in it.
  */
-export interface KBGetParams {
+export type KBGetParams = {
   kind: KBKind;
-  id: string;
+  include_body?: boolean;
   recent_chars?: number;
-}
+} & (
+  | { id: string; ids?: never }
+  | { id?: never; ids: KBDocID[] }
+);
 
 export interface KBGetResult {
   detail: KBDetail;
+  documents?: KBGetDocument[];
+}
+
+export interface KBGetDocument {
+  id: KBDocID;
+  status: string;
+  title?: string;
+  revision?: number;
+  body?: string;
 }
 
 export interface KBDetail {
@@ -10035,6 +10052,7 @@ export interface KBRegenerateRecapResult {
  * recording_days, its minutes until minutes_days.
  */
 export interface KBPutRecordingParams {
+  idempotency_key?: string;
   /** A UUID the extension picks; one derived from its own source id makes a retry land on the same recording. */
   id: KBRecordingID;
   title?: string;
@@ -10064,7 +10082,7 @@ export interface KBRecordingMinutes {
   where?: string;
   attendees?: string[];
   points?: KBMinutesPoint[];
-  decisions?: KBMinutesItem[];
+  decisions?: KBMinutesPoint[];
   actions?: KBMinutesAction[];
   open?: KBMinutesItem[];
   /** An i18n code: what the minutes are written in. */
@@ -10074,7 +10092,7 @@ export interface KBRecordingMinutes {
 }
 
 /**
- * A decision or an open question of the minutes.
+ * An open question of the minutes.
  */
 export interface KBMinutesItem {
   text: string;
@@ -10086,7 +10104,7 @@ export interface KBMinutesItem {
 }
 
 /**
- * A point discussed; who only when the source names the person.
+ * A point or decision. Include who only when the source names the person.
  */
 export interface KBMinutesPoint {
   text: string;

@@ -1285,8 +1285,22 @@ func (c *Component) Remember(ctx context.Context, st PageStore, machine, sid str
 	// PutConversationPage so the new history atomically replaces the old generation's coverage/items/navigation
 	// (the transaction deletes the old rows). Returning early would leave the previous generation's state live.
 	generationSwitch := previous != nil && page.History != expected
-	if page.CommittedToSeq != nil && (len(items) == 0 || persistThrough <= from) && !generationSwitch {
-		return nil
+	if page.CommittedToSeq != nil && (len(items) == 0 || persistThrough <= from) {
+		if !generationSwitch {
+			return nil
+		}
+		probeCtx, cancelProbe := context.WithTimeout(persistCtx, historyUpgradeTimeout)
+		generation, err := c.Generation(probeCtx, machine, sid, persistThrough)
+		cancelProbe()
+		if err != nil {
+			return err
+		}
+		if generation == "" {
+			return ErrGenerationUnavailable
+		}
+		if generation != page.History {
+			return db.ErrConversationHistoryChanged
+		}
 	}
 	through = persistThrough
 	upgradeCtx, cancelUpgrades := context.WithTimeout(persistCtx, historyUpgradeTimeout)

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,9 +19,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/memtrim"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -46,6 +49,7 @@ var strippedRelayHeaders = []string{
 	assistantwire.DeviceNameHeader, assistantwire.DeviceIDHeader, assistantwire.ClientHeader, assistantwire.PersonHeader,
 	assistantwire.UIPlacementHubHeader, assistantwire.HealthCatalogHeader, assistantwire.ConversationPinsHeader,
 	extwire.HeaderVoiceOriginDevice,
+	"Traceparent", "Tracestate", causaltrace.HeaderLineageID,
 }
 
 // forwardHTTP passes r on to manager id as http.request and writes its answer.
@@ -474,7 +478,8 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 	res.Status = cmp.Or(res.Status, http.StatusOK)
 	// Reject invalid manager statuses before any of its headers or body reach the client.
 	if res.Status < http.StatusOK || res.Status > 599 {
-		h.logf("bus: [%s] http.request %s %s: answered HTTP status %d, the app gets 502", id, r.Method, loggedPath(r.URL.Path), res.Status)
+		h.busSlog().Error(fmt.Sprintf("bus: [%s] http.request %s %s: answered HTTP status %d, the app gets 502", id, r.Method, loggedPath(r.URL.Path), res.Status),
+			slog.String("event", "invalid_http_status"), slog.String("manager", id), slog.Int("status", res.Status))
 		writeErr(w, http.StatusBadGateway, fmt.Errorf("the manager answered HTTP status %d", res.Status))
 		return
 	}
@@ -554,6 +559,10 @@ func (h *Hub) relayConversationWriter(w http.ResponseWriter, r *http.Request, ow
 
 // busBroadcast is ws.broadcast from a manager. Runs on the connection's read loop, so it must not block.
 func (h *Hub) busBroadcast(c *busConn, params json.RawMessage) {
+	h.busBroadcastContext(context.Background(), c, params)
+}
+
+func (h *Hub) busBroadcastContext(ctx context.Context, c *busConn, params json.RawMessage) {
 	var p struct {
 		Message json.RawMessage `json:"message"`
 	}
@@ -563,11 +572,11 @@ func (h *Hub) busBroadcast(c *busConn, params json.RawMessage) {
 		var data []byte
 		typ, data, err = h.rewriteBusMessage(c, p.Message)
 		if err == nil {
-			c.broadcasts.Enqueue(typ, bus.BroadcastCoalesceKey(typ, data), data, int64(len(data)))
+			c.broadcasts.EnqueueTraced(typ, bus.BroadcastCoalesceKey(typ, data), data, int64(len(data)), rpc.CallerTrace(ctx), string(rpc.CallerLineage(ctx)))
 			return
 		}
 	}
-	h.logf("bus: [%s] ws.broadcast: %v", c.ident.ID, err)
+	h.busSlog().Error("bus: ws.broadcast decode failed", slog.String("event", "broadcast_error"), slog.String("manager", c.ident.ID), slog.Any("reason", err))
 }
 
 func (h *Hub) drainBroadcasts(c *busConn) {
@@ -585,7 +594,9 @@ func (h *Hub) drainBroadcasts(c *busConn) {
 			h.deliverBroadcastGap(ctx, from, item.Dropped(), item.InboxInvalidated(), item.HealthInvalidated())
 			continue
 		}
+		done := hubhealth.StartBroadcastSpan(h.hubID(), from, item.Type(), item.Trace(), item.Lineage())
 		h.deliverManagerBroadcast(ctx, from, managerBroadcast{typ: item.Type(), data: item.Data()})
+		done()
 	}
 }
 

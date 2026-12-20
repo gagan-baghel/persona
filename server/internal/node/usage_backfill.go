@@ -45,16 +45,8 @@ func backfillWeek(buckets []proto.UsageBucket, ranges map[string]backfillRange, 
 	return usageledger.Week(buckets, ranges, start, end)
 }
 
-func backfillChunks(buckets []proto.UsageBucket, size int) [][]proto.UsageBucket {
-	return usageledger.Chunks(buckets, size)
-}
-
 func backfillRequests(buckets []proto.UsageBucket, end time.Time, done bool) []map[string]any {
 	return requestsToMaps(usageledger.Requests(buckets, end, done))
-}
-
-func backfillRequestsSized(buckets []proto.UsageBucket, end time.Time, done bool, size int) []map[string]any {
-	return requestsToMaps(usageledger.RequestsSized(buckets, end, done, size))
 }
 
 func requestsToMaps(reqs []usageledger.Request) []map[string]any {
@@ -216,7 +208,7 @@ func (a ledgerQueryAdapter) First(ctx context.Context, _ usageledger.QueryEnv) t
 func (a ledgerQueryAdapter) Dir(session string) string { return a.q.dir(session) }
 
 func (n *Node) usageScanHorizon(ctx context.Context, files []backfillFile, queries []usageQuery, start, end, horizon time.Time, lim *readLimiter, step int64) ([]proto.UsageBucket, error) {
-	m := newUsageMeter()
+	m := usageledger.NewMeter()
 	m.LauncherOf = func(session string) string {
 		st, _ := n.state.get(session)
 		return st.Launcher

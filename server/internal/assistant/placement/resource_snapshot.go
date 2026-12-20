@@ -17,6 +17,7 @@ type ResourceSnapshot struct {
 	device                assistantwire.Device
 	machine               *proto.Machine
 	dedicatedCapabilities []string
+	manifest              *proto.MachineCapabilityManifest
 }
 
 // NewResourceSnapshot constructs one machine resource snapshot.
@@ -29,6 +30,15 @@ func (s ResourceSnapshot) WithDedicatedCapabilities(caps []string) ResourceSnaps
 	s.dedicatedCapabilities = admissionline.NormalizeDedicatedCapabilities(caps)
 	return s
 }
+
+// WithCapabilityManifest returns a copy of s annotated with its cached read-only capability manifest.
+func (s ResourceSnapshot) WithCapabilityManifest(m *proto.MachineCapabilityManifest) ResourceSnapshot {
+	s.manifest = m
+	return s
+}
+
+// CapabilityManifest returns the cached read-only capability manifest attached to s, if any.
+func (s ResourceSnapshot) CapabilityManifest() *proto.MachineCapabilityManifest { return s.manifest }
 
 // Facts returns the machine's detailed facts for the machines_list tool.
 func (s ResourceSnapshot) Facts() MachineFacts { return s.facts }

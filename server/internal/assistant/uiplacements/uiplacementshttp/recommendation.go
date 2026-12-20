@@ -21,7 +21,8 @@ const (
 )
 
 func publicRecommendation() assistantwire.UIPlacementRecommendation {
-	// Keep existing placement IDs and their relative order.
+	// Keep existing placement IDs and their relative order. Entry choices are advertised only on the negotiated
+	// entry-presentation view (see presentationRecommendation); the legacy public recommendation stays choice-free.
 	return recommendation(slices.Concat(
 		globalChatBuckets(),
 		globalFilePreviewBuckets(),

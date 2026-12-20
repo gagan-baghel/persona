@@ -121,9 +121,7 @@ func (h *Hub) hello() wsHello {
 	if h.cfg == nil {
 		return out
 	}
-	if u := strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/"); u != "" {
-		out.PublicURL = u
-	}
+	out.PublicURL = strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/")
 	if so := h.sandboxOrigin(); so != "" {
 		out.SandboxOrigin = so
 	}

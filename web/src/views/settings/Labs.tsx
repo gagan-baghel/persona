@@ -20,6 +20,7 @@ import { coveredByTaskLabsSource } from "../../lib/labs-covered-by-task";
 import { sidebarKeepPlaceLabsSource } from "../../lib/labs-sidebar-keep-place";
 import { codeProjectsLabsSource } from "../../lib/labs-code-projects";
 import { sidebarDerivedNavLabsSource } from "../../lib/labs-sidebar-derived-nav";
+import { DerivedClickPopoverOption } from "./DerivedClickPopoverOption";
 import { verifyDrawerLabsSource } from "../../lib/labs-verify-drawer";
 import { uiLabSource } from "../../lib/ui-lab-source";
 import { todoDetailLayoutLabsSource } from "../../lib/labs-todo-detail-layout";
@@ -489,9 +490,14 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     kb_topic_tree: form(kbTopicTree),
     code_projects: form(codeProjectsLabsSource(manager), { fieldBadge: badge("code_projects", "enabled") }),
     sidebar_derived_nav: form(sidebarDerivedNavLabsSource(manager), {
-      fieldExtra: (field, _ctl, state) => field.id === "derived_nav"
-        ? <SidebarDerivedNavPreview on={(state.fields[field.id]?.pending ?? state.doc?.values[field.id]) === true} />
-        : undefined,
+      fieldExtra: (field, _ctl, state) => field.id === "derived_nav" ? (
+        <>
+          <SidebarDerivedNavPreview on={(state.fields[field.id]?.pending ?? state.doc?.values[field.id]) === true} />
+          {(state.fields[field.id]?.pending ?? state.doc?.values[field.id]) === true
+            ? <DerivedClickPopoverOption manager={manager} />
+            : null}
+        </>
+      ) : undefined,
     }),
     verify_drawer: anchored("verify-drawer-lab", form(verifyDrawerLabsSource(manager), { fieldBadge: badge("verify_drawer", "enabled") })),
     side_workspace: anchored("side-workspace-lab", form(sideWorkspace)),

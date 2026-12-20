@@ -41,8 +41,8 @@ func (d *Devices) Request(ctx context.Context, method string, params json.RawMes
 		})
 	case devicewire.MethodRetireCall:
 		return handleDeviceRequest(devicewire.RetireCallMethod, decode, func(p devicewire.NodeCall) (json.RawMessage, error) {
-			if p.Method != nodeproto.StopIfIdle {
-				return nil, &rpc.Error{Code: "invalid_params", Message: "devices.retire_call requires session.stop_if_idle"}
+			if !nodeproto.SupportsRetireCancel(p.Method) {
+				return nil, &rpc.Error{Code: "invalid_params", Message: "devices.retire_call requires session.stop_if_idle, session.retire_guarded, or session.close"}
 			}
 			return d.Call(ctx, p)
 		})
@@ -379,6 +379,7 @@ func (d *Devices) Handler(next http.Handler) http.Handler {
 	d.transferRoutes(mux)
 	d.metricsRoutes(mux)
 	d.usageRoutes(mux)
+	d.liveRateRoutes(mux)
 	d.usageHistoryRoutes(mux)
 	d.usageDayRoutes(mux)
 	d.usageProjectRoutes(mux)

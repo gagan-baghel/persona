@@ -461,6 +461,12 @@ func (n *Node) isManagedRuntimeLauncher(name string) bool {
 // pendingAutoCompanionRuntime is the built-in companion (agy, opencode, kiro) whose own id prefixes id ("agy-…") when
 // this node supervises the built-in companions; it does not say whether that companion is connected now.
 func (n *Node) pendingAutoCompanionRuntime(id string) (string, bool) {
+	if isAgyDesktopSessionID(id) {
+		if n.runtimeHost != nil && n.runtimeHost.agyDesktopStarting() {
+			return agyDesktopRuntimeID, true
+		}
+		return "", false
+	}
 	if !n.autoCompanionsOn() || !runtimeSessionID(id) {
 		return "", false
 	}
@@ -1219,12 +1225,6 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		// Neither the Claude terminal mode nor the cache refresh proxy is used by
 		// the Codex app-server. Keep them out of both startup and reuse decisions.
 		execution.Interactive, execution.CacheKeepalive = false, nil
-	}
-	if agent == traexAgent {
-		if !traexAssistantOrigin(origin, originKnown) || (!resume && origin != originInbox && !requested.OriginKnown) {
-			return "", errTraexAssistantOrigin
-		}
-		mode = traexPermissionMode(origin, mode)
 	}
 	if startTier != "" && agent != "codex" {
 		return "", serviceTierRefusal(ctx, "assistant_service_tier_unsupported")

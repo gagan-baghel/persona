@@ -596,6 +596,123 @@ function projectTurnDisplay(opts) {
         self.assertNotEqual(derived, model_source)
         self.assertFalse(self.page_diff({model: model_source}, {model: derived}))
 
+    def test_fold_classifier_pins_constant_shapes_against_derived_references(self):
+        # Precise foldClass() contract (#35466 follow-up): the named hard-coded forms — the global
+        # `undefined`, `void …`, and parenthesized/negated literals — classify as `literal`, and
+        # so do one-sided short-circuit/nullish expressions whose boolean outcome is forced by a
+        # constant side. A runtime reference, even negated or wrapped, stays `derived`.
+        catalog = slots.local()
+        owners = guard.discovery.Ownership((ROOT / guard.discovery.CLASSIFICATION).read_text(encoding="utf-8"))
+        path = chat_path("message-display-mode.ts")
+
+        def fold_token(expr):
+            source = (
+                "export function projectMessageDisplayMode({ assistantInfo, sid, isMain }, fullLog) {\n"
+                f"  const foldBackground = {expr};\n"
+                "  return { foldBackground };\n"
+                "}\n"
+                "export function useMessageDisplayMode(conversation, fullLog) {\n"
+                "  return projectMessageDisplayMode(conversation, fullLog);\n"
+                "}\n"
+            )
+            _, filters = guard.page_entries({path: source}, self.parse, owners, catalog)
+            prefix = "projectMessageDisplayMode:foldBackground="
+            for key in filters:
+                filter_path, value = key if isinstance(key, tuple) else ("", key)
+                if filter_path == path and value.startswith(prefix):
+                    return value[len(prefix):]
+            return None
+
+        literal_shapes = (
+            "undefined", "void 0", "void undefined", "null", "true", "false", "0", "1",
+            "NaN", "Infinity",
+            # Parenthesized and negated literals must not slip back to derived.
+            "(undefined)", "((undefined))", "(void 0)", "(true)", "(false)",
+            "(!false)", "!(false)", "!true", "!false", "!!true", "!0", "(!(!true))",
+            "-1", "+1", "~0",
+            "true || false", "false && true", "0 ?? false",
+            # One-sided constants force the result even though a reference sits on the other side.
+            "true || isMain", "isMain || true", "!isMain || true",
+            "false && isMain", "isMain && false",
+            "0 ?? isMain", "false ?? isMain",
+            # Assertion/non-null wrappers are stripped before classification.
+            "undefined as boolean", "undefined!",
+        )
+        for expr in literal_shapes:
+            with self.subTest(kind="literal", expr=expr):
+                self.assertEqual(fold_token(expr), "literal", expr)
+
+        derived_shapes = (
+            "isMain", "!isMain", "(isMain)", "!!isMain",
+            "assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain",
+            "isMain || other", "isMain && other", "cond ? a : b",
+            # These reduce to the reference, so they remain runtime-dependent.
+            "true && isMain", "false || isMain", "1 && isMain", "'' || isMain",
+            "null ?? isMain", "undefined ?? isMain", "undefined || isMain",
+        )
+        for expr in derived_shapes:
+            with self.subTest(kind="derived", expr=expr):
+                self.assertEqual(fold_token(expr), "derived", expr)
+
+    def test_full_fold_classifier_rejects_parenthesized_and_forced_constants(self):
+        # The same classifier guards the projected `fullFold` decision in turns.ts; pin the
+        # bypass shapes the follow-up review called out end to end.
+        turns = "web/src/lib/turns.ts"
+        base = (
+            "function foldsMainChatBackground(o) { return false; }\n"
+            "function projectTurnDisplay(opts) {\n"
+            "  const mainFullFold = foldsMainChatBackground({ isMain: opts.main });\n"
+            "  const directionFold = opts.main !== true;\n"
+            "  return { fullFold: !fullLog && (mainFullFold || directionFold) };\n"
+            "}\n"
+        )
+        for expr in ("undefined", "void 0", "(undefined)", "(!false)", "!!true",
+                     "true || isMain", "isMain && false", "0 ?? isMain"):
+            with self.subTest(expr=expr):
+                edited = base.replace(
+                    "fullFold: !fullLog && (mainFullFold || directionFold)", f"fullFold: {expr}")
+                self.assertTrue(self.page_diff({turns: base}, {turns: edited}), expr)
+        for expr in ("isMain", "!isMain", "(isMain)", "true && isMain", "null ?? isMain"):
+            with self.subTest(expr=expr):
+                edited = base.replace(
+                    "fullFold: !fullLog && (mainFullFold || directionFold)", f"fullFold: {expr}")
+                self.assertFalse(self.page_diff({turns: base}, {turns: edited}), expr)
+
+    def test_chat_option_presence_filters_pin_retained_inputs_only(self):
+        # Filter-level contract for the deletion guard: the three retained fold inputs each emit a
+        # presence filter, while the two retired legacy options emit none. Removing a retained
+        # option loses its filter; removing a retired one leaves the filter set unchanged.
+        catalog = slots.local()
+        owners = guard.discovery.Ownership((ROOT / guard.discovery.CLASSIFICATION).read_text(encoding="utf-8"))
+        source = (ROOT / chat_path("ChatView.tsx")).read_text(encoding="utf-8")
+        first = "background: foldBackground, main: isMain, fullLog,"
+        second = "collaborationRoles, detachBackground, pushGrading,"
+        self.assertIn(first, source)
+        self.assertIn(second, source)
+
+        def option_filters(text):
+            _, filters = guard.page_entries({chat_path("ChatView.tsx"): text}, self.parse, owners, catalog)
+            return {value for path, value in filters if ":chat-option:" in value}
+
+        def has_option(values, option):
+            return any(value.endswith(":chat-option:" + option) for value in values)
+
+        base_filters = option_filters(source)
+        for option in ("background", "main", "pushGrading"):
+            self.assertTrue(has_option(base_filters, option), option)
+        for retired in ("leaderTimelineMode", "foldRoutineRelayReplies"):
+            self.assertFalse(has_option(base_filters, retired), retired)
+
+        # Dropping each retained input removes exactly its presence filter.
+        for old, new, option in (
+            (first, "main: isMain, fullLog,", "background"),
+            (first, "background: foldBackground, fullLog,", "main"),
+            (second, "collaborationRoles, detachBackground,", "pushGrading"),
+        ):
+            edited = source.replace(old, new, 1)
+            self.assertNotEqual(edited, source)
+            self.assertFalse(has_option(option_filters(edited), option), option)
+
     def test_message_hosts_reject_extra_buttons_even_with_a_borrowed_id(self):
         button = '<button data-ui-placement="core/message.share-image" onClick={share} />'
         for file, component in (("MessageActions", "MessageActions"), ("SelectionMenu", "SelectionMenu"),
@@ -859,6 +976,120 @@ export function TaskOutcomesProbe({{ p, setFilter }}) {{
         new, _ = guard.page_entries(files, self.parse, owners, catalog, projection_facts=facts)
         self.assertTrue(guard.violations(old, new))
 
+    def test_projection_credit_takes_a_trusted_parent_gate_default_when_both_sides_declare_it(self):
+        catalog = slots.local()
+        owners = guard.discovery.Ownership("")
+        button = ('<button type="button" data-ui-placement={TASK_OUTCOMES_FILTERS} '
+                  'onClick={() => setFilter("all")}>All</button>')
+        # The gate fact is only populated for a binding resolved off by the trusted base.
+        for binding, default, gate, credited in (
+            ("pinned", "pinned", "feature:gate_lab", True),
+            ("more", "more", "feature:gate_lab", True),
+            ("pinned", "pinned", None, False),          # no trusted-off gate behind the entry
+            ("pinned", "more", "feature:gate_lab", False),  # Go catalog and binding disagree
+            ("hidden", "pinned", "feature:gate_lab", False),  # typed binding disagrees
+        ):
+            with self.subTest(binding=binding, default=default, gate=gate):
+                facts = {self.PROJECTION_ENTRY: {"hidden": default == "hidden", "default": default,
+                                                 "gate": gate,
+                                                 "hosts": frozenset({self.PROJECTION_HOST}),
+                                                 "region": "core/usage.task-outcomes"}}
+                files = self._projection_files(button, binding_default=binding)
+                old, _ = guard.page_entries({}, self.parse, owners, catalog, projection_facts=facts)
+                new, _ = guard.page_entries(files, self.parse, owners, catalog, projection_facts=facts)
+                self.assertEqual(not guard.violations(old, new), credited)
+
+    def test_projection_credit_takes_a_trusted_base_budget_default_when_both_sides_declare_it(self):
+        catalog = slots.local()
+        owners = guard.discovery.Ownership("")
+        button = ('<button type="button" data-ui-placement={TASK_OUTCOMES_FILTERS} '
+                  'onClick={() => setFilter("all")}>All</button>')
+        # A budget-covered pinned entry is credited exactly like a gated one; an uncovered pinned fact is not.
+        for binding, default, budget, credited in (
+            ("pinned", "pinned", True, True),
+            ("pinned", "pinned", False, False),       # no trusted-base budget covers it
+            ("pinned", "more", True, False),           # Go catalog declares another value
+            ("hidden", "pinned", True, False),         # typed binding disagrees
+        ):
+            with self.subTest(binding=binding, default=default, budget=budget):
+                facts = {self.PROJECTION_ENTRY: {"hidden": default == "hidden", "default": default,
+                                                 "gate": None, "budget": budget,
+                                                 "hosts": frozenset({self.PROJECTION_HOST}),
+                                                 "region": "core/usage.task-outcomes"}}
+                files = self._projection_files(button, binding_default=binding)
+                old, _ = guard.page_entries({}, self.parse, owners, catalog, projection_facts=facts)
+                new, _ = guard.page_entries(files, self.parse, owners, catalog, projection_facts=facts)
+                self.assertEqual(not guard.violations(old, new), credited)
+
+    def test_projection_facts_label_budget_coverage_from_trusted_base_entries(self):
+        from ui_governance.parity import Key, Default
+        registry = '''export const WEB_UI_PLACEMENT_REGISTRY = {
+  "core/usage.task-outcomes": [
+    {
+      ...items("core/usage.task-outcomes",
+        "core/usage.task-outcomes.filters"),
+      migratedHosts: ["web/src/views/assistant/TaskOutcomesProbe.tsx"],
+    },
+  ],
+} as const;'''
+        go = {("core/usage.task-outcomes", "core/usage.task-outcomes.filters"): Default(True, "pinned")}
+        budget_entries = frozenset({("core/usage.task-outcomes", "core/usage.task-outcomes.filters")})
+        facts = guard.projection_facts(registry, go, budget_entries=budget_entries)
+        self.assertTrue(facts[self.PROJECTION_ENTRY]["budget"])
+        self.assertEqual(facts[self.PROJECTION_ENTRY]["default"], "pinned")
+        # Without the covered-pair set the fact carries no budget credit.
+        self.assertFalse(guard.projection_facts(registry, go)
+                         [self.PROJECTION_ENTRY]["budget"])
+        # The scope-aware helper withholds coverage when a scope is over the base budget.
+        from ui_governance import budgets
+        table = budgets.parse(json.dumps({"regions": [{
+            "region": "core/usage.task-outcomes", "tier": "standalone-low-density",
+            "pinned_budget": {"web:compact": 1, "web:regular": 1}}]}))
+        defaults = {
+            Key("core/usage.task-outcomes", "core/usage.task-outcomes.filters", "web", "compact"):
+                Default(True, "pinned"),
+            Key("core/usage.task-outcomes", "core/usage.task-outcomes.filters", "web", "regular"):
+                Default(True, "pinned"),
+        }
+        self.assertIn(("core/usage.task-outcomes", "core/usage.task-outcomes.filters"),
+                      budgets.covered_entries(table, defaults))
+
+    def test_projection_facts_label_a_resolved_gate_and_withhold_it_on_graduation(self):
+        from ui_governance import gates
+        from ui_governance.parity import Default
+        registry = '''export const WEB_UI_PLACEMENT_REGISTRY = {
+  "core/usage.task-outcomes": [
+    {
+      ...items("core/usage.task-outcomes",
+        "core/usage.task-outcomes.filters"),
+      migratedHosts: ["web/src/views/assistant/TaskOutcomesProbe.tsx"],
+    },
+  ],
+} as const;'''
+        go = {("core/usage.task-outcomes", "core/usage.task-outcomes.filters"): Default(True, "pinned")}
+        binding = gates.Binding("core/usage.task-outcomes", None, gates.Gate("feature", "gate_lab"))
+        evaluation = gates.Evaluation(
+            frozenset({"core/usage.task-outcomes"}), frozenset(), [], [],
+            {("core/usage.task-outcomes", ""): "feature:gate_lab"})
+        facts = guard.projection_facts(registry, go, gated=evaluation)
+        self.assertEqual(facts[self.PROJECTION_ENTRY]["gate"], "feature:gate_lab")
+        self.assertEqual(facts[self.PROJECTION_ENTRY]["default"], "pinned")
+        # A graduating evaluation withholds the gate label even though the binding still exists.
+        graduating = gates.Evaluation(
+            frozenset(), frozenset(), [],
+            [gates.Graduation(binding, "feature gate_lab graduated")],
+            {("core/usage.task-outcomes", ""): "feature:gate_lab"})
+        facts = guard.projection_facts(registry, go, gated=graduating)
+        self.assertIsNone(facts[self.PROJECTION_ENTRY]["gate"])
+        # An on/unknown gate resolves to no gate label (and a problem) through evaluate(): fail closed.
+        on_binding = gates.Binding("core/usage.task-outcomes", None, gates.Gate("feature", "gate_on"))
+        on_evaluation = gates.evaluate([], [on_binding], {"gate_on": "stable"}, {"gate_on": "stable"},
+                                      frozenset(), frozenset())
+        self.assertTrue(on_evaluation.problems)
+        self.assertNotIn("core/usage.task-outcomes", on_evaluation.regions)
+        facts = guard.projection_facts(registry, go, gated=on_evaluation)
+        self.assertIsNone(facts[self.PROJECTION_ENTRY]["gate"])
+
     def test_two_credentialed_entries_cannot_offset_eight_raw_controls(self):
         # The spike's real shape: eight new raw controls plus two fully credentialed
         # entries. The two registrations must offset only their own two controls; the
@@ -1114,6 +1345,15 @@ export function TypeSelect({ types, value, onChange }) {
         self.assertEqual(facts["core/usage.task-outcomes.filters"]["hidden"], True)
         self.assertIn("web/src/views/assistant/TokenUsagePage.tsx",
                       facts["core/usage.task-outcomes.filters"]["hosts"])
+        self.assertNotIn("approved", facts["core/usage.task-outcomes.filters"])
+        # A pinned default the trusted budget covers is labeled budget-covered; the fact map has no approval channel.
+        from ui_governance.parity import Key
+        region, filters = ("core/usage.task-outcomes", "core/usage.task-outcomes.filters")
+        go[(region, filters)] = Default(True, "pinned")
+        budget_entries = frozenset({(region, filters)})
+        facts = guard.projection_facts(registry, go, None, budget_entries)
+        self.assertEqual((facts[filters]["hidden"], facts[filters]["default"], facts[filters]["budget"]),
+                         (False, "pinned", True))
 
     def test_declared_script_owners_have_live_actions(self):
         from test_ui_binding_anchors import NON_SURFACE_BINDING_ANCHORS, binding_anchor_is_live

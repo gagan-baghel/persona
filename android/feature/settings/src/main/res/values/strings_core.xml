@@ -527,6 +527,7 @@
     <string name="settings_layout_model_provider_example">Claude</string>
     <string name="settings_layout_toolbar">Show in toolbar</string>
     <string name="settings_layout_restore_section">Restore defaults for this section</string>
+    <string name="settings_layout_undo_last_change">Undo last layout change</string>
     <string name="settings_layout_move_up">Move up</string>
     <string name="settings_layout_move_down">Move down</string>
 </resources>

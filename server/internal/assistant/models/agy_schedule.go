@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -47,7 +46,7 @@ func (c *Component) LimitFallbackOrder(ctx context.Context, current Conversation
 	available = slices.DeleteFunc(slices.Clone(available), func(launcher proto.Launcher) bool {
 		return strings.HasPrefix(launcher.Name, "agy@")
 	})
-	autoOrder := autonomy.LimitFallbackOrder(available, current.Launcher, limit)
+	autoOrder := fallback.LimitFallbackOrder(available, current.Launcher, limit)
 	chainSuffix, chainEarlier := c.activeFallbackSplit(ctx, stored, managed, current.Launcher)
 	if len(chainSuffix) == 0 && len(chainEarlier) == 0 {
 		return autoOrder

@@ -36,6 +36,7 @@ const happyView: AssistantInfo = {
   manager, machine_id: "example", conversations: [],
   tasks_kernel: false, timeline_highlights: false, collaboration_roles: false, agents_highlights: false, focused_directions: null, task_detail_tabs: null, rpg_role_icons: null, main_context_menu: null, hide_leader_view_bar: null, labs_seen: [],
   todo_detail_layout: null, verify_drawer: null, review_report: null, sidebar_keep_place: null, code_projects: null,
+  sidebar_derived_click_popover: null,
 };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const noop = () => {};

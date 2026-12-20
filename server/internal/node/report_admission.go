@@ -133,10 +133,11 @@ func (n *Node) forwardBoundReport(ctx context.Context, raw any) ([]byte, error) 
 	if session != r.SessionID || !n.workerReportAllowed(session) {
 		return json.Marshal(reportRefused())
 	}
+	tvOwner := n.captureToolViewOwner(session)
 	result, err := nodeclient.CallBoundReport(ctx, r, session, n.peer.Call)
 	if err != nil {
 		return nil, err
 	}
-	n.toolViews.stripResult(session, r.Name, &result)
+	n.stripToolViewsForOwner(tvOwner, r.Name, &result)
 	return json.Marshal(result)
 }

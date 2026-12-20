@@ -22,6 +22,7 @@ const (
 	PreparedApprovalWithdrawn = "withdrawn"
 	PreparedApprovalExpired   = "expired"
 	PreparedApprovalFailed    = "failed"
+	PreparedApprovalUncertain = "uncertain"
 )
 
 // PreparedApprovalLifecycle holds the durable lifecycle state and same-origin
@@ -141,7 +142,7 @@ func (d *DB) SavePreparedApprovalTracked(ctx context.Context, rec PreparedApprov
 			withdraw_reason = '',
 			updated_at = clock_timestamp()
 		WHERE prepared_approvals.created_at < EXCLUDED.created_at
-		  AND prepared_approvals.state NOT IN ('composing', 'pending', 'executing', 'withdrawn')`,
+		  AND prepared_approvals.state NOT IN ('composing', 'pending', 'executing', 'withdrawn', 'uncertain')`,
 		rec.InteractionID, rec.CreatedAt.UTC(), d.preparedApprovalTTLMicros(rec.ExpiresAt), rec.Family, rec.ToolName,
 		rec.MachineID, rec.SessionID, rec.IdempotencyToken, rec.Envelope,
 		rec.LogicalMachine, rec.LogicalSession, rec.TargetKey, rec.DraftPayloadHash,
@@ -272,7 +273,7 @@ func (d *DB) ReservePreparedApprovalComposingChecked(
 			if samePayload || bySendID.InteractionID != allowReplaceID {
 				return bySendID, byHash, false, nil
 			}
-		case bySendID.State == PreparedApprovalCompleted || bySendID.State == PreparedApprovalExecuting || bySendID.State == PreparedApprovalFailed:
+		case bySendID.State == PreparedApprovalCompleted || bySendID.State == PreparedApprovalExecuting || bySendID.State == PreparedApprovalFailed || bySendID.State == PreparedApprovalUncertain:
 			return bySendID, byHash, false, nil
 		}
 	}
@@ -434,7 +435,7 @@ func findActiveMessageSendByOriginQuerier(
 			  AND logical_machine = ANY($1)
 			  AND logical_session = $2
 			  AND send_id = $3
-			ORDER BY CASE WHEN state IN ('composing', 'executing', 'completed', 'failed') OR (state = 'pending' AND expires_at > clock_timestamp()) THEN 0 ELSE 1 END,
+			ORDER BY CASE WHEN state IN ('composing', 'executing', 'completed', 'failed', 'uncertain') OR (state = 'pending' AND expires_at > clock_timestamp()) THEN 0 ELSE 1 END,
 			         created_at DESC, interaction_id DESC
 			LIMIT 1`,
 			machines, logicalSession, sendID,
@@ -601,7 +602,7 @@ func (d *DB) ClaimPreparedApprovalExecution(ctx context.Context, interactionID s
 // Already-terminal rows (including 'withdrawn') are left untouched so late writes cannot overwrite an honest outcome.
 func (d *DB) FinishPreparedApproval(ctx context.Context, interactionID string, createdAt time.Time, state string) error {
 	switch state {
-	case PreparedApprovalCompleted, PreparedApprovalDenied, PreparedApprovalCancelled, PreparedApprovalExpired, PreparedApprovalFailed:
+	case PreparedApprovalCompleted, PreparedApprovalDenied, PreparedApprovalCancelled, PreparedApprovalExpired, PreparedApprovalFailed, PreparedApprovalUncertain:
 	default:
 		return fmt.Errorf("invalid terminal prepared approval state %q", state)
 	}

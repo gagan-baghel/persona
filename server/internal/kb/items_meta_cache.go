@@ -434,6 +434,10 @@ func (s *Store) itemMetadata(ctx context.Context, kind, id string) (*Item, bool,
 		}
 		return nil, false, nil
 	}
+	return s.itemMetadataAt(ctx, path, info)
+}
+
+func (s *Store) itemMetadataAt(ctx context.Context, path string, info os.FileInfo) (*Item, bool, error) {
 	st := stampOf(info)
 	if it, ok := s.itemMeta.get(path, st); ok {
 		return &it, true, nil
@@ -450,7 +454,9 @@ func (s *Store) itemMetadata(ctx context.Context, kind, id string) (*Item, bool,
 	var wire itemMetadataWire
 	wire.Content.ctx = ctx
 	wire.Content.sum = contentHashOffset
-	dec := json.NewDecoder(ctxReader{ctx: ctx, r: f})
+	// Bound the decode even if the file grows after stat.
+	reader := &io.LimitedReader{R: f, N: info.Size() + 1}
+	dec := json.NewDecoder(ctxReader{ctx: ctx, r: reader})
 	if err := dec.Decode(&wire); err != nil {
 		if ctx.Err() != nil {
 			return nil, false, ctx.Err()
@@ -466,6 +472,9 @@ func (s *Store) itemMetadata(ctx context.Context, kind, id string) (*Item, bool,
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
+	}
+	if reader.N != 1 {
+		return nil, false, nil
 	}
 	it := wire.Item
 	it.contentOmitted = true

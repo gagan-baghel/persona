@@ -189,7 +189,7 @@ func AdmitDirectSwitchAt(ctx context.Context, home, binary string, allowClientIn
 			if summary, _, _ := strings.Cut(rest, "\n"); summary != "" {
 				summary = strings.TrimRight(summary, "\r")
 				if strings.TrimSpace(summary) != "" && !strings.HasPrefix(summary, " ") && !strings.HasPrefix(summary, "\t") {
-					reason = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(summary), ":"), "：")
+					reason = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(summary), ":"), "：") // i18n-ignore: matched, the colon ending a zh-Hans candidate's summary line
 				}
 			}
 		}

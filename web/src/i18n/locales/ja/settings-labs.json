@@ -178,6 +178,8 @@
   "sidebar_derived_nav_activation": "サイドバー、ToDoの詳細、開いているチャットにすぐ反映されます。",
   "sidebar_derived_nav_rollback": "オフにすると標準のサイドバーとナビゲーションにすぐ戻ります。会話や ToDo、セッションは変更されません。",
   "sidebar_derived_nav_saved": "保存しました。接続中のブラウザーにすぐ反映されます。",
+  "sidebar_derived_click_popover_title": "チャット行のクリックで派生作業ポップオーバーを開く",
+  "sidebar_derived_click_popover_hint": "オン（既定）：チャット行をクリックするとチャットを開き、派生エージェントと関連ToDoのポップオーバーも表示します。オフ：クリックではチャットだけを開き、ポップオーバーは行末の派生数エントリから開きます。",
   "sidebar_derived_nav_preview_off": "オフ：チャットとエージェントが一つの列に縦並びで表示されます。",
   "sidebar_derived_nav_preview_on": "オン：メインチャットを上部に固定し、「チャット」「タスク」「ローカル」タブと横のポップオーバー、戻るリンクを表示します。",
   "sidebar_derived_nav_preview_chat": "週次まとめ",

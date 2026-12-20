@@ -75,6 +75,54 @@ func (p *peer) ReceivePeerRecord(l *Link, raw []byte)  { p.receivePeerRecord(l, 
 
 func (p *peer) StopPeerLinks()                 { p.stopPeerLinks() }
 func (p *peer) ClosePeerLinksOf(id string) int { return p.closePeerLinksOf(id) }
+
+// FencePeerLinks closes all active peer links and cancels all peer dialers during STONITH self-fencing.
+func (p *peer) FencePeerLinks() {
+	ms := p.Mesh
+	ms.Mu.Lock()
+	links := make([]*peerLink, 0, len(*ms.Links))
+	for id, l := range *ms.Links {
+		links = append(links, l)
+		delete(*ms.Links, id)
+	}
+	dialers := make([]*peerDialer, 0, len(*ms.Dialers))
+	for id, d := range *ms.Dialers {
+		dialers = append(dialers, d)
+		delete(*ms.Dialers, id)
+	}
+	ms.Mu.Unlock()
+	for _, d := range dialers {
+		if d != nil {
+			d.cancel()
+		}
+	}
+	for _, l := range links {
+		if l != nil {
+			l.close(websocket.StatusPolicyViolation, "dr self-fenced")
+		}
+	}
+}
+
+// ResumePeerDialers restarts paired peer dialers when mesh is running and not self-fenced.
+func (p *peer) ResumePeerDialers() {
+	if p.Host.DRSelfFenced() {
+		return
+	}
+	ms := p.Mesh
+	ms.Mu.Lock()
+	if !(*ms.Running) {
+		ms.Mu.Unlock()
+		return
+	}
+	peers := make([]db.Peer, 0, len(*ms.Peers))
+	for _, pr := range *ms.Peers {
+		peers = append(peers, pr)
+	}
+	ms.Mu.Unlock()
+	for _, pr := range peers {
+		p.startPairedDialer(pr)
+	}
+}
 func (p *peer) DropPeerGeneration(ctx context.Context, expected db.Peer) (bool, error) {
 	return p.dropPeerGeneration(ctx, expected)
 }
@@ -121,6 +169,9 @@ func (p *peer) LinkTunnelDispatcher(next http.Handler) http.Handler {
 
 func (l *Link) RTTMS() int             { return l.rttMS() }
 func (l *Link) SendRecord(rec *Record) { l.sendRecord(rec) }
+func (l *Link) Close(code websocket.StatusCode, reason string) {
+	l.close(code, reason)
+}
 
 func (p *peer) ForgetToken(id string)           { p.forgetToken(id) }
 func (p *peer) ForgetUnknownTokens(hs []string) { p.forgetUnknownTokens(hs) }

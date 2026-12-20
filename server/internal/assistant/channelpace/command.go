@@ -39,14 +39,14 @@ func HandleCommand(ctx context.Context, p CommandPort, b Binding, messageID, tex
 		return true, "", err
 	}
 	switch strings.ToLower(name) {
-	case "/help", "/帮助":
+	case "/help", "/帮助": // i18n-ignore: command alias typed by the user
 		reply(i18n.T(l, "assistant-channels_plugin.help"))
-	case "/main", "/主对话":
+	case "/main", "/主对话": // i18n-ignore: command alias typed by the user
 		if err := applyRoute(channel.TargetMain); err != nil {
 			return routeFailed(err)
 		}
 		reply(i18n.T(l, "assistant-channels_plugin.now_to_main"))
-	case "/new", "/新对话":
+	case "/new", "/新对话": // i18n-ignore: command alias typed by the user
 		// In a thread it starts the thread over; the channel's target stays where it is.
 		threaded := b.IsThread()
 		if err := applyRoute(channel.TargetNew); err != nil {
@@ -61,7 +61,7 @@ func HandleCommand(ctx context.Context, p CommandPort, b Binding, messageID, tex
 			return true, "", nil
 		}
 		return false, rest, nil // "/new help me…": the rest starts it
-	case "/stop", "/停":
+	case "/stop", "/停": // i18n-ignore: command alias typed by the user
 		rt, err := Route(ctx, p, b, plugin(), channel.Message{})
 		if !p.ThreadBindingCurrent(b) {
 			return true, "", ErrAdmissionChanged
@@ -89,7 +89,7 @@ func HandleCommand(ctx context.Context, p CommandPort, b Binding, messageID, tex
 			p.Typing(ctx, id, false)
 			reply(i18n.T(l, "assistant-channels_plugin.stopped"))
 		}
-	case "/status", "/状态":
+	case "/status", "/状态": // i18n-ignore: command alias typed by the user
 		reply(StatusText(ctx, p, b, plugin()))
 	default:
 		return false, text, nil

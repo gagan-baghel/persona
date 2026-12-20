@@ -158,22 +158,3 @@ func TestOrcaScreenRefreshHint(t *testing.T) {
 		t.Fatalf("herdr screen = %v, %v", res, err)
 	}
 }
-
-// Where the screen begins in the output: blank lines passed over, a prompt read without its typed text, the latest of
-// equal places; no place at all keeps all the output above the screen.
-func TestAboveScreen(t *testing.T) {
-	for _, c := range []struct {
-		name            string
-		out, shown, all []string
-	}{
-		{"blank lines", []string{"a", "b", "", "c", "$ ls"}, []string{"b", "c", "$"}, []string{"a", "b", "c", "$"}},
-		{"repeats", []string{"x", "y", "x", "y", "z"}, []string{"x", "y", "z"}, []string{"x", "y", "x", "y", "z"}},
-		{"latest", []string{"p", "q", "p", "q"}, []string{"p", "q"}, []string{"p", "q", "p", "q"}},
-		{"no place", []string{"a", "b"}, []string{"c", "d"}, []string{"a", "b", "c", "d"}},
-		{"empty screen", []string{"a", "b"}, nil, []string{"a", "b"}},
-	} {
-		if got := aboveScreen(c.out, c.shown); !slices.Equal(got, c.all) {
-			t.Errorf("%s: %q", c.name, got)
-		}
-	}
-}

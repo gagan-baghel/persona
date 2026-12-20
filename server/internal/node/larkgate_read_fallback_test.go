@@ -43,15 +43,6 @@ var larkReadFallbackWrites = []struct {
 	{"exit status in a path", `for d in AAA; do lark-cli api GET /open-apis/docx/v1/documents/$d$?/raw_content; done`, 1},
 }
 
-func TestLarkReadFallbackBypass(t *testing.T) {
-	for _, tc := range larkReadFallbackReads {
-		t.Run("read/"+tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, 0) })
-	}
-	for _, tc := range larkReadFallbackWrites {
-		t.Run("write/"+tc.name, func(t *testing.T) { assertAssistantBypassClassification(t, tc.command, tc.bypassCards) })
-	}
-}
-
 // Outside bypassPermissions the gate lets the reads run (or leaves a loop to the conversation's own permission mode)
 // without a Lark card, and still asks about every write.
 func TestLarkReadFallbackDefaultMode(t *testing.T) {

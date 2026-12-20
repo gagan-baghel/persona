@@ -53,6 +53,7 @@ module openai-speech
 module deepseek-speech
 module outbound-style
 module proposal-brief
+module captures
 # Module roots, standard extensions and portable driver clients.
 go server/extensions/briefing briefing
 go server/extensions/cache-monitor cache-monitor
@@ -234,6 +235,7 @@ go server/internal/assistant/autocompact core
 go server/internal/assistant/autofresh core
 go server/internal/assistant/autonomy core
 go server/internal/assistant/autonomy/integration core
+go server/internal/assistant/autonomy/taint core
 go server/internal/assistant/autopull core
 go server/internal/assistant/availability core
 go server/internal/assistant/behaviorevents core
@@ -549,6 +551,7 @@ go server/internal/assistant/sessionspatch core
 go server/internal/assistant/settingcard core
 go server/internal/assistant/settings core
 go server/internal/assistant/settings/doneclose core
+go server/internal/assistant/settings/idlecompact core
 go server/internal/assistant/settings/integration core
 go server/internal/assistant/settings/modelprose core
 go server/internal/assistant/settingsmeta core
@@ -695,8 +698,12 @@ go server/internal/builtinext core
 go server/internal/bus core
 go server/internal/buswire core
 go server/internal/cachewarm core
+go server/internal/captureshost core
+go server/internal/captureshost/adapt core
 go server/internal/captureswire core
+go server/internal/capturetext core
 go server/internal/carrier core
+go server/internal/causaltrace core
 go server/internal/changelogwire core
 go server/internal/channel core
 go server/internal/channel/conformance core
@@ -799,6 +806,7 @@ go server/internal/hub/extterminal core
 go server/internal/hub/extterminal/extsocket core
 go server/internal/hub/extterminal/extsocket/extsockettest core
 go server/internal/hub/federation core
+go server/internal/hub/federation/integration core
 go server/internal/hub/httpauth core
 go server/internal/hub/hubttft core
 go server/internal/hub/inboxdelta core
@@ -971,6 +979,7 @@ go server/internal/noderunner/runnerproto core
 go server/internal/nodesign core
 go server/internal/nodeupdate core
 go server/internal/operations/backup core
+go server/internal/operations/dr core
 go server/internal/operations/profileexport core
 go server/internal/operations/recovery core
 go server/internal/orcart core
@@ -1037,6 +1046,7 @@ go server/internal/shareproxy core
 go server/internal/shellcmd core
 go server/internal/shellread core
 go server/internal/slowlinksoak core
+go server/internal/softfail core
 go server/internal/spacedoc core
 go server/internal/spacedoc/spacedocadapt core
 go server/internal/spendcap core
@@ -1078,6 +1088,7 @@ go server/internal/update core
 go server/internal/update/updatetest core
 go server/internal/updatelayers core
 go server/internal/upgrade core
+go server/internal/upgrade/cutovertrace core
 go server/internal/usagemeter core
 go server/internal/usagemeter/local core
 go server/internal/usagesource core
@@ -1088,6 +1099,7 @@ go server/internal/webasset/precompress core
 go server/internal/webpush core
 go server/internal/webpush/webpushtest core
 go server/internal/wireids core
+go server/internal/workflowbudget core
 go server/internal/workspaceboard core
 go server/internal/workspacenaming core
 go server/internal/workspacenaming/workspacenamingtest core

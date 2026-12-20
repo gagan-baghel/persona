@@ -192,7 +192,10 @@ func (s *Service) executeOwnerTodoHandoff(ctx context.Context, todoID string, re
 	if (req.Rerun || req.Tier != "" || req.Speed != "") && !s.collaborationRolesEnabled(ctx) {
 		return nil, http.StatusConflict, "collaboration_roles_disabled", i18n.Err("assistant-model_profiles.err_roles_disabled")
 	}
-	todo, ok := s.todoNow(todoID)
+	todo, ok, err := s.todo(ctx, todoID)
+	if err != nil {
+		return nil, http.StatusServiceUnavailable, "handoff_unavailable", err
+	}
 	if !ok {
 		return nil, http.StatusNotFound, "todo_not_found", i18n.Err("assistant-todos.not_found")
 	}
@@ -490,7 +493,10 @@ func (s *Service) rejectPlannedHandoff(ctx context.Context, task *PlanTask, caus
 }
 
 func (s *Service) recheckContinuationSnapshot(ctx context.Context, task *PlanTask, snapshot TodoContextHandoff) (Todo, error) {
-	todo, ok := s.todoNow(snapshot.TodoID.String())
+	todo, ok, err := s.todo(ctx, snapshot.TodoID.String())
+	if err != nil {
+		return Todo{}, err
+	}
 	if !ok {
 		return Todo{}, errors.New("to-do disappeared during handoff")
 	}

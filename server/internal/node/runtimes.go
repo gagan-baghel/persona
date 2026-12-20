@@ -91,15 +91,16 @@ type runtimeHello struct {
 		Start bool `json:"start"`
 		Send  bool `json:"send"`
 		// Steer: session.send accepts steer: true to steer a running turn mid-turn instead of queueing.
-		Steer        bool `json:"steer"`
-		Interrupt    bool `json:"interrupt"`
-		Rename       bool `json:"rename"`
-		Close        bool `json:"close"`
-		Rewind       bool `json:"rewind"`
-		Fork         bool `json:"fork"`
-		Input        bool `json:"input"` // session.input types one line into a particular waiting command
-		QueueEdit    bool `json:"queue_edit"`
-		QueueSendNow bool `json:"queue_send_now"`
+		Steer           bool `json:"steer"`
+		Interrupt       bool `json:"interrupt"`
+		Rename          bool `json:"rename"`
+		Close           bool `json:"close"`
+		ReversibleClose bool `json:"reversible_close,omitempty"`
+		Rewind          bool `json:"rewind"`
+		Fork            bool `json:"fork"`
+		Input           bool `json:"input"` // session.input types one line into a particular waiting command
+		QueueEdit       bool `json:"queue_edit"`
+		QueueSendNow    bool `json:"queue_send_now"`
 		// Assistant: its launcher may run the Persona assistant (assistant_runtime.go; docs/integrations/runtimes.md "Assistant").
 		Assistant bool `json:"assistant"`
 		// RemoteAgent: the assistant runtime runs remotely (cloud API / extension backend) without local filesystem
@@ -155,6 +156,7 @@ type runtimeHello struct {
 		BinaryUpdate bool `json:"binary_update,omitempty"`
 		// VerifySession: session.verify checks on demand whether a session is active, closing the Turn-1 polling gap and revoking archived/deleted sessions immediately.
 		VerifySession bool `json:"verify_session,omitempty"`
+		ProbeOwner    bool `json:"probe_owner,omitempty"`
 		// ResolveCall: session.resolve_call correlates an active tool call to one live session when MCP _meta/OS env is unavailable; fails closed on zero/multiple matches.
 		ResolveCall bool `json:"resolve_call,omitempty"`
 		DriverSPI   bool `json:"driver_spi,omitempty"` // W7 driver.* namespace (invoke/usage/checkpoint/restore)
@@ -214,7 +216,8 @@ type runtimeConn struct {
 	stopCauses map[string]proto.StopCause
 	// closed tracks sessions whose session.close RPC already succeeded on this connection until a post-close
 	// runtime.sessions snapshot removes or marks them offline/archived (bridging debounced or in-flight pre-close lists).
-	closed map[string]bool
+	closed   map[string]bool
+	closeGen map[string]uint64
 	// pendingPlanModes records approved plan target modes awaiting post-apply mode.set confirmation from the runtime.
 	pendingPlanModes map[string]pendingPlanMode
 	codexThreads     map[string]string
@@ -260,6 +263,8 @@ type runtimeConn struct {
 	sessionProcIDs map[int]osproc.ProcIdentity // OS start identity per session worker PID (anti-reuse)
 	// superseded is true once a newer runtime.hello of the same runtime replaced this conn as stale (guarded by runtimeRegistry.mu).
 	superseded bool
+	acceptedAt time.Time
+	profileGen uint64
 	// Per-connection ordered runtime.hub delivery state (guarded by h.mu). hubHolders counts in-flight hellos gating
 	// notifications between registerRuntime and the hello-reply write (rpc.AfterReply), so hub events never precede the reply.
 	hubHolders       int
@@ -357,6 +362,24 @@ func (h *runtimeConn) supportsVerifySession() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.ready && h.daemon == "" && h.hello.Caps.VerifySession
+}
+
+func (h *runtimeConn) supportsProbeOwner() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.ready && h.daemon == "" && h.hello.Caps.VerifySession && h.hello.Caps.ProbeOwner
+}
+
+func (h *runtimeConn) profileGeneration() uint64 {
+	if h == nil {
+		return 0
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.profileGen
 }
 
 // supportsResolveCall reports whether the runtime answers session.resolve_call for live-step attribution.

@@ -28,6 +28,8 @@ type record struct {
 	Neighbors              []neighbor      `json:"neighbors,omitempty"`
 	Center                 string          `json:"center,omitempty"`
 	Term                   int64           `json:"term,omitempty"`
+	Instance               string          `json:"instance,omitempty"`
+	CenterInstance         string          `json:"center_instance,omitempty"`
 	Machines               []recMachine    `json:"machines,omitempty"`
 	AppOrigins             []string        `json:"app_origins,omitempty"`
 	ShareOrigins           []string        `json:"share_origins,omitempty"`

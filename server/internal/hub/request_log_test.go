@@ -170,8 +170,9 @@ func TestRelayedServerErrorStaysOutOfTheLog(t *testing.T) {
 			return ""
 		}
 		eventually(t, 5*time.Second, path+"'s request line", func() bool { return logged() != "" })
-		if line := logged(); !strings.HasSuffix(line, ")") {
-			t.Errorf("%s: %s", path, line)
+		line, _, _ := strings.Cut(logged(), " trace_id=")
+		if !strings.HasSuffix(line, ")") {
+			t.Errorf("%s: %s", path, logged())
 		}
 	}
 	mu.Lock()

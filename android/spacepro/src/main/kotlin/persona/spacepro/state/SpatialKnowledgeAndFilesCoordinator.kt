@@ -36,7 +36,6 @@ import persona.core.contracts.api.TopicPoint
 import persona.core.demo.DemoHub
 import persona.core.domain.ShareRedact
 import persona.core.hub.HubFailure
-import persona.core.hub.HttpKnowledgeRepository
 import persona.core.hub.HubSessionFiles
 import persona.core.hub.OkHttpHubConnection
 
@@ -749,16 +748,20 @@ object SpatialKnowledgeFilesModel {
                 date = "2026-12-17",
             ),
         )
+        val demoBranch = "feat/${sessionKey.sessionId.take(12)}"
         return SpatialSessionFilesState(
             status = SessionGitStatus(
                 isRepo = true,
-                branch = "feat/${sessionKey.sessionId.take(12)}",
+                branch = demoBranch,
+                upstream = "origin/$demoBranch",
                 ahead = 2,
-                behind = 0,
+                behind = 1,
+                stashes = 1,
                 files = files,
                 commits = commits,
             ),
             commits = commits,
+            gitWriteSupported = true,
         )
     }
 
@@ -1009,10 +1012,8 @@ internal class SpatialKnowledgeAndFilesCoordinator(
     private val nowMs: () -> Long = System::currentTimeMillis,
     private val searchDebounceMs: Long = SEARCH_DEBOUNCE_MS,
 ) {
-    private var knowledgeListJob: Job? = null
-    private var knowledgeSearchJob: Job? = null
-    private var knowledgeDetailJob: Job? = null
     private val sessionFilesJobs = mutableMapOf<SessionKey, Job>()
+    private val sessionFilesSeq = mutableMapOf<SessionKey, Long>()
     private val sessionDiffJobs = mutableMapOf<SessionKey, Job>()
     private val sessionDiffSeq = mutableMapOf<SessionKey, Long>()
     private val sessionDirJobs = mutableMapOf<SessionKey, Job>()
@@ -1029,14 +1030,9 @@ internal class SpatialKnowledgeAndFilesCoordinator(
 
     /** Cancels all in-flight jobs on hub teardown; caller MUST hold [hubStorageLock]. */
     fun clearLocked() {
-        knowledgeListJob?.cancel()
-        knowledgeListJob = null
-        knowledgeSearchJob?.cancel()
-        knowledgeSearchJob = null
-        knowledgeDetailJob?.cancel()
-        knowledgeDetailJob = null
         sessionFilesJobs.values.forEach { it.cancel() }
         sessionFilesJobs.clear()
+        sessionFilesSeq.clear()
         sessionDiffJobs.values.forEach { it.cancel() }
         sessionDiffJobs.clear()
         sessionDiffSeq.clear()
@@ -1052,330 +1048,35 @@ internal class SpatialKnowledgeAndFilesCoordinator(
         sessionFindIndexCache.clear()
     }
 
-    fun selectKnowledgeKind(kind: KnowledgeKind) {
-        synchronized(hubStorageLock) {
-            knowledgeDetailJob?.cancel()
-            knowledgeDetailJob = null
-            knowledgeListJob?.cancel()
-            knowledgeListJob = null
-            knowledgeSearchJob?.cancel()
-            knowledgeSearchJob = null
-            state.update {
-                it.copy(
-                    knowledge = it.knowledge.copy(
-                        selectedKind = kind,
-                        entries = emptyList(),
-                        searchQuery = "",
-                        searchHits = emptyList(),
-                        searching = false,
-                        searchError = null,
-                        selectedEntryKey = null,
-                        selectedDetail = null,
-                        detailLoading = false,
-                        error = null,
-                    ),
-                )
-            }
-        }
-        refreshKnowledge(kind)
-    }
-
-    fun refreshKnowledge(kind: KnowledgeKind = state.value.knowledge.selectedKind) {
-        val hubGen: Long
-        val connection: OkHttpHubConnection?
-        val demo: DemoHub?
-        val scope: CoroutineScope
-        val hubScope: HubScope?
-        val token: String?
-        val baseUrl: String?
-        synchronized(hubStorageLock) {
-            hubGen = currentGenLocked()
-            connection = activeLiveConnectionLocked()
-            demo = activeDemoHubLocked()
-            scope = activeScopeLocked() ?: defaultScope
-            hubScope = activeHubScopeLocked()
-            token = activeTokenLocked()
-            baseUrl = connection?.route?.value?.endpoint?.url ?: activeHubUrlLocked()
-            knowledgeListJob?.cancel()
-            state.update {
-                it.copy(knowledge = it.knowledge.copy(selectedKind = kind, loading = true, error = null))
-            }
-        }
-
-        if (demo != null && connection == null) {
-            state.update {
-                it.copy(
-                    knowledge = it.knowledge.copy(
-                        selectedKind = kind,
-                        entries = SpatialKnowledgeFilesModel.demoEntries(kind),
+    /**
+     * Cancels any in-flight Git status/diff refresh for [sessionKey] and advances their sequence
+     * tokens so no pre-write GET can overwrite a newer Git write result. Caller MUST hold
+     * [hubStorageLock]. Returns true if an active status refresh job was cancelled.
+     */
+    internal fun invalidateSessionFilesRefreshLocked(sessionKey: SessionKey): Boolean {
+        val activeRefresh = sessionFilesJobs.remove(sessionKey)
+        val cancelledRefresh = activeRefresh?.isActive == true
+        activeRefresh?.cancel()
+        sessionFilesSeq[sessionKey] = (sessionFilesSeq[sessionKey] ?: 0L) + 1L
+        sessionDiffJobs.remove(sessionKey)?.cancel()
+        sessionDiffSeq[sessionKey] = (sessionDiffSeq[sessionKey] ?: 0L) + 1L
+        state.update { current ->
+            val prev = current.sessionFilesBySession[sessionKey] ?: return@update current
+            if (!prev.loading && !prev.diffLoading) return@update current
+            val clearInFlightDiff = prev.diffLoading
+            current.copy(
+                sessionFilesBySession = current.sessionFilesBySession + (
+                    sessionKey to prev.copy(
                         loading = false,
-                        error = null,
-                    ),
-                )
-            }
-            return
-        }
-
-        if (connection == null || hubScope == null || token == null || baseUrl == null) {
-            state.update { it.copy(knowledge = it.knowledge.copy(loading = false)) }
-            return
-        }
-
-        val job = scope.launch(Dispatchers.IO) {
-            val result = runCatching {
-                val repo = HttpKnowledgeRepository(
-                    scope = hubScope,
-                    baseUrl = baseUrl,
-                    token = token,
-                    client = connection.http.client,
-                    isCurrent = { isCurrentLiveConnection(hubGen, connection) },
-                )
-                repo.list(kind).items
-            }
-            synchronized(hubStorageLock) {
-                if (currentGenLocked() != hubGen || activeLiveConnectionLocked() !== connection) return@launch
-                result.onSuccess { entries ->
-                    state.update { current ->
-                        if (current.knowledge.selectedKind != kind) return@update current
-                        current.copy(
-                            knowledge = current.knowledge.copy(
-                                entries = entries,
-                                loading = false,
-                                error = null,
-                            ),
-                        )
-                    }
-                }.onFailure { err ->
-                    if (err is CancellationException) throw err
-                    state.update { current ->
-                        current.copy(
-                            knowledge = current.knowledge.copy(
-                                loading = false,
-                                error = SpatialErrorFormatting.formatUserFacingError(err, current.selectedLanguageTag),
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-        synchronized(hubStorageLock) {
-            if (currentGenLocked() == hubGen && activeLiveConnectionLocked() === connection) {
-                knowledgeListJob = job
-            } else {
-                job.cancel()
-            }
-        }
-    }
-
-    fun updateKnowledgeSearch(query: String) {
-        val trimmed = query.trim()
-        val hubGen: Long
-        val connection: OkHttpHubConnection?
-        val demo: DemoHub?
-        val scope: CoroutineScope
-        val hubScope: HubScope?
-        val token: String?
-        val baseUrl: String?
-        synchronized(hubStorageLock) {
-            hubGen = currentGenLocked()
-            connection = activeLiveConnectionLocked()
-            demo = activeDemoHubLocked()
-            scope = activeScopeLocked() ?: defaultScope
-            hubScope = activeHubScopeLocked()
-            token = activeTokenLocked()
-            baseUrl = connection?.route?.value?.endpoint?.url ?: activeHubUrlLocked()
-            knowledgeSearchJob?.cancel()
-            state.update {
-                it.copy(
-                    knowledge = it.knowledge.copy(
-                        searchQuery = query,
-                        searchHits = emptyList(),
-                        searching = trimmed.isNotEmpty() && connection != null,
-                        searchError = null,
-                    ),
-                )
-            }
-        }
-        if (trimmed.isEmpty()) return
-
-        if (demo != null && connection == null) {
-            state.update {
-                it.copy(
-                    knowledge = it.knowledge.copy(
-                        searchHits = SpatialKnowledgeFilesModel.demoSearch(trimmed),
-                        searching = false,
-                        searchError = null,
-                    ),
-                )
-            }
-            return
-        }
-
-        if (connection == null || hubScope == null || token == null || baseUrl == null) {
-            state.update { it.copy(knowledge = it.knowledge.copy(searching = false, searchError = null)) }
-            return
-        }
-
-        val job = scope.launch(Dispatchers.IO) {
-            delay(SEARCH_DEBOUNCE_MS)
-            val result = runCatching {
-                val repo = HttpKnowledgeRepository(
-                    scope = hubScope,
-                    baseUrl = baseUrl,
-                    token = token,
-                    client = connection.http.client,
-                    isCurrent = { isCurrentLiveConnection(hubGen, connection) },
-                )
-                repo.search(trimmed)
-            }
-            val err = result.exceptionOrNull()
-            if (err is CancellationException) throw err
-            synchronized(hubStorageLock) {
-                if (currentGenLocked() != hubGen || activeLiveConnectionLocked() !== connection) return@launch
-                state.update { current ->
-                    if (current.knowledge.searchQuery.trim() != trimmed) return@update current
-                    if (result.isSuccess) {
-                        current.copy(
-                            knowledge = current.knowledge.copy(
-                                searchHits = result.getOrThrow(),
-                                searching = false,
-                                searchError = null,
-                            ),
-                        )
-                    } else {
-                        current.copy(
-                            knowledge = current.knowledge.copy(
-                                searchHits = emptyList(),
-                                searching = false,
-                                searchError = SpatialErrorFormatting.formatUserFacingError(
-                                    err!!,
-                                    current.selectedLanguageTag,
-                                ),
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-        synchronized(hubStorageLock) {
-            if (currentGenLocked() == hubGen && activeLiveConnectionLocked() === connection) {
-                knowledgeSearchJob = job
-            } else {
-                job.cancel()
-            }
-        }
-    }
-
-    fun openKnowledgeEntry(kind: KnowledgeKind, id: String) {
-        if (id.isBlank()) return
-        val key = "${kind.wire}/$id"
-        val hubGen: Long
-        val connection: OkHttpHubConnection?
-        val demo: DemoHub?
-        val scope: CoroutineScope
-        val hubScope: HubScope?
-        val token: String?
-        val baseUrl: String?
-        synchronized(hubStorageLock) {
-            hubGen = currentGenLocked()
-            connection = activeLiveConnectionLocked()
-            demo = activeDemoHubLocked()
-            scope = activeScopeLocked() ?: defaultScope
-            hubScope = activeHubScopeLocked()
-            token = activeTokenLocked()
-            baseUrl = connection?.route?.value?.endpoint?.url ?: activeHubUrlLocked()
-            knowledgeDetailJob?.cancel()
-            state.update {
-                it.copy(
-                    knowledge = it.knowledge.copy(
-                        selectedEntryKey = key,
-                        selectedDetail = null,
-                        detailLoading = true,
-                        error = null,
-                    ),
-                )
-            }
-        }
-
-        if (demo != null && connection == null) {
-            state.update {
-                it.copy(
-                    knowledge = it.knowledge.copy(
-                        selectedEntryKey = key,
-                        selectedDetail = SpatialKnowledgeFilesModel.demoDetail(kind, id),
-                        detailLoading = false,
-                        error = null,
-                    ),
-                )
-            }
-            return
-        }
-
-        if (connection == null || hubScope == null || token == null || baseUrl == null) {
-            state.update { it.copy(knowledge = it.knowledge.copy(detailLoading = false)) }
-            return
-        }
-
-        val job = scope.launch(Dispatchers.IO) {
-            val result = runCatching {
-                val repo = HttpKnowledgeRepository(
-                    scope = hubScope,
-                    baseUrl = baseUrl,
-                    token = token,
-                    client = connection.http.client,
-                    isCurrent = { isCurrentLiveConnection(hubGen, connection) },
-                )
-                repo.entry(kind, id)
-            }
-            synchronized(hubStorageLock) {
-                if (currentGenLocked() != hubGen || activeLiveConnectionLocked() !== connection) return@launch
-                result.onSuccess { detail ->
-                    state.update { current ->
-                        if (current.knowledge.selectedEntryKey != key) return@update current
-                        current.copy(
-                            knowledge = current.knowledge.copy(
-                                selectedDetail = detail,
-                                detailLoading = false,
-                                error = null,
-                            ),
-                        )
-                    }
-                }.onFailure { err ->
-                    if (err is CancellationException) throw err
-                    state.update { current ->
-                        current.copy(
-                            knowledge = current.knowledge.copy(
-                                detailLoading = false,
-                                error = SpatialErrorFormatting.formatUserFacingError(err, current.selectedLanguageTag),
-                            ),
-                        )
-                    }
-                }
-            }
-        }
-        synchronized(hubStorageLock) {
-            if (currentGenLocked() == hubGen && activeLiveConnectionLocked() === connection) {
-                knowledgeDetailJob = job
-            } else {
-                job.cancel()
-            }
-        }
-    }
-
-    fun closeKnowledgeEntry() {
-        synchronized(hubStorageLock) {
-            knowledgeDetailJob?.cancel()
-            knowledgeDetailJob = null
-        }
-        state.update {
-            it.copy(
-                knowledge = it.knowledge.copy(
-                    selectedEntryKey = null,
-                    selectedDetail = null,
-                    detailLoading = false,
+                        diffLoading = false,
+                        selectedDiffPath = if (clearInFlightDiff) null else prev.selectedDiffPath,
+                        selectedDiffStaged = if (clearInFlightDiff) false else prev.selectedDiffStaged,
+                        selectedDiff = if (clearInFlightDiff) null else prev.selectedDiff,
+                    )
                 ),
             )
         }
+        return cancelledRefresh
     }
 
     fun refreshSessionFiles(sessionKey: SessionKey, expectedHubGen: Long? = null) {
@@ -1385,15 +1086,19 @@ internal class SpatialKnowledgeAndFilesCoordinator(
         val demo: DemoHub?
         val scope: CoroutineScope
         val cwd: String
+        val filesSeq: Long
         synchronized(hubStorageLock) {
             hubGen = currentGenLocked()
             if (expectedHubGen != null && hubGen != expectedHubGen) return
+            if (state.value.sessionFilesBySession[sessionKey]?.gitWriteBusy == true) return
             connection = activeLiveConnectionLocked()
             demo = activeDemoHubLocked()
             filesApi = if (demo != null && connection == null) null else sessionFilesProvider(connection)
             scope = activeScopeLocked() ?: defaultScope
             cwd = state.value.sessions.firstOrNull { it.key == sessionKey }?.cwd.orEmpty()
             sessionFilesJobs.remove(sessionKey)?.cancel()
+            filesSeq = (sessionFilesSeq[sessionKey] ?: 0L) + 1L
+            sessionFilesSeq[sessionKey] = filesSeq
             state.update { current ->
                 val prev = current.sessionFilesBySession[sessionKey] ?: SpatialSessionFilesState()
                 current.copy(
@@ -1405,73 +1110,85 @@ internal class SpatialKnowledgeAndFilesCoordinator(
 
         if (demo != null && connection == null) {
             val demoFiles = SpatialKnowledgeFilesModel.demoSessionFiles(sessionKey)
-            state.update { current ->
-                val prev = current.sessionFilesBySession[sessionKey] ?: SpatialSessionFilesState()
-                current.copy(
-                    sessionFilesBySession = current.sessionFilesBySession + (
-                        sessionKey to prev.copy(
-                            status = demoFiles.status,
-                            commits = demoFiles.commits,
-                            loading = false,
-                            error = null,
-                        )
-                    ),
-                )
+            synchronized(hubStorageLock) {
+                if (currentGenLocked() != hubGen || sessionFilesSeq[sessionKey] != filesSeq) return
+                state.update { current ->
+                    val prev = current.sessionFilesBySession[sessionKey] ?: SpatialSessionFilesState()
+                    current.copy(
+                        sessionFilesBySession = current.sessionFilesBySession + (
+                            sessionKey to prev.copy(
+                                status = prev.status ?: demoFiles.status,
+                                commits = prev.commits.ifEmpty { demoFiles.commits },
+                                gitWriteSupported = true,
+                                loading = false,
+                                error = null,
+                            )
+                        ),
+                    )
+                }
             }
             return
         }
 
         if (filesApi == null || cwd.isBlank()) {
-            state.update { current ->
-                val prev = current.sessionFilesBySession[sessionKey] ?: SpatialSessionFilesState()
-                current.copy(
-                    sessionFilesBySession = current.sessionFilesBySession +
-                        (sessionKey to prev.copy(loading = false)),
-                )
+            synchronized(hubStorageLock) {
+                if (currentGenLocked() != hubGen || sessionFilesSeq[sessionKey] != filesSeq) return
+                state.update { current ->
+                    val prev = current.sessionFilesBySession[sessionKey] ?: SpatialSessionFilesState()
+                    current.copy(
+                        sessionFilesBySession = current.sessionFilesBySession +
+                            (sessionKey to prev.copy(loading = false)),
+                    )
+                }
             }
             return
         }
 
         val job = scope.launch(Dispatchers.IO) {
             val result = runCatching {
+                val writable = filesApi.writesGit(sessionKey.machineId)
                 coroutineScope {
                     val statusReq = async { filesApi.status(sessionKey.machineId, cwd) }
                     val logReq = async { runCatching { filesApi.log(sessionKey.machineId, cwd, skip = 0, limit = 15).commits }.getOrNull() }
                     val status = statusReq.await()
                     val commits = logReq.await()?.takeIf { it.isNotEmpty() } ?: status.commits
-                    status to commits
+                    Triple(status, commits, writable)
                 }
             }
+            val err = result.exceptionOrNull()
+            if (err is CancellationException) throw err
             synchronized(hubStorageLock) {
                 if (currentGenLocked() != hubGen || activeLiveConnectionLocked() !== connection) return@launch
-                result.onSuccess { (status, commits) ->
+                if (sessionFilesSeq[sessionKey] != filesSeq) return@launch
+                if (state.value.sessionFilesBySession[sessionKey]?.gitWriteBusy == true) return@launch
+                sessionFilesJobs.remove(sessionKey)
+                result.onSuccess { (status, commits, writable) ->
                     state.update { current ->
                         val prev = current.sessionFilesBySession[sessionKey] ?: SpatialSessionFilesState()
-                        val stillPresent = prev.selectedDiffPath?.takeIf { path ->
-                            status.files.any { it.path == path }
-                        }
+                        val reconciled = SpatialGitWriteModel.reconcileSelectedDiff(prev, status)
                         current.copy(
                             sessionFilesBySession = current.sessionFilesBySession + (
                                 sessionKey to prev.copy(
                                     status = status,
                                     commits = commits,
-                                    selectedDiffPath = stillPresent,
-                                    selectedDiff = if (stillPresent != null) prev.selectedDiff else null,
+                                    gitWriteSupported = writable,
+                                    selectedDiffPath = reconciled.selectedDiffPath,
+                                    selectedDiffStaged = reconciled.selectedDiffStaged,
+                                    selectedDiff = reconciled.selectedDiff,
                                     loading = false,
                                     error = null,
                                 )
                             ),
                         )
                     }
-                }.onFailure { err ->
-                    if (err is CancellationException) throw err
+                }.onFailure { failure ->
                     state.update { current ->
                         val prev = current.sessionFilesBySession[sessionKey] ?: SpatialSessionFilesState()
                         current.copy(
                             sessionFilesBySession = current.sessionFilesBySession + (
                                 sessionKey to prev.copy(
                                     loading = false,
-                                    error = SpatialErrorFormatting.formatUserFacingError(err, current.selectedLanguageTag),
+                                    error = SpatialErrorFormatting.formatUserFacingError(failure, current.selectedLanguageTag),
                                 )
                             ),
                         )
@@ -1480,8 +1197,13 @@ internal class SpatialKnowledgeAndFilesCoordinator(
             }
         }
         synchronized(hubStorageLock) {
-            if (currentGenLocked() == hubGen && activeLiveConnectionLocked() === connection) {
-                sessionFilesJobs[sessionKey] = job
+            if (currentGenLocked() == hubGen &&
+                activeLiveConnectionLocked() === connection &&
+                sessionFilesSeq[sessionKey] == filesSeq
+            ) {
+                if (job.isActive) {
+                    sessionFilesJobs[sessionKey] = job
+                }
             } else {
                 job.cancel()
             }

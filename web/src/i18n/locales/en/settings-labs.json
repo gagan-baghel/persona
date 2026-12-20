@@ -185,6 +185,8 @@
   "sidebar_derived_nav_activation": "Immediately in the sidebar, to-do details, and open conversations.",
   "sidebar_derived_nav_rollback": "Turn it off to restore the default sidebar and navigation immediately. No conversations, to-dos, or sessions are altered.",
   "sidebar_derived_nav_saved": "Saved. Connected browsers update immediately.",
+  "sidebar_derived_click_popover_title": "Open derived work popover when clicking a chat row",
+  "sidebar_derived_click_popover_hint": "On (default): clicking a chat row opens the chat and its derived Agents and to-dos popover. Off: the click only opens the chat; use the derived count at the row's end to open the popover.",
   "sidebar_derived_nav_preview_off": "Off: Persona chats and Agents stack in a single column.",
   "sidebar_derived_nav_preview_on": "On: Main chat stays pinned above Chats, Dispatched, and Local tabs with side popovers and back links.",
   "sidebar_derived_nav_preview_chat": "Weekly recap",

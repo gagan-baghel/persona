@@ -5,6 +5,7 @@ export const ASSISTANT_LABS = ["timeline_highlights", "agents_highlights", COLLA
 export const UI_LABS = [
   "focused_directions", "task_detail_tabs", "rpg_role_icons", "main_context_menu",
   "todo_detail_layout", "verify_drawer", "review_report", "sidebar_keep_place", "code_projects",
+  "sidebar_derived_click_popover",
 ] as const;
 // The Health trial is shown inside Labs without a startup badge.
 export type UILabId = (typeof UI_LABS)[number] | "health_main_chat";

@@ -50,6 +50,10 @@ func FromSettings(c featurechannel.Channel, labs assistantwire.UILabs, r Record,
 		}
 		delete(all, field.name)
 	}
+	// Auxiliary Labs choices refine a registered feature but are not feature choices, so they never drive the registry.
+	for name := range auxiliaryLabFields {
+		delete(all, name)
+	}
 	for name := range all {
 		if _, retired := retiredSettingNames[name]; retired {
 			continue
@@ -91,3 +95,7 @@ func toggle(on bool) featurechannel.Toggle {
 	}
 	return featurechannel.ToggleOff()
 }
+
+// auxiliaryLabFields lists UILabs choices that refine a registered feature but are not feature choices; they still
+// round-trip through the profile and persona_settings, just not the channel registry.
+var auxiliaryLabFields = map[string]struct{}{"sidebar_derived_click_popover": {}}

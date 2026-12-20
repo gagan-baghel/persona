@@ -643,10 +643,11 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 					"assistant": false, "guest": isGuest}
 				n.putMCPCallerCwd(c, params, auth.sessionID)
 				n.putSourcePermission(c, params, auth.sessionID, req.Name, req.Args)
+				tvOwner := n.captureToolViewOwner(auth.sessionID)
 				if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
 					return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: "+err.Error(), 0)
 				}
-				n.toolViews.stripResult(auth.sessionID, req.Name, &res)
+				n.stripToolViewsForOwner(tvOwner, req.Name, &res)
 				return res
 			}
 		}
@@ -717,10 +718,11 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 			if origin := n.assistantOrigin(session); origin != "" {
 				params["origin"] = origin
 			}
+			tvOwner := n.captureToolViewOwner(session)
 			if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
 				return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: "+err.Error(), 0)
 			}
-			n.toolViews.stripResult(session, req.Name, &res)
+			n.stripToolViewsForOwner(tvOwner, req.Name, &res)
 			return res
 		}
 		if req.Name == "task_spawn" {
@@ -772,10 +774,11 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 	if origin := n.assistantOrigin(session); origin != "" {
 		params["origin"] = origin
 	}
+	tvOwner := n.captureToolViewOwner(session)
 	if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
 		return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: "+err.Error(), 0)
 	}
-	n.toolViews.stripResult(session, req.Name, &res)
+	n.stripToolViewsForOwner(tvOwner, req.Name, &res)
 	return res
 }
 

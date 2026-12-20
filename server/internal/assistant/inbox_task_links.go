@@ -244,18 +244,17 @@ func (s *Service) linkInboxTaskURLs(ctx context.Context) {
 	}
 	visCfg, followAcceptedPRs := fullCfg.Visibility, s.inboxSignalsOn(ctx)
 	providerAllowed, idx := s.inboxVisibilityProviders(visCfg), taskapp.NewInboxTaskIndex()
-	var tasks []Todo
+	tasks, err := s.todos.read(ctx, nil, func(t *Todo) bool {
+		return !t.Cancelled() && !isAskTodo(t.ID) && (t.DoneAt == nil || followAcceptedPRs && taskAcceptedForFeedback(*t))
+	})
+	if err != nil {
+		return
+	}
 	var ids []string
 	indexed := map[string]Todo{}
-	s.todos.mu.RLock()
-	for _, t := range s.todos.todos {
-		if t.Cancelled() || isAskTodo(t.ID) || t.DoneAt != nil && (!followAcceptedPRs || !taskAcceptedForFeedback(*t)) {
-			continue
-		}
-		cp := copyTodoLocked(t)
-		tasks, ids, indexed[t.ID] = append(tasks, cp), append(ids, t.ID), cp
+	for _, t := range tasks {
+		ids, indexed[t.ID] = append(ids, t.ID), t
 	}
-	s.todos.mu.RUnlock()
 	if _, ok := s.store().(todoRepositoryStore); ok {
 		for _, todo := range tasks {
 			if todo.DoneAt != nil {

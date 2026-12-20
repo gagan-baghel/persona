@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -160,7 +161,12 @@ func logicalSwitchingRefusal(ctx context.Context, c *db.LogicalConversation) err
 
 // logicalTransportKey is the logicalhistory transport marker, aliased so the root dispatch and the component's
 // LogicalCall port share one context-key identity.
-type logicalTransportKey = logicalhistory.LogicalTransportKey
+type (
+	logicalTransportKey  = logicalhistory.LogicalTransportKey
+	logicalRetireLaneKey = logicalhistory.LogicalRetireLaneKey
+)
+
+var withLogicalTransport = logicalhistory.WithLogicalTransport
 
 // This is the single raw source boundary. Its callers have already resolved and
 // fenced public identity; it never re-applies a physical session's model or role.
@@ -197,7 +203,11 @@ func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params
 		if original, ok := ctx.Value(logicalTransportKey{}).(devicewire.NodeCall); ok {
 			original.MachineID, original.Method, original.Params = machine, method, raw
 			request, _ := json.Marshal(original)
-			out, handled, err := d.Request(ctx, devicewire.MethodCall, request)
+			wireMethod := devicewire.MethodCall
+			if ctx.Value(logicalRetireLaneKey{}) != nil && nodeproto.SupportsRetireCancel(method) {
+				wireMethod = devicewire.MethodRetireCall
+			}
+			out, handled, err := d.Request(ctx, wireMethod, request)
 			if handled {
 				if err != nil {
 					return nil, err

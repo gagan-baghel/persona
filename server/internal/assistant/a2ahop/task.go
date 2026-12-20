@@ -68,6 +68,10 @@ var (
 	ErrA2ALaunchDisabled = errA2ALaunchDisabled
 )
 
+type workflowBudgetAdmitter interface {
+	AdmitA2ALaunchBudget(ctx context.Context, from Ref, taskID string) error
+}
+
 type a2aStore interface {
 	A2ACreate(context.Context, db.A2ARow) (*db.A2ARow, error)
 	A2ARequest(context.Context, string, string) (*db.A2ARow, error)
@@ -542,6 +546,7 @@ func (s *Engine) A2AStart(ctx context.Context, st a2aStore, cfg assistantwire.A2
 		return CheckRetry(old, err, to, contextID, text, wake, launch, opts)
 	}
 	var targetSess proto.Session
+	var taskID string
 	if launch == nil {
 		if c.Ref.Session != "" && !s.A2AAllowed(ctx, cfg, c.Ref) {
 			return nil, errA2AUnavailable
@@ -553,8 +558,16 @@ func (s *Engine) A2AStart(ctx context.Context, st a2aStore, cfg assistantwire.A2
 			}
 			return nil, err
 		}
-	} else if err := s.checkDispatchCapacity(ctx, c.Ref, time.Now(), dispatchlimit.SurfaceA2A); err != nil {
-		return nil, err
+	} else {
+		if err := s.checkDispatchCapacity(ctx, c.Ref, time.Now(), dispatchlimit.SurfaceA2A); err != nil {
+			return nil, err
+		}
+		taskID = randomHex(16)
+		if b, ok := s.d.(workflowBudgetAdmitter); ok {
+			if err := b.AdmitA2ALaunchBudget(ctx, c.Ref, taskID); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if contextID == "" {
 		contextID = randomHex(16)
@@ -584,7 +597,10 @@ func (s *Engine) A2AStart(ctx context.Context, st a2aStore, cfg assistantwire.A2
 	if d := cfg.QueueAlertAfter(); d > 0 && wake && c.Ref.Session != "" {
 		alertMins = int(d / time.Minute)
 	}
-	t := a2aTask{A2ARow: db.A2ARow{ID: randomHex(16), Owner: c.Owner, Request: id, Context: contextID,
+	if taskID == "" {
+		taskID = randomHex(16)
+	}
+	t := a2aTask{A2ARow: db.A2ARow{ID: taskID, Owner: c.Owner, Request: id, Context: contextID,
 		TargetMachine: to.Machine, TargetSession: to.Session, SourceMachine: c.Ref.Machine, SourceSession: c.Ref.Session},
 		TaskBody: a2aBody{Wake: wake, Launch: launch, Disconnected: disconnected, Hop: hop, HopAnswer: hopAnswer,
 			Priority: opts.Priority, OwnerAuthorized: opts.OwnerAuthorized, Interrupt: opts.Interrupt,

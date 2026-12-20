@@ -16,6 +16,20 @@ import (
 	"github.com/nwverse/persona/server/internal/readonlycmd"
 )
 
+func TestReadonlyDecisionScriptedOLReadCorrection(t *testing.T) {
+	turns := NewTurns(nil)
+	in := hookwire.Input{SessionID: "sess-ol", ToolName: "Bash", ToolUseID: "u-ol"}
+	verdict := readonlycmd.Verdict{Code: "deny_shell_syntax", Subject: "ol"}
+	ctx := i18n.With(context.Background(), i18n.En)
+	reply, blocked := turns.ReadonlyDecision(ctx, in, verdict, func(context.Context, string, json.RawMessage) {})
+	if !blocked || reply == nil || reply.Decision.Decision != "deny" {
+		t.Fatalf("reply = %+v, blocked = %v; want deny", reply, blocked)
+	}
+	if !strings.Contains(reply.Decision.Reason, "literal-path") || !strings.Contains(reply.Decision.Reason, "command substitution") {
+		t.Fatalf("missing scripted-query correction: %q", reply.Decision.Reason)
+	}
+}
+
 func TestReadonlyDecisionPowerShellCopyAndCrossBatchStop(t *testing.T) {
 	turns := NewTurns(nil)
 	dir := t.TempDir()

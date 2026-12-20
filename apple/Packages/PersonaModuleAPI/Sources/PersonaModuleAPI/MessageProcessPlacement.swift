@@ -2,6 +2,10 @@ import PersonaWire
 
 /// Blocks the native transcript can place within an exchange.
 public enum MessageProcessBlock: String, CaseIterable, Sendable, Identifiable {
+    // The unified non-user background-activity fold switch (#36137). It shares the process-blocks region for
+    // governance but is a fold control rather than a rendered turn block; the conversation canvas binds it in a
+    // later phase. It defaults to hidden and stays hideable.
+    case backgroundActivity = "core/message.background-activity"
     case thinking = "core/message.thinking-block"
     case workSteps = "core/message.work-steps"
     case answer = "core/message.answer-body"
@@ -11,7 +15,8 @@ public enum MessageProcessBlock: String, CaseIterable, Sendable, Identifiable {
     public var canHide: Bool { self != .answer }
 
     public static func blocks(on scope: AppleUIPlacementScope) -> [Self] {
-        scope == .mac ? [.answer] : allCases
+        // The macOS parity reader enumerates this explicit list, so the shared fold switch is declared there too.
+        scope == .mac ? [.backgroundActivity, .answer] : allCases
     }
 
     public static let regionID = UIPlacementRegionID("core/message.process-blocks")

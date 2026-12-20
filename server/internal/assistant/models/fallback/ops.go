@@ -232,6 +232,23 @@ func ChainSplit(managed []proto.ManagedLauncher, name, currentLauncher string) (
 	return suffix, earlier
 }
 
+// LimitFallbackOrder is the autonomous default of assistant.limit_fallbacks: the launchers available, in the order the
+// machine lists them, without current (the launcher that stopped), external adapters, blanks and repeats, at most limit.
+// A non-positive limit yields no entries because no candidate can satisfy len(out) >= limit from the start.
+func LimitFallbackOrder(available []proto.Launcher, current string, limit int) []string {
+	var out []string
+	seen := map[string]bool{strings.TrimSpace(current): true}
+	for _, l := range available {
+		name := strings.TrimSpace(l.Name)
+		if name == "" || seen[name] || proto.IsExternalLauncher(name) || len(out) >= limit {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out
+}
+
 // ExpandLimitSuffix expands configured limit-fallback names into concrete launcher names.
 // When an entry is a composite fallback provider containing currentLauncher, only targets strictly
 // after currentLauncher are emitted so limit handoff never bounces backwards to exhausted primaries.

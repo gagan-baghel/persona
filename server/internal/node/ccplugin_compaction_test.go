@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"sync"
 	"testing"
 	"time"
 )
@@ -128,29 +127,4 @@ func TestCCPluginCompactionLiveRefreshesAndEndsOnProcessOrTimeout(t *testing.T) 
 	if _, ok := n.ccPlugins.compaction(sidA); ok {
 		t.Fatal("expired report stayed")
 	}
-}
-
-func TestCCPluginCompactionRegistryRacesCleanly(t *testing.T) {
-	var r ccPluginRegistry
-	r.beginCompaction(sidA, ccPluginCompaction{Pid: 10, Started: time.Now()}, time.Now())
-	r.endCompaction(sidA, 11)
-	if _, ok := r.compaction(sidA); !ok {
-		t.Fatal("a different process ended the report")
-	}
-	r.endCompaction(sidA, 10)
-	var wg sync.WaitGroup
-	for i := 0; i < 32; i++ {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			id := sidA
-			if i%2 == 0 {
-				id = sidB
-			}
-			r.beginCompaction(id, ccPluginCompaction{Pid: os.Getpid(), Started: time.Now()}, time.Now())
-			_, _ = r.compaction(id)
-			r.endCompaction(id, os.Getpid())
-		}(i)
-	}
-	wg.Wait()
 }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -30,6 +31,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,6 +41,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -53,7 +57,11 @@ import kotlinx.coroutines.delay
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.SessionFileEntry
 import persona.core.contracts.api.SessionGitFile
+import persona.core.contracts.api.SessionGitMergeMethod
 import persona.spacepro.R
+import persona.spacepro.state.SpatialGitStageState
+import persona.spacepro.state.SpatialGitWriteModel
+import persona.spacepro.state.SpatialGitWriteNoticeKind
 import persona.spacepro.state.SpatialKnowledgeFilesModel
 import persona.spacepro.state.SpatialSessionFilesState
 import persona.spacepro.state.SpatialSessionFilesTab
@@ -69,6 +77,7 @@ data class SessionFilesActions(
     val onUpdateFileSearch: (SessionKey, String) -> Unit,
     val onOpenFilePreview: (SessionKey, String) -> Unit,
     val onCloseFilePreview: (SessionKey) -> Unit,
+    val gitWrite: SessionGitWriteActions? = null,
 )
 
 /**
@@ -86,6 +95,69 @@ internal fun SpatialSessionFilesPane(
 ) {
     val palette = LocalSpatialPalette.current
     val activeTab = filesState?.activeTab ?: SpatialSessionFilesTab.Changes
+    val branchKey = filesState?.status?.branch.orEmpty()
+    val prNumberKey = filesState?.gitPullRequest?.number ?: 0
+
+    // Hoisted above Changes/Browse tab switches & LazyColumn recycling so typed Git drafts persist.
+    var branchesOpen by rememberSaveable(sessionKey.machineId, sessionKey.sessionId) { mutableStateOf(false) }
+    var prOpen by rememberSaveable(sessionKey.machineId, sessionKey.sessionId) { mutableStateOf(false) }
+    var commitMessage by rememberSaveable(sessionKey.machineId, sessionKey.sessionId) { mutableStateOf("") }
+    var newBranchName by rememberSaveable(sessionKey.machineId, sessionKey.sessionId) { mutableStateOf("") }
+    var createPrTitle by rememberSaveable(sessionKey.machineId, sessionKey.sessionId, branchKey) { mutableStateOf("") }
+    var createPrDraft by rememberSaveable(sessionKey.machineId, sessionKey.sessionId, branchKey) { mutableStateOf(false) }
+    var mergeMethodName by rememberSaveable(sessionKey.machineId, sessionKey.sessionId, prNumberKey) {
+        mutableStateOf(SessionGitMergeMethod.SQUASH.name)
+    }
+    val mergeMethod = remember(mergeMethodName) {
+        runCatching { SessionGitMergeMethod.valueOf(mergeMethodName) }.getOrDefault(SessionGitMergeMethod.SQUASH)
+    }
+
+    var submittedCommitDraft by remember(sessionKey) { mutableStateOf<String?>(null) }
+    var submittedBranchDraft by remember(sessionKey) { mutableStateOf<String?>(null) }
+    var submittedPrTitleDraft by remember(sessionKey, branchKey) { mutableStateOf<String?>(null) }
+
+    val trackedGitWriteActions = remember(actions?.gitWrite, sessionKey, branchKey) {
+        val base = actions?.gitWrite ?: return@remember null
+        base.copy(
+            onCommit = { key, msg ->
+                submittedCommitDraft = msg
+                base.onCommit(key, msg)
+            },
+            onSwitchOrCreateBranch = { key, branch, create ->
+                if (create) submittedBranchDraft = branch
+                base.onSwitchOrCreateBranch(key, branch, create)
+            },
+            onCreatePullRequest = { key, title, body, draft ->
+                submittedPrTitleDraft = title
+                base.onCreatePullRequest(key, title, body, draft)
+            },
+        )
+    }
+
+    LaunchedEffect(filesState?.gitWriteFeedback) {
+        when (filesState?.gitWriteFeedback?.noticeKind) {
+            SpatialGitWriteNoticeKind.Committed -> {
+                if (submittedCommitDraft != null && commitMessage == submittedCommitDraft) {
+                    commitMessage = ""
+                }
+                submittedCommitDraft = null
+            }
+            SpatialGitWriteNoticeKind.CreatedBranch -> {
+                if (submittedBranchDraft != null && newBranchName == submittedBranchDraft) {
+                    newBranchName = ""
+                }
+                submittedBranchDraft = null
+            }
+            SpatialGitWriteNoticeKind.CreatedPullRequest -> {
+                if (submittedPrTitleDraft != null && createPrTitle == submittedPrTitleDraft) {
+                    createPrTitle = ""
+                    createPrDraft = false
+                }
+                submittedPrTitleDraft = null
+            }
+            else -> Unit
+        }
+    }
 
     LaunchedEffect(sessionKey, activeTab) {
         when (activeTab) {
@@ -105,7 +177,7 @@ internal fun SpatialSessionFilesPane(
     }
 
     val refreshBusy = when (activeTab) {
-        SpatialSessionFilesTab.Changes -> filesState?.loading == true
+        SpatialSessionFilesTab.Changes -> filesState?.loading == true || filesState?.gitWriteBusy == true
         SpatialSessionFilesTab.Browse ->
             if (filesState?.previewPath != null) filesState.previewLoading else filesState?.dirLoading == true
     }
@@ -139,7 +211,8 @@ internal fun SpatialSessionFilesPane(
                 )
             }
             Box(modifier = Modifier.weight(1f))
-            Button(
+            SpatialGitPillButton(
+                label = stringResource(R.string.spacepro_workbench_refresh),
                 onClick = {
                     when (activeTab) {
                         SpatialSessionFilesTab.Changes -> actions?.onRefreshChanges?.invoke(sessionKey)
@@ -154,26 +227,29 @@ internal fun SpatialSessionFilesPane(
                     }
                 },
                 enabled = !refreshBusy,
-                size = ButtonDefaults.Regular,
-                modifier = Modifier.spatialCompactHitTarget(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (!refreshBusy) palette.controlFill else palette.controlFill.copy(alpha = 0.45f),
-                    contentColor = if (!refreshBusy) palette.primaryInk else palette.tertiaryInk,
-                ),
-            ) {
-                Text(
-                    text = stringResource(R.string.spacepro_workbench_refresh),
-                    style = spatialMetaStyle(),
-                    maxLines = 1,
-                )
-            }
+            )
         }
 
         when (activeTab) {
             SpatialSessionFilesTab.Changes -> SpatialGitChangesBody(
                 sessionKey = sessionKey,
                 filesState = filesState,
+                branchesOpen = branchesOpen,
+                onBranchesOpenChange = { branchesOpen = it },
+                prOpen = prOpen,
+                onPrOpenChange = { prOpen = it },
+                commitMessage = commitMessage,
+                onCommitMessageChange = { commitMessage = it },
+                newBranchName = newBranchName,
+                onNewBranchNameChange = { newBranchName = it },
+                createPrTitle = createPrTitle,
+                onCreatePrTitleChange = { createPrTitle = it },
+                createPrDraft = createPrDraft,
+                onCreatePrDraftChange = { createPrDraft = it },
+                mergeMethod = mergeMethod,
+                onMergeMethodChange = { mergeMethodName = it.name },
                 onToggleDiff = { path, staged -> actions?.onToggleDiff?.invoke(sessionKey, path, staged) },
+                gitWriteActions = trackedGitWriteActions,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
             SpatialSessionFilesTab.Browse -> SpatialSessionBrowseBody(
@@ -191,7 +267,22 @@ internal fun SpatialSessionFilesPane(
 private fun SpatialGitChangesBody(
     sessionKey: SessionKey,
     filesState: SpatialSessionFilesState?,
+    branchesOpen: Boolean,
+    onBranchesOpenChange: (Boolean) -> Unit,
+    prOpen: Boolean,
+    onPrOpenChange: (Boolean) -> Unit,
+    commitMessage: String,
+    onCommitMessageChange: (String) -> Unit,
+    newBranchName: String,
+    onNewBranchNameChange: (String) -> Unit,
+    createPrTitle: String,
+    onCreatePrTitleChange: (String) -> Unit,
+    createPrDraft: Boolean,
+    onCreatePrDraftChange: (Boolean) -> Unit,
+    mergeMethod: SessionGitMergeMethod,
+    onMergeMethodChange: (SessionGitMergeMethod) -> Unit,
     onToggleDiff: (path: String, staged: Boolean) -> Unit,
+    gitWriteActions: SessionGitWriteActions?,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpatialPalette.current
@@ -200,6 +291,13 @@ private fun SpatialGitChangesBody(
         SpatialKnowledgeFilesModel.sortChangedFiles(status?.files.orEmpty())
     }
     val commits = filesState?.commits.orEmpty()
+    val canWrite = filesState?.gitWriteSupported == true && gitWriteActions != null
+    val changesListState = rememberLazyListState()
+    LaunchedEffect(branchesOpen, prOpen) {
+        if (branchesOpen || prOpen) {
+            changesListState.scrollToItem(0)
+        }
+    }
 
     Column(
         modifier = modifier,
@@ -237,7 +335,7 @@ private fun SpatialGitChangesBody(
 
         val err = filesState?.error
         if (!err.isNullOrBlank()) {
-            WorkbenchEmptyCard(message = err)
+            WorkbenchEmptyCard(message = localizedNotice(err))
             return
         }
 
@@ -246,11 +344,94 @@ private fun SpatialGitChangesBody(
             return
         }
 
+        val activeGitWrite = if (filesState.gitWriteSupported) gitWriteActions else null
+        if (activeGitWrite != null) {
+            SpatialGitWriteToolbar(
+                sessionKey = sessionKey,
+                status = status,
+                filesState = filesState,
+                branchesOpen = branchesOpen,
+                prOpen = prOpen,
+                onToggleBranches = {
+                    val next = !branchesOpen
+                    onBranchesOpenChange(next)
+                    if (next) {
+                        onPrOpenChange(false)
+                        activeGitWrite.onLoadBranches(sessionKey)
+                        activeGitWrite.onLoadStashes(sessionKey)
+                    }
+                },
+                onTogglePr = {
+                    val next = !prOpen
+                    onPrOpenChange(next)
+                    if (next) {
+                        onBranchesOpenChange(false)
+                        activeGitWrite.onLoadPullRequest(sessionKey)
+                    }
+                },
+                actions = activeGitWrite,
+            )
+        }
+
+        val feedback = filesState.gitWriteFeedback
+        if (feedback != null && gitWriteActions != null) {
+            SpatialGitWriteFeedbackBanner(
+                feedback = feedback,
+                onDismiss = { gitWriteActions.onDismissFeedback(sessionKey) },
+            )
+        }
+
         LazyColumn(
+            state = changesListState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
-            contentPadding = PaddingValues(bottom = 112.dp),
+            contentPadding = PaddingValues(bottom = 140.dp),
         ) {
+            if (activeGitWrite != null && branchesOpen) {
+                item(key = "git_branches_stashes:${sessionKey.sessionId}") {
+                    SpatialGitBranchesAndStashesCard(
+                        sessionKey = sessionKey,
+                        status = status,
+                        filesState = filesState,
+                        newBranchName = newBranchName,
+                        onNewBranchNameChange = onNewBranchNameChange,
+                        actions = activeGitWrite,
+                    )
+                }
+            }
+
+            if (activeGitWrite != null && prOpen) {
+                item(key = "git_pr_card:${sessionKey.sessionId}") {
+                    SpatialGitPullRequestCard(
+                        sessionKey = sessionKey,
+                        status = status,
+                        filesState = filesState,
+                        createTitle = createPrTitle,
+                        onCreateTitleChange = onCreatePrTitleChange,
+                        createDraft = createPrDraft,
+                        onCreateDraftChange = onCreatePrDraftChange,
+                        mergeMethod = mergeMethod,
+                        onMergeMethodChange = onMergeMethodChange,
+                        actions = activeGitWrite,
+                    )
+                }
+            }
+
+            if (activeGitWrite != null &&
+                (sortedFiles.isNotEmpty() || SpatialGitWriteModel.stagedFileCount(status) > 0)
+            ) {
+                item(key = "git_commit_composer:${sessionKey.sessionId}") {
+                    SpatialGitCommitComposerCard(
+                        sessionKey = sessionKey,
+                        status = status,
+                        filesState = filesState,
+                        commitMessage = commitMessage,
+                        onCommitMessageChange = onCommitMessageChange,
+                        actions = activeGitWrite,
+                    )
+                }
+            }
+
             if (sortedFiles.isEmpty()) {
                 item(key = "git_clean:${sessionKey.sessionId}") {
                     WorkbenchEmptyCard(message = stringResource(R.string.spacepro_files_working_tree_clean))
@@ -269,8 +450,13 @@ private fun SpatialGitChangesBody(
                         diffLoading = expanded && filesState.diffLoading,
                         diffText = if (expanded) filesState.selectedDiff?.diff else null,
                         truncated = expanded && filesState.selectedDiff?.truncated == true,
+                        canStage = canWrite,
+                        stageBusy = filesState.gitWriteBusy || filesState.loading,
                         onToggleExpanded = toggleExpanded,
                         onSelectStagedSide = { staged -> onToggleDiff(file.path, staged) },
+                        onToggleStage = { unstage ->
+                            gitWriteActions?.onStageFiles?.invoke(sessionKey, listOf(file.path), unstage)
+                        },
                     )
                 }
             }
@@ -425,27 +611,17 @@ private fun SpatialSessionBrowseBody(
                     }
                 }
                 val canNavigateUp = parentPath != null && filesState?.dirLoading != true
-                Button(
+                SpatialGitPillButton(
+                    label = stringResource(R.string.spacepro_files_browse_up),
                     onClick = { actions?.onNavigateUp?.invoke(sessionKey) },
                     enabled = canNavigateUp,
-                    size = ButtonDefaults.Regular,
-                    modifier = Modifier.spatialCompactHitTarget(),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (canNavigateUp) palette.controlFill else palette.controlFill.copy(alpha = 0.45f),
-                        contentColor = if (canNavigateUp) palette.primaryInk else palette.tertiaryInk,
-                    ),
-                ) {
-                    Text(
-                        text = stringResource(R.string.spacepro_files_browse_up),
-                        style = spatialMetaStyle(),
-                        maxLines = 1,
-                    )
-                }
+                )
             }
         }
 
         // Spatial file search bar (zero autoFocus)
         val findQuery = filesState?.findQuery.orEmpty()
+        val searchPlaceholder = stringResource(R.string.spacepro_files_browse_search_placeholder)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -459,7 +635,7 @@ private fun SpatialSessionBrowseBody(
             Box(modifier = Modifier.weight(1f)) {
                 if (findQuery.isEmpty()) {
                     Text(
-                        text = stringResource(R.string.spacepro_files_browse_search_placeholder),
+                        text = searchPlaceholder,
                         style = spatialBodyStyle(),
                         color = palette.secondaryInk,
                         maxLines = 1,
@@ -473,7 +649,9 @@ private fun SpatialSessionBrowseBody(
                     textStyle = spatialBodyStyle().copy(color = palette.primaryInk),
                     cursorBrush = SolidColor(palette.accent),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = searchPlaceholder },
                 )
             }
             if (findQuery.isNotEmpty()) {
@@ -513,7 +691,7 @@ private fun SpatialSessionBrowseBody(
             }
             val findErr = filesState?.findError
             if (!findErr.isNullOrBlank()) {
-                WorkbenchEmptyCard(message = findErr)
+                WorkbenchEmptyCard(message = localizedNotice(findErr))
                 return
             }
 
@@ -585,7 +763,7 @@ private fun SpatialSessionBrowseBody(
         val dirErr = filesState?.dirError
         if (!dirErr.isNullOrBlank()) {
             Column(verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy)) {
-                WorkbenchEmptyCard(message = dirErr)
+                WorkbenchEmptyCard(message = localizedNotice(dirErr))
                 Button(
                     onClick = { actions?.onBrowseDirectory?.invoke(sessionKey, filesState.browsePath, true) },
                     size = ButtonDefaults.Regular,
@@ -663,13 +841,13 @@ private fun BreadcrumbChip(
     val textColor = if (isLeaf) palette.strongAccentInk else palette.primaryInk
     Box(
         modifier = Modifier
-            .defaultMinSize(minHeight = 48.dp)
+            .defaultMinSize(minHeight = SpatialTokens.CompactHitMin)
             .clip(RoundedCornerShape(SpatialTokens.PillRadius))
             .background(fill)
             .spatialControlFocus(SpatialTokens.PillRadius)
             .spatialHoverEffect()
             .clickable(enabled = !isLeaf, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -697,7 +875,11 @@ private fun DirectoryEntryRow(
         entry.symlink -> stringResource(R.string.spacepro_files_browse_link_badge)
         else -> {
             val ext = entry.name.substringAfterLast('.', "").uppercase(Locale.ROOT)
-            if (ext.isNotEmpty() && ext != entry.name.uppercase(Locale.ROOT) && ext.length <= 5) ext else "FILE"
+            if (ext.isNotEmpty() && ext != entry.name.uppercase(Locale.ROOT) && ext.length <= 5) {
+                ext
+            } else {
+                stringResource(R.string.spacepro_files_browse_file_badge)
+            }
         }
     }
     val badgeColor = when {
@@ -976,7 +1158,7 @@ private fun SpatialFilePreviewPane(
             }
             !filesState.previewError.isNullOrBlank() -> {
                 Column(verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy)) {
-                    WorkbenchEmptyCard(message = filesState.previewError)
+                    WorkbenchEmptyCard(message = localizedNotice(filesState.previewError))
                     Button(
                         onClick = onRetry,
                         size = ButtonDefaults.Regular,
@@ -1057,11 +1239,16 @@ private fun GitChangedFileCard(
     diffLoading: Boolean,
     diffText: String?,
     truncated: Boolean,
+    canStage: Boolean = false,
+    stageBusy: Boolean = false,
     onToggleExpanded: () -> Unit,
     onSelectStagedSide: (Boolean) -> Unit,
+    onToggleStage: (unstage: Boolean) -> Unit = {},
 ) {
     val palette = LocalSpatialPalette.current
     val toggleExpanded: () -> Unit = onToggleExpanded
+    val fileStageState = SpatialGitWriteModel.stageState(file)
+    val isFullyStaged = fileStageState == SpatialGitStageState.All
     val statusColor = when {
         file.conflicted -> palette.dangerAccent
         file.letter == "D" -> palette.dangerAccent
@@ -1129,6 +1316,15 @@ private fun GitChangedFileCard(
                         )
                     }
                 }
+            }
+            if (canStage) {
+                SpatialGitPillButton(
+                    label = stringResource(
+                        if (isFullyStaged) R.string.spacepro_git_unstage else R.string.spacepro_git_stage,
+                    ),
+                    onClick = { onToggleStage(isFullyStaged) },
+                    enabled = !stageBusy,
+                )
             }
         }
 

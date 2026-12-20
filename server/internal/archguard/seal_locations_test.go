@@ -56,6 +56,7 @@ func TestPlacesThatSealAreKnown(t *testing.T) {
 		"internal/hub/previeworigin/previeworigin.go":          1, // the hub's HKDF-derived session key: self-contained preview session cookies, never stored
 		"internal/modules/health/offline_catalog.go":           1, // a random key in memory: five-minute exercise-image links, never stored
 		"internal/hub/artifacts_store.go":                      1, // the hub's key via HKDF ("persona/artifacts/link-seal/v1"): published_artifacts.token_sealed
+		"internal/operations/dr/crypto.go":                     1, // offline PSDR0001 DR archive chunk encryption (AES-256-GCM), never stored in Postgres
 		"internal/hub/push_transport.go":                       1, // a phone's push key (pushcrypto)
 		"internal/pushcrypto/pushcrypto.go":                    1, // HPKE to a phone
 		"internal/webpush/webpush.go":                          1, // RFC 8291 to a browser's subscription keys: a message, never stored

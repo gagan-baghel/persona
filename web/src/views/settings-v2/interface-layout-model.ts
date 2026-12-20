@@ -1,16 +1,8 @@
 // Pure projection and atomic-edit helpers for InterfaceLayoutPage (#28869 Phase 2-a2).
 // Connects directly to ui-placements-projection.ts, ui-placements-edits.ts, and ui-placements-client.ts
 // with Option A per-client default scopes (web:regular / web:compact) and zero fake local writes.
-import {
-  arrangeOverview,
-  entryKey,
-  isSection,
-  SECTIONS,
-  sectionKey,
-  type ArrangedSection,
-  type OverviewEntry,
-  type SectionId,
-} from "../../lib/overview-cards";
+import { isSection, SECTIONS, type ArrangedSection, type OverviewEntry, type SectionId } from "../../lib/overview-cards";
+import { arrangeOverview, entryKey, sectionKey } from "../../lib/overview-card-more";
 import { changeEntry, entriesOf, moveEntry, written } from "../../lib/overview-edit";
 import type { SavedPromptRowSnapshot } from "../../lib/saved-prompt-rows";
 import type { PrivatePlacements, PublicPlacements } from "../../lib/ui-placements-client";
@@ -979,6 +971,7 @@ export function applyOptimisticPlacementEdits(
   };
 
   for (const op of operations) {
+    if (op.op === "undo_grouped_adoption") continue;
     if (op.op === "adopt_recommendation") {
       for (const conf of op.confirmed) {
         if (conf.leaf !== "binding" || !conf.target.id) continue;

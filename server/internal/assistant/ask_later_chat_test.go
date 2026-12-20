@@ -134,10 +134,7 @@ func TestAskUserNoWaitAskedBeforeTheRecordsWereRestored(t *testing.T) {
 	st := &memStore{}
 	e := newAskTodoEnv(t, st)
 	ix, _ := e.askLater(askLaterArgs)
-	failRead := func(err error) {
-		st.FailKey(askLaterKey, err)
-	}
-	failRead(errors.New("the store is away"))
+	st.FailKey(askLaterKey, errors.New("the store is away"))
 	again := newAskTodoEnv(t, st)
 	if qs := again.s.pendingQuestions(); len(qs) != 0 {
 		t.Fatalf("questions back though the records could not be read: %+v", qs)
@@ -145,8 +142,8 @@ func TestAskUserNoWaitAskedBeforeTheRecordsWereRestored(t *testing.T) {
 	if _, err := again.s.toolAskUser(context.Background(), "server", "c1x1x1", json.RawMessage(askLaterArgs)); err == nil {
 		t.Fatal("a question was asked though its record could not be kept")
 	}
-	failRead(nil)
-	if _, err := again.s.toolAskUser(context.Background(), "server", "c1x1x1", json.RawMessage(askLaterArgs)); err != nil {
+	st.FailKey(askLaterKey, nil)
+	if _, err := again.s.toolAskUser(context.Background(), "server", "c1x1x1", json.RawMessage(strings.Replace(askLaterArgs, "release PR", "documentation PR", 1))); err != nil {
 		t.Fatal(err)
 	}
 	qs := again.s.pendingQuestions()
@@ -303,7 +300,7 @@ func TestAskUserNoWaitCardClosesAsRepliedInChatAfterTheUserWrote(t *testing.T) {
 	old := askUserWait
 	askUserWait = 400 * time.Millisecond
 	t.Cleanup(func() { askUserWait = old })
-	ix := a.askLater(t, a.s)
+	ix := a.askLater(t, a.s, askUserArgs)
 	keepChatCard(a.s, ix.ID, &botCard{MessageID: "om_" + ix.ID, Thread: "om_run", Ix: ix, At: a.now})
 	ctx := context.Background()
 	a.s.UserSpoke(ctx, SessionRef{MachineID: "mac", SessionID: "s1"})

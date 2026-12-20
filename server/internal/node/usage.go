@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/usageledger"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The token-usage ledger state machine (meter aggregation, fork dedupe,
@@ -31,7 +32,7 @@ type (
 	usageMeter = usageledger.Meter
 )
 
-func newUsageMeter() *usageMeter { return usageledger.NewMeter() }
+func newUsageMeter() *usageMeter { return usageledger.NewLiveMeter() }
 
 // usageReportMap renders the typed leaf report as the historical "usage"
 // notification map. It keeps white-box tests and the wire payload identical.
@@ -49,10 +50,6 @@ func usageReportMap(m *usageMeter, now time.Time) (map[string]any, bool) {
 		params["dirs"] = rep.Dirs
 	}
 	return params, true
-}
-
-func startOffset(path string, size int64, cutoff time.Time) int64 {
-	return usageledger.StartOffset(path, size, cutoff)
 }
 
 func startOffsetFrom(path string, size int64, cutoff time.Time, small int64) (int64, int64) {
@@ -104,8 +101,9 @@ func (n *Node) meterUsage(ctx context.Context, stateLoaded <-chan struct{}) {
 		n.meterDirs(m, dirs)
 	}
 	queries := n.usageQueries()
-	t := time.NewTicker(usageEvery)
+	t := time.NewTicker(usageledger.LiveEvery)
 	defer t.Stop()
+	var lastUsage time.Time
 	for {
 		now := time.Now()
 		cutoff := now.Add(-usageWindow)
@@ -123,18 +121,15 @@ func (n *Node) meterUsage(ctx context.Context, stateLoaded <-chan struct{}) {
 		m.Prune(cutoff)
 		n.flushRuntimeUsage()
 		if n.peer != nil {
-			if rep, ok := m.Report(now); ok {
-				params := map[string]any{
-					"buckets":   rep.Buckets,
-					"full":      rep.Full,
-					"launchers": rep.Launchers,
-					"load":      loadAverage(),
-					"cpus":      runtime.NumCPU(),
+			if now.Sub(lastUsage) >= usageEvery { // the minute-bucket report keeps its 10s cadence
+				lastUsage = now
+				if params, ok := usageReportMap(m, now); ok {
+					params["load"], params["cpus"] = loadAverage(), runtime.NumCPU()
+					_ = n.peer.Notify("usage", params)
 				}
-				if len(rep.Dirs) > 0 {
-					params["dirs"] = rep.Dirs
-				}
-				_ = n.peer.Notify("usage", params)
+			}
+			if fr := m.LiveFrame(now); fr != nil { // five-second live-rate frame, quiet when idle; a fresh Serve's first frame is Full
+				_ = n.peer.Notify(proto.EventLiveRate, fr)
 			}
 		}
 		select {

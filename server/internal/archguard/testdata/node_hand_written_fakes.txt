@@ -120,7 +120,6 @@ terminal_test.go 2
 thumb_test.go 1
 tool_visibility_test.go 2
 toolpath_test.go 1
-traex_fresh_test.go 1
 traex_history_revision_test.go 1
 transfer_pack_test.go 2
 usagewindows_claude_test.go 1

@@ -599,7 +599,7 @@ func TestAgentCardSupervisionPersonaSettingsTool(t *testing.T) {
 	s, _ := newQuietServiceOn(t, &memStore{})
 	tool := settingsToolAs(ctx, s, "c1")
 	approve := func(wantCard string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				return
@@ -612,7 +612,7 @@ func TestAgentCardSupervisionPersonaSettingsTool(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 				t.Errorf("answer: %v", err)
 			}
-		}()
+		})
 	}
 	if got, isErr := tool(`{"action":"get","key":"assistant.agent_card_supervision"}`); isErr || got != agentCardSupervisionMainOnly {
 		t.Fatalf("default read: %q error=%v", got, isErr)

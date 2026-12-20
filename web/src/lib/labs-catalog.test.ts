@@ -22,7 +22,7 @@ describe("the Labs catalog", () => {
   it("offers supported experiments and ignores retired flags even when false", () => {
     expect(visibleLabs({})).toEqual(["terminal", TERMINAL_LOCAL_OUTPUT_LABS_ID]);
     const profile = { focused_directions: null, task_detail_tabs: null, rpg_role_icons: null, main_context_menu: null, hide_leader_view_bar: null, todos_v2: false, tasks_kernel: false, integrations_v2: false, timeline_highlights: false, collaboration_roles: false, workspace_checkpoint_rewind: false, worktree_build_cache: false, agents_highlights: false, settings_v2: false,
-      todo_detail_layout: null, verify_drawer: true, review_report: false, sidebar_keep_place: null, code_projects: false };
+      todo_detail_layout: null, verify_drawer: true, review_report: false, sidebar_keep_place: null, code_projects: false, sidebar_derived_click_popover: null };
     expect(visibleLabs(profile)).toEqual(LABS_CATALOG);
     expect(visibleLabs(profile)).not.toContain("collaboration_roles");
     expect(visibleLabs(profile)).toContain(COLLABORATION_WORKSPACE_LABS_ID);

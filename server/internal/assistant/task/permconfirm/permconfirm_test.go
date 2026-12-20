@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -32,12 +33,30 @@ func TestSupportsConfirmedMode(t *testing.T) {
 		{"claude", "", "zshrc", true, "auto", false},
 		{"codex", "", "zshrc", false, proto.ModeBypass, true},
 		{"agy", proto.HostAgy, "zshrc", false, proto.ModeBypass, true},
+		// A resolved launch names the Antigravity companion "companion" (launchadapt), with its own launcher (source agy).
+		{"agy", "companion", "agy", false, proto.ModeBypass, true},
+		{"agy", "companion", "agy", false, proto.ModeDefault, false},
+		{"agy", "companion", "agy", false, "auto", false},
+		{"agy", proto.EngineHerdr, "agy", false, proto.ModeBypass, false},
 	} {
 		launch := assistantwire.ResolvedLaunchWire{LegacyLauncher: tc.agent, Host: tc.host}
 		fit := models.StartAgent{Agent: tc.agent, Snapshot: tc.agent, Source: tc.source, AutoAccept: tc.autoAccept}
 		if got := permconfirm.SupportsConfirmedMode("", launch, fit, tc.mode); got != tc.want {
 			t.Fatalf("SupportsConfirmedMode(%+v) = %v, want %v", tc, got, tc.want)
 		}
+	}
+}
+
+// A plan task for the Antigravity companion with Full access can start: the preview offers bypass and reports no
+// reason, as for any launch the policy supports.
+func TestEvaluateResolvedPermissionAntigravityCompanionFullAccess(t *testing.T) {
+	r := assistantwire.ResolvedLaunchWire{Runtime: "agy", Host: "companion", LegacyMode: proto.ModeBypass}
+	fit := models.StartAgent{Agent: "agy", Snapshot: "agy", Source: "agy"}
+	var p assistantwire.TaskPermissionPreview
+	permconfirm.EvaluateResolvedPermission(&p, "box", "", r, fit, false, false, proto.ModeBypass, "", "", "", "", "", nil,
+		func() string { return "" }, func() bool { return false })
+	if p.Reason != "" || p.Effective != proto.ModeBypass || len(p.AllowedModes) != 1 || p.AllowedModes[0] != proto.ModeBypass {
+		t.Fatalf("companion Full access preview = %+v, want effective %q with only it allowed and no reason", p, proto.ModeBypass)
 	}
 }
 
@@ -181,5 +200,43 @@ func TestContinuationHelpersAndRetrySave(t *testing.T) {
 	})
 	if err != nil || !saved || attempts != 2 {
 		t.Fatalf("RetrySavePlan = %v %v %d", saved, err, attempts)
+	}
+}
+
+func TestApplyPlanEditFieldsClearsRepoOnAuto(t *testing.T) {
+	machine, policy, title, prompt, cwd := "box", "", "Fix", "Run", "/repo"
+	launcher, model, tier, effort, speed, permission := "", "", "", "", "", ""
+	forceMachine, forceReason, repo := true, "pin", "github.com/org/repo"
+	var callerPerm *string
+	inferredCleared := false
+
+	// Switching to auto clears ForceMachine, ForceReason, Repo, and inferred workspace.
+	loc := placementrank.NewWorkspaceLocality(false, false, false, "existing", true, false)
+	if err := permconfirm.ApplyPlanEditFields(
+		&machine, &policy, "auto", "", loc,
+		&title, &prompt, &cwd, &launcher, &model, &tier, &effort, &speed, &permission,
+		"", "", "", "", "", "", "", "", "",
+		&callerPerm, &forceMachine, &forceReason, &repo, false, "",
+		func() {}, func() {}, func() { inferredCleared = true }, func() {}, func() {},
+	); err != nil {
+		t.Fatalf("ApplyPlanEditFields(auto): %v", err)
+	}
+	if repo != "" || forceMachine || forceReason != "" || machine != "" || !inferredCleared {
+		t.Fatalf("after auto: machine=%q repo=%q force=%v reason=%q inferredCleared=%v", machine, repo, forceMachine, forceReason, inferredCleared)
+	}
+
+	// Keeping a pinned machine preserves Repo.
+	machine, repo = "box", "github.com/org/repo"
+	if err := permconfirm.ApplyPlanEditFields(
+		&machine, &policy, "box", "", placementrank.WorkspaceLocality{},
+		&title, &prompt, &cwd, &launcher, &model, &tier, &effort, &speed, &permission,
+		"", "", "", "", "", "", "", "", "",
+		&callerPerm, &forceMachine, &forceReason, &repo, false, "",
+		func() {}, func() {}, func() {}, func() {}, func() {},
+	); err != nil {
+		t.Fatalf("ApplyPlanEditFields(pinned): %v", err)
+	}
+	if repo != "github.com/org/repo" {
+		t.Fatalf("pinned edit cleared repo: %q", repo)
 	}
 }
