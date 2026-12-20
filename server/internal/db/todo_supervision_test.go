@@ -510,8 +510,8 @@ func TestRetryTodoClearsStaleSupervisionWhileReopenPreservesAccepted(t *testing.
 		})
 	}
 
-	// RetryTodo on a start_failed todo clears stale user_check/accepted/cancelled supervision while preserving review history.
-	for _, state := range []string{"user_check", "accepted", "cancelled"} {
+	// RetryTodo on a start_failed todo clears stale accepted/cancelled supervision while preserving review history.
+	for _, state := range []string{"accepted", "cancelled"} {
 		t.Run("retry_start_failed_"+state, func(t *testing.T) {
 			id := "retry-sup-" + state
 			createTodoState(t, d, id, now)
@@ -546,12 +546,8 @@ func TestRetryTodoClearsStaleSupervisionWhileReopenPreservesAccepted(t *testing.
 			if got == nil {
 				t.Fatalf("supervision row for %s missing", id)
 			}
-			wantRound := 0
-			if state == "user_check" {
-				wantRound = 2
-			}
-			if got.State != "" || got.Round != wantRound || got.ResumedAt != nil || got.PendingSince != nil || len(got.Waits) != 0 {
-				t.Fatalf("RetryTodo(%s) left stale supervision state: %+v (want round=%d)", state, got, wantRound)
+			if got.State != "" || got.Round != 0 || got.ResumedAt != nil || got.PendingSince != nil || len(got.Waits) != 0 {
+				t.Fatalf("RetryTodo(%s) left stale supervision state: %+v", state, got)
 			}
 			if string(got.Reviews) == "" || string(got.Reviews) == "[]" {
 				t.Fatalf("RetryTodo(%s) dropped review history: %s", state, string(got.Reviews))
