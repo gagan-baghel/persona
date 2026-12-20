@@ -312,6 +312,14 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"Antigravity assistant chats (the main chat and leader chats among them) follow it and the two settings below too",
 			Value: "true or false",
 		},
+		"assistant.idle_auto_compact_main_leads_only": {
+			Title: "Compact idle only the main and direction conversations",
+			About: "off (the default): every idle Assistant conversation can be compacted before release. " +
+				"on: proactive idle compaction applies only to the main conversation and direction (leader) conversations; " +
+				"other one-off Assistant conversations are released at their idle timeout without an idle compaction. " +
+				"Compaction before a message when the context is nearly full is unchanged, as are task Agent sessions and their own thresholds",
+			Value: "true or false",
+		},
 		AutoFreshSegmentKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_auto_fresh_segment"),
 			About: "Off by default. Start a new section within an idle long-running chat, keeping its earlier messages and carrying a summary forward. Only named fields change; the file still supplies the other policy settings.",
@@ -1288,6 +1296,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.promise_check":                       "title_promise_check",
 	"assistant.supervised_tasks_quiet_unread":       "title_supervised_tasks_quiet_unread",
 	"assistant.idle_auto_compact":                   "title_idle_auto_compact",
+	"assistant.idle_auto_compact_main_leads_only":   "title_idle_auto_compact_main_leads_only",
 	"assistant.idle_auto_compact_minutes":           "title_idle_auto_compact_minutes",
 	"assistant.idle_auto_compact_tokens":            "title_idle_auto_compact_tokens",
 	"assistant.main_auto_compact_tokens":            "title_main_auto_compact_tokens",

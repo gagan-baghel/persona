@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/osproc"
@@ -922,45 +921,9 @@ func waitAgyWarmUntil(t *testing.T, timeout time.Duration, cond func() bool, des
 	}
 }
 
-func TestPromptMatchesSlashCommandBoundaries(t *testing.T) {
-	cmds := map[string]struct{}{
-		"plan":     {},
-		"grill-me": {},
-		"learn":    {},
-		"custom":   {},
-	}
-	shouldMatch := []string{
-		"/plan",
-		"/PLAN",
-		"please check /plan now",
-		"try (/grill-me) before coding",
-		"run /learn.",
-		"line1\n/custom\nline2",
-		"帮我 /plan 一下",
-	}
-	for _, s := range shouldMatch {
-		if !modelpool.PromptMatchesSlashCommand(s, cmds) {
-			t.Errorf("expected slash command match for %q", s)
-		}
-	}
-	shouldNotMatch := []string{
-		"/plan/file.txt",
-		"/etc/plan/file.txt",
-		"./plan",
-		"foo/plan",
-		"https://example.com/plan",
-		"/plan.md",
-		"/planning",
-		"/plan-v2",
-		"/plan_1",
-		"plain prompt without slash",
-	}
-	for _, s := range shouldNotMatch {
-		if modelpool.PromptMatchesSlashCommand(s, cmds) {
-			t.Errorf("unexpected slash command match for path/text %q", s)
-		}
-	}
-}
+// TestPromptMatchesSlashCommandBoundaries moved to
+// internal/agentexec/modelpool/warm_pool_rules_whitebox_test.go (#33387,
+// W10-1b1).
 
 // Scenario 1: Warm reuse hit (same PID, exact Text ignoring thought chunks, Model, Usage,
 // isolated HOME/env/settings/empty agent.md, per-session brain/conversations/annotations cleanup,
@@ -2647,66 +2610,10 @@ func TestModelRunAgyWarmPoisonedEmptyAndCLIErrorsEvictWorker(t *testing.T) {
 	}
 }
 
-func TestAgyACPRPCErrorPreservesDataDetail(t *testing.T) {
-	sanitize := checkOutput
-	t.Run("replaces generic internal error with string data", func(t *testing.T) {
-		err := modelpool.ACPRPCError("agy", modelpool.NewRPCError(
-			-32603,
-			"Internal error",
-			json.RawMessage(`"RESOURCE_EXHAUSTED (code 429): Individual quota reached"`),
-		), sanitize)
-		if err == nil || !strings.Contains(err.Error(), "RESOURCE_EXHAUSTED (code 429): Individual quota reached") {
-			t.Fatalf("err = %v, want quota detail from error.data", err)
-		}
-		if strings.Contains(err.Error(), "Internal error") {
-			t.Fatalf("err = %v, should replace generic Internal error", err)
-		}
-	})
-
-	t.Run("appends structured details field", func(t *testing.T) {
-		err := modelpool.ACPRPCError("agy", modelpool.NewRPCError(
-			-32603,
-			"Request failed",
-			json.RawMessage(`{"details":"model gemini-foo unavailable"}`),
-		), sanitize)
-		if err == nil || !strings.Contains(err.Error(), "Request failed: model gemini-foo unavailable") {
-			t.Fatalf("err = %v, want structured details appended", err)
-		}
-	})
-
-	t.Run("extracts nested error.message", func(t *testing.T) {
-		err := modelpool.ACPRPCError("agy", modelpool.NewRPCError(
-			-32603,
-			"Internal error",
-			json.RawMessage(`{"error":{"message":"upstream overloaded"}}`),
-		), sanitize)
-		if err == nil || !strings.Contains(err.Error(), "upstream overloaded") {
-			t.Fatalf("err = %v, want nested error.message", err)
-		}
-	})
-
-	t.Run("avoids duplicating identical detail", func(t *testing.T) {
-		err := modelpool.ACPRPCError("agy", modelpool.NewRPCError(
-			-32602,
-			"invalid model",
-			json.RawMessage(`"invalid model"`),
-		), sanitize)
-		if err == nil || err.Error() != "model.run: invalid model" {
-			t.Fatalf("err = %v, want %q", err, "model.run: invalid model")
-		}
-	})
-
-	t.Run("keeps auth errors mapped to CodeModelRunLoggedOut", func(t *testing.T) {
-		err := modelpool.ACPRPCError("agy", modelpool.NewRPCError(
-			-32000,
-			"Internal error",
-			json.RawMessage(`{"details":"Authentication required"}`),
-		), sanitize)
-		if runCode(err) != proto.CodeModelRunLoggedOut {
-			t.Fatalf("err = %v, want CodeModelRunLoggedOut", err)
-		}
-	})
-}
+// TestAgyACPRPCErrorPreservesDataDetail moved to
+// internal/agentexec/modelpool/warm_pool_rules_whitebox_test.go (#33387,
+// W10-1b1): the node checkOutput policy is reproduced with the textfmt
+// pipeline, which is identical for these fixtures.
 
 // An agy listing --gemini-dir gets its folder by flag through the shell launcher (a wrapper passing "$@" on), warm and
 // cold, with the user's HOME; the folder is gone afterwards. One without the flag, or refusing the cached answer

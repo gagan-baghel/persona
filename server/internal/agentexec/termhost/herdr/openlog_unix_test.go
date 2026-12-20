@@ -1,6 +1,6 @@
 //go:build !windows
 
-package node
+package herdr
 
 import (
 	"os"
@@ -22,7 +22,7 @@ func TestHerdrLogDoesNotFollowASymlink(t *testing.T) {
 	if err := os.Symlink(sentinel, log); err != nil {
 		t.Fatal(err)
 	}
-	if f, err := openHerdrLog(log); err == nil {
+	if f, err := OpenLog(log); err == nil {
 		f.Close()
 		t.Fatal("opened the log through a symlink")
 	}
@@ -37,7 +37,7 @@ func TestHerdrLogRefusesAFIFO(t *testing.T) {
 	if err := syscall.Mkfifo(log, 0o600); err != nil {
 		t.Skip("mkfifo:", err)
 	}
-	if f, err := openHerdrLog(log); err == nil {
+	if f, err := OpenLog(log); err == nil {
 		f.Close()
 		t.Fatal("opened a FIFO as the log")
 	}
@@ -49,7 +49,7 @@ func TestHerdrLogEmptiesTheLastOne(t *testing.T) {
 	if err := os.WriteFile(log, []byte("the last start"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f, err := openHerdrLog(log)
+	f, err := OpenLog(log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestHerdrLogEmptiesTheLastOne(t *testing.T) {
 // The O_NONBLOCK that keeps the open from hanging on a FIFO is gone from the file the server gets as its stdout and
 // stderr: they share its flags.
 func TestHerdrLogIsBlockingForTheServer(t *testing.T) {
-	f, err := openHerdrLog(filepath.Join(t.TempDir(), "persona-herdr-server.log"))
+	f, err := OpenLog(filepath.Join(t.TempDir(), "persona-herdr-server.log"))
 	if err != nil {
 		t.Fatal(err)
 	}

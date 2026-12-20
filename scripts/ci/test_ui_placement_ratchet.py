@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import changed_ratchets
 import ui_placement_parity as parity
 import ui_placement_ratchet as ratchet
-from ui_governance import approvals, discovery, pages, policy, registry, slots
+from ui_governance import approvals, discovery, gates, pages, policy, registry, slots
+from ui_governance.parity import Default, Key
 
 ROOT = Path(__file__).resolve().parents[2]
 HOST = "web/src/views/ConversationActions.tsx"
@@ -698,6 +699,180 @@ class InventoryTests(unittest.TestCase):
             "approved default removed: web:compact core/shell.example: core/shell.example-entry = pinned (#1, 2026-12-20)",
             "approved default changed: web:regular core/shell.example: core/shell.example-entry = pinned -> more (#1, 2026-12-20)",
         ])
+
+    APPROVAL_URL = "https://github.com/nwverse/persona/issues/35887#issuecomment-2600000000"
+
+    def test_freeze_requires_a_public_link_only_for_added_or_changed_rows(self):
+        row = {**self.APPROVED_ROW, "approval": {**self.APPROVED_ROW["approval"], "url": self.APPROVAL_URL}}
+        base = approvals.parse(json.dumps({"approved": [self.APPROVED_ROW]}))
+        # A brand-new row without a verifiable permalink is refused, once per named scope.
+        new_without_link = approvals.parse(json.dumps({"approved": [self.APPROVED_ROW,
+                                                                     {**self.APPROVED_ROW, "entry": "core/shell.new-entry"}]}))
+        problems = approvals.freeze_problems(base, new_without_link)
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(all("needs approval.url" in p and "core/shell.new-entry" in p for p in problems))
+        self.assertTrue(all("github.com/nwverse/persona" in p for p in problems))
+        # The same row with a public issue/PR comment permalink passes.
+        new_with_link = approvals.parse(json.dumps({"approved": [self.APPROVED_ROW,
+                                                                  {**self.APPROVED_ROW, "entry": "core/shell.new-entry",
+                                                                   "approval": {**self.APPROVED_ROW["approval"],
+                                                                                "url": self.APPROVAL_URL}}]}))
+        self.assertEqual(approvals.freeze_problems(base, new_with_link), [])
+        # Editing a grandfathered row's default without a link is a changed row and is refused.
+        changed = approvals.parse(json.dumps({"approved": [{**self.APPROVED_ROW, "default": "more"}]}))
+        self.assertTrue(any("changed frozen transition row" in p for p in approvals.freeze_problems(base, changed)))
+        # Adding the missing link to the unchanged grandfathered row is the allowed upgrade.
+        linked = approvals.parse(json.dumps({"approved": [row]}))
+        self.assertEqual(approvals.freeze_problems(base, linked), [])
+        # A malformed link is rejected at parse time.
+        for bad in ("https://example.com/nwverse/persona/issues/1",
+                    "https://github.com/other/repo/issues/1",
+                    "https://github.com/nwverse/persona/issues/1#issuecomment-not-a-number",
+                    "#35887"):
+            with self.subTest(url=bad), self.assertRaises(ValueError):
+                approvals.parse(json.dumps({"approved": [{**row, "approval": {**row["approval"], "url": bad}}]}))
+
+    def test_the_real_frozen_table_and_its_grandfathered_row_stay_compatible(self):
+        table = json.loads((ROOT / approvals.PATH).read_text(encoding="utf-8"))
+        self.assertEqual(table["status"], "frozen-transitional")
+        self.assertIn("frozen", table["about"].lower())
+        self.assertIn("#36134", table["about"])
+        parsed = approvals.parse((ROOT / approvals.PATH).read_bytes())
+        # The single freeze-era row has no url and must still parse and be identical to the base itself.
+        self.assertEqual(len(parsed), 2)
+        self.assertTrue(all(value.url is None for value in parsed.values()))
+        self.assertEqual(approvals.freeze_problems(parsed, parsed), [])
+
+    GATE_MANIFEST = {"gates": [
+        {"region": "core/shell.gate-demo", "parent_gate": "feature:gate_lab"},
+        {"region": "core/shell.entry-gate", "entry": "core/shell.entry-gate-new",
+         "parent_gate": {"kind": "module", "id": "execution-pools"}},
+    ]}
+
+    def test_parent_gate_manifest_parses_strings_and_objects(self):
+        bindings = gates.parse(json.dumps(self.GATE_MANIFEST))
+        self.assertEqual([(b.region, b.entry, str(b.gate)) for b in bindings], [
+            ("core/shell.gate-demo", None, "feature:gate_lab"),
+            ("core/shell.entry-gate", "core/shell.entry-gate-new", "module:execution-pools"),
+        ])
+        for bad in ('{"gates": [{"region": "core/x", "parent_gate": "nope:id"}]}',
+                    '{"gates": [{"region": "shell/x", "parent_gate": "feature:x"}]}',
+                    '{"gates": [{"region": "core/x", "parent_gate": {"kind": "server", "id": "x"}}]}',
+                    '{"gates": [{"region": "core/x", "parent_gate": "feature:Bad-Id"}]}'):
+            with self.subTest(bad=bad[:40]), self.assertRaises(ValueError):
+                gates.parse(bad)
+
+    def test_feature_stages_come_from_the_registry_shape(self):
+        stages = gates.feature_stages(
+            "features:\n  - id: gate_lab\n    summary: x\n    stage: beta\n"
+            "  - id: shipped\n    stage: stable\n")
+        self.assertEqual(stages, {"gate_lab": "beta", "shipped": "stable"})
+        self.assertEqual(gates.feature_stages(None), {})
+
+    def _eval(self, stages, after=None, before=None, opt_in=frozenset()):
+        bindings = gates.parse(json.dumps(self.GATE_MANIFEST))
+        return gates.evaluate(before or [], after or bindings, stages, stages, opt_in, opt_in)
+
+    def test_trusted_off_parent_gate_allows_new_more_or_pinned_defaults(self):
+        stages = {"gate_lab": "beta"}
+        evaluation = self._eval(stages, opt_in=frozenset({"execution-pools"}))
+        self.assertIn("core/shell.gate-demo", evaluation.regions)
+        self.assertEqual(evaluation.problems, [])
+        # policy.failures lets a newly supported entry under the region gate start at either non-hidden value.
+        def keys(value):
+            return {Key("core/shell.gate-demo", "core/shell.gate-demo-new", "web", size):
+                    Default(True, value) for size in ("compact", "regular")}
+        for value in ("more", "pinned"):
+            with self.subTest(value=value):
+                self.assertEqual(policy.failures({}, keys(value), gated=evaluation), [])
+        # The same entry without a gate still must start hidden.
+        self.assertEqual(len(policy.failures({}, keys("pinned"))), 2)
+
+    def test_entry_level_gate_covers_only_the_named_entry(self):
+        evaluation = self._eval({"gate_lab": "beta"}, opt_in={"execution-pools"})
+        self.assertIn(("core/shell.entry-gate", "core/shell.entry-gate-new"), evaluation.entries)
+        self.assertEqual(evaluation.problems, [])
+        gated_key = Key("core/shell.entry-gate", "core/shell.entry-gate-new", "web", "regular")
+        other_key = Key("core/shell.entry-gate", "core/shell.entry-gate-other", "web", "regular")
+        self.assertTrue(policy.failures({}, {gated_key: Default(True, "pinned")}, gated=evaluation) == [])
+        self.assertEqual(len(policy.failures({}, {other_key: Default(True, "pinned")}, gated=evaluation)), 1)
+
+    def test_parent_gate_fail_closed_for_fake_or_on_gates(self):
+        bindings = gates.parse(json.dumps({"gates": [
+            {"region": "core/shell.fake", "parent_gate": "feature:fake_lab"}]}))
+        # The head's own features.yaml cannot invent an off gate: the trusted base lacks the id.
+        evaluation = gates.evaluate([], bindings, {}, {"fake_lab": "beta"}, frozenset(), frozenset())
+        self.assertEqual(evaluation.regions, frozenset())
+        self.assertEqual(len(evaluation.problems), 1)
+        self.assertIn("absent from the trusted base", evaluation.problems[0])
+        # A feature that is already stable (on by default) is refused even if the head says beta.
+        on_bindings = gates.parse(json.dumps({"gates": [
+            {"region": "core/shell.on", "parent_gate": "feature:shipped"}]}))
+        evaluation = gates.evaluate([], on_bindings, {"shipped": "stable"}, {"shipped": "beta"}, frozenset(), frozenset())
+        self.assertEqual(evaluation.regions, frozenset())
+        self.assertIn("on by default", evaluation.problems[0])
+        # An unknown module with no readable opt-in authority is refused; a non-opt-in module is on.
+        module_bindings = gates.parse(json.dumps({"gates": [
+            {"region": "core/shell.mod", "parent_gate": "module:unknown-module"}]}))
+        evaluation = gates.evaluate([], module_bindings, {}, {}, frozenset(), frozenset())
+        self.assertTrue(any("opt-in module list could not be read" in p for p in evaluation.problems))
+        evaluation = gates.evaluate([], module_bindings, {}, {}, frozenset({"execution-pools"}),
+                                     frozenset({"execution-pools"}))
+        self.assertTrue(any("on by default" in p for p in evaluation.problems))
+
+    def _default_map(self, entries):
+        return {Key(region, entry, "web", "regular"): Default(True, value) for region, entry, value in entries}
+
+    def test_graduation_gate_names_every_visible_entry_under_the_gate(self):
+        before = gates.parse(json.dumps(self.GATE_MANIFEST))
+        # Base: gate_lab beta/off. Merge: the feature moves to stable.
+        evaluation = gates.evaluate(before, before, {"gate_lab": "beta"}, {"gate_lab": "stable"},
+                                     frozenset({"execution-pools"}), frozenset({"execution-pools"}))
+        # Only the feature gate graduated; the opt-in module binding stays off and produces no event.
+        self.assertEqual([g.binding.gate.id for g in evaluation.graduations], ["gate_lab"])
+        defaults = self._default_map([
+            ("core/shell.gate-demo", "core/shell.gate-demo-a", "pinned"),
+            ("core/shell.gate-demo", "core/shell.gate-demo-b", "more"),
+            ("core/shell.gate-demo", "core/shell.gate-demo-hidden", "hidden"),
+            ("core/shell.other", "core/shell.other-x", "pinned"),
+        ])
+        lines = gates.graduation_failures(evaluation.graduations, defaults)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(all("graduation exposure gate" in line for line in lines))
+        self.assertTrue(any("gate-demo-a" in line and "pinned" in line for line in lines))
+        self.assertTrue(any("gate-demo-b" in line and "more" in line for line in lines))
+        self.assertFalse(any("gate-demo-hidden" in line for line in lines))
+        self.assertFalse(any("other-x" in line for line in lines))
+
+    def test_removing_the_gate_binding_is_a_graduation(self):
+        before = gates.parse(json.dumps({"gates": [
+            {"region": "core/shell.gate-demo", "parent_gate": "feature:gate_lab"}]}))
+        evaluation = gates.evaluate(before, [], {"gate_lab": "beta"}, {"gate_lab": "beta"},
+                                    frozenset(), frozenset())
+        self.assertEqual(len(evaluation.graduations), 1)
+        self.assertIn("binding was removed", evaluation.graduations[0].reason)
+        defaults = self._default_map([("core/shell.gate-demo", "core/shell.gate-demo-a", "pinned")])
+        lines = gates.graduation_failures(evaluation.graduations, defaults)
+        self.assertEqual(len(lines), 1)
+        self.assertIn("gate-demo-a", lines[0])
+
+    def test_simultaneous_gate_add_and_graduation_is_still_caught(self):
+        # The binding is new in the same change that flips beta -> stable; the base has no binding, so the stage
+        # transition alone must still graduate every visible entry the after manifest binds.
+        after = gates.parse(json.dumps({"gates": [
+            {"region": "core/shell.gate-demo", "parent_gate": "feature:gate_lab"}]}))
+        evaluation = gates.evaluate([], after, {"gate_lab": "beta"}, {"gate_lab": "stable"},
+                                    frozenset(), frozenset())
+        self.assertEqual(len(evaluation.graduations), 1)
+        defaults = self._default_map([("core/shell.gate-demo", "core/shell.gate-demo-a", "pinned")])
+        self.assertEqual(len(gates.graduation_failures(evaluation.graduations, defaults)), 1)
+
+    def test_a_still_off_gate_has_no_graduation_findings(self):
+        bindings = gates.parse(json.dumps(self.GATE_MANIFEST))
+        evaluation = gates.evaluate(bindings, bindings, {"gate_lab": "beta"}, {"gate_lab": "beta"},
+                                     frozenset({"execution-pools"}), frozenset({"execution-pools"}))
+        self.assertEqual(evaluation.graduations, [])
+        self.assertEqual(gates.graduation_failures(evaluation.graduations, {}), [])
 
     def test_policy_tracks_host_protection_and_removal_in_each_scope(self):
         sources = {path: (ROOT / path).read_text(encoding="utf-8") for path in ratchet.parity_paths(ROOT)}

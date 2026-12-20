@@ -6621,7 +6621,10 @@ while it exports traces itself, about every 10 seconds.
   session), `terminal`, `codex_app` (a Codex app-server's turn or queue), `runtime`, `outside` (an outside Claude's
   inbox) or `desktop_app`. Each phase on the way is `persona.node.t.<phase>`, its milliseconds since the node received
   the send: on a terminal's path `checkpoint_waited`, `typing_locked`, `preflight_done`, `input_written`
-  (`telemetry.NodeSendTiming`; the same marks are the node's `send_timing` lines).
+  (`telemetry.NodeSendTiming`; the same marks are the node's `send_timing` lines). A message typed into a terminal's
+  Claude is answered only once the node has looked for it in Claude's transcript, so its span runs on past
+  `input_written` to `transcript_confirmed` (the transcript showed it) or `transcript_unconfirmed` (the look's window
+  ran out without it).
 - **Egress.** A span goes through the node's telemetry egress before it waits: an unlisted name or attribute key, or a
   value of the wrong kind, never leaves the node (`server/internal/telemetry`). The manager checks and exports what
   it takes under `persona-node`.
@@ -9369,7 +9372,9 @@ the current Manager cannot serve the contract.
   quota below the composer alongside the existing context meter. `core/conversation.chrome` covers the navigation
   rail, session relation, topics, pinned message, goal, running status and queued messages. The assistant task tray
   and its capsules are in `core/conversation.task-tray`. `core/usage.popover` covers the refresh, view and scale
-  controls, pinned accounts bar, reset timeline and unconnected providers.
+  controls, pinned accounts bar, reset timeline and unconnected providers. `core/shell.side-workspace` has the
+  right-hand workspace's New tab, `core/shell.side-workspace-new-tab`: its +, its page of what the conversation can
+  open and the New tab left when the last tab closes (Settings › Labs › Right-hand workspace, `docs/web/web.md`).
   These entries bind only Web. The remaining entries default to `pinned` at both widths.
   `core/message.process-blocks` recommends thinking, work steps, the answer body, turn sources and changed files in
   that order. All five default to `pinned` at both widths. Web has all five blocks. iOS and iPadOS have thinking,

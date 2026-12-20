@@ -97,7 +97,9 @@ the way out.
     ([server.md](../server/server.md), "Trace context").
   - The node's part (`message.node`) runs from the node receiving the message to the Agent having it, whichever way it
     goes in (`persona.node.route`), with each phase as its milliseconds
-    ([protocol.md](../protocol/protocol.md), "Spans a node relays").
+    ([protocol.md](../protocol/protocol.md), "Spans a node relays"). A message typed into a terminal's Claude runs on
+    to the node's look at the transcript (`transcript_confirmed` or `transcript_unconfirmed`): the node answers the hub
+    only then, so `message.deliver` minus `message.node` is the way there and back.
   - How many are kept is up to `OTEL_TRACES_SAMPLER`. Independently of OTel export, each Hub, Manager, and Node keeps a
     bounded in-memory ring of recent causal spans (`PERSONA_TRACE_RING_SIZE`, default 4096, clamped `[256, 32768]`)
     correlated by W3C `traceparent` and `lineage_id`, queryable on demand via `personad trace <id>` / `--recent`

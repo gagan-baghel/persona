@@ -45,16 +45,8 @@ func backfillWeek(buckets []proto.UsageBucket, ranges map[string]backfillRange, 
 	return usageledger.Week(buckets, ranges, start, end)
 }
 
-func backfillChunks(buckets []proto.UsageBucket, size int) [][]proto.UsageBucket {
-	return usageledger.Chunks(buckets, size)
-}
-
 func backfillRequests(buckets []proto.UsageBucket, end time.Time, done bool) []map[string]any {
 	return requestsToMaps(usageledger.Requests(buckets, end, done))
-}
-
-func backfillRequestsSized(buckets []proto.UsageBucket, end time.Time, done bool, size int) []map[string]any {
-	return requestsToMaps(usageledger.RequestsSized(buckets, end, done, size))
 }
 
 func requestsToMaps(reqs []usageledger.Request) []map[string]any {

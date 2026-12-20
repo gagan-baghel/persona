@@ -210,6 +210,45 @@ private fun CockpitContent(
             onReconcileDelete = { target -> controller.reconcileDeleteWorktree(target, expectedHubGen = hubGen) },
         )
     }
+    val knowledgeCallbacks = remember(controller, hubGen) {
+        KnowledgeWorkbenchCallbacks(
+            onSelectKind = { kind -> controller.selectKnowledgeKind(kind, expectedHubGen = hubGen) },
+            onSelectTag = { tag -> controller.selectKnowledgeTag(tag, expectedHubGen = hubGen) },
+            onRefresh = { controller.refreshKnowledge(expectedHubGen = hubGen) },
+            onSearchQueryChange = { q -> controller.updateKnowledgeSearch(q, expectedHubGen = hubGen) },
+            onOpenEntry = { kind, id, query -> controller.openKnowledgeEntry(kind, id, query, expectedHubGen = hubGen) },
+            onCloseEntry = { controller.closeKnowledgeEntry(expectedHubGen = hubGen) },
+            onDismissFeedback = { controller.dismissKnowledgeFeedback(expectedHubGen = hubGen) },
+            onDismissLessonConflictDraft = { controller.dismissKnowledgeLessonConflictDraft(expectedHubGen = hubGen) },
+            onSaveEntryMetadata = { kind, id, draft ->
+                controller.saveKnowledgeEntryMetadata(kind, id, draft, expectedHubGen = hubGen)
+            },
+            onMutateMilestone = { projectId, edit ->
+                controller.mutateProjectMilestone(projectId, edit, expectedHubGen = hubGen)
+            },
+            onUndoTreeEdit = { projectId -> controller.undoProjectTreeEdit(projectId, expectedHubGen = hubGen) },
+            onRemoveLink = { entryKind, entryId, linkKind, linkId, lockLists ->
+                controller.removeKnowledgeRelatedLink(entryKind, entryId, linkKind, linkId, lockLists, expectedHubGen = hubGen)
+            },
+            onRestoreLink = { entryKind, entryId, linkKind, linkId ->
+                controller.restoreKnowledgeRelatedLink(entryKind, entryId, linkKind, linkId, expectedHubGen = hubGen)
+            },
+            onReloadLessons = { projectId -> controller.reloadProjectLessons(projectId, expectedHubGen = hubGen) },
+            onEditLesson = { projectId, lessonId, text ->
+                controller.editProjectLesson(projectId, lessonId, text, expectedHubGen = hubGen)
+            },
+            onDeleteLesson = { projectId, lessonId ->
+                controller.deleteProjectLesson(projectId, lessonId, expectedHubGen = hubGen)
+            },
+            onSetTopicsCuration = { enabled ->
+                controller.setKnowledgeTopicsCurationEnabled(enabled, expectedHubGen = hubGen)
+            },
+            onOpenAgentSession = { key ->
+                controller.openHubWebDestination(null, expectedHubGen = hubGen)
+                controller.openAgentInSubwindow(key, SubwindowTab.Chat, expectedHubGen = hubGen)
+            },
+        )
+    }
     val terminalPaneCallbacks = remember(controller, hubGen) {
         TerminalPaneCallbacks(
             onRefreshPanes = { machineId -> controller.refreshMachineTerminalPanes(machineId, expectedHubGen = hubGen) },
@@ -651,11 +690,6 @@ private fun CockpitContent(
                                             controller.openHubWebDestination(null, expectedHubGen = hubGen)
                                             controller.startQuickAgentSession(machineId = machineId, expectedHubGen = hubGen)
                                         },
-                                        onSelectKnowledgeKind = controller::selectKnowledgeKind,
-                                        onRefreshKnowledge = controller::refreshKnowledge,
-                                        onKnowledgeSearchChange = controller::updateKnowledgeSearch,
-                                        onOpenKnowledgeEntry = controller::openKnowledgeEntry,
-                                        onCloseKnowledgeEntry = controller::closeKnowledgeEntry,
                                         onLoadInboxThread = controller::loadInboxThread,
                                         onReplyInboxItem = controller::replyToInboxItem,
                                         onLoadInboxDoneHistory = controller::loadInboxDoneHistory,
@@ -668,6 +702,7 @@ private fun CockpitContent(
                                         },
                                         terminalPaneCallbacks = terminalPaneCallbacks,
                                         worktreeCallbacks = worktreeCallbacks,
+                                        knowledgeCallbacks = knowledgeCallbacks,
                                         onLoadMachineHistory = { machineId, range, hubGen ->
                                             controller.loadMachineMetricsHistory(machineId, range, hubGen)
                                         },

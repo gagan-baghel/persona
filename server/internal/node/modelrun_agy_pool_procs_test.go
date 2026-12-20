@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -142,22 +141,9 @@ func TestModelRunAgyWarmLRUEvictsLeastRecentlyUsedIdle(t *testing.T) {
 	}
 }
 
-func TestModelRunAgyWarmLRUNeverEvictsBusy(t *testing.T) {
-	pool := newAgyModelRunPool()
-	pool.SetMaxWorkers(1)
-	busyKey := modelpool.NewWarmKey(modelpool.NewProcKey("managed:busy", [32]byte{}), "", [32]byte{}, "", "")
-	if _, _, ok := pool.acquire(busyKey, "hello"); !ok {
-		t.Fatal("first acquire failed")
-	}
-	otherKey := modelpool.NewWarmKey(modelpool.NewProcKey("managed:other", [32]byte{}), "", [32]byte{}, "", "")
-	if _, victim, ok := pool.acquire(otherKey, "hello"); ok || victim != nil {
-		t.Fatalf("a full pool of busy workers must send the request cold, got ok=%v victim=%v", ok, victim != nil)
-	}
-	pool.release(busyKey.Proc(), nil, false, false)
-	if _, _, ok := pool.acquire(otherKey, "hello"); !ok {
-		t.Fatal("acquire after the busy slot was freed failed")
-	}
-}
+// TestModelRunAgyWarmLRUNeverEvictsBusy moved to
+// internal/agentexec/modelpool/warm_pool_rules_whitebox_test.go (#33387,
+// W10-1b1): it exercises the exported Pool state machine directly.
 
 func TestModelRunAgyWarmModelChangeReusesWorker(t *testing.T) {
 	fx := setupFakeAgyWarm(t, nil)

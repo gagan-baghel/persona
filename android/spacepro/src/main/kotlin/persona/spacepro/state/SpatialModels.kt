@@ -22,6 +22,8 @@ import persona.core.contracts.api.KnowledgeDetailResponse
 import persona.core.contracts.api.KnowledgeEntry
 import persona.core.contracts.api.KnowledgeHit
 import persona.core.contracts.api.KnowledgeKind
+import persona.core.contracts.api.KnowledgeProjectTreeUndo
+import persona.core.contracts.api.ProjectLesson
 import persona.core.contracts.api.SessionDirectory
 import persona.core.contracts.api.SessionFileContent
 import persona.core.contracts.api.SessionGitBranch
@@ -526,16 +528,71 @@ data class SpatialSessionReviewState(
     val pickerOpen: Boolean = false,
 )
 
+/** Structured outcome notices for Wave 32 Writable Knowledge Workbench & Project Lessons. */
+enum class SpatialKnowledgeNoticeKind {
+    EntrySaved,
+    MilestoneSaved,
+    MilestoneRemoved,
+    TreeUndone,
+    LinkRemoved,
+    LinkRestored,
+    LessonUpdated,
+    LessonDeleted,
+    LessonConflict,
+    TopicsCurationUpdated,
+    InvalidTargetDate,
+}
+
+data class SpatialKnowledgeFeedback(
+    val noticeKind: SpatialKnowledgeNoticeKind? = null,
+    val detail: String? = null,
+    val isError: Boolean = false,
+)
+
+data class SpatialKnowledgeTreeUndo(
+    val entryKey: String,
+    val undo: KnowledgeProjectTreeUndo,
+)
+
+/** Preserved unsaved lesson draft when a 409 `lesson_changed` conflict supersedes the edited lesson ID. */
+data class SpatialKnowledgeLessonConflictDraft(
+    val entryKey: String,
+    val lessonId: String,
+    val text: String,
+)
+
 data class SpatialKnowledgeState(
     val selectedKind: KnowledgeKind = KnowledgeKind.Projects,
+    val selectedTag: String? = null,
+    val availableTags: List<String> = emptyList(),
     val entries: List<KnowledgeEntry> = emptyList(),
     val searchQuery: String = "",
     val searchHits: List<KnowledgeHit> = emptyList(),
     val searching: Boolean = false,
     val searchError: String? = null,
     val selectedEntryKey: String? = null,
+    val selectedEntryQuery: String? = null,
     val selectedDetail: KnowledgeDetailResponse? = null,
     val detailLoading: Boolean = false,
+    val savingEntry: Boolean = false,
+    val entrySaveEpoch: Long = 0L,
+    val milestoneSaveEpoch: Long = 0L,
+    val pendingTreeUndo: SpatialKnowledgeTreeUndo? = null,
+    val mutatingLinkKeys: Set<String> = emptySet(),
+    val lessonsSupported: Boolean = true,
+    val lessonsLoaded: Boolean = false,
+    val lessonsLoading: Boolean = false,
+    val lessonsEnabled: Boolean = false,
+    val lessons: List<ProjectLesson> = emptyList(),
+    val lessonsError: String? = null,
+    val mutatingLessonIds: Set<String> = emptySet(),
+    val lessonSaveEpoch: Long = 0L,
+    val lessonConflictDraft: SpatialKnowledgeLessonConflictDraft? = null,
+    val topicsCurationSupported: Boolean = true,
+    val topicsCurationLoaded: Boolean = false,
+    val topicsCurationEnabled: Boolean? = null,
+    val togglingTopicsCuration: Boolean = false,
+    val feedback: SpatialKnowledgeFeedback? = null,
     val loading: Boolean = false,
     val error: String? = null,
 )
@@ -708,6 +765,7 @@ data class SpatialWorktreeCreateSession(
     val sources: List<WorktreeSource> = emptyList(),
     val sourcesMessage: String? = null,
     val savingPreset: Boolean = false,
+    val presetSaveEpoch: Long = 0L,
 ) {
     val locked: Boolean
         get() = operationId != null && phase in setOf(

@@ -715,6 +715,19 @@ manifest declares `feature: module.recording`, which the kernel announces while 
   (`server/internal/transcribejob`, a leaf library the core's transcription for extensions uses too) and the meeting
   transcription choice, which stays in the core (`meeting_transcription_settings.go`, the extension host's
   `transcription` point).
+- **Wave B seams landed (#34719)**: the read side now crosses domain-neutral contracts rather than recording-shaped
+  Core methods. `sdk/go/kbdoc` holds the pure DTOs and strong identifiers; Core's `kb.KBDoc` use cases
+  (`server/internal/kb/kbdoc_usecases.go`: `CommitDomain`, `UpdateBook`, `PutAsset`, `GetAsset`, `ReadSnapshot`,
+  `ReadPart`, `ReadBook`, `List`) back `server/internal/kb/kbdocadapt`, which satisfies the eight-method
+  `kbport.Store`. `server/internal/meetingsession` is the hot-path authority for meeting sessions, read in process with
+  no RPC, and `meetingsessionapp.PortAdapter` binds it to the extension's `sessionport.Port`. The standalone
+  `server/extensions/recording` module (its own Go module, 60 production files) imports only the public SDK and the
+  standard library — never `server/internal` — and carries `kbport`, `sessionport` and the pure `echo`, `livealgo`,
+  `materialalgo`, `minutesalgo` and `recapalgo` rule packages; the module's writers call the same `kbport.Store` through
+  `core.KBDoc()`. The extension stays bundled but off by default. The heavy runtime cutover — writers and write path,
+  the HTTP routes and the audio WebSocket moving behind these ports, and retiring `internal/modules/recording` — is
+  tracked separately as Wave C; until then the recordinghost seam and the module above stay the active path and the
+  Core read routes keep recordings readable with the module off.
 - **Times as configuration**: the module's times (its `timings.go`, pinned by `TestDefaultTimings`) and the
   attending feeder's clock and timer come through `Host.Timings` and `Host.FeedClock` from
   `assistant.Options.RecordingTimings`, `RecordingTimingLists`, `RecordingFeedNow` and `RecordingFeedAfter`: a test and

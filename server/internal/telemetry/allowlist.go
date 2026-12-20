@@ -189,13 +189,15 @@ var (
 )
 
 // The node's part of a send the hub handed it (node.go): from the node receiving it to the Agent's input being
-// written, under the hub's message.send, with each phase on the way as its milliseconds since the node received it.
+// written (to the node's look at the transcript after typing, for a terminal's Claude: Wrote), under the hub's
+// message.send, with each phase on the way as its milliseconds since the node received it.
 var (
 	spanNode = listedSpan("message.node")
 
 	nodePhaseKeys = listedPhases("persona.node.t.", "checkpoint_waited", "typing_locked", "model_checked",
 		"agent_resolved", "profile_selected", "files_selected", "auth_checked", "preflight_done", "lifecycle_locked",
-		"catalog_checked", "policy_checked", "context_received", "preparation_joined", "start_attempt_failed", phaseInputWritten)
+		"catalog_checked", "policy_checked", "context_received", "preparation_joined", "start_attempt_failed", phaseInputWritten,
+		phaseConfirmed, phaseUnconfirmed)
 	// the way the send went in (Via): the assistant's own session (assistantSend), a Codex app-server's turn or queue,
 	// the desktop app, an outside Claude's inbox, a runtime, typed into a terminal
 	keyNodeRoute = listed(key{name: "persona.node.route", kind: kindEnum,

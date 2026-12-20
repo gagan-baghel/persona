@@ -180,17 +180,13 @@ object SpatialWorktreeModel {
     /**
      * Slugifies a branch name into a clean checkout folder leaf matching node `WorktreeSlug`
      * (`server/internal/herdr/worktrees.go`) and web (`web/src/lib/worktree.ts`): every run of
-     * non-ASCII-alphanumeric characters collapses to one `-`, trimmed at both ends, capped at
-     * 64 ASCII chars, and re-trimmed so no trailing `-` or split surrogate pair can ever occur.
+     * non-ASCII-alphanumeric characters collapses to one `-`, trimmed at both ends, preserving
+     * full slug uniqueness without arbitrary truncation.
      */
-    fun slugifyBranch(branch: String): String {
-        val raw = branch.trim()
-            .lowercase(java.util.Locale.ROOT)
-            .replace(NON_ASCII_ALNUM_REGEX, "-")
-            .trim('-')
-        if (raw.isEmpty()) return ""
-        return raw.take(64).trimEnd('-')
-    }
+    fun slugifyBranch(branch: String): String = branch.trim()
+        .lowercase(java.util.Locale.ROOT)
+        .replace(NON_ASCII_ALNUM_REGEX, "-")
+        .trim('-')
 
     private val NON_ASCII_ALNUM_REGEX = Regex("[^a-z0-9]+")
 
@@ -644,7 +640,9 @@ internal class SpatialWorktreesCoordinator(
                 }
                 return
             }
-            val shouldProbe = machineState.access == SpatialWorktreeAccess.Checking || machineState.accessProbeFailed
+            // Production HttpWorktreeManagement.fullAccess collapses transport failures to false,
+            // so re-probe on explicit refresh whenever access is not yet Full.
+            val shouldProbe = machineState.access != SpatialWorktreeAccess.Full || machineState.accessProbeFailed
             if (!shouldProbe || accessJobs[machineId]?.isActive == true) return
         }
         val job = scope.launch(Dispatchers.IO) {
@@ -1061,6 +1059,7 @@ internal class SpatialWorktreesCoordinator(
             cur.copy(
                 prepare = nextPrepare,
                 savingPreset = false,
+                presetSaveEpoch = cur.presetSaveEpoch + 1L,
                 draft = if (cur.locked) cur.draft else cur.draft.copy(presetId = preset.id),
             )
         }

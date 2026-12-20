@@ -252,8 +252,9 @@ func goSources(t *testing.T, dir string) []string {
 	}
 	files = slices.DeleteFunc(files, func(f string) bool { return strings.HasSuffix(f, "_test.go") })
 	if len(files) == 0 {
-		t.Fatalf("internal/%s has no non-test Go files: the guard lists a directory whose code moved or is gone; list "+
+		t.Errorf("internal/%s has no non-test Go files: the guard lists a directory whose code moved or is gone; list "+
 			"where it went", internalPath(dir))
+		return nil
 	}
 	return files
 }

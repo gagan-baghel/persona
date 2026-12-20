@@ -14,6 +14,14 @@ import (
 // phaseInputWritten is the node's phase that ends its span of a send: the Agent has the message.
 const phaseInputWritten = "input_written"
 
+// The phases that end the span of a send typed into a terminal's Claude instead (Wrote, Confirmed): after typing, the
+// node answers only once its look at the transcript is over (node/sendsafe_submit.go), which the transcript showing the
+// message ends, or the window running out without it (#36087).
+const (
+	phaseConfirmed   = "transcript_confirmed"
+	phaseUnconfirmed = "transcript_unconfirmed"
+)
+
 // NodeSendTiming is a send's phase timings on the node (session.send in internal/node, whichever way the message then
 // goes: assistantSend, a terminal, a Codex app-server, a runtime), as the hub has its own in hub/hubttft: each phase is
 // logged as a send_timing line, and while traces are sent and the hub's call carried its trace, it is also a phase of
@@ -80,6 +88,26 @@ func (t NodeSendTiming) Handed(err error) error {
 	return err
 }
 
+// Wrote marks input_written. awaits: the message was typed into a terminal's Claude, whose send goes on to look for it
+// in the transcript, so the span runs on to Confirmed and holds the node's whole part of the send.
+func (t NodeSendTiming) Wrote(awaits bool) {
+	if awaits && t.span != nil {
+		t.span.awaiting.Store(true)
+	}
+	t.Mark(phaseInputWritten, true)
+}
+
+// Confirmed ends the span of a send that awaits its transcript (Wrote) once the node's look at the transcript is over: seen when the transcript
+// showed the message (transcript_confirmed), not when the window ran out without it (transcript_unconfirmed); err is
+// how the send ended.
+func (t NodeSendTiming) Confirmed(seen bool, err error) {
+	phase := phaseUnconfirmed
+	if seen {
+		phase = phaseConfirmed
+	}
+	t.Mark(phase, err == nil)
+}
+
 // Mark notes that the send reached phase, ok or not, with the time since the node received it: in the log, and on the
 // send's span.
 func (t NodeSendTiming) Mark(phase string, ok bool) {
@@ -104,13 +132,16 @@ func (t NodeSendTiming) End(err error) {
 }
 
 // nodeSend is the node's span of one send the hub handed it, message.node: from the node receiving it
-// (assistant_received) to the Agent's input being written (input_written), under the hub's message.send, whose
+// (assistant_received) to the Agent's input being written (input_written; for one that awaits its transcript, to the end of the node's
+// look at the transcript after it), under the hub's message.send, whose
 // traceparent the hub's call carried. Each phase on the way (nodePhaseKeys) is an integer attribute, its milliseconds
 // since the node received the send; a phase reached twice keeps the later. A nil *nodeSend records nothing.
 type nodeSend struct {
 	span  trace.Span
 	start time.Time
 	ended atomic.Bool
+	// awaiting: the send awaits its transcript (Wrote), and its look at the transcript ends the span, not input_written
+	awaiting atomic.Bool
 }
 
 // startNodeSend starts the node's span of a send at start, under parent: the traceparent the hub's call carried. It is
@@ -134,7 +165,8 @@ func startNodeSend(parent string, start time.Time) *nodeSend {
 }
 
 // phase notes that the send reached phase, ok or not, elapsed after the node received it. An input_written that went
-// through ends the span; a phase that is not one of the span's is left to the send_timing line.
+// through ends the span, unless the send awaits its transcript (Wrote): then its transcript_confirmed or transcript_unconfirmed does. A
+// phase that is not one of the span's is left to the send_timing line.
 func (s *nodeSend) phase(phase string, elapsed time.Duration, ok bool) {
 	if s == nil || s.ended.Load() {
 		return
@@ -144,8 +176,11 @@ func (s *nodeSend) phase(phase string, elapsed time.Duration, ok bool) {
 		return
 	}
 	s.span.SetAttributes(attribute.Int64(name, elapsed.Milliseconds()))
-	if phase == phaseInputWritten && ok {
+	switch {
+	case phase == phaseInputWritten && ok && !s.awaiting.Load():
 		s.end(s.start.Add(elapsed), true)
+	case phase == phaseConfirmed || phase == phaseUnconfirmed:
+		s.end(s.start.Add(elapsed), ok)
 	}
 }
 

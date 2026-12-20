@@ -415,6 +415,8 @@
   "change_task_trust_remove_edit": "「{machine}」の {directory} でファイルを変更するタスクは、再び計画カードで開始を待ちます",
   "change_task_trust_remove_read": "「{machine}」の {directory} の読み取り専用タスクを記憶から外します（読み取り専用タスクは引き続きすぐに開始します）",
   "title_idle_auto_compact": "アイドル時にチャットを圧縮",
+  "title_idle_auto_compact_main_leads_only": "アイドル圧縮をメインと方向会話のみに限定",
+  "change_idle_auto_compact_main_leads_only": "アイドル圧縮をメイン・方向会話のみに限定：{before} → {after}",
   "title_idle_auto_compact_minutes": "整理までのアイドル時間",
   "title_idle_auto_compact_tokens": "整理するコンテキスト量",
   "change_idle_auto_compact": "アイドル時にチャットを圧縮：{before} → {after}",

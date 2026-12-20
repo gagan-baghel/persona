@@ -95,6 +95,7 @@ internal class SpatialConnectionCoordinator(
     private val terminalCoordinator: SpatialTerminalCoordinator,
     private val parityCoordinator: SpatialParityCoordinator,
     private val knowledgeAndFilesCoordinator: SpatialKnowledgeAndFilesCoordinator,
+    private val knowledgeCoordinator: SpatialKnowledgeCoordinator? = null,
     private val sessionGitWriteCoordinator: SpatialSessionGitWriteCoordinator? = null,
     private val savedPromptsCoordinator: SpatialSavedPromptsCoordinator,
     private val starredMessagesCoordinator: SpatialStarredMessagesCoordinator,
@@ -621,10 +622,13 @@ internal class SpatialConnectionCoordinator(
                             machineMetrics = demoMachineMetrics,
                         ),
                         machineTelemetry = SpatialMachineTelemetryState(hubGeneration = demoGen),
-                        knowledge = SpatialKnowledgeState(
-                            selectedKind = KnowledgeKind.Projects,
-                            entries = SpatialKnowledgeFilesModel.demoEntries(KnowledgeKind.Projects),
-                        ),
+                        knowledge = SpatialKnowledgeWriteModel.demoEntries(KnowledgeKind.Projects).let { demoProjects ->
+                            SpatialKnowledgeState(
+                                selectedKind = KnowledgeKind.Projects,
+                                entries = demoProjects,
+                                availableTags = SpatialKnowledgeWriteModel.demoTags(demoProjects),
+                            )
+                        },
                         savedPrompts = SpatialSavedPromptsState(
                             prompts = SpatialSavedPromptsModel.demoPrompts(localizedContext),
                             supported = true,
@@ -1497,6 +1501,7 @@ internal class SpatialConnectionCoordinator(
         val previousResources = runtime.clearHandlesForTeardownLocked(preserveFocusEpochs = preserveFocusEpochs)
         approvalCoordinator.clearForTeardownLocked()
         knowledgeAndFilesCoordinator.clearLocked()
+        knowledgeCoordinator?.clearLocked()
         sessionGitWriteCoordinator?.clearLocked()
         savedPromptsCoordinator.clearLocked()
         starredMessagesCoordinator.clearLocked()

@@ -24,7 +24,7 @@ import sleep_ratchet  # noqa: E402
 import ui_placement_ratchet as placement
 import web_font_ratchet  # noqa: E402
 import wire_types_ratchet  # noqa: E402
-from ui_governance import (approvals, discovery, native_host_guard as native, pages, registry, slots,
+from ui_governance import (approvals, discovery, gates, native_host_guard as native, pages, registry, slots,
                            web_host_guard as web)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
@@ -2318,6 +2318,180 @@ class CoreUIGovernanceTests(CommandCase):
         self.commit("Approve a hidden default")
         with self.assertRaisesRegex(changed_ratchets.CheckError, "a hidden default needs no approval"):
             failures()
+
+    GATE_FEATURES_BETA = (
+        "features:\n"
+        "  - id: gate_lab\n"
+        "    summary: A default-off lab for parent-gate e2e coverage.\n"
+        "    stage: beta\n"
+    )
+
+    def placement_failures_direct(self):
+        change = changed_ratchets.Change(changed_ratchets.Repository(self.repo), "main", "change")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            found, _ = changed_ratchets.ui_placement_failures(change)
+        return "\n".join(found), out.getvalue()
+
+    def chat_width(self, visibility):
+        """Declare core/conversation.chat-width at one visibility on compact Web in all three contracts."""
+        catalog = placement.parity.CATALOG + "recommendation_chat.go"
+        header = "web/src/views/chat/conversation-header-placements.ts"
+        go_source = (self.repo / catalog).read_text(encoding="utf-8")
+        web_source = (self.repo / header).read_text(encoding="utf-8")
+        # Stop filtering chat-width out of the compact toolbar, and give its own case the target visibility while
+        # leaving the sibling direction-handoff/auto-rename cases hidden (a blanket return replacement would drift them).
+        web_source = web_source.replace(
+            'if (compact && item.id === CONVERSATION_CHAT_WIDTH) continue;', '')
+        shared = ('    case CONVERSATION_DIRECTION_HANDOFF:\n'
+                  '    case CONVERSATION_CHAT_WIDTH:\n'
+                  '    case CONVERSATION_AUTO_RENAME:\n'
+                  '      return "hidden";')
+        separate = ('    case CONVERSATION_DIRECTION_HANDOFF:\n'
+                    '    case CONVERSATION_AUTO_RENAME:\n'
+                    '      return "hidden";\n'
+                    '    case CONVERSATION_CHAT_WIDTH:\n'
+                    f'      return formFactor === "compact" ? "{visibility}" : "hidden";')
+        self.assertIn(shared, web_source)
+        web_source = web_source.replace(shared, separate, 1)
+        self.write(catalog, go_source.replace('web(ConversationTasks, pinned),',
+                   f'web(ConversationTasks, pinned), web("core/conversation.chat-width", {visibility}),'))
+        self.write(header, web_source)
+        self.project(["web:compact"], "core/conversation.chat-width", visibility)
+
+    def gate_manifest(self, region="core/conversation.header", gate="feature:gate_lab", entry=None):
+        row = {"region": region, "parent_gate": gate}
+        if entry is not None:
+            row["entry"] = entry
+        self.write(gates.PATH, json.dumps({"gates": [row]}))
+
+    def test_frozen_approval_table_e2e_rejects_a_new_row_without_a_public_link(self):
+        stock_row = {
+            "entry": "core/shell.side-workspace-new-tab", "region": "core/shell.side-workspace",
+            "scopes": ["web:compact", "web:regular"], "default": "pinned",
+            "approval": {"source": "#35887", "date": "2026-12-20",
+                         "words": "Grandfathered before the freeze.", "url": None},
+        }
+
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(approvals.PATH, json.dumps({"status": "frozen-transitional", "approved": [stock_row]}))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # The untouched grandfathered row alone stays compatible.
+        self.assertEqual(self.placement_failures_direct()[0], "")
+        # A newly added row citing only an issue number and relayed words is refused.
+        table = json.loads((self.repo / approvals.PATH).read_text(encoding="utf-8"))
+        table["approved"].append({
+            "entry": "core/conversation.chat-width", "region": "core/conversation.header",
+            "scopes": ["web:compact"], "default": "more",
+            "approval": {"source": "#36134", "date": "2026-12-20", "words": "Someone said it was fine."}})
+        self.write(approvals.PATH, json.dumps(table))
+        self.commit("Add a new approval without a public permalink")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("new frozen transition row", found)
+        self.assertIn("core/conversation.chat-width", found)
+        self.assertIn("approval.url", found)
+        # The same row with a verifiable public comment permalink passes the freeze rule.
+        table["approved"][-1]["approval"]["url"] = (
+            "https://github.com/nwverse/persona/issues/36134#issuecomment-1234567890")
+        self.write(approvals.PATH, json.dumps(table))
+        self.commit("Link the public approval permalink")
+        found, _ = self.placement_failures_direct()
+        self.assertNotIn("frozen transition row", found, found)
+
+    def test_parent_gate_allows_a_new_non_hidden_entry_without_an_approval_row(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.chat_width("more")
+        self.gate_manifest()
+        self.commit("Add a more default under the default-off gate_lab feature")
+        found, printed = self.placement_failures_direct()
+        self.assertNotIn("core/conversation.chat-width", found, found)
+        self.assertNotIn("parent_gate", found, found)
+        self.assertNotIn("approved default added", printed)
+
+    def test_parent_gate_fails_closed_for_a_feature_forged_only_in_the_head(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            # Trusted base knows gate_lab only as a stable, shipping feature.
+            self.write(gates.FEATURES_PATH,
+                       "features:\n"
+                       "  - id: gate_lab\n"
+                       "    stage: stable\n")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # The change tries to reclassify its own feature as default-off and bind the gate.
+        self.edit(gates.FEATURES_PATH, "stage: stable", "stage: beta")
+        self.chat_width("more")
+        self.gate_manifest()
+        self.commit("Reclassify gate_lab as beta in the same change")
+        found, _ = self.placement_failures_direct()
+        # The trusted base says stable, so the gate cannot justify exposure and the entry stays refused.
+        self.assertIn("ships on by default", found)
+        self.assertIn("core/conversation.chat-width", found)
+
+    def test_parent_gate_fails_closed_for_a_feature_absent_from_the_trusted_base(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, "features:\n  - id: known_lab\n    stage: beta\n")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # A brand-new feature id exists only in the change's own features.yaml.
+        self.write(gates.FEATURES_PATH,
+                   (self.repo / gates.FEATURES_PATH).read_text(encoding="utf-8")
+                   + "  - id: gate_lab\n    stage: beta\n")
+        self.chat_width("pinned")
+        self.gate_manifest()
+        self.commit("Invent a default-off feature and gate a pinned entry on it")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("absent from the trusted base", found)
+        self.assertIn("core/conversation.chat-width", found)
+
+    def test_parent_gate_graduation_enumerates_every_visible_entry(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest()
+            # A pinned sub-placement already live under the still-off gate.
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta", "stage: stable")
+        self.commit("Graduate gate_lab to stable without deciding the pinned default")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("graduation exposure gate", found)
+        self.assertIn("web:compact core/conversation.header: core/conversation.chat-width", found)
+
+    def test_parent_gate_binding_removal_is_a_graduation(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest()
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # Remove the binding row while keeping the manifest (deleting the file is blocked separately).
+        self.write(gates.PATH, json.dumps({"gates": []}))
+        self.commit("Remove the parent-gate binding while the feature stays beta")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("binding was removed while", found)
+        self.assertIn("core/conversation.chat-width", found)
 
     def test_existing_defaults_survive_formatting_and_can_be_lowered_but_not_raised(self):
         self.on_main(self.seed_parity)
