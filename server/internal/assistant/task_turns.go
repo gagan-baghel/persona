@@ -1470,7 +1470,6 @@ func emitNativeInterruptedForTarget(ctx context.Context, s *Service, t Todo, tar
 	}
 	s.emitNativeInterruptedTurn(ctx, t, target, name, items, true)
 }
-
 func recordTurnRetryLocked(s *Service, key turnRecoveryKey, look turnLook, conn time.Time) {
 	r := s.tasks.turns.retry[key]
 	if r.look != look || !r.conn.Equal(conn) {
@@ -1579,7 +1578,7 @@ func checkCoversTodo(c *TodoCheck, resumedAt *time.Time) (bool, time.Time) {
 	return false, time.Time{}
 }
 func deferUnconfirmedListStart(ctx context.Context, s *Service, todoID, mid, sid string, row startRow, hasSup, shouldCheck bool) bool {
-	deferAt, probeCtx, origKnown, origTurn, cur, ok, tm := time.Now(), context.WithoutCancel(ctx), false, taskTurn{}, Todo{}, false, (*taskSettleTimer)(nil)
+	deferAt, probeCtx, origKnown, origTurn, cur, ok := time.Now(), context.WithoutCancel(ctx), false, taskTurn{}, Todo{}, false
 	return roundbind.DeferUnconfirmedListStart(row.FromList, hasSup, func() bool { h, _ := s.turnStartHeard(todoID); return h }, func() (bool, bool, bool, bool, string) {
 		origTurn, origKnown = s.turnOf(ctx, todoID)
 		return origKnown, origTurn.Key != "", origTurn.State != turnBefore, origTurn.Machine == mid && origTurn.Session == sid, origTurn.Key
@@ -1593,9 +1592,9 @@ func deferUnconfirmedListStart(ctx context.Context, s *Service, todoID, mid, sid
 		}, func(tailKey string) { unconfirmedStart(probeCtx, s, todoID, tailKey, true, true) },
 		func() (bool, bool, string, time.Time) {
 			heard, _ := s.turnStartHeard(todoID)
-			roundbind.RunLocked(&s.tasks.mu, func() { tm = s.tasks.settleTimers[SessionRef{MachineID: s.canonical(mid), SessionID: sid}] })
+			_, endedAt, _, hasTimer := s.tasks.settle.Lookup(SessionRef{MachineID: s.canonical(mid), SessionID: sid})
 			k, at := progressKindAt(cur.Supervision)
-			return heard || s.startBeforeTakenTurn(todoID, mid, sid, row), tm != nil && !tm.endedAt.Before(deferAt), k, at
+			return heard || s.startBeforeTakenTurn(todoID, mid, sid, row), hasTimer && !endedAt.Before(deferAt), k, at
 		}, func() { s.cancelTaskSettleTimer(mid, sid) }, func() { s.clearDoneProgress(probeCtx, cur.ID) }, func() { s.taskWorks(probeCtx, cur, row.NativeLoop || row.GoalTurn, false) })
 }
 func sessionBlocksResumed(ctx context.Context, s *Service, c proto.Session, now time.Time) bool {
@@ -1645,7 +1644,8 @@ func reconcileStoppedResumedForAccept(ctx context.Context, s *Service, t Todo) T
 		roundbind.RunLocked(&s.tasks.mu, func() {
 			for _, a := range t.Agents {
 				if canon := s.canonical(a.MachineID); a.active() {
-					timer = timer || s.tasks.settleTimers[SessionRef{MachineID: canon, SessionID: a.SessionID}] != nil
+					_, _, _, hasTimer := s.tasks.settle.Lookup(SessionRef{MachineID: canon, SessionID: a.SessionID})
+					timer = timer || hasTimer
 					if o := s.tasks.sendsOut[[2]string{canon, a.SessionID}]; o != nil {
 						for _, n := range o.notes {
 							extra = append(extra, n.at)
