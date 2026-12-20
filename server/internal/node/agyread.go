@@ -30,9 +30,6 @@ import (
 const (
 	agySnapshotsKept        = agytranscript.SnapshotsKept
 	agySnapshotBudget       = agytranscript.SnapshotBudget
-	agyAppendAnchor         = agytranscript.AppendAnchor
-	agyPartialLineLimit     = agytranscript.PartialLineLimit
-	agyExportSettle         = agytranscript.ExportSettle
 	agyAppendVerifyInterval = agytranscript.AppendVerifyInterval
 )
 
@@ -44,14 +41,10 @@ var errAgyExportChanged = agytranscript.ErrExportChanged
 type (
 	agyStep            = agytranscript.AgyStep
 	agyToolCall        = agytranscript.AgyToolCall
-	agyStepUsage       = agytranscript.AgyStepUsage
-	agyStepTurnError   = agytranscript.AgyStepTurnError
 	agyStepMemo        = agytranscript.AgyStepMemo
 	agyTranscriptUsage = agytranscript.AgyTranscriptUsage
 	agyHistory         = agytranscript.AgyHistory
 	agyRevision        = agytranscript.AgyRevision
-	agyFold            = agytranscript.AgyFold
-	agyCheckpoint      = agytranscript.AgyCheckpoint
 	agyTurnEvidence    = agytranscript.AgyTurnEvidence
 	agyMedia           = agytranscript.AgyMedia
 	agyPreview         = agytranscript.AgyPreview
@@ -344,47 +337,20 @@ func mapAgySteps(steps []agyStep, fallback time.Time, receipts map[string]bool) 
 	return agytranscript.MapHistory(steps, fallback, receipts)
 }
 
-func agyFilterRetriedInputs(steps []agyStep, retries *agyinput.Retries) []agyStep {
-	return agytranscript.FilterRetriedInputs(steps, retries)
-}
-
 func agyPrepareInputs(steps []agyStep, steered *agyinput.Steered, retrySets ...*agyinput.Retries) []agyStep {
 	return agytranscript.PrepareInputs(steps, steered, retrySets...)
 }
 
-func agyExportedWork(step agyStep) bool  { return agytranscript.ExportedWork(step) }
-func agyExplicitInput(step agyStep) bool { return agytranscript.ExplicitInput(step) }
-func agyStepIndex(step agyStep) int      { return agytranscript.StepIndex(step) }
-
-func isAgyInterruptedStep(step agyStep) bool { return agytranscript.InterruptedErrorStep(step) }
-func isAgyCancelledErrorStep(step agyStep) bool {
-	return agytranscript.CancelledErrorStep(step)
-}
-
 func isAgyCompactCommand(text string) bool { return agytext.IsCompactCommand(text) }
-func agyWorkspaceCwd(raw string) string    { return agytext.WorkspaceCwd(raw) }
-func agySystemMessageMeta(raw string) (string, string) {
-	return agytext.SystemMessageMeta(raw)
-}
-func agyUserText(text string) string     { return compat.CleanAgyUserText(text) }
-func agyToolOutput(text string) string   { return agytext.ToolOutput(text) }
-func agyAssistantText(raw string) string { return agytext.AssistantText(raw) }
+func agyUserText(text string) string       { return compat.CleanAgyUserText(text) }
+func agyToolOutput(text string) string     { return agytext.ToolOutput(text) }
 func agyAttachedImagePaths(text string) map[string]bool {
 	return agytext.AttachedImagePaths(text)
 }
 func agyImagePath(ref string) string { return agytext.ImagePath(ref) }
 func trimAgySpace(s string) string   { return agytext.TrimJSSpace(s) }
 
-func containsFileScheme(s string) bool         { return filelinks.ContainsFileScheme(s) }
-func agyLocalFileURLToPath(dest string) string { return filelinks.LocalFileURLToPath(dest) }
-
-func agyTool(name string, raw []byte) (string, []byte) {
-	return agyinput.ToolInput(name, raw, false)
-}
-
-func agyToolInput(name string, raw []byte, truncated bool) (string, []byte) {
-	return agyinput.ToolInput(name, raw, truncated)
-}
+func containsFileScheme(s string) bool { return filelinks.ContainsFileScheme(s) }
 
 func nextAgyPreviews(previous map[string]agyPreview, rows []proto.Session) map[string]agyPreview {
 	return agytranscript.NextPreviews(previous, rows)

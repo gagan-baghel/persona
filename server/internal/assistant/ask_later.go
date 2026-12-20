@@ -131,6 +131,7 @@ func (s *Service) askLaterEnded(ctx context.Context, q *question, r proto.Resolu
 			status := endStatus(r)
 			if s.askLaterExpired(ix, r) {
 				status = "expired"
+				s.autopull.ObserveCard(ix, status, r)
 			}
 			s.questions.recordTerminalLocked(ix, status, "")
 			delete(s.questions.m, ix.ID)

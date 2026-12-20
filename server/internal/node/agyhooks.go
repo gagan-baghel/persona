@@ -25,9 +25,8 @@ import (
 // Persona's report-only hooks and scoped Agent MCP server serve Agents using Antigravity in any terminal engine (#22019, #35774).
 // The versioned native plugin owns its files; other global hook groups and MCP configs are left alone.
 const (
-	agyHooksGroup         = runtimeextras.AgyHooksGroup
-	agyAgentMCPServerName = runtimeextras.AgyAgentMCPServerName
-	agyPluginManifest     = runtimeextras.AgyPluginManifest
+	agyHooksGroup     = runtimeextras.AgyHooksGroup
+	agyPluginManifest = runtimeextras.AgyPluginManifest
 )
 
 func agyPluginFile(path, name string) string { return runtimeextras.AgyPluginFile(path, name) }

@@ -1036,6 +1036,7 @@ awaitLoop:
 		s.noteOwnerActionCardExpired(expiredIx)
 	}
 	s.recordEndBy(id, status, cardanswer.EndedBy(status, nil), nil)
+	s.observeRecoveryCard(context.WithoutCancel(ctx), expiredIx, status, proto.Resolution{Dismiss: true, Reason: dismissedReason(status)}, time.Time{})
 	s.finishPending(p)
 	// Why nobody answered it, so that whoever waits on it never takes the end for the user's decline: its time
 	// ran out, or the one waiting went away first.
@@ -1080,6 +1081,7 @@ func (s *Service) orphanLocked(p *pending) bool {
 		s.fleet.mu.Unlock()
 		if still {
 			s.recordEnd(p.ix.ID, status, nil)
+			s.observeRecoveryCard(context.Background(), p.ix, status, proto.Resolution{Dismiss: true, Reason: dismissedReason(status)}, time.Time{})
 			s.finishPending(p)
 		}
 	})

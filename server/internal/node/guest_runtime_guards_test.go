@@ -1278,11 +1278,7 @@ func TestGuestRuntimeGuardsRound8Regressions(t *testing.T) {
 	}
 
 	// P1-2: runtimeWorkerBoundToSession + runtimeWorkerSessionInLine keep revoked guest workers PID-bound.
-	h := &runtimeConn{
-		ready:         true,
-		pid:           4200,
-		assistantPIDs: map[string]int{extID: 4242},
-	}
+	h := &runtimeConn{serial: 1, ready: true, pid: 4200, assistantPIDs: map[string]int{extID: 4242}}
 	h.hello.Runtime = agyRuntimeID
 	h.hello.Caps.Assistant = true
 	n.runtimes.mu.Lock()

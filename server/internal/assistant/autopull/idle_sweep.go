@@ -163,16 +163,21 @@ func (r *IdleSweep) Finish() {
 // Relay keeps quiet marks for uncertain deliveries until reconciliation.
 // A suppression always ends the sweep without committing either cooldown.
 func (r *IdleSweep) Relay(machine, id string, quiet bool, send func() (delivered, suppressed, inDoubt bool)) (bool, bool) {
-	now := r.status.EvaluatedAt
+	return r.book.Relay(machine, id, quiet, r.status.EvaluatedAt, send)
+}
+
+// Relay shares the delivery and quiet-turn contract across the two wake reasons.
+func (b *Book) Relay(machine, id string, quiet bool, now time.Time, send func() (delivered, suppressed, inDoubt bool)) (bool, bool) {
 	if quiet {
-		r.book.MarkQuietTurn(machine, id, now)
+		b.MarkQuietTurn(machine, id, now)
 	}
 	delivered, suppressed, inDoubt := send()
+	delivered = delivered && !inDoubt && !suppressed
 	if quiet && (suppressed || !delivered && !inDoubt) {
-		r.book.ClearQuietTurn(machine, id)
+		b.ClearQuietTurn(machine, id)
 	}
 	if delivered && !suppressed {
-		r.book.RecordWake(id, now)
+		b.RecordWake(id, now)
 	}
 	return delivered, suppressed
 }

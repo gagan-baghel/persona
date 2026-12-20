@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -200,10 +199,7 @@ func (svc *Service) noteAgentArchiveClosed(ctx context.Context, s proto.Session,
 		b.unlock()
 		return 0, nil
 	}
-	rec.ClosedAt = at
-	next := maps.Clone(b.records)
-	next[key] = rec
-	if err := svc.saveAgentArchivesLocked(ctx, next); err != nil {
+	if err := b.snapshot.Close(ctx, svc.archiveStore(), agentArchivesKey, b.records, key, at, &b.writes); err != nil {
 		b.unlock()
 		return 0, err
 	}

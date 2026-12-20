@@ -7,8 +7,14 @@ import {
   parseTaskWriteAck,
   parseTaskWriteAckReply,
   taskWriteAckToTodo,
+  type TaskWriteAck,
 } from "./task-write-ack";
 import type { Todo } from "./todos";
+
+/** Treat a partial raw receipt as the parsed contract for fold inputs (the parser is exercised separately). */
+function ack(fields: Record<string, unknown>): TaskWriteAck {
+  return fields as unknown as TaskWriteAck;
+}
 
 const baseTodo: Todo = {
   id: "t1",
@@ -72,15 +78,23 @@ describe("parseTaskWriteAck", () => {
   });
 
   it("ignores wrong-typed scalar fields instead of crashing", () => {
-    const ack = parseTaskWriteAck({ id: "t1", title: 7, priority: false, quiet: "yes", project: 3 });
-    expect(ack).toEqual({ id: "t1" });
+    const parsed = parseTaskWriteAck({ id: "t1", title: 7, priority: false, quiet: "yes", project: 3 });
+    expect(parsed).toEqual({ id: "t1" });
+  });
+
+  it("decodes priority through the generated closed set and rejects a future unknown priority", () => {
+    expect(parseTaskWriteAck({ id: "t1", priority: "high" })?.priority).toBe("high");
+    expect(parseTaskWriteAck({ id: "t1", priority: "normal" })?.priority).toBe("normal");
+    expect(parseTaskWriteAck({ id: "t1", priority: "low" })?.priority).toBe("low");
+    // A newer manager's value must not be forged into an ordinary Todo priority string.
+    expect(parseTaskWriteAck({ id: "t1", priority: "ultra" })?.priority).toBeUndefined();
   });
 });
 
 describe("taskWriteAckToTodo", () => {
   it("folds provided scalars onto the known row", () => {
     const todo = taskWriteAckToTodo(
-      { id: "t1", title: "Done", done_at: "2026-03-01T00:00:00Z", priority: "low", project: "p2" },
+      ack({ id: "t1", title: "Done", done_at: "2026-03-01T00:00:00Z", priority: "low", project: "p2" }),
       baseTodo,
     );
     expect(todo.title).toBe("Done");
@@ -94,28 +108,73 @@ describe("taskWriteAckToTodo", () => {
 
   it("treats absent omitzero lifecycle clocks as cleared (null)", () => {
     // A TaskWritten with no done_at/reopened_at/seen_at means the zero state.
-    const todo = taskWriteAckToTodo({ id: "t1" }, baseTodo);
+    const todo = taskWriteAckToTodo(ack({ id: "t1" }), baseTodo);
     expect(todo.done_at).toBeNull();
     expect(todo.reopened_at).toBeNull();
     expect(todo.seen_at).toBeNull();
   });
 
   it("maps the v2 closed priority normal to the Todo empty-default vocabulary", () => {
-    expect(taskWriteAckToTodo({ id: "t1", priority: "normal" }).priority).toBe("");
-    expect(taskWriteAckToTodo({ id: "t1", priority: "high" }).priority).toBe("high");
-    expect(taskWriteAckToTodo({ id: "t1", priority: "low" }).priority).toBe("low");
+    expect(taskWriteAckToTodo(ack({ id: "t1", priority: "normal" })).priority).toBe("");
+    expect(taskWriteAckToTodo(ack({ id: "t1", priority: "high" })).priority).toBe("high");
+    expect(taskWriteAckToTodo(ack({ id: "t1", priority: "low" })).priority).toBe("low");
   });
 
   it("does not let an absent additive v2 scalar erase a known base value (older manager)", () => {
-    const todo = taskWriteAckToTodo({ id: "t1", done_at: "2026-03-01T00:00:00Z" }, baseTodo);
+    const todo = taskWriteAckToTodo(ack({ id: "t1", done_at: "2026-03-01T00:00:00Z" }), baseTodo);
     expect(todo.project).toBe("old-project");
     expect(todo.due_at).toBe("2026-02-01T00:00:00Z");
     expect(todo.priority).toBe("high");
     expect(todo.cancelled_at).toBeUndefined();
   });
 
+  it("clears stale done provenance and cancellation on a reopen even when the narrow receipt omits them (W2-S5b P2)", () => {
+    const stale: Todo = {
+      ...baseTodo,
+      done_at: "2026-01-03T00:00:00Z",
+      done_by: "review",
+      done_reason: "reviewed and closed",
+      start_error: "the agent did not start",
+      cancelled_at: "2026-01-06T00:00:00Z",
+      cancelled_reason: "superseded",
+    };
+    // The real TaskWritten receipt carries no done_by/done_reason/start_error and omits cancelled_at at zero.
+    const todo = taskWriteAckToTodo(ack({ id: "t1", reopened_at: "2026-03-02T00:00:00Z" }), stale, { done: false });
+    expect(todo.done_at).toBeNull();
+    expect(todo.done_by).toBeUndefined();
+    expect(todo.done_reason).toBeUndefined();
+    expect(todo.start_error).toBeUndefined();
+    expect(todo.cancelled_at).toBeNull();
+    expect(todo.cancelled_reason).toBeUndefined();
+    expect(todo.reopened_at).toBe("2026-03-02T00:00:00Z");
+  });
+
+  it("clears a failed-start marker and stale provenance on owner completion (W2-S5b P2)", () => {
+    const stale: Todo = {
+      ...baseTodo,
+      done_at: "2026-01-03T00:00:00Z",
+      done_by: "auto",
+      done_reason: "agent finished",
+      start_error: "the agent did not start",
+    };
+    const todo = taskWriteAckToTodo(ack({ id: "t1", done_at: "2026-03-01T00:00:00Z" }), stale, { done: true });
+    expect(todo.done_at).toBe("2026-03-01T00:00:00Z");
+    expect(todo.done_by).toBeUndefined();
+    expect(todo.done_reason).toBeUndefined();
+    expect(todo.start_error).toBeUndefined();
+    expect(todo.cancelled_at).toBeNull();
+  });
+
+  it("does not invalidate provenance for a non-done patch that carries no transition", () => {
+    const stale: Todo = { ...baseTodo, done_by: "review", start_error: "boom" };
+    const todo = taskWriteAckToTodo(ack({ id: "t1", title: "Renamed" }), stale);
+    expect(todo.title).toBe("Renamed");
+    expect(todo.done_by).toBe("review");
+    expect(todo.start_error).toBe("boom");
+  });
+
   it("builds a usable Todo without a base row", () => {
-    const todo = taskWriteAckToTodo({ id: "t9", title: "Fresh" });
+    const todo = taskWriteAckToTodo(ack({ id: "t9", title: "Fresh" }));
     expect(todo.id).toBe("t9");
     expect(todo.title).toBe("Fresh");
     expect(todo.done_at).toBeNull();
@@ -146,7 +205,7 @@ describe("normalizeTaskWriteReply", () => {
   });
 
   it("treats an explicit null still_running as undefined for the delta type", () => {
-    const r = normalizeTaskWriteReply({ task: { id: "t1" }, still_running: null });
+    const r = normalizeTaskWriteReply({ task: ack({ id: "t1" }), still_running: null });
     expect(r.still_running).toBeUndefined();
   });
 

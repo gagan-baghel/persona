@@ -2326,6 +2326,14 @@ class CoreUIGovernanceTests(CommandCase):
         "    stage: beta\n"
     )
 
+    GRADUATION_APPROVAL_ROW = {
+        "entry": "core/conversation.chat-width", "region": "core/conversation.header",
+        "scopes": ["web:compact"], "default": "pinned",
+        "approval": {"source": "#36134", "date": "2026-12-20",
+                     "words": "Owner approved the pinned default when the gate graduated.",
+                     "url": "https://github.com/nwverse/persona/issues/36134"},
+    }
+
     def placement_failures_direct(self):
         change = changed_ratchets.Change(changed_ratchets.Repository(self.repo), "main", "change")
         out = io.StringIO()
@@ -2492,6 +2500,101 @@ class CoreUIGovernanceTests(CommandCase):
         found, _ = self.placement_failures_direct()
         self.assertIn("binding was removed while", found)
         self.assertIn("core/conversation.chat-width", found)
+
+    def test_module_opt_in_removal_alone_still_runs_the_graduation_gate(self):
+        # A PR that only removes a module id from OptInModules() changes no placement file; the MODAPI_PATH trigger
+        # must still run ui_parity_failures() so the graduating module's visible entries are enumerated.
+        modapi = gates.MODAPI_PATH
+        modapi_source = (
+            "package modapi\n\n"
+            "func OptInModules() []string {\n"
+            '\treturn []string{"execution-pools", "personal-todos"}\n'
+            "}\n")
+
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(modapi, modapi_source)
+            self.gate_manifest(gate="module:execution-pools")
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.write(modapi, modapi_source.replace('"execution-pools", ', ""))
+        self.commit("Remove execution-pools from OptInModules without touching placements")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("graduation exposure gate", found)
+        self.assertIn("module:execution-pools", found)
+        self.assertIn("core/conversation.chat-width", found)
+
+    def test_removed_graduated_false_is_still_off_and_does_not_graduate(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest()
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta",
+                  "stage: removed\n    removed: {graduated: false}")
+        self.commit("Withdraw gate_lab as removed without graduating it")
+        found, _ = self.placement_failures_direct()
+        self.assertNotIn("graduation exposure gate", found, found)
+
+    def test_removed_graduated_true_graduates_like_a_shipped_stage(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest()
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta",
+                  "stage: removed\n    removed: {graduated: true}")
+        self.commit("Mark gate_lab removed and graduated")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("graduation exposure gate", found)
+        self.assertIn("web:compact core/conversation.header: core/conversation.chat-width", found)
+
+    def test_graduation_is_exempted_by_an_approval_already_in_the_trusted_base(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            # Bind the gate to the one entry under test so the seeded region's other real entries stay out of scope.
+            self.gate_manifest(entry="core/conversation.chat-width")
+            self.chat_width("pinned")
+            self.write(approvals.PATH, json.dumps({"approved": [self.GRADUATION_APPROVAL_ROW]}))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta", "stage: stable")
+        self.commit("Graduate gate_lab after the exact approval already landed on base")
+        found, _ = self.placement_failures_direct()
+        self.assertNotIn("graduation exposure gate", found, found)
+        self.assertNotIn("core/conversation.chat-width", found, found)
+
+    def test_graduation_still_blocks_when_the_approval_row_is_added_in_the_same_change(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest(entry="core/conversation.chat-width")
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta", "stage: stable")
+        # A well-formed, publicly linked row added by the graduation PR itself must not approve its own exposure.
+        self.write(approvals.PATH, json.dumps({"approved": [self.GRADUATION_APPROVAL_ROW]}))
+        self.commit("Graduate gate_lab and add the matching approval in the same PR")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("graduation exposure gate", found)
+        self.assertIn("web:compact core/conversation.header: core/conversation.chat-width", found)
 
     def test_existing_defaults_survive_formatting_and_can_be_lowered_but_not_raised(self):
         self.on_main(self.seed_parity)

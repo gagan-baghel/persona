@@ -838,7 +838,10 @@ func notReusable(id, why string) error {
 }
 
 func (s *Service) taskTodoForConversation(ctx context.Context, conversation, id string) (Todo, error) {
-	t, ok := s.todoNow(id)
+	t, ok, err := s.todo(ctx, id)
+	if err != nil {
+		return Todo{}, err
+	}
 	if !ok {
 		return Todo{}, notReusable(id, "there is no such todo")
 	}

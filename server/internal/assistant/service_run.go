@@ -31,6 +31,7 @@ func (s *Service) Run(ctx context.Context) {
 	go s.resourceLoop(ctx)
 	go s.transcriptionReadyLoop(ctx)
 	go s.healthReminders(ctx)
+	go s.captureLoop(ctx) // optional captures module sort loop; absent without it
 	recoverCtx, cancel := context.WithTimeout(ctx, taskFailTimeout)
 	if err := s.recoverTaskStarts(recoverCtx, s.tasks.recoverBefore); err != nil {
 		s.logf("recover interrupted task starts: %v", err)

@@ -40,7 +40,7 @@ type agentArchive = archiveread.Record
 type agentArchiveBook struct {
 	once     sync.Once
 	gate     chan struct{}
-	snapshot atomic.Pointer[map[string]agentArchive]
+	snapshot archiveread.Publication
 	loaded   bool
 	records  map[string]agentArchive
 	// Pending automatic restores survive subsequent idle snapshots if a database
@@ -141,6 +141,7 @@ func (svc *Service) applyArchives(ctx context.Context, machine string, list []pr
 	// listed stays a variable of its own until the result is made: escape analysis follows a struct as one, and
 	// listed leaks (tailKeys keeps parts of it), which would take the caller's list to the heap with it.
 	if err := b.lock(ctx); err != nil {
+		defer b.snapshot.Read()()
 		records := b.snapshot.Load()
 		if records == nil {
 			return archiveread.Applied{List: list}, false, err
@@ -150,7 +151,7 @@ func (svc *Service) applyArchives(ctx context.Context, machine string, list []pr
 		if rest {
 			t = archiveread.NewTail(machine, records, *records, listed)
 		}
-		return archiveread.Applied{List: list, Records: *records, Of: records, Listed: listed, Tail: t.Keys, Restored: t.Restored,
+		return archiveread.Applied{Publication: &b.snapshot, List: list, Records: *records, Of: records, Listed: listed, Tail: t.Keys, Restored: t.Restored,
 			Archived: t.Archived}, false, err
 	}
 	defer b.unlock()
@@ -232,7 +233,7 @@ func (svc *Service) applyArchives(ctx context.Context, machine string, list []pr
 	if rest {
 		t = b.tailFor(machine, of, b.records, listed)
 	}
-	return archiveread.Applied{List: list, Records: b.records, Of: of, Listed: listed, Tail: t.Keys, Restored: t.Restored,
+	return archiveread.Applied{Publication: &b.snapshot, List: list, Records: b.records, Of: of, Listed: listed, Tail: t.Keys, Restored: t.Restored,
 		Archived: t.Archived}, next != nil && saveErr == nil, saveErr
 }
 
@@ -264,6 +265,7 @@ func (svc *Service) archivedRow(ctx context.Context, machine, sid string) (proto
 	defer cancel()
 	b := &svc.agentArchives
 	if err := b.lock(ctx); err != nil { // as archivedSessions: the records last published
+		defer b.snapshot.Read()()
 		if records := b.snapshot.Load(); records != nil {
 			row, ok := archiveread.RowOf(machine, sid, *records)
 			return row, ok, err
@@ -485,6 +487,7 @@ func (svc *Service) noteAgentArchive(ctx context.Context, s proto.Session, archi
 
 func (svc *Service) agentArchiveChangedAt(ctx context.Context, machine, sid string) (time.Time, error) {
 	if snap := svc.agentArchives.snapshot.Load(); snap != nil {
+		defer svc.agentArchives.snapshot.Read()()
 		return (*snap)[runtimeListID(machine, sid)].ChangedAt, nil
 	}
 	if svc.archiveStore() == nil {

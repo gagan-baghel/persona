@@ -769,6 +769,124 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(stages, {"gate_lab": "beta", "shipped": "stable"})
         self.assertEqual(gates.feature_stages(None), {})
 
+    def test_removed_graduated_is_read_from_inline_and_block_shapes(self):
+        text = (
+            "features:\n"
+            "  - id: graduated_feature\n"
+            "    stage: removed\n"
+            "    removed: {graduated: true, ledger: [a.b]}\n"
+            "  - id: withdrawn_feature\n"
+            "    stage: removed\n"
+            "    removed: {graduated: false}\n"
+            "  - id: block_feature\n"
+            "    stage: removed\n"
+            "    removed:\n"
+            "      graduated: false\n"
+            "  - id: no_flag\n"
+            "    stage: removed\n"
+            "    removed: {ledger: [a.b]}\n"
+            "  - id: bad_flag\n"
+            "    stage: removed\n"
+            "    removed: {graduated: \"yes\"}\n"
+        )
+        self.assertEqual(gates.feature_removed_graduated(text),
+                         {"graduated_feature": True, "withdrawn_feature": False, "block_feature": False})
+        self.assertEqual(gates.feature_removed_graduated(None), {})
+
+    def test_removed_graduated_ignores_trailing_comment_decoys(self):
+        # A YAML '#' comment is not data: a decoy "graduated: false" after "removed:" must not hide the real nested
+        # "graduated: true" (the ma-review P1 bypass). Quote-aware stripping keeps a '#' inside a quoted scalar.
+        text = (
+            "features:\n"
+            "  - id: comment_attack\n"
+            "    stage: removed\n"
+            "    removed: # graduated: false\n"
+            "      graduated: true\n"
+            "  - id: inline_decoy\n"
+            "    stage: removed\n"
+            "    removed: {graduated: true} # graduated: false\n"
+            "  - id: nested_decoy\n"
+            "    stage: removed\n"
+            "    removed:\n"
+            "      graduated: true # graduated: false\n"
+            "  - id: comment_only\n"
+            "    stage: removed\n"
+            "    removed: # graduated: false\n"
+            "  - id: quoted_hash\n"
+            "    stage: removed\n"
+            '    removed: {graduated: true, ledger: ["a#b"]}\n'
+        )
+        flags = gates.feature_removed_graduated(text)
+        self.assertEqual(flags["comment_attack"], True)
+        self.assertEqual(flags["inline_decoy"], True)
+        self.assertEqual(flags["nested_decoy"], True)
+        self.assertEqual(flags["quoted_hash"], True)
+        # A comment carrying a false is not a real flag: absent -> fail closed, not off.
+        self.assertNotIn("comment_only", flags)
+        self.assertEqual(
+            gates.gate_state(gates.Gate("feature", "comment_only"),
+                             {"comment_only": "removed"}, frozenset(), flags)[0], "unknown")
+        # End-to-end through evaluate: the spoofed beta -> removed move still graduates.
+        bindings = gates.parse(json.dumps({"gates": [
+            {"region": "core/shell.gate-demo", "parent_gate": "feature:comment_attack"}]}))
+        evaluation = gates.evaluate(
+            bindings, bindings, {"comment_attack": "beta"}, {"comment_attack": "removed"},
+            frozenset(), frozenset(), {}, flags)
+        self.assertEqual(len(evaluation.graduations), 1)
+
+    def test_removed_gate_uses_graduated_flag_and_fails_closed_without_it(self):
+        gate = gates.Gate("feature", "withdrawn")
+        on_gate = gates.Gate("feature", "graduated")
+        missing_gate = gates.Gate("feature", "unmarked")
+        stages = {"withdrawn": "removed", "graduated": "removed", "unmarked": "removed"}
+        removed = {"withdrawn": False, "graduated": True}
+        self.assertEqual(gates.gate_state(gate, stages, frozenset(), removed)[0], "off")
+        self.assertEqual(gates.gate_state(on_gate, stages, frozenset(), removed)[0], "on")
+        state, detail = gates.gate_state(missing_gate, stages, frozenset(), removed)
+        self.assertEqual(state, "unknown")
+        self.assertIn("graduated", detail)
+        # No removed map at all (older callers) cannot prove a removed gate off.
+        self.assertEqual(gates.gate_state(gate, stages, frozenset())[0], "unknown")
+
+    def test_beta_to_removed_graduated_false_does_not_graduate_but_true_does(self):
+        bindings = gates.parse(json.dumps({"gates": [
+            {"region": "core/shell.gate-demo", "parent_gate": "feature:gate_lab"}]}))
+        for graduated, expect_event in ((False, False), (True, True)):
+            with self.subTest(graduated=graduated):
+                evaluation = gates.evaluate(
+                    bindings, bindings, {"gate_lab": "beta"}, {"gate_lab": "removed"},
+                    frozenset(), frozenset(), {}, {"gate_lab": graduated})
+                self.assertEqual(bool(evaluation.graduations), expect_event)
+                if not expect_event:
+                    # An explicitly withdrawn removal is still a provably off gate for the allow rule.
+                    self.assertIn("core/shell.gate-demo", evaluation.regions)
+                    self.assertEqual(evaluation.problems, [])
+
+    def test_opt_in_modules_ignores_commented_out_signatures(self):
+        forged_line_comment = (
+            "package modapi\n"
+            "// func OptInModules() []string { _ = \"execution-pools\" }\n"
+            "func OptInModules() []string {\n"
+            "\treturn []string{\"personal-todos\"}\n"
+            "}\n")
+        self.assertEqual(gates.opt_in_modules(forged_line_comment), frozenset({"personal-todos"}))
+        forged_block_comment = (
+            "package modapi\n"
+            "/* func OptInModules() []string {\n"
+            "   return []string{\"execution-pools\"}\n"
+            "} */\n"
+            "func OptInModules() []string { return []string{\"task-workspace\"} }\n")
+        self.assertEqual(gates.opt_in_modules(forged_block_comment), frozenset({"task-workspace"}))
+        # Comment markers inside quoted literals must not truncate the real function body.
+        literal_markers = (
+            "func OptInModules() []string {\n"
+            '\treturn []string{"execution-pools", "a//b", "c/*d"}\n'
+            "}\n")
+        modules = gates.opt_in_modules(literal_markers)
+        self.assertIn("execution-pools", modules)
+        self.assertIn("a//b", modules)
+        self.assertIn("c/*d", modules)
+
     def _eval(self, stages, after=None, before=None, opt_in=frozenset()):
         bindings = gates.parse(json.dumps(self.GATE_MANIFEST))
         return gates.evaluate(before or [], after or bindings, stages, stages, opt_in, opt_in)
@@ -873,6 +991,47 @@ class InventoryTests(unittest.TestCase):
                                      frozenset({"execution-pools"}), frozenset({"execution-pools"}))
         self.assertEqual(evaluation.graduations, [])
         self.assertEqual(gates.graduation_failures(evaluation.graduations, {}), [])
+
+    def _graduation_event(self):
+        binding = gates.Binding("core/shell.gate-demo", None, gates.Gate("feature", "gate_lab"))
+        return gates.Graduation(binding, "parent gate feature:gate_lab graduated")
+
+    def test_graduation_accepts_a_trusted_base_approval_matching_scope_and_value(self):
+        event = self._graduation_event()
+        key = Key("core/shell.gate-demo", "core/shell.gate-demo-a", "web", "regular")
+        defaults = {key: Default(True, "pinned")}
+        approved = {key: approvals.Approval("pinned", "#36134", "2026-12-20",
+                                           "https://github.com/nwverse/persona/issues/36134")}
+        self.assertEqual(gates.graduation_failures([event], defaults, approved), [])
+
+    def test_graduation_rejects_an_approval_that_misses_scope_entry_or_value(self):
+        event = self._graduation_event()
+        key = Key("core/shell.gate-demo", "core/shell.gate-demo-a", "web", "regular")
+        defaults = {key: Default(True, "pinned")}
+        exact = approvals.Approval("pinned", "#36134", "2026-12-20")
+        cases = {
+            "another scope": {Key("core/shell.gate-demo", "core/shell.gate-demo-a", "web", "compact"): exact},
+            "another entry": {Key("core/shell.gate-demo", "core/shell.gate-demo-b", "web", "regular"): exact},
+            "another value": {key: approvals.Approval("more", "#36134", "2026-12-20")},
+        }
+        for label, approved in cases.items():
+            with self.subTest(label=label):
+                lines = gates.graduation_failures([event], defaults, approved)
+                self.assertEqual(len(lines), 1, lines)
+                self.assertIn("core/shell.gate-demo-a", lines[0])
+
+    def test_graduation_does_not_use_a_row_absent_from_the_trusted_base_map(self):
+        # The caller supplies only the base-parsed table. A row the graduating PR adds to its own head copy is not in
+        # this map, so it cannot exempt the exposure even though the head table contains the exact matching row.
+        event = self._graduation_event()
+        key = Key("core/shell.gate-demo", "core/shell.gate-demo-a", "web", "regular")
+        defaults = {key: Default(True, "pinned")}
+        head_only = {key: approvals.Approval("pinned", "#36134", "2026-12-20")}
+        self.assertEqual(gates.graduation_failures([event], defaults, {}),
+                         gates.graduation_failures([event], defaults))
+        self.assertEqual(len(gates.graduation_failures([event], defaults, {})), 1)
+        # Passing the head-only map would exempt it; the wiring must therefore pass the base map (covered e2e).
+        self.assertEqual(gates.graduation_failures([event], defaults, head_only), [])
 
     def test_policy_tracks_host_protection_and_removal_in_each_scope(self):
         sources = {path: (ROOT / path).read_text(encoding="utf-8") for path in ratchet.parity_paths(ROOT)}

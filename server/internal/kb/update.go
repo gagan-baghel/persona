@@ -622,6 +622,10 @@ func KindTags(list []Entry, n int) []string {
 			count[t]++
 		}
 	}
+	return rankedTags(count, n)
+}
+
+func rankedTags(count map[string]int, n int) []string {
 	tags := make([]string, 0, len(count))
 	for t := range count {
 		tags = append(tags, t)

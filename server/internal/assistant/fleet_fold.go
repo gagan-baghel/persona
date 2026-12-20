@@ -35,8 +35,10 @@ func (s *Service) foldSeedMachine(machine string, opts ...inventoryOption) []fle
 		return nil
 	}
 	rows := s.decorateInventory(machine, raw, false, opts...)
-	if snap := s.agentArchives.snapshot.Load(); snap != nil && len(*snap) > 0 {
+	if snap := s.agentArchives.snapshot.Load(); snap != nil {
+		release := s.agentArchives.snapshot.Read()
 		archiveread.MarkSessions(machine, rows, *snap, nil, 0)
+		release()
 	}
 	for i := range rows {
 		rows[i].SetHiddenByDirectory(s.hiddenByDirectory(machine, rows[i]))

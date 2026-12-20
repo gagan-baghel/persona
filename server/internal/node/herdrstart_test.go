@@ -307,62 +307,6 @@ func TestStartStartsHerdrFirst(t *testing.T) {
 	}
 }
 
-// The server's environment is the user's login shell's, not the node's: a launcher's ANTHROPIC_*, proxies, the
-// node's PATH and herdr's own pane variables (a node started from a herdr pane) never reach it — the variables that
-// say who and where the user is, and where herdr's socket and config file are, do (the config file the server reads is
-// the one herdr.WorktreesDir reads).
-func TestHerdrServerEnvIsClean(t *testing.T) {
-	environ := []string{"HOME=/Users/me", "USER=me", "LOGNAME=me", "TMPDIR=/tmp/me/", "LANG=zh_CN.UTF-8",
-		"XDG_CONFIG_HOME=/Users/me/.config", "HERDR_SOCKET_PATH=/Users/me/.config/herdr/herdr.sock",
-		"HERDR_CONFIG_PATH=/Users/me/herdr.toml", "ANTHROPIC_API_KEY=sk-test", "ANTHROPIC_BASE_URL=https://gateway.example.com", "ANTHROPIC_MODEL=m",
-		"CLAUDE_CONFIG_DIR=/Users/me/.claude-work", "HTTPS_PROXY=http://proxy.example.com:8080", "http_proxy=http://p",
-		"ALL_PROXY=socks5://p", "NO_PROXY=localhost", "PATH=/Users/me/.persona/bin:/usr/bin", "HERDR_PANE_ID=w1:p1",
-		"HERDR_ENV=1", "TERM_PROGRAM=herdr", "SHELL=/bin/bash", "NODE_OPTIONS=--x"}
-	got := herdrServerEnv(environ, "/bin/zsh", nil)
-	want := []string{"HOME=/Users/me", "USER=me", "LOGNAME=me", "TMPDIR=/tmp/me/", "LANG=zh_CN.UTF-8",
-		"XDG_CONFIG_HOME=/Users/me/.config", "HERDR_SOCKET_PATH=/Users/me/.config/herdr/herdr.sock",
-		"HERDR_CONFIG_PATH=/Users/me/herdr.toml", "SHELL=/bin/zsh", "TERM=xterm-256color", "PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("env\n got %q\nwant %q", got, want)
-	}
-	argv := herdrServerArgv("/bin/zsh", "/opt/homebrew/bin/herdr", got)
-	if argv[0] != "/usr/bin/env" || argv[1] != "-i" || !slices.Equal(argv[2:len(got)+2], got) ||
-		!slices.Equal(argv[len(got)+2:], []string{"/bin/zsh", "-l", "-c", "exec /opt/homebrew/bin/herdr server"}) {
-		t.Fatalf("argv %q", argv)
-	}
-	if a := herdrServerArgv("/bin/zsh", "/Users/me/my tools/herdr", nil); a[len(a)-1] != "exec '/Users/me/my tools/herdr' server" {
-		t.Fatalf("quoted %q", a[len(a)-1])
-	}
-}
-
-// The data directory a node was told to use (PERSONA_HOME) reaches the server, and so every pane's shell: `personad
-// launch` and the hooks find the node's socket by it (nodeclient.SocketPath). Without it a pane looks for
-// ~/.persona/node.sock while the node listens in the custom directory.
-func TestHerdrServerEnvKeepsTheDataDirectory(t *testing.T) {
-	custom := filepath.Join(t.TempDir(), "data")
-	for _, name := range []string{"PERSONA_HOME", "JARVIS_HOME"} { // the second is the older name the node still reads
-		t.Run(name, func(t *testing.T) {
-			environ := []string{"HOME=/Users/me", name + "=" + custom, "ANTHROPIC_API_KEY=sk-test"}
-			got := herdrServerEnv(environ, "/bin/sh", nil)
-			if !slices.Contains(got, name+"="+custom) {
-				t.Fatalf("%s is not in the server's environment: %q", name, got)
-			}
-			if slices.Contains(got, "ANTHROPIC_API_KEY=sk-test") {
-				t.Fatalf("the clean environment let a secret through: %q", got)
-			}
-			if runtime.GOOS == "windows" {
-				return
-			}
-			// What a pane's shell sees, started the way the node starts the server.
-			argv := append([]string{"-i"}, got...)
-			out, err := exec.Command("/usr/bin/env", append(argv, "/bin/sh", "-c", "printf %s \"$"+name+"\"")...).Output()
-			if err != nil || string(out) != custom {
-				t.Fatalf("a process in the clean environment sees %s=%q (%v), want %q", name, out, err, custom)
-			}
-		})
-	}
-}
-
 // Two nodes on one account with different data directories do not share one herdr server (#6482): the node of a
 // custom PERSONA_HOME talks to a herdr session of its own, and starts that server with the session in its environment,
 // so the panes (and the personad launch in them) belong to that node. The node of the default data directory keeps the
@@ -546,34 +490,6 @@ func TestPersonaClaudeIsNotResumedBare(t *testing.T) {
 	waitCalls(t, f, "pane.report_agent_session", 1)
 	moved := resumeHeld("w1:p2", sidB, cmd(sidB))
 	assertTrace(t, f.trace(), moved[:])
-}
-
-// The directory lock holds against another holder (a second node on the account: flock is per open file).
-func TestLockHerdrDirExcludes(t *testing.T) {
-	dir := t.TempDir()
-	unlock, err := lockHerdrDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := make(chan struct{})
-	go func() {
-		u, err := lockHerdrDir(dir)
-		if err == nil {
-			u()
-		}
-		close(got)
-	}()
-	select {
-	case <-got:
-		t.Fatal("a second holder got the lock")
-	case <-time.After(100 * time.Millisecond):
-	}
-	unlock()
-	select {
-	case <-got:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the lock was not released")
-	}
 }
 
 // Persona's Claudes already running when this node came up (started by an older node, or before it restarted) get

@@ -16,7 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/agysubagent"
 	"github.com/nwverse/persona/server/internal/node/agyswarm"
 	"github.com/nwverse/persona/server/internal/node/secgate"
@@ -47,8 +46,6 @@ type agyParentSubagentInfo struct {
 	hasInvoke bool
 	children  map[string]bool
 }
-
-var agyEmbeddedUUIDRe = lazyre.New(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 
 func (n *Node) agyBindEnv(rootFor func(string) string) panebind.Env {
 	return panebind.NewEnv(
@@ -589,10 +586,6 @@ func agyHistoryToolUses(h agyHistory) map[string]proto.Item {
 		}
 	}
 	return uses
-}
-
-func agyHistoryPage(h agyHistory, p agyPageParams) any {
-	return agyHistoryPageWith(h, p, "", nil)
 }
 
 func agyHistoryPageWith(h agyHistory, p agyPageParams, id string, tv *toolViewTracker) any {
@@ -1179,18 +1172,6 @@ func (n *Node) pollAgyPane(w *watch) {
 	if len(a.stepHashes) > 0 {
 		n.agyRecordWatchBaseline(w.id, h.Token(), a.stepHashes, true)
 	}
-}
-
-const (
-	agyInlineBindMaxItems  = panebind.InlineBindMaxItems
-	agyInlineBindMaxBytes  = panebind.InlineBindMaxBytes
-	agyInitialTailMaxItems = panebind.InitialTailMaxItems
-	agyInitialTailMaxBytes = panebind.InitialTailMaxBytes
-)
-
-func agyTailWithinBudget(items []proto.Item) bool {
-	return panebind.TailWithinBudget(items, agyInitialTailMaxItems, agyInitialTailMaxBytes,
-		func(it proto.Item) int { return itemSize(transcript.LightItem(it)) })
 }
 
 func agyLastTurnItems(items []proto.Item) []proto.Item {

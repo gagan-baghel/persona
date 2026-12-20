@@ -175,6 +175,7 @@ DOMAINS = [
     "sent_ledger_mock",  # the MOCK_AUTO_ALLOW main-chat card (#30587); its MOCK_SENT ledger and auto-allow-rules routes stay wired from mock_hub.py
     "agent_communication_mock",  # default-off Agent outbound communication switch + scoped grant (#31885), MOCK_AGENT_COMMUNICATION
     "telemetry_sdk_mock",  # Sentry SDK envelopes and the telemetry_sdk feature (#35649, #35954), MOCK_TELEMETRY_SDK
+    "math_inline_mock",  # an Agents chat with inline formulas in its reply (#36057), MOCK_MATH_INLINE
 ]
 
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")

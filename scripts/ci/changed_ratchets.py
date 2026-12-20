@@ -785,7 +785,8 @@ def ui_parity_failures(change, migrating):
     gate_evaluation = gates.evaluate(*gate_context)
     failures = list(problems.elements()) + policy.failures(before.defaults, after.defaults, approved, gate_evaluation)
     failures.extend(gate_evaluation.problems)
-    failures.extend(gates.graduation_failures(gate_evaluation.graduations, after.defaults))
+    # The exemption table is the trusted base copy parsed above; a row the graduation change itself adds is absent.
+    failures.extend(gates.graduation_failures(gate_evaluation.graduations, after.defaults, approved))
     if migrating:
         for key in sorted(before.defaults.keys() | after.defaults.keys()):
             if before.defaults.get(key) != after.defaults.get(key):
@@ -803,9 +804,9 @@ def ui_placement_failures(change, *, migrating=False):
         path in parity.SOURCES or parity.web_binding(path) or parity.catalog_source(path) for path in change.touched)
     baseline = placement.BASELINE_REL
     legacy = {path for path in change.touched if placement.legacy_source(path)}
-    # A feature-stage flip or a parent-gate binding edit must run the graduation gate even when no placement source
-    # changed: graduating a gate is itself the exposure decision the gate exists to catch.
-    gate_inputs = {gates.PATH, gates.FEATURES_PATH} & set(change.touched)
+    # A feature-stage flip, a parent-gate binding edit or an OptInModules() change must run the graduation gate even
+    # when no placement source changed: graduating a gate is itself the exposure decision the gate exists to catch.
+    gate_inputs = {gates.PATH, gates.FEATURES_PATH, gates.MODAPI_PATH} & set(change.touched)
     if not check_parity and not legacy and not guards and not gate_inputs:
         return [], []
     original = change.repo.blobs(change.base, [baseline])

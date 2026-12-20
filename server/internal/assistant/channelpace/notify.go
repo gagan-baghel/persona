@@ -135,7 +135,7 @@ func MirrorChecked(ctx context.Context, p NotifyPort, machine, session string, q
 		switch {
 		case FeatureOn(v, channel.FeaturePushes) && p.PushedLately(v.ID, machine, session):
 			continue // its notify_user copy already reached this channel
-		case strings.Contains(asked, `title="`+v.Name+`机器人"`):
+		case strings.Contains(asked, `title="`+v.Name+`机器人"`): // i18n-ignore: matches the title prompts/channel/message.md writes
 			continue // its own message: answered by the run
 		case main && FeatureOn(v, channel.FeatureSync):
 		case task != "" && FeatureOn(v, channel.FeaturePushes):

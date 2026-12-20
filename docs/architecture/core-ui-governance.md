@@ -274,7 +274,9 @@ entry binding covers only the named entry. This is the supported path for a defa
 
 - **The gate state is read from the trusted Git base, never from the change under review.** Feature stages come from
   the base's [`spec/features.yaml`](../../spec/features.yaml): `dev` and `beta` are off on the default stable
-  channel, while `stable` and `deprecated` ship on and `removed` means the switch has graduated. Optional-module
+  channel, while `stable` and `deprecated` ship on. A `removed` feature ships on only when its
+  `removed.graduated` flag is `true`; `removed.graduated: false` is a withdrawal that never graduated and stays off,
+  and a missing or malformed flag cannot prove the gate off and fails closed. Optional-module
   state comes from the base's `OptInModules()` list in `server/internal/modapi/modapi.go`; every other module is on
   by default. A PR cannot add a fake feature to its own copy of `features.yaml`, reclassify a stable feature as beta
   in the same change, or point at a gate the base does not know: each resolves to `on` or `unknown` and fails closed.
@@ -282,8 +284,10 @@ entry binding covers only the named entry. This is the supported path for a defa
   disappearing, or an opt-in module leaving the list), or a binding is removed while the gate stays off, the checker
   enumerates **every** supported, non-hidden default under the bound region or entry and fires one unified exposure-gate
   block per entry. The owner must explicitly lower the default to hidden or land a public permalink approval before the
-  exposure ships. A simultaneous "add the pinned entry and flip the feature to stable" is caught, because graduation is
-  evaluated for gates referenced on either side.
+  exposure ships. An [approved-defaults](#approved-defaults) row exempts the line only when it already exists in the
+  trusted Git base and exactly matches the scope key, region, entry and non-hidden default; a row the graduation PR
+  adds itself is read from the head and cannot approve its own exposure. A simultaneous "add the pinned entry and flip
+  the feature to stable" is caught, because graduation is evaluated for gates referenced on either side.
 - A graduating gate also withholds the Web projection credit for its non-hidden controls, so the host guard cannot
   keep crediting them while the exposure gate is open.
 - Parent gates do not weaken any other rule: existing entries still cannot increase exposure, protected entries stay

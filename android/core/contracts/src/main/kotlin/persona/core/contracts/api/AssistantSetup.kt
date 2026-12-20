@@ -391,7 +391,7 @@ object BackgroundSupervisor {
  * PUT /api/v1/assistant. Only the fields that are set go on the wire and change; the hub keeps the rest.
  * [notes] set to "" is sent (it clears what the user wrote, unlike leaving it null).
  */
-@Serializable
+@Serializable(with = AssistantConfigUpdateSerializer::class)
 data class AssistantConfigUpdate(
     @SerialName("machine_id") val machineId: String? = null,
     val launcher: String? = null,

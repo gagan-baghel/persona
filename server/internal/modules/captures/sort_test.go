@@ -7,17 +7,33 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/assistant/infotagcap"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/captureswire"
+	"github.com/nwverse/persona/server/internal/capturetext"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
-// sortHost is a Host that only normalizes categories, against the manager's five (the root's infoCategories).
+// knownCategories is the manager's five categories, as the root's normalizer keeps them.
+var knownCategories = []string{"health", "finance", "relationships", "emotion", "legal_id"}
+
+// normalizeCategories is the small known-category normalization the sort test needs (the root uses infotagcap).
+func normalizeCategories(cats []string) []string {
+	var out []string
+	for _, c := range cats {
+		c = strings.ToLower(strings.TrimSpace(c))
+		if slices.Contains(knownCategories, c) && !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// sortHost is a Host that only normalizes categories. It embeds Host so the pure sort test needs no other method;
+// sortCaptureWith calls only NormalCategories.
 type sortHost struct{ Host }
 
 func (sortHost) NormalCategories(cats []string) ([]string, bool) {
-	return infotagcap.Normalize(cats, []string{"health", "finance", "relationships", "emotion", "legal_id"})
+	return normalizeCategories(cats), true
 }
 
 // slugTrack is a track that has only its slug.
@@ -44,10 +60,10 @@ func (m *sortModel) JSON(_ context.Context, system, user string, out any) error 
 // action, a confidence between 0 and 1.
 func TestCaptureSortCall(t *testing.T) {
 	ctx := context.Background()
-	s := New(sortHost{}, &Work{})
+	s := New(sortHost{})
 	m := &sortModel{answer: `{"space":"qa-plain","confidence":1.7,"action":"later","title":"  A placeholder\ntitle ","deep":true,"categories":["Finance","someday"]}`}
-	note := captureNote(captureswire.Capture{Text: strings.Repeat("x", captureNoteMax+10), URL: "https://example.com/qa"})
-	if len([]rune(note)) != captureNoteMax {
+	note := capturetext.Note(captureswire.Capture{Text: strings.Repeat("x", capturetext.NoteMax+10), URL: "https://example.com/qa"})
+	if len([]rune(note)) != capturetext.NoteMax {
 		t.Fatalf("note of %d characters", len([]rune(note)))
 	}
 	in := captureSortInput{Note: "qa: <a placeholder> & note", Source: assistantwire.CaptureSourceWatch,

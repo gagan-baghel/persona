@@ -1803,7 +1803,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			StopCause     proto.StopCause `json:"stop_cause"`
 		}
 		_ = json.Unmarshal(params, &a)
-		done, err := n.retire(ctx, p.SessionID, a.CloseTerminal, a.AfterExit, a.StopCause)
+		done, _, err := n.retire(ctx, p.SessionID, a.CloseTerminal, a.AfterExit, a.StopCause)
 		return map[string]any{"closed": done}, err
 	}
 	if method == "session.retire_guarded" {
@@ -1838,7 +1838,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				return nil, routeUnavailable(route)
 			}
 		}
-		done, token, err := n.retireWithToken(ctx, p.SessionID, a.CloseTerminal, false, a.StopCause, guard)
+		done, token, err := n.retire(ctx, p.SessionID, a.CloseTerminal, false, a.StopCause, guard)
 		if err != nil {
 			return nil, err
 		}

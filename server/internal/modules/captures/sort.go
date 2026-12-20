@@ -10,27 +10,23 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
-	"github.com/nwverse/persona/server/internal/ai"
-	"github.com/nwverse/persona/server/internal/assistant/infotag"
-	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/captureswire"
+	"github.com/nwverse/persona/server/internal/capturetext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
-// Sorting quick captures (#13502, docs/assistant/health.md "Quick capture"): a work loop in the manager takes up each
-// new capture and, in one call of the capture.sort use, sorts it into one of the tracks that take captures and tags its
-// information categories. A capture the user put in a track, or one the model is sure of, is filed into that track's
-// inbox/ on the assistant's machine (nodeproto.TrackInbox); the others stay in the list, sorted, for the user. No
-// conversation gets a turn. A sensitive capture's push says only "1 capture".
+// Sorting quick captures (#13502): a work loop takes up each new capture and, in one call of the capture.sort use,
+// sorts it into one of the tracks that take captures and tags its information categories. A capture the user put in
+// a track, or one the model is sure of, is filed into that track's inbox/ on the assistant's machine
+// (nodeproto.TrackInbox); the others stay in the list, sorted, for the user. No conversation gets a turn. A
+// sensitive capture's push says only "1 capture".
 
 const (
-	// captureNoteMax bounds how much of a capture the model reads, in characters.
-	captureNoteMax = 2000
 	// captureSortTimeout bounds one sorting call; captureFileTimeout one write on the node.
 	captureSortTimeout = time.Minute
 	captureFileTimeout = 30 * time.Second
@@ -43,45 +39,28 @@ const (
 	captureBatch   = 8
 	// capturePoll is how often the loop looks without being woken (a model or a node that came back).
 	capturePoll = time.Minute
-	// captureTitleMax bounds a capture's title.
-	captureTitleMax = 60
 )
 
 // The actions sorting may suggest; only filing happens without the user.
 var captureActions = []string{"keep", "discuss", "research"}
 
-// Work wakes the loop when a capture comes in. The Service holds it (its captures field), and its zero value is ready.
-type Work struct {
-	once sync.Once
-	wake chan struct{}
-}
-
-func (w *Work) wakeup() chan struct{} {
-	w.once.Do(func() { w.wake = make(chan struct{}, 1) })
-	return w.wake
-}
-
-// kick wakes the loop, without waiting.
-func (w *Work) kick() {
-	select {
-	case w.wakeup() <- struct{}{}:
-	default:
-	}
-}
-
 // Loop sorts the captures until ctx ends: when one comes in, and each capturePoll.
-func (s *Component) Loop(ctx context.Context) {
-	st, ok := s.host.Store().(captureswire.Writer)
+func (s *Service) Loop(ctx context.Context) {
+	st := s.h.CaptureStore()
+	if st == nil {
+		return
+	}
+	writer, ok := st.(captureswire.Writer)
 	if !ok {
 		return
 	}
-	ctx = ai.Background(ctx) // its model calls give their turn back when queued under a connection's cap (ai/limit.go)
+	ctx = s.h.Background(ctx) // its model calls give their turn back when queued under a connection's cap
 	wake := s.work.wakeup()
 	t := time.NewTicker(capturePoll)
 	defer t.Stop()
 	for {
-		if full := s.captureRound(ctx, st); full {
-			s.work.kick() // more are waiting
+		if full := s.captureRound(ctx, writer); full {
+			s.work.Kick() // more are waiting
 		}
 		select {
 		case <-ctx.Done():
@@ -92,22 +71,27 @@ func (s *Component) Loop(ctx context.Context) {
 	}
 }
 
+// SortRound runs one round directly against st, as the seam's Layer method and the Core's tests call it.
+func (s *Service) SortRound(ctx context.Context, st captureswire.Store) bool {
+	return s.captureRound(ctx, st)
+}
+
 // captureSortConfigured: the capture.sort use resolves to a model it can call. Without one, captures stay new, listed
 // for the user.
-func (s *Component) captureSortConfigured(ctx context.Context) bool {
-	b, err := s.host.Models().ResolveModel(ctx, models.PurposeCaptureSort)
-	return err == nil && s.host.Models().ModelUsable(ctx, b)
+func (s *Service) captureSortConfigured(ctx context.Context) bool {
+	b, err := s.h.Models().ResolveModel(ctx, "capture.sort")
+	return err == nil && s.h.Models().ModelUsable(ctx, b)
 }
 
 // captureRound sorts (or files) up to captureBatch captures, captureWorkers at a time; full says a whole batch was
 // taken up and more may be waiting.
-func (s *Component) captureRound(ctx context.Context, st captureswire.Writer) (full bool) {
+func (s *Service) captureRound(ctx context.Context, st captureswire.Writer) (full bool) {
 	if !s.captureSortConfigured(ctx) {
 		return false
 	}
 	rows, err := st.CapturesToSort(ctx, captureMaxAttempts, captureBatch)
 	if err != nil {
-		s.host.Logf("captures: read: %v", err)
+		s.h.Logf("captures: read: %v", err)
 		return false
 	}
 	work := make(chan captureswire.Capture)
@@ -155,23 +139,9 @@ type captureSortAnswer struct {
 	Categories []string `json:"categories"`
 }
 
-// captureNote is what the model reads of c: its text and its link, cut at captureNoteMax characters.
-func captureNote(c captureswire.Capture) string {
-	note := strings.TrimSpace(strings.Join([]string{strings.TrimSpace(c.Text), strings.TrimSpace(c.URL)}, "\n"))
-	if utf8.RuneCountInString(note) > captureNoteMax {
-		note = string([]rune(note)[:captureNoteMax])
-	}
-	return note
-}
-
-// jsonModel is a model that answers in JSON, as the capture.sort use's client does (the root's done.go has its own).
-type jsonModel interface {
-	JSON(ctx context.Context, system, user string, out any) error
-}
-
 // sortCaptureWith asks m to sort in: the categories it names that the manager knows, each once, and the rest as it
 // answered.
-func (s *Component) sortCaptureWith(ctx context.Context, m jsonModel, in captureSortInput) (captureSortAnswer, error) {
+func (s *Service) sortCaptureWith(ctx context.Context, m JSONModel, in captureSortInput) (captureSortAnswer, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -182,7 +152,7 @@ func (s *Component) sortCaptureWith(ctx context.Context, m jsonModel, in capture
 	if err := m.JSON(ctx, prompts.RenderCaptureSort(), strings.TrimSuffix(buf.String(), "\n"), &out); err != nil {
 		return captureSortAnswer{}, err
 	}
-	out.Categories, _ = s.host.NormalCategories(out.Categories)
+	out.Categories, _ = s.h.NormalCategories(out.Categories)
 	return out, nil
 }
 
@@ -190,7 +160,7 @@ func (s *Component) sortCaptureWith(ctx context.Context, m jsonModel, in capture
 // choice, wins and is always filed), the action and title as known, the confidence between 0 and 1, filed on its own
 // from captureAutoFile.
 func captureSortOf(a captureSortAnswer, targets []Track, hint string) assistantwire.CaptureSort {
-	out := assistantwire.CaptureSort{Deep: a.Deep, Title: textfmt.Clip(textfmt.OneLine(a.Title), captureTitleMax)}
+	out := assistantwire.CaptureSort{Deep: a.Deep, Title: textfmt.Clip(textfmt.OneLine(a.Title), capturetext.TitleMax)}
 	if !math.IsNaN(a.Confidence) {
 		out.Confidence = min(max(a.Confidence, 0), 1)
 	}
@@ -212,7 +182,7 @@ func captureSortOf(a captureSortAnswer, targets []Track, hint string) assistantw
 }
 
 // sortCapture sorts capture c and files it when it should be; a capture sorted before to be filed is only filed.
-func (s *Component) sortCapture(ctx context.Context, st captureswire.Writer, c captureswire.Capture) {
+func (s *Service) sortCapture(ctx context.Context, st captureswire.Writer, c captureswire.Capture) {
 	var sorted assistantwire.CaptureSort
 	if c.Status == assistantwire.CaptureSorted && json.Unmarshal(c.Sort, &sorted) == nil && sorted.AutoFile {
 		s.fileCapture(ctx, st, c, sorted, s.captureCategories(ctx, []captureswire.Capture{c})[string(c.ID)])
@@ -225,25 +195,25 @@ func (s *Component) sortCapture(ctx context.Context, st captureswire.Writer, c c
 	}) {
 		hint = spaceHint
 	}
-	in := captureSortInput{Note: captureNote(c), Source: string(c.Source), Spaces: []captureSpace{}, Chosen: hint}
+	in := captureSortInput{Note: capturetext.Note(c), Source: string(c.Source), Spaces: []captureSpace{}, Chosen: hint}
 	for _, e := range targets {
 		in.Spaces = append(in.Spaces, captureSpace{Slug: e.Slug(), Title: textfmt.OneLine(e.Title()), Description: textfmt.Clip(textfmt.OneLine(e.Description()), 200)})
 	}
-	b, _ := s.host.Models().ResolveModel(ctx, models.PurposeCaptureSort)
+	b, _ := s.h.Models().ResolveModel(ctx, "capture.sort")
 	cctx, cancel := context.WithTimeout(ctx, captureSortTimeout)
-	a, err := s.sortCaptureWith(cctx, s.host.Models().PurposeModel(models.PurposeCaptureSort), in)
+	a, err := s.sortCaptureWith(cctx, s.h.Models().PurposeModel("capture.sort"), in)
 	cancel()
 	if err != nil {
-		if ai.IsNotConfigured(err) || ctx.Err() != nil {
+		if aiwire.IsNotConfigured(err) || ctx.Err() != nil {
 			return // stays new: no try counted
 		}
 		status := assistantwire.CaptureNew
 		if c.Attempts+1 >= captureMaxAttempts {
 			status = assistantwire.CaptureFailed
 		}
-		s.host.Logf("captures: sort %s: %v", c.ID, infotag.Failure(err))
-		if _, err := st.SetCaptureResult(ctx, c.ID, status, nil, nil, infotag.Failure(err), true); err != nil {
-			s.host.Logf("captures: keep %s: %v", c.ID, err)
+		s.h.Logf("captures: sort %s: %v", c.ID, failureText(err))
+		if _, err := st.SetCaptureResult(ctx, c.ID, status, nil, nil, failureText(err), true); err != nil {
+			s.h.Logf("captures: keep %s: %v", c.ID, err)
 		}
 		return
 	}
@@ -251,10 +221,10 @@ func (s *Component) sortCapture(ctx context.Context, st captureswire.Writer, c c
 	sorted.Model, sorted.At = b.Model, time.Now().UTC()
 	// What it carries: what the model tagged, and at least its track's default categories.
 	cats := a.Categories
-	if e, ok := s.host.Track(ctx, sorted.Track); ok && sorted.Track != "" {
+	if e, ok := s.h.Track(ctx, sorted.Track); ok && sorted.Track != "" {
 		cats = append(cats, e.DefaultCategories()...)
 	}
-	cats, _ = s.host.NormalCategories(cats)
+	cats, _ = s.h.NormalCategories(cats)
 	tagged := s.keepCaptureTags(ctx, string(c.ID), cats, b.Model)
 	raw, err := json.Marshal(sorted)
 	if err != nil {
@@ -263,33 +233,86 @@ func (s *Component) sortCapture(ctx context.Context, st captureswire.Writer, c c
 	changed, err := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureSorted, raw, nil, "", false)
 	if err != nil || !changed {
 		if err != nil {
-			s.host.Logf("captures: keep %s: %v", c.ID, err)
+			s.h.Logf("captures: keep %s: %v", c.ID, err)
 		}
 		return
 	}
 	c.Status, c.Sort = assistantwire.CaptureSorted, raw
 	if sorted.AutoFile {
-		s.fileCapture(ctx, st, c, sorted, captureCats{cats: cats, tagged: tagged})
+		s.fileCapture(ctx, st, c, sorted, capturetext.NewCats(cats, tagged))
 	}
 }
 
-// keepCaptureTags keeps capture id's categories (infotag.NoneTagged for none) and answers whether they were kept.
-func (s *Component) keepCaptureTags(ctx context.Context, id string, cats []string, model string) bool {
-	st, ok := s.host.Store().(infotag.CategoryStore)
-	if !ok {
+// failureText says why tagging failed, never the text: unconfigured, paused, timeout or the error. It mirrors the
+// Core infotag.Failure classification without importing the stateful infotag package.
+func failureText(err error) string {
+	switch {
+	case aiwire.IsNotConfigured(err):
+		return "no model set up"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out"
+	case aiwire.IsPaused(err):
+		return "model paused"
+	}
+	return err.Error()
+}
+
+// captureCategories are the categories of captures rows, by id (an empty Cats for one never tagged or unreadable).
+func (s *Service) captureCategories(ctx context.Context, rows []captureswire.Capture) map[string]capturetext.Cats {
+	out := map[string]capturetext.Cats{}
+	st := s.h.Categories()
+	if st == nil || len(rows) == 0 {
+		return out
+	}
+	ids := make([]string, 0, len(rows))
+	for _, c := range rows {
+		ids = append(ids, string(c.ID))
+	}
+	rctx, cancel := context.WithTimeout(ctx, categoryStoreTimeout)
+	defer cancel()
+	tags, err := st.InfoCategories(rctx, capturetext.CategoryKindCapture, ids)
+	if err != nil {
+		s.h.Logf("captures: read categories: %v", err)
+		return out
+	}
+	for id, list := range tags {
+		var cats []string
+		tagged := false
+		for _, t := range list {
+			tagged = true
+			if !t.RemovedByUser {
+				cats = append(cats, t.Category)
+			}
+		}
+		cats, _ = s.h.NormalCategories(cats)
+		out[id] = capturetext.NewCats(cats, tagged)
+	}
+	return out
+}
+
+// categoryStoreTimeout bounds reading or writing one object's categories (infotag.StoreTimeout).
+const categoryStoreTimeout = 5 * time.Second
+
+// keepCaptureTags keeps capture id's categories (the none marker for none) and answers whether they were kept.
+func (s *Service) keepCaptureTags(ctx context.Context, id string, cats []string, model string) bool {
+	st := s.h.Categories()
+	if st == nil {
 		return false
 	}
 	if len(cats) == 0 {
-		cats = []string{infotag.NoneTagged}
+		cats = []string{noneTagged}
 	}
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), infotag.StoreTimeout)
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), categoryStoreTimeout)
 	defer cancel()
-	if err := st.AddInfoCategories(wctx, infotag.CategoryCapture, id, cats, infotag.ByModel, model); err != nil {
-		s.host.Logf("captures: tag %s: %v", id, err)
+	if err := st.AddInfoCategories(wctx, capturetext.CategoryKindCapture, id, cats, "model", model); err != nil {
+		s.h.Logf("captures: tag %s: %v", id, err)
 		return false
 	}
 	return true
 }
+
+// noneTagged is the category kept for a capture tagged with none: it says the capture was tagged, and is no category.
+const noneTagged = ""
 
 // errNoTrackInbox: the assistant's computer cannot file into a track now (no computer set, a work computer, offline,
 // or a node without nodeproto.TrackInbox): the capture waits, sorted, until it can or the user files it.
@@ -297,13 +320,13 @@ var errNoTrackInbox = errors.New("the assistant's computer does not file into tr
 
 // fileCapture writes capture c into its track's inbox/ on the assistant's machine and pushes that it did. A track
 // that no longer takes captures leaves it sorted for the user; a write that fails is tried again later.
-func (s *Component) fileCapture(ctx context.Context, st captureswire.Writer, c captureswire.Capture, sorted assistantwire.CaptureSort, cats captureCats) {
+func (s *Service) fileCapture(ctx context.Context, st captureswire.Writer, c captureswire.Capture, sorted assistantwire.CaptureSort, cats capturetext.Cats) {
 	e, ok := s.captureTarget(ctx, sorted.Track)
 	if !ok {
 		sorted.AutoFile = false
 		if raw, err := json.Marshal(sorted); err == nil {
 			if _, err := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureSorted, raw, nil, "", false); err != nil {
-				s.host.Logf("captures: keep %s: %v", c.ID, err)
+				s.h.Logf("captures: keep %s: %v", c.ID, err)
 			}
 		}
 		return
@@ -313,9 +336,9 @@ func (s *Component) fileCapture(ctx context.Context, st captureswire.Writer, c c
 		return // not a try: it is filed once the computer can (each capturePoll)
 	}
 	if err != nil {
-		s.host.Logf("captures: file %s into %q: %v", c.ID, e.Slug(), err)
+		s.h.Logf("captures: file %s into %q: %v", c.ID, e.Slug(), err)
 		if _, err2 := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureSorted, nil, nil, err.Error(), true); err2 != nil {
-			s.host.Logf("captures: keep %s: %v", c.ID, err2)
+			s.h.Logf("captures: keep %s: %v", c.ID, err2)
 		}
 		return
 	}
@@ -325,7 +348,7 @@ func (s *Component) fileCapture(ctx context.Context, st captureswire.Writer, c c
 	}
 	changed, err := st.SetCaptureResult(ctx, c.ID, assistantwire.CaptureFiled, nil, raw, "", false)
 	if err != nil {
-		s.host.Logf("captures: keep %s: %v", c.ID, err)
+		s.h.Logf("captures: keep %s: %v", c.ID, err)
 		return
 	}
 	if changed {
@@ -335,12 +358,12 @@ func (s *Component) fileCapture(ctx context.Context, st captureswire.Writer, c c
 
 // writeCaptureFile writes c as a file in track e's inbox/ on the assistant's machine and answers its path in the
 // track's directory.
-func (s *Component) writeCaptureFile(ctx context.Context, c captureswire.Capture, sorted assistantwire.CaptureSort, e Track, cats captureCats) (string, error) {
-	machine := s.host.OwnMachine(ctx)
-	if machine == "" || !s.host.TrackInboxNode(machine) {
+func (s *Service) writeCaptureFile(ctx context.Context, c captureswire.Capture, sorted assistantwire.CaptureSort, e Track, cats capturetext.Cats) (string, error) {
+	machine := s.h.OwnMachine(ctx)
+	if machine == "" || !s.h.TrackInboxNode(machine) {
 		return "", errNoTrackInbox
 	}
-	if d, ok := s.host.Device(ctx, machine); !ok || !d.Online {
+	if d, ok := s.h.Device(ctx, machine); !ok || !d.Online {
 		return "", errNoTrackInbox
 	}
 	cctx, cancel := context.WithTimeout(ctx, captureFileTimeout)
@@ -348,9 +371,9 @@ func (s *Component) writeCaptureFile(ctx context.Context, c captureswire.Capture
 	var res struct {
 		Path string `json:"path"`
 	}
-	params := map[string]any{"dir": e.Dir(), "slug": e.Slug(), "name": captureFileName(c, s.host.Location(ctx)),
-		"content": captureFileContent(c, sorted, cats.cats)}
-	if err := s.host.Call(cctx, machine, assistantwire.DeviceTrackInboxWrite, params, &res); err != nil {
+	params := map[string]any{"dir": e.Dir(), "slug": e.Slug(), "name": captureFileName(c, s.h.Location(ctx)),
+		"content": captureFileContent(c, sorted, cats.Categories())}
+	if err := s.h.Call(cctx, machine, assistantwire.DeviceTrackInboxWrite, params, &res); err != nil {
 		return "", err
 	}
 	return res.Path, nil
@@ -389,25 +412,8 @@ func captureFileContent(c captureswire.Capture, sorted assistantwire.CaptureSort
 
 // pushCaptureFiled tells the owner a capture was filed, quietly (P2): where and its title, or, for a sensitive one,
 // only "1 capture".
-func (s *Component) pushCaptureFiled(ctx context.Context, c captureswire.Capture, sorted assistantwire.CaptureSort, e Track, cats captureCats) {
-	l := s.host.Lang(ctx)
-	s.host.PushCaptureSorted(ctx, assistantwire.Notification{Subtitle: "Persona", Title: i18n.T(l, "assistant-captures.push_title"),
-		Body: captureLine(l, c, sorted, e.Slug(), e.Title(), cats), Level: assistantwire.LevelP2, RelatedKey: "capture:" + string(c.ID)})
-}
-
-// captureLine is how a filed capture is told outside the capture list (a push, a briefing): its title and its track's
-// title (its slug when it has none), or only "1 capture" when it is sensitive.
-func captureLine(l i18n.Lang, c captureswire.Capture, sorted assistantwire.CaptureSort, slug, trackTitle string, cats captureCats) string {
-	if cats.sensitive() {
-		return i18n.T(l, "assistant-captures.count", i18n.Args{"count": 1})
-	}
-	title := sorted.Title
-	if title == "" {
-		title = textfmt.Clip(textfmt.OneLine(captureNote(c)), captureTitleMax)
-	}
-	track := textfmt.OneLine(trackTitle)
-	if track == "" {
-		track = slug
-	}
-	return i18n.T(l, "assistant-captures.filed", i18n.Args{"track": track, "title": title})
+func (s *Service) pushCaptureFiled(ctx context.Context, c captureswire.Capture, sorted assistantwire.CaptureSort, e Track, cats capturetext.Cats) {
+	l := s.h.Lang(ctx)
+	s.h.PushCaptureSorted(ctx, assistantwire.Notification{Subtitle: "Persona", Title: i18n.T(l, "assistant-captures.push_title"),
+		Body: capturetext.Line(l, c, sorted, e.Slug(), e.Title(), cats), Level: assistantwire.LevelP2, RelatedKey: "capture:" + string(c.ID)})
 }

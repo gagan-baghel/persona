@@ -1,4 +1,4 @@
-package node
+package termhost
 
 import (
 	"context"
@@ -27,16 +27,16 @@ func TestAnswersRFB(t *testing.T) {
 		return l.Addr().String()
 	}
 	ctx := context.Background()
-	if !answersRFB(ctx, listen("RFB 003.889\n")) {
+	if !AnswersRFB(ctx, listen("RFB 003.889\n")) {
 		t.Fatal("Screen Sharing")
 	}
-	if answersRFB(ctx, listen("HTTP/1.1 400 Bad Request\r\n")) {
+	if AnswersRFB(ctx, listen("HTTP/1.1 400 Bad Request\r\n")) {
 		t.Fatal("not VNC")
 	}
 	l, _ := net.Listen("tcp", "127.0.0.1:0")
 	addr := l.Addr().String()
 	_ = l.Close()
-	if answersRFB(ctx, addr) {
+	if AnswersRFB(ctx, addr) {
 		t.Fatal("nothing there")
 	}
 }
