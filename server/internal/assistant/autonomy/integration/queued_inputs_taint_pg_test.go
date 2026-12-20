@@ -48,7 +48,7 @@ func turnAsks(t *testing.T, ctx context.Context, svc *assistant.Service, hub *au
 	return asked
 }
 
-// Item 5 of the review of #36051: an input the node answers queued (a wake, a message sent on the owner's behalf)
+// An input the node answers queued (a wake, a message sent on the owner's behalf)
 // waits behind a turn the manager has not seen start yet, and the runtime runs its queue as turns of their own: the
 // turn ahead, the input's, then a third-party message's sent after it. On main the input's turn takes the message's
 // mark and its end ends it, so the message's own turn writes outward without the owner. The input's place in the line
@@ -77,7 +77,7 @@ func TestAnInputAnsweredQueuedKeepsTheMarkOfAThirdPartyMessageBehindIt(t *testin
 	}
 }
 
-// Item 5 (Antigravity): a runtime that shows a turn's end before its queue drains (a turn released early while its
+// A runtime that shows a turn's end before its queue drains (a turn released early while its
 // work goes on) shows the same turn starting again. That start takes the third-party message's mark, and on main its
 // end ends it while the list still shows the message queued: the message's own turn writes outward without the owner.
 // The end leaves the mark while the queue the list showed holds more inputs than the line has left; it ends with the
@@ -135,7 +135,7 @@ func TestAQueueTheListShowsEmptyEndsTheQueuedInputsPlaces(t *testing.T) {
 	}
 }
 
-// Item 3 of the review of #36051: the node numbers each process's turns, and the manager ends a turn's marks only by
+// The node numbers each process's turns, and the manager ends a turn's marks only by
 // that turn's end or a later turn of the same process. A late end of the turn before (or one of another process of the
 // conversation) leaves the third-party message's turn tainted; its own end ends the mark, the list still working.
 func TestALateTurnEndLeavesTheNewerTurnsMark(t *testing.T) {
@@ -162,7 +162,7 @@ func TestALateTurnEndLeavesTheNewerTurnsMark(t *testing.T) {
 	}
 }
 
-// Item 4 of the review of #36051: a node holding a message behind a turn for a compaction writes it after other turns
+// A node holding a message behind a turn for a compaction writes it after other turns
 // ran (the owner's message, a goal's continuation took the mark and ended with it, then the compaction's own). On main
 // the message's own turn writes outward without the owner. The node says when it writes the held message: its mark
 // goes back to the head of the line for its own turn, and the compaction's turn before it asks nothing.

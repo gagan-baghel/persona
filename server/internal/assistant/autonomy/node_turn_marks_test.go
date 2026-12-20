@@ -348,7 +348,7 @@ func TestReportsOfEndsAloneMoveMarksAsBefore(t *testing.T) {
 	}
 }
 
-// Item 8 of the review of #36051: a new conversation's first message runs with its start, and the node's report of
+// A new conversation's first message runs with its start, and the node's report of
 // the turn running it reaches the manager before the start returns and the manager marks the message (NoteFirstTurn),
 // the list showing the turn running by then. The mark goes to that turn: its end ends it, so the turn after asks
 // nothing (one more on main, two on the head before). Reported over before the mark, the message's mark waits for the
