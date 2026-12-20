@@ -33,8 +33,9 @@ type ManagerConfig struct {
 	HubID string `json:"hub_id,omitempty"`
 	Token string `json:"token"`
 	// Fingerprint pins the hub's TLS key on an https Hub with the hub's own certificate (link.Pin); "" trusts the
-	// system's CAs.
-	Fingerprint string `json:"fingerprint,omitempty"`
+	// system's CAs. FingerprintNext holds the optional staged next pin during smooth TLS rotation.
+	Fingerprint     string `json:"fingerprint,omitempty"`
+	FingerprintNext string `json:"fingerprint_next,omitempty"`
 	// DatabaseURL is its own database: its container's (DatabaseContainer), or the one --database-url gave (made
 	// when missing). Empty until `personad manager install` (or run) made its container.
 	DatabaseURL string `json:"database_url,omitempty"`
@@ -74,6 +75,11 @@ func ReadManagerConfig(dir string) (*ManagerConfig, error) {
 	if err := json.Unmarshal(b, &c); err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, ManagerFile), err)
 	}
+	c.Fingerprint = strings.TrimSpace(c.Fingerprint)
+	c.FingerprintNext = strings.TrimSpace(c.FingerprintNext)
+	if c.FingerprintNext == c.Fingerprint {
+		c.FingerprintNext = ""
+	}
 	if err := c.check(); err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, ManagerFile), err)
 	}
@@ -89,6 +95,11 @@ func WriteManagerConfig(dir string, c ManagerConfig) error {
 
 // WriteManagerConfigTo is WriteManagerConfig, saying on warn where it kept a manager.json that did not read.
 func WriteManagerConfigTo(dir string, c ManagerConfig, warn io.Writer) error {
+	c.Fingerprint = strings.TrimSpace(c.Fingerprint)
+	c.FingerprintNext = strings.TrimSpace(c.FingerprintNext)
+	if c.FingerprintNext == c.Fingerprint {
+		c.FingerprintNext = ""
+	}
 	if err := c.check(); err != nil {
 		return err
 	}
@@ -138,4 +149,4 @@ func WriteManagerConfigTo(dir string, c ManagerConfig, warn io.Writer) error {
 }
 
 // managerIdentity are ManagerConfig's keys in manager.json.
-var managerIdentity = []string{"id", "name", "hub", "hub_id", "token", "fingerprint", "database_url", "database_container"}
+var managerIdentity = []string{"id", "name", "hub", "hub_id", "token", "fingerprint", "fingerprint_next", "database_url", "database_container"}

@@ -52,14 +52,14 @@ function dayLabel(tSec: number): string {
   return formatDate(tSec * 1000, { weekday: "short" });
 }
 
-export function UsageSection({ mid, heading }: { mid: string; heading: (right: React.ReactNode) => React.ReactNode }) {
+export function UsageSection({ mid, manager, heading }: { mid: string; manager?: string; heading: (right: React.ReactNode) => React.ReactNode }) {
   // A different computer starts with its own controls, catalogs and request lifetime.
-  return <UsageReport key={mid} mid={mid} heading={heading} />;
+  return <UsageReport key={mid} mid={mid} manager={manager} heading={heading} />;
 }
 
 type ChartMode = "total" | "by_kind" | "rpm";
 
-function UsageReport({ mid, heading }: { mid: string; heading: (right: React.ReactNode) => React.ReactNode }) {
+function UsageReport({ mid, manager, heading }: { mid: string; manager?: string; heading: (right: React.ReactNode) => React.ReactNode }) {
   const [range, setRange] = useState<UsageRange>("24h");
   const [model, setModel] = useState<string | null>(null);
   const [launcher, setLauncher] = useState<string | null>(null);
@@ -67,7 +67,7 @@ function UsageReport({ mid, heading }: { mid: string; heading: (right: React.Rea
   const [hidden, setHidden] = useState<Set<UsageKind>>(new Set());
   const stacked = chartMode === "by_kind";
   const rpmMode = chartMode === "rpm";
-  const live = useLiveRate({ machine: mid, model, launcher });
+  const live = useLiveRate({ machine: mid, manager, model, launcher });
   const machineLive = live.report?.machines.find((m) => m.machine === mid);
   const showLive = Boolean(live.report && machineLive?.supported);
   const scope = JSON.stringify([mid, range, model, launcher]);

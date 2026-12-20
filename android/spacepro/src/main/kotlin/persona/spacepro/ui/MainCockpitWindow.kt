@@ -1213,6 +1213,9 @@ private fun CockpitDetail(
                 onCloseFilePreview = { key ->
                     controller.closeSessionFilePreview(key, expectedHubGen = detailHubGen)
                 },
+                onInsertQuoteToDraft = { key, quote ->
+                    controller.insertQuoteIntoDraft(key, quote, expectedHubGen = detailHubGen)
+                },
                 gitWrite = SessionGitWriteActions(
                     onDismissFeedback = { key ->
                         controller.dismissSessionGitWriteFeedback(key, expectedHubGen = detailHubGen)

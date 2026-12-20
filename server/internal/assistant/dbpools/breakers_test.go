@@ -49,6 +49,10 @@ func TestManagerBreakerProbeAndZeroDBIO(t *testing.T) {
 	})
 	t.Cleanup(func() { SetWorkflowBudgetProbe(nil) })
 
+	taintProbe := func(time.Time) []breakerreg.Snapshot {
+		return []breakerreg.Snapshot{breakerreg.NewSnapshot(proto.BreakerTaintExecPolicy, "m1/s-tainted", breakerreg.StateDegraded, t0, "git_push")}
+	}
+
 	softFailProbe := func(time.Time) []breakerreg.Snapshot {
 		return []breakerreg.Snapshot{breakerreg.NewSnapshot("softfail.progress", "m1/s1", breakerreg.StateDegraded, t0, "tool_loop:4_consecutive")}
 	}
@@ -58,7 +62,7 @@ func TestManagerBreakerProbeAndZeroDBIO(t *testing.T) {
 	lim.RecordAgentUsage(t.Context(), "m1", "m", "codex", 200_000, 0, 0, 0, 0) // $2.00 -> shadow degraded
 	spendcap.SwapDefaultForTest(t, lim)
 
-	probe := ManagerBreakerProbe(t.Context(), coldModels, cards, ext, brakes.BreakerSnapshots, supProbe, softFailProbe)
+	probe := ManagerBreakerProbe(t.Context(), coldModels, cards, ext, brakes.BreakerSnapshots, supProbe, softFailProbe, taintProbe)
 	// Even when Postgres ping fails, HealthDeep still emits all in-memory breaker snapshots.
 	rep := HealthDeep(t.Context(), healthDeepStore{ping: errors.New("pg down")}, ext, probe)
 	if rep.DBReachable || rep.OK {
@@ -82,6 +86,7 @@ func TestManagerBreakerProbeAndZeroDBIO(t *testing.T) {
 		"spendcap.global_daily",
 		"workflow.budget",
 		"softfail.progress",
+		proto.BreakerTaintExecPolicy,
 	}
 	for _, name := range wantNames {
 		if _, ok := byName[name]; !ok {
@@ -114,6 +119,9 @@ func TestManagerBreakerProbeAndZeroDBIO(t *testing.T) {
 	}
 	if byName["workflow.budget"].State != assistantwire.BreakerPaused {
 		t.Fatalf("workflow.budget=%+v, want paused", byName["workflow.budget"])
+	}
+	if byName[proto.BreakerTaintExecPolicy].State != assistantwire.BreakerDegraded {
+		t.Fatalf("taint.execpolicy=%+v, want degraded", byName[proto.BreakerTaintExecPolicy])
 	}
 }
 

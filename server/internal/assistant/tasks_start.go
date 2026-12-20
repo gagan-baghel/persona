@@ -135,9 +135,9 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		return nil, err
 	}
 	var retryVersion *time.Time
+	var reviewed *TaskPlan // a resume's plan as the owner's permission review read it
 	if resume {
-		version := p.UpdatedAt
-		retryVersion = &version
+		retryVersion, reviewed = new(p.UpdatedAt), clonePlan(p)
 	}
 	admitted := false
 	if automatic != nil && automatic.replacement != nil {
@@ -386,6 +386,8 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			}
 			break
 		}
+	} else if resume { // claim the deferred tasks over the plan's current save: its started tasks keep moving
+		ok, err = s.saveAdmittedTasks(ctx, p, opts, reviewed)
 	} else {
 		p.State = planStarted
 		ok, err = s.movePlanVersion(ctx, p, from, retryVersion)
@@ -628,10 +630,8 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			s.logf("task %s: feed: %v", todo.ID, err)
 		}
 	}
-	if saved, err := s.saveAdmittedTasks(ctx, p, opts); err != nil || !saved { // keep the todo ids
-		if err == nil {
-			err = errPlanNotOpen
-		}
+	if saved, err := s.saveAdmittedTasks(ctx, p, opts, nil); err != nil || !saved { // keep the todo ids
+		err = cmp.Or(err, errPlanNotOpen)
 		s.logf("plan %s: %v", p.ID, err)
 		if len(opts.excluded) > 0 || slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.RequestGate != "" || task.HandoffID != "" }) {
 			for i := range p.Tasks {
@@ -1516,7 +1516,12 @@ func (s *Service) activateDeferredTaskStart(ctx context.Context, t *PlanTask, mi
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskStartTimeout)
 	defer cancel()
 	params := map[string]any{"session_id": sid, "text": d.text, "client_msg_id": d.clientMsgID}
-	if d.permissionMode != "" {
+	// The Companion node enforces read-only dispatch in its default mode.
+	// Replaying the launcher's requested mode here would be a forbidden
+	// mode switch before the first prompt (runtimeextras.BuildRuntimeSendBase).
+	if t.Readonly {
+		params["permission_mode"] = proto.ModeDefault
+	} else if d.permissionMode != "" {
 		params["permission_mode"] = d.permissionMode
 	}
 	if len(d.images) > 0 {

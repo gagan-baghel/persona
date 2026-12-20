@@ -752,6 +752,29 @@ leave other members available for a fresh preview. Empty, owned object stores ar
 registrations, refs or objects and the directory contains only Git's
 administrative files. Mirror removal uses the repository's existing removal lock and configuration service.
 
+For tasks closed before automatic cleanup took effect, use the same preview and confirmation steps above.
+Select only managed worktrees with a current preview. This leaves the activation date unchanged. The Manager
+checks the completion time, reopen generation and receipt revision again when claiming the selection. The operation
+record keeps the latest confirmed selection, its start time, task completion time, attempt and per-item results.
+Repeating the same Node attempt reads its receipt. After a lost response, the Manager settles that attempt before
+allowing another claim.
+
+A preview leaves launch leases intact. For a closed task with no pending start, the Node checks the launch receipt
+under the workspace lock shared with start and resume. A recorded launch requires evidence that its session stopped.
+An unstarted lease requires an idle workspace. A running session, uncertain launch, other use, open terminal or
+unobservable process inventory blocks cleanup. The Manager retires launch leases only on a matching acknowledgement.
+
+For a local source, the primary checkout must still be on the recorded source branch and its tip must contain the
+task checkout's current commit. A newly configured remote cannot supply this evidence. For a repository with a
+frozen provider identity, a merged delivery pull request can prove the exact head even after a squash merge and
+source branch removal. Reference links and subsequent local commits do not qualify.
+
+Git must report generated files as ignored. Recognized output includes bundled scripts, styles, HTML, WebAssembly
+and source maps under `dist`, Python bytecode in `__pycache__` and known pytest cache entries. Unseeded
+`node_modules` needs a tracked package manifest and lockfile in its project, with recognizable installed
+packages or package manager metadata. Unrecognized output, other untracked files, index flags that hide edits,
+and staged or unstaged changes block removal. Git performs the removal without force.
+
 These routes coexist with the normal hotspot and cache cleanup routes. The legacy `git-worktrees-prune` action still
 runs Git's metadata prune. Each new destructive Node method has its own name, so an older Node cannot ignore a
 confirmation field and fall back to wider removal.

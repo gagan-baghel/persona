@@ -102,7 +102,7 @@ func (d *Store) claimWorkspaceReclaim(ctx context.Context, candidate taskworkspa
 			}
 			eligible = currentEpoch == reopenEpoch && !closedAt.After(window.Cutoff) && r.ReclaimClaim == nil
 		}
-		if !eligible || len(r.Uses) != 0 || r.NodeOperationID != "" && r.NodeOperationID != r.OperationID {
+		if !eligible || !r.OnlyLaunchUses() || r.NodeOperationID != "" && r.NodeOperationID != r.OperationID {
 			return workspaceProblem("not_ready", r.OperationID)
 		}
 		if r.ReclaimClaim != nil && r.ReclaimClaim.Attempt < 0 {

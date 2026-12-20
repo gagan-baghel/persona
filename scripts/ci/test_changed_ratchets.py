@@ -1485,6 +1485,58 @@ class CoreUIGovernanceTests(CommandCase):
                     self.assertIn(path + ":", error)
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_a_rows_title_replaced_in_place_by_its_own_editor_is_not_a_new_mark(self):
+        # #36345: `editing ? <Editor title={x} /> : <span>{x}</span>` is the row's title in another state, when the
+        # editor is this file's component drawing one text input. Every way of leaving that shape is still a new mark.
+        path = "web/src/views/shell/navigation/SidebarRows.tsx"
+        editor = "function RowTitleEditor({ title, onDone }) { return <input value={title} onBlur={onDone} /> }\n"
+        span = '<span ref={titleRef} className="truncate">{displayTitle}</span>'
+        swap = "editing ? <RowTitleEditor session={row} title={displayTitle} onDone={done} /> : " + span
+
+        def row(title, extra="", head=editor):
+            self.write(path, head + "function SessionRow() { const link = <RowTag>%s%s</RowTag>; return link }" % (title, extra))
+
+        def seed():
+            for file in (web.SIDEBAR, placement.parity.WEB):
+                self.write(file, (ROOT / file).read_text(encoding="utf-8"))
+            row(span, head="")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        for valid in ("{" + swap + "}",
+                      # through a helper the row calls, as SessionRow draws it
+                      "{named()}", ):
+            with self.subTest(valid=valid):
+                if valid == "{named()}":
+                    self.write(path, editor + "function SessionRow() { const named = () => " + swap +
+                               "; const link = <RowTag>{named()}</RowTag>; return link }")
+                else:
+                    row(valid)
+                self.commit("Rename a row's title in place")
+                code, _, error = self.ui()
+                self.assertEqual(code, 0, error)
+        refused = {
+            "an editor that draws more than its field": ("{" + swap + "}", "",
+                editor.replace("<input value={title} onBlur={onDone} />", "<><input value={title} /><button onClick={onDone}>Save</button></>")),
+            "an editor of another text": ("{" + swap.replace("title={displayTitle}", "title={subtitle}") + "}", "", editor),
+            "a span that is a control": ("{" + swap.replace('className="truncate">', 'className="truncate" onClick={open}>') + "}", "", editor),
+            "an editor beside the title, not in its place": ("{editing && <RowTitleEditor title={displayTitle} />}" + span, "", editor),
+            "an editor from another file": ("{" + swap + "}", "", 'import { RowTitleEditor } from "./RowTitleEditor";\n'),
+            "an editor with spread props": ("{" + swap.replace("<RowTitleEditor ", "<RowTitleEditor {...edit} ") + "}", "", editor),
+            # a placement takes it out of the exception: the ordinary rule then wants a registered one
+            "an editor with an unregistered placement": ("{" + swap.replace("<RowTitleEditor ", '<RowTitleEditor data-ui-placement="core/navigation.conversation-row-rename" ') + "}", "", editor),
+            "an editor that is a checkbox": ("{" + swap + "}", "", editor.replace("<input ", '<input type="checkbox" ')),
+            "a new button beside a valid editor": ("{" + swap + "}", "{editing && <button onClick={save}>Save</button>}", editor),
+        }
+        for name, (title, extra, head) in refused.items():
+            with self.subTest(refused=name):
+                row(title, extra, head)
+                self.commit("Add something to the row: " + name)
+                code, _, error = self.ui()
+                self.assertEqual(code, 1, error)
+                self.assertIn(path + ":", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_registered_text_marks_keep_their_binding_and_visibility(self):
         path = "web/src/views/shell/navigation/SidebarRows.tsx"
         source = (ROOT / path).read_text(encoding="utf-8")

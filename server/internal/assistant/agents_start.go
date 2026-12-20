@@ -61,6 +61,9 @@ func (s *Service) AgentStartParams(ctx context.Context, p AgentStartParams) (map
 		if err := s.models().ProjectStartSpec(ctx, p.MachineID, params); err != nil {
 			return nil, badRequest(err, s.appLang(ctx, p.Lang))
 		}
+		if err := s.models().CheckStartDirectory(ctx, p, s.taskDirectoryStatus); err != nil {
+			return nil, err
+		}
 	}
 	if launcher, _ := params["launcher"].(string); proto.IsExternalLauncher(launcher) {
 		return nil, badRequest(i18n.Err("external-adapter.purpose_unsupported"), s.appLang(ctx, p.Lang))

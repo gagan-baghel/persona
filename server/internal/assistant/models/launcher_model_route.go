@@ -162,10 +162,3 @@ func (c *Component) dropSparedRouteFlags(ctx context.Context, d ExecDecl, flags 
 	}
 	return slices.DeleteFunc(slices.Clone(flags), spared)
 }
-
-func presetModel(p *assistantwire.LaunchPresetInput) string {
-	if p == nil {
-		return ""
-	}
-	return strings.TrimSpace(p.Model)
-}

@@ -549,3 +549,165 @@ func TestAGYAccountSwitchBackKeepsOldTurnsRecovered(t *testing.T) {
 		t.Fatalf("A's old turn restored the block after switching back: %+v", healthState(x.s, "l4", "agy"))
 	}
 }
+
+// later returns a time after every time read before the call, whatever the clock's resolution.
+func (x agyAccountFixture) later() time.Time {
+	for was := time.Now(); ; {
+		if now := time.Now(); now.After(was) {
+			return now
+		}
+	}
+}
+
+// storedBeforeAccountFields puts the health records back as a hub from before #36298 stored them, with no account
+// of their own, and has the hub load them again.
+func (x agyAccountFixture) storedBeforeAccountFields() {
+	x.t.Helper()
+	ctx := context.Background()
+	var stored map[string]any
+	if found, err := x.s.host.Store().Setting(ctx, LaunchersHealthKey, &stored); err != nil || !found {
+		x.t.Fatalf("stored health: found %v, %v", found, err)
+	}
+	records, _ := stored["records"].([]any)
+	if len(records) == 0 {
+		x.t.Fatal("no stored health record")
+	}
+	for _, r := range records {
+		rec := r.(map[string]any)
+		delete(rec, "account_scope")
+		delete(rec, "account_since")
+		delete(rec, "account_seen_at")
+	}
+	if err := x.s.host.Store().PutSetting(ctx, LaunchersHealthKey, stored); err != nil {
+		x.t.Fatal(err)
+	}
+	x.s.health.Mu.Lock()
+	x.s.health.Loaded = false
+	x.s.health.Mu.Unlock()
+}
+
+// #36260 review: the hub sees a switch only when it next lists the launcher, which is later than the switch. A limit
+// the new account met in between is its own: the listing keeps it, and reading the turn again still counts it.
+func TestAGYAccountSwitchKeepsNewAccountsOwnLimit(t *testing.T) {
+	a := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-a")
+	b := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-b")
+	for _, listedBefore := range []bool{true, false} {
+		t.Run(map[bool]string{true: "listed before", false: "never listed"}[listedBefore], func(t *testing.T) {
+			x := newAGYAccountFixture(t)
+			ctx := context.Background()
+			if listedBefore {
+				x.list(a)
+			}
+			old := x.turn("old-turn", "gemini-4-carbon", a, time.Now().Add(-time.Minute))
+			x.read(old)
+			if !x.blocked("gemini-4-carbon") {
+				t.Fatal("the failed model is not blocked under its own account")
+			}
+			// The sign-in changes to B, and B uses up another model before the hub lists the launcher again.
+			own := x.turn("own-turn", "gemini-4-neon-high", b, x.later())
+			x.read(own)
+			if !x.blocked("gemini-4-neon-high") {
+				t.Fatal("the new account's own limit is not blocked before the listing")
+			}
+			x.list(b)
+			h := healthState(x.s, "l4", "agy")
+			if _, blocked := h.AgyModelQuota("gemini-4-neon-high"); !blocked {
+				t.Fatalf("the listing dropped the new account's own limit: %+v", h)
+			}
+			if x.s.QuotaRecoveredForSession(ctx, h, own, false) {
+				t.Fatalf("the new account's own turn counts as recovered: %+v", h)
+			}
+			x.read(own)
+			if !x.blocked("gemini-4-neon-high") {
+				t.Fatalf("the new account's own limit is ignored after the listing: %+v", healthState(x.s, "l4", "agy"))
+			}
+			relabelled := old
+			relabelled.SetQuotaScope(b)
+			x.read(relabelled)
+			if x.blocked("gemini-4-carbon") {
+				t.Fatalf("the previous account's turn blocks the new one: %+v", healthState(x.s, "l4", "agy"))
+			}
+			x.read(own)
+			if !x.blocked("gemini-4-neon-high") || x.blocked("gemini-4-carbon") {
+				t.Fatalf("after both turns were read again: %+v", healthState(x.s, "l4", "agy"))
+			}
+		})
+	}
+}
+
+// #36260 review: a check that began before an account switch observed the previous account. Its quota failure,
+// arriving after the listing that saw the switch, is not the new account's, whether the record was healthy at the
+// switch or holds a limit the new account met itself.
+func TestAGYAccountSwitchOutdatesCheckInFlight(t *testing.T) {
+	a := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-a")
+	b := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-b")
+	ctx := context.Background()
+	inFlight := func(x agyAccountFixture) HealthResult {
+		x.s.RecordHealth(ctx, "l4", "agy", HealthResult{Ok: true, Agent: "agy", Model: "gemini-4-neon-high", Scope: a, Source: HealthSourceCheck})
+		x.list(a)
+		observed := healthState(x.s, "l4", "agy") // what ProbeLauncherHealth reads before it asks the computer
+		if observed.State != HealthOK || observed.Rev == 0 {
+			t.Fatalf("record before the check: %+v", observed)
+		}
+		return HealthResult{Err: "Individual quota reached. Resets in 48h.", Agent: "agy", Model: "gemini-4-carbon", Kind: ErrKindUsageLimit, Source: HealthSourceCheck, Observed: &observed}
+	}
+	for _, scope := range []string{a, ""} {
+		t.Run(map[bool]string{true: "healthy record", false: "healthy record, check without a scope"}[scope != ""], func(t *testing.T) {
+			x := newAGYAccountFixture(t)
+			failed := inFlight(x)
+			failed.Scope = scope
+			x.list(b)
+			x.s.RecordHealth(ctx, "l4", "agy", failed)
+			if x.blocked("gemini-4-carbon") {
+				t.Fatalf("the previous account's check blocks the new account: %+v", healthState(x.s, "l4", "agy"))
+			}
+			x.list(b)
+			if h := healthState(x.s, "l4", "agy"); h.State != HealthOK || x.blocked("gemini-4-carbon") {
+				t.Fatalf("after the next listing: %+v", h)
+			}
+		})
+	}
+	t.Run("new account limited", func(t *testing.T) {
+		x := newAGYAccountFixture(t)
+		failed := inFlight(x)
+		own := x.turn("own-turn", "gemini-4-neon-high", b, x.later())
+		x.read(own)
+		x.list(b)
+		x.s.RecordHealth(ctx, "l4", "agy", failed)
+		if x.blocked("gemini-4-carbon") {
+			t.Fatalf("the previous account's check joined the new account's limit: %+v", healthState(x.s, "l4", "agy"))
+		}
+		if !x.blocked("gemini-4-neon-high") {
+			t.Fatalf("the new account's own limit is gone: %+v", healthState(x.s, "l4", "agy"))
+		}
+	})
+}
+
+// #36260 review: a record stored before it kept an account of its own knows its account only as its quota scope. An
+// old turn relabelled with the new account, read before the first listing after the upgrade, does not replace it,
+// so that listing still sees the switch.
+func TestAGYAccountSwitchSeenOnRecordStoredBeforeAccountScope(t *testing.T) {
+	a := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-a")
+	b := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-b")
+	x := newAGYAccountFixture(t)
+	old := x.turn("old-turn", "gemini-4-carbon", a, time.Now().Add(-time.Minute))
+	x.read(old)
+	x.storedBeforeAccountFields()
+	if h := healthState(x.s, "l4", "agy"); h.QuotaScope != a || h.AccountScope != "" || !h.AccountSince.IsZero() {
+		t.Fatalf("stored record: %+v", h)
+	}
+	if !x.blocked("gemini-4-carbon") {
+		t.Fatal("the stored block is not in force under its own account")
+	}
+	relabelled := old
+	relabelled.SetQuotaScope(b)
+	x.read(relabelled) // before the first listing after the upgrade
+	x.list(b)
+	if x.blocked("gemini-4-carbon") {
+		t.Fatalf("the previous account's block holds after the switch: %+v", healthState(x.s, "l4", "agy"))
+	}
+	x.read(relabelled)
+	if x.blocked("gemini-4-carbon") {
+		t.Fatalf("the relabelled old turn restored the block: %+v", healthState(x.s, "l4", "agy"))
+	}
+}

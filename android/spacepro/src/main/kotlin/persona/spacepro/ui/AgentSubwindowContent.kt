@@ -78,6 +78,7 @@ import persona.core.contracts.AgentState
 import persona.core.contracts.Interaction
 import persona.core.contracts.Machine
 import persona.core.contracts.SessionKey
+import persona.core.domain.sort.canSend
 import persona.core.contracts.SessionReviewRequest
 import persona.core.contracts.api.TerminalSize
 import persona.core.contracts.api.isPaneAddress
@@ -472,10 +473,18 @@ private fun ColumnScope.AgentInspectorSubwindow(
                     )
                 }
                 SubwindowTab.Changes -> {
+                    val inspectorSpeaker = session?.let { active ->
+                        if (active.assistant) stringResource(R.string.spacepro_app_name)
+                        else active.agentLabel.takeIf(String::isNotBlank) ?: active.displayTitle
+                    }.orEmpty()
                     SpatialSessionFilesPane(
                         sessionKey = mode.sessionKey,
                         filesState = state.sessionFilesBySession[mode.sessionKey],
                         actions = sessionFilesActions,
+                        transcriptTitle = session?.displayTitle.orEmpty(),
+                        transcriptSpeaker = inspectorSpeaker,
+                        transcriptCanSend = session?.canSend == true,
+                        transcriptItems = state.itemsBySession[mode.sessionKey].orEmpty(),
                     )
                 }
             }

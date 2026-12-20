@@ -1,6 +1,4 @@
-//go:build !assistant_shard || assistant_todo
-
-package assistant
+package integration_test
 
 import (
 	"context"
@@ -13,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -53,7 +52,7 @@ func TestWorkspaceCatalogCachedRequestsDoNotWaitForDiscovery(t *testing.T) {
 		return proto.WorkspacesResponse{Workspaces: []proto.Workspace{{Source: "herdr", SourceID: "new", Cwd: "/work/new", Available: true}}}, nil
 	})
 	observed := &catalogRefreshStore{memoryBoardStore: store, saved: make(chan struct{}, 1)}
-	s, _ := newBoardService(t, observed, d)
+	s := newBoardService(observed, d)
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
@@ -63,7 +62,7 @@ func TestWorkspaceCatalogCachedRequestsDoNotWaitForDiscovery(t *testing.T) {
 		done := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			r := httptest.NewRequest("GET", "/api/v1/workspaces", nil).WithContext(clientCtx)
-			r.Header.Set(RoleHeader, roleFull)
+			r.Header.Set(assistantwire.RoleHeader, "full")
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, r)
 			done <- w
@@ -112,12 +111,12 @@ func TestWorkspaceCatalogColdSlowNodeDoesNotExhaustThreeSecondBudget(t *testing.
 			return nil, ctx.Err()
 		})
 		d.add("fast", directoryNode)
-		s, _ := newBoardService(t, newMemoryBoardStore(), d)
+		s := newBoardService(newMemoryBoardStore(), d)
 		r := httptest.NewRequest("GET", "/api/v1/workspaces", nil)
 		ctx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
 		defer cancel()
 		r = r.WithContext(ctx)
-		r.Header.Set(RoleHeader, roleFull)
+		r.Header.Set(assistantwire.RoleHeader, "full")
 		w := httptest.NewRecorder()
 		started := time.Now()
 		s.ServeHTTP(w, r)

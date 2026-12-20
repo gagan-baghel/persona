@@ -27,6 +27,7 @@ import persona.core.contracts.Machine
 import persona.core.contracts.Resolution
 import persona.core.contracts.ServerEvent
 import persona.core.contracts.Session
+import persona.core.domain.sort.canSend
 import persona.core.contracts.SessionKey
 import persona.core.contracts.SessionReviewRequest
 import persona.core.contracts.TerminalControlEvent
@@ -1883,6 +1884,36 @@ class SpatialAppController(
             if (draft.isBlank()) {
                 messageSendCoordinator.flushDeferredRestoresLocked(sessionKey)
             }
+        }
+    }
+
+    /**
+     * Prepends a redacted Markdown blockquote for [quote] into [sessionKey]'s composer draft (Wave 38).
+     * Returns `true` when the quote is staged in the draft, and `false` when fenced by a stale hub
+     * generation, active inline dictation, read-only session, or blank quote.
+     */
+    fun insertQuoteIntoDraft(
+        sessionKey: SessionKey,
+        quote: SpatialQuotedReply,
+        expectedHubGen: Long? = null,
+    ): Boolean {
+        if (quote.excerpt.isBlank()) return false
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return false
+            if (_state.value.activeDictationSessionKey == sessionKey) return false
+            val session = _state.value.sessions.firstOrNull { it.key == sessionKey }
+            if (session != null && !session.canSend) return false
+            val existing = _state.value.drafts[sessionKey].orEmpty()
+            val composed = SpatialTranscriptActionsModel.composeQuotedDraftText(quote, existing)
+            if (composed == existing) return composed.isNotBlank()
+            messageSendCoordinator.onComposerEditedLocked(sessionKey, composed, bumpComposerGen = false)
+            _state.update { current ->
+                current.copy(
+                    drafts = current.drafts + (sessionKey to composed),
+                    composerGenerations = current.composerGenerations + (sessionKey to ((current.composerGenerations[sessionKey] ?: 0L) + 1L)),
+                )
+            }
+            return true
         }
     }
 

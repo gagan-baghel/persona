@@ -948,7 +948,7 @@ data class SpatialInboxWorkbenchState(
             .orEmpty()
 }
 
-enum class SpatialSessionFilesTab { Changes, Browse }
+enum class SpatialSessionFilesTab { Changes, Browse, Transcript }
 
 enum class SpatialGitWriteNoticeKind {
     Committed,

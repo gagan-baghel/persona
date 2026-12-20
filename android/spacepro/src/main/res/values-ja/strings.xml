@@ -1480,4 +1480,18 @@
     <string name="spacepro_demo_older_user_prompt">今日のまとめ前に、今朝の PICO Space Pro 検証チェックリストを要約してもらえますか？</string>
     <string name="spacepro_demo_older_report_preview">今朝の検証サマリー：\n1. Arm64 と 16 KB ELF ページ整合のプリフライトを通過しました。\n2. アシスタントと受信トレイのライト・ダーク対比を確認済み…（省略）</string>
     <string name="spacepro_demo_older_report_full">今朝の検証サマリー：\n\n1. 最新デバッグ APK で Arm64 と 16 KB ELF ページ整合のプリフライトを通過しました。\n2. アシスタント、受信トレイ、ToDo、ナレッジ、拡張機能ワークベンチのライト・ダーク Cloud Crystal 対比を確認済みです。\n3. ユニットテストは全件合格、Kotlin 警告 0 件、Android Lint エラー 0 件です。\n4. 以前の履歴ページング、全文展開、最新へ移動ピルの PICO 検証準備が整っています。</string>
+    <string name="spacepro_files_tab_transcript">履歴</string>
+    <string name="spacepro_chat_you_label">あなた</string>
+    <string name="spacepro_chat_copy_cta">コピー</string>
+    <string name="spacepro_chat_copied_badge">コピー済み</string>
+    <string name="spacepro_chat_quote_cta">引用</string>
+    <string name="spacepro_chat_quoted_badge">引用済み</string>
+    <string name="spacepro_chat_search_placeholder">メッセージを検索…</string>
+    <string name="spacepro_chat_search_count">%1$d / %2$d</string>
+    <string name="spacepro_chat_search_no_matches">一致なし</string>
+    <string name="spacepro_chat_search_prev">前へ</string>
+    <string name="spacepro_chat_search_next">次へ</string>
+    <string name="spacepro_chat_export_md_cta">Markdown 出力</string>
+    <string name="spacepro_chat_export_copied">Markdown をコピー済み</string>
+    <string name="spacepro_chat_export_tools_summary">%1$d 件のツール実行</string>
 </resources>

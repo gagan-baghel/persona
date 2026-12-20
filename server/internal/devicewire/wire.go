@@ -446,15 +446,16 @@ type NodeEvent struct {
 
 // NodeCall is devices.call's and devices.request's params.
 type NodeCall struct {
-	Caller              *Caller           `json:"caller,omitempty"`
-	Submission          *Submission       `json:"submission,omitempty"`
-	Authority           *ShareAuthority   `json:"share_authority,omitempty"`
-	ShareMode           ShareCreationMode `json:"share_mode,omitempty"`
-	LegacyTodoStart     bool              `json:"legacy_todo_start,omitempty"`
-	AllowTodoCreationID bool              `json:"allow_todo_creation_id,omitempty"`
-	MachineID           string            `json:"machine_id"`
-	Method              string            `json:"method"`
-	Params              json.RawMessage   `json:"params,omitempty"`
+	Caller               *Caller           `json:"caller,omitempty"`
+	Submission           *Submission       `json:"submission,omitempty"`
+	Authority            *ShareAuthority   `json:"share_authority,omitempty"`
+	ShareMode            ShareCreationMode `json:"share_mode,omitempty"`
+	LegacyTodoStart      bool              `json:"legacy_todo_start,omitempty"`
+	AllowTodoCreationID  bool              `json:"allow_todo_creation_id,omitempty"`
+	ContentTaintAttested bool              `json:"content_taint_attested,omitempty"`
+	MachineID            string            `json:"machine_id"`
+	Method               string            `json:"method"`
+	Params               json.RawMessage   `json:"params,omitempty"`
 	// StreamVersion is an offer for port.dial. The manager passes it into the node's params.
 	StreamVersion int `json:"stream_version,omitempty"`
 	// TimeoutMS bounds the call on the manager's side too, a little before the caller gives up: the manager's

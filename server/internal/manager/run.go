@@ -241,6 +241,11 @@ func (e *env) runBoundManager(ctx context.Context, build update.Build, dir, host
 				return err
 			}
 		case errors.Is(err, bus.ErrRevoked):
+			if before != nil {
+				if cur, rErr := managerconf.ReadManagerConfig(dir); rErr == nil && cur.Token == before.Token {
+					before.Fingerprint, before.FingerprintNext = cur.Fingerprint, cur.FingerprintNext
+				}
+			}
 			fmt.Fprint(out, i18n.T(e.l(), "manager-cli.run_token_revoked", i18n.Args{"id": id, "retry": revokedRetry, "directory": shellQuote(dir)}))
 			if err := awaitRestartLang(ctx, e.l(), dir, before, out); err != nil {
 				return err
@@ -389,7 +394,10 @@ func runBuiltinBound(ctx context.Context, build update.Build, out io.Writer, hom
 		if errors.Is(err, managerconf.ErrNotBound) {
 			return ConfigError{err}
 		}
-		c := &managerconf.ManagerConfig{ID: assistantwire.AssistantID, Hub: before.Hub, Token: before.Token, Fingerprint: before.Fingerprint}
+		if cur, rErr := managerconf.ReadBinding(home); rErr == nil && cur.Token == before.Token {
+			before.Fingerprint, before.FingerprintNext = cur.Fingerprint, cur.FingerprintNext
+		}
+		c := &managerconf.ManagerConfig{ID: assistantwire.AssistantID, Hub: before.Hub, Token: before.Token, Fingerprint: before.Fingerprint, FingerprintNext: before.FingerprintNext}
 		switch {
 		case errors.Is(err, bus.ErrSuperseded):
 			if err := awaitSupersededStandby(ctx, assistantwire.AssistantID, c, builtinToken(home), out); err != nil {

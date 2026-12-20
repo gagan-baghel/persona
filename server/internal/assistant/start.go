@@ -687,6 +687,7 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 	if p.Human && (p.Origin == "" || p.Origin == OriginUser) && strings.TrimSpace(p.Text) != "" {
 		s.humanSent.noteForReply(sess.SessionID, firstReplySendID, p.Text)
 	}
+	s.autonomyEngine().RecordSessionTaintFromParams(s.canonical(machine), sess.SessionID, params, time.Now())
 	models.SetStartModel(&sess, params)
 	started = true
 	if externalSpacePick != nil {
@@ -1735,6 +1736,7 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 	delete(p.Params, assistantwire.PermissionModeExplicitParam)
 	delete(p.Params, "source") // app input cannot claim an automated author
 	delete(p.Params, "message_source")
+	s.autonomyEngine().StripContentTaintParams(p.Params)
 	approvalTarget, _ := p.Params["approval_reply_to"].(string)
 	delete(p.Params, "approval_reply_to") // approval metadata is never model input, including on a failed send
 	approvalCreatedAt, _ := p.Params["approval_reply_created_at"].(string)
@@ -1772,9 +1774,11 @@ func (s *Service) messageParams(ctx context.Context, p SendParams, owner bool) (
 		// another sent it (secret_handoff.go)
 		s.humanSent.voidSend(p.SessionID, id)
 		s.autonomyEngine().NoteSendTurn(s.canonical(p.MachineID), p.SessionID, id, sent, marked, time.Now())
+		s.autonomyEngine().PutContentTaint(params, s.autonomyEngine().ContentTaintFor(s.canonical(p.MachineID), p.SessionID, time.Now()))
 	case err == nil && p.Human: // a paired device can also vouch for handoffUserTurn
 		s.clearExternalWatchWake(p.SessionID)
 		s.autonomyEngine().ClearExternalDataTurnForHumanSend(s.canonical(p.MachineID), p.SessionID, id, text, time.Now())
+		s.autonomyEngine().AttachOwnerClearParam(params, text)
 		s.humanSent.note(p.SessionID, id, sent)
 		if !p.ReplyInput && p.ShareTurnToken != "" && p.Caller != nil && p.Caller.OwnerSubject != "" {
 			s.humanSent.noteShareTurn(p.SessionID, id, sharedelegation.NewTurnToken(p.ShareTurnToken, p.Caller.Issuer, p.Caller.OwnerSubject))

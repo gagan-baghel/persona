@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError } from "./api";
+import { chooseManager, MANAGER_HEADER, resetManagerChoice, setRosterDefault } from "./manager-choice";
 import {
   formatRateAxis,
   formatRpm,
@@ -23,7 +24,10 @@ vi.mock("./api", async (orig) => {
 });
 const apiMock = vi.mocked(api);
 
-const storeFake = vi.hoisted(() => ({ features: [] as string[] }));
+const storeFake = vi.hoisted(() => ({
+  features: [] as string[],
+  machines: [] as { id: string; manager?: string }[],
+}));
 vi.mock("./store", () => ({
   useStore: <T,>(select: (s: typeof storeFake) => T): T => select(storeFake),
 }));
@@ -79,6 +83,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
   storeFake.features = [];
+  storeFake.machines = [];
+  resetManagerChoice();
   apiMock.mockReset();
   host = document.createElement("div");
   document.body.append(host);
@@ -88,6 +94,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  resetManagerChoice();
   vi.clearAllTimers();
   vi.useRealTimers();
 });
@@ -200,5 +207,79 @@ describe("useLiveRate", () => {
     apiMock.mockImplementationOnce(() => new Promise<LiveRateReport>(() => {}));
     await mount({ window: "10m", machine: "mac-b" }, out);
     expect(out.latest?.report).toBeNull();
+  });
+
+  it("routes fleet reads to the shown manager, clears stale data on manager switch, and recovers after a 404", async () => {
+    storeFake.features = [LIVE_RATE_FEATURE];
+    apiMock.mockResolvedValueOnce(sampleReport({ latest_tps: 12 }));
+    const out: { latest?: LiveRateResult } = {};
+    await mount({ window: "3m" }, out);
+    await flush();
+
+    // Default manager sends no X-Persona-Manager header
+    expect(apiMock).toHaveBeenCalledTimes(1);
+    expect(apiMock.mock.calls[0][1]?.headers).toBeUndefined();
+    expect(out.latest?.report?.latest_tps).toBe(12);
+
+    // Switching to a non-default manager clears stale data and sends X-Persona-Manager
+    let resolveM1!: (r: LiveRateReport) => void;
+    apiMock.mockImplementationOnce(() => new Promise<LiveRateReport>((r) => { resolveM1 = r; }));
+    await act(async () => { chooseManager("m-1"); });
+    expect(out.latest?.report).toBeNull();
+    expect(apiMock).toHaveBeenCalledTimes(2);
+    expect(apiMock.mock.calls[1][1]?.headers).toEqual({ [MANAGER_HEADER]: "m-1" });
+
+    await act(async () => resolveM1(sampleReport({ latest_tps: 77 })));
+    await flush();
+    expect(out.latest?.report?.latest_tps).toBe(77);
+
+    // A 404 on m-2 stops polling for m-2, then switching back to default resets and omits the header
+    apiMock.mockRejectedValueOnce(new ApiError(404, "not found", {}));
+    await act(async () => { chooseManager("m-2"); });
+    await flush();
+    expect(apiMock.mock.calls[2][1]?.headers).toEqual({ [MANAGER_HEADER]: "m-2" });
+    expect(out.latest?.report).toBeNull();
+
+    apiMock.mockResolvedValueOnce(sampleReport({ latest_tps: 25 }));
+    await act(async () => { chooseManager("assistant"); });
+    await flush();
+    expect(apiMock).toHaveBeenCalledTimes(4);
+    expect(apiMock.mock.calls[3][1]?.headers).toBeUndefined();
+    expect(out.latest?.report?.latest_tps).toBe(25);
+  });
+
+  it("routes machine-scoped reads to the machine's owning manager and resubscribes when owner changes", async () => {
+    storeFake.features = [LIVE_RATE_FEATURE];
+    storeFake.machines = [{ id: "mac-b", manager: "m-2" }];
+    apiMock.mockResolvedValueOnce(sampleReport({ latest_tps: 33 }));
+    const out: { latest?: LiveRateResult } = {};
+
+    // Direct link to m-2's machine while default is active resolves owner from store.machines
+    await mount({ window: "3m", machine: "mac-b" }, out);
+    await flush();
+    expect(apiMock).toHaveBeenCalledTimes(1);
+    expect(apiMock.mock.calls[0][1]?.headers).toEqual({ [MANAGER_HEADER]: "m-2" });
+    expect(out.latest?.report?.latest_tps).toBe(33);
+
+    // Explicit manager prop overrides and clears stale data when ownership changes
+    apiMock.mockResolvedValueOnce(sampleReport({ latest_tps: 64 }));
+    await mount({ window: "3m", machine: "mac-b", manager: "m-3" }, out);
+    await flush();
+    expect(apiMock).toHaveBeenCalledTimes(2);
+    expect(apiMock.mock.calls[1][1]?.headers).toEqual({ [MANAGER_HEADER]: "m-3" });
+    expect(out.latest?.report?.latest_tps).toBe(64);
+
+    // Direct link to a default-owned machine while a non-default assistant is chosen explicitly names the default
+    storeFake.machines = [{ id: "mac-a" }];
+    apiMock.mockResolvedValueOnce(sampleReport({ latest_tps: 19 }));
+    await act(async () => {
+      setRosterDefault("assistant");
+      chooseManager("m-1");
+    });
+    await mount({ window: "3m", machine: "mac-a" }, out);
+    await flush();
+    expect(apiMock).toHaveBeenCalledTimes(3);
+    expect(apiMock.mock.calls[2][1]?.headers).toEqual({ [MANAGER_HEADER]: "assistant" });
+    expect(out.latest?.report?.latest_tps).toBe(19);
   });
 });

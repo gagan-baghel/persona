@@ -997,6 +997,10 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		}
 		clientMsgID, _ := params["client_msg_id"].(string)
 		permMode, _ := params["permission_mode"].(string)
+		// Resolution can enforce read-only even without the legacy task flag.
+		if params["enforce_readonly"] == true {
+			permMode = proto.ModeDefault
+		}
 		t.deferredStart = &deferredTaskStart{text: deferredText, images: append([]proto.Image(nil), deferredImages...), clientMsgID: clientMsgID, permissionMode: permMode}
 	}
 	budgetReserved, budgetCtx := false, ctx
@@ -1031,6 +1035,12 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		}
 		prompt = builtPrompt
 		params["prompt"] = prompt
+		todo, _ := s.todoNow(t.TodoID)
+		taskSrcMachine, taskSrcSessions := "", []string{t.Supervisor, supervisorOf(todo), todo.Origin}
+		if spawn, ok := ctx.Value(taskSpawnLaunchKey{}).(assistantwire.LaunchCallerInput); ok {
+			taskSrcMachine, taskSrcSessions = s.canonical(spawn.ParentMachine), append([]string{spawn.ParentSession}, taskSrcSessions...)
+		}
+		s.autonomyEngine().PropagateAndAttachTaskTaint(ctx, taskSrcMachine, taskSrcSessions, todo.InboxItem, facts.Origin, builtPrompt, params, time.Now())
 		deferredText = agentprompt.DeferredTaskPrompt(prompt, params)
 		bindCtx := context.WithValue(budgetCtx, placementBindKey{}, p)
 		if req, ok := sharedelegation.ConsumeTaskDelegation(&shareDel, &s.humanSent.planGrants, t.planID, t.planIndex, t.TodoID, retry, t.reconnectReplay, s.supportsTodoCreationID(m)); ok {
@@ -1111,6 +1121,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			meta.ParentKind, meta.ParentMachine, meta.ParentSession = todoCustodyParent(parent)
 		}
 		s.recordCustodyResolvedLaunch(ctx, mid, sess.SessionID, resolved, meta)
+		if ct, _ := params[proto.ParamContentTaint].(*proto.ContentTaint); ct.Active() {
+			s.autonomyEngine().SetSessionContentTaint(s.canonical(mid), sess.SessionID, ct, time.Now())
+		}
 		t.startedAgent = cmp.Or(sess.Agent, fit.Snapshot)
 		noteDeferredStart(sess)
 		s.nameAgentTabLater(agentTabNameStart(mid, sess, params["tab_name"].(string), t.Title))

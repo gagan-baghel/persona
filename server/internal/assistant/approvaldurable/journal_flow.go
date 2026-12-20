@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -309,10 +310,10 @@ func (f *JournalFlow) AdoptRecoveredTerminal(p JournalPort, ctx context.Context,
 // relay queue. There is deliberately no fallback to today's main chat. A single
 // drain prevents concurrent accepts; a result added during a drain triggers one
 // more pass. Transient failures wait for the retry timer; a result handed to the
-// conversation or durable queue is removed. A result is permanently undeliverable
-// only when the deletion ledger names its original conversation; an uncertain
-// execution outcome stays durable even then. Each send first checks the writer
-// lease fence (LeaseContext) and runs within it.
+// conversation or durable queue is removed. A card without an originating
+// conversation needs no relay. An uncertain outcome stays durable if there
+// is no destination or the conversation has been deleted. Each send first
+// checks the writer lease fence (LeaseContext) and runs within it.
 func (f *JournalFlow) DeliverResults(p JournalPort) {
 	f.Mu.Lock()
 	if !f.LoadLocked(p, context.Background()) {
@@ -378,7 +379,14 @@ func (f *JournalFlow) DeliverResults(p JournalPort) {
 				}
 				a = current
 			}
-			err := p.DeliverResult(lease, a)
+			// Web approvals can be answered and polled without a conversation.
+			// Only skip the relay after finalization. A named but offline origin
+			// still needs the normal delivery retry.
+			hasOrigin := strings.TrimSpace(a.MachineID) != "" && strings.TrimSpace(a.SessionID) != ""
+			var err error
+			if hasOrigin {
+				err = p.DeliverResult(lease, a)
+			}
 			gone := errors.Is(err, ErrConversationGone)
 			if err != nil && !gone {
 				failed = true
@@ -397,11 +405,11 @@ func (f *JournalFlow) DeliverResults(p JournalPort) {
 					continue
 				}
 			}
-			if gone && a.Status == "failed" {
-				// A deleted destination cannot receive the warning, but its durable
+			if (!hasOrigin || gone) && a.Status == "failed" {
+				// No conversation can receive the warning, but its durable
 				// record is the last evidence that execution may have happened. The
 				// revocation above has still run; only its failure schedules a retry.
-				p.Logf("retain uncertain approval result %s for recovery: %v", a.ID, err)
+				p.Logf("retain uncertain approval result %s for recovery: no destination", a.ID)
 				continue
 			}
 			f.RetireResult(p, context.Background(), a)

@@ -1,4 +1,4 @@
-package channelpace_test
+package pace_test
 
 import (
 	"fmt"
@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/channelpace"
+	"github.com/nwverse/persona/server/internal/assistant/models/pace"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -37,7 +37,7 @@ func zeroRand(int64) int64 { return 0 }
 
 func TestIsolatedTransient429StaysInPacingAndDeduplicates(t *testing.T) {
 	clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
-	coord := channelpace.New(clk.Now, zeroRand)
+	coord := pace.New(clk.Now, zeroRand)
 	key := assistantwire.ChannelPaceKey{Channel: "pool:gw-main:claude", Model: "claude-sonnet"}
 	turnAt := clk.Now()
 
@@ -89,7 +89,7 @@ func TestLongRetryAfterClampingAndJitter(t *testing.T) {
 	key := assistantwire.ChannelPaceKey{Channel: "pool:gw-main:codex", Model: "gpt-5"}
 
 	// Long Retry-After (e.g. 24h) arms shared cooldown directly and clamps to CooldownMax (300s).
-	coordZero := channelpace.New(clk.Now, zeroRand)
+	coordZero := pace.New(clk.Now, zeroRand)
 	st := coordZero.RecordRateLimit(key, "s1", clk.Now(), 24*time.Hour, nil, clk.Now())
 	if st.State != assistantwire.ChannelPaceCooling || st.CooldownTrips != 1 {
 		t.Fatalf("long Retry-After status = %+v, want cooling with 1 trip", st)
@@ -106,7 +106,7 @@ func TestLongRetryAfterClampingAndJitter(t *testing.T) {
 		}
 		return n - 1
 	}
-	coordJitter := channelpace.New(clk.Now, maxRand)
+	coordJitter := pace.New(clk.Now, maxRand)
 	stJ := coordJitter.RecordRateLimit(key2, "s1", clk.Now(), 40*time.Second, nil, clk.Now())
 	if stJ.State != assistantwire.ChannelPaceCooling {
 		t.Fatalf("state = %q, want cooling", stJ.State)
@@ -126,7 +126,7 @@ func TestConcurrentWorker429StormSharedCooldownAndHalfOpenProbeRecovery(t *testi
 		}
 		return step.Add(1) % n
 	}
-	coord := channelpace.New(clk.Now, seqRand)
+	coord := pace.New(clk.Now, seqRand)
 	key := assistantwire.ChannelPaceKey{Channel: "pool:relay-a:claude", Model: "claude-sonnet"}
 	otherKey := assistantwire.ChannelPaceKey{Channel: "pool:relay-b:codex", Model: "gpt-5"}
 
@@ -272,7 +272,7 @@ func TestConcurrentWorker429StormSharedCooldownAndHalfOpenProbeRecovery(t *testi
 
 func TestStaleTurnTombstoneDoesNotRetripCooldown(t *testing.T) {
 	clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
-	coord := channelpace.New(clk.Now, zeroRand)
+	coord := pace.New(clk.Now, zeroRand)
 	key := assistantwire.ChannelPaceKey{Channel: "channel:primary", Model: "claude-sonnet"}
 
 	t0 := clk.Now()
@@ -294,7 +294,7 @@ func TestStaleTurnTombstoneDoesNotRetripCooldown(t *testing.T) {
 
 func TestBackwardCompatibleSwitchesAndNoPrematureFailover(t *testing.T) {
 	clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
-	coord := channelpace.New(clk.Now, zeroRand)
+	coord := pace.New(clk.Now, zeroRand)
 	key := assistantwire.ChannelPaceKey{Channel: "pool:main:claude", Model: "claude-sonnet"}
 
 	// Disabled policy bypasses recording and always admits.
@@ -344,7 +344,7 @@ func TestBackwardCompatibleSwitchesAndNoPrematureFailover(t *testing.T) {
 
 func TestBurstWindowDecayResetsIsolatedPacing(t *testing.T) {
 	clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
-	coord := channelpace.New(clk.Now, zeroRand)
+	coord := pace.New(clk.Now, zeroRand)
 	key := assistantwire.ChannelPaceKey{Channel: "launcher:m1/claude", Model: "claude-sonnet"}
 
 	coord.RecordRateLimit(key, "s1", clk.Now(), 0, nil, clk.Now())
@@ -362,7 +362,7 @@ func TestBurstWindowDecayResetsIsolatedPacing(t *testing.T) {
 
 func TestParallelMultiChannelStressNoRace(t *testing.T) {
 	clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
-	coord := channelpace.New(clk.Now, nil)
+	coord := pace.New(clk.Now, nil)
 	var wg sync.WaitGroup
 	for ch := range 4 {
 		key := assistantwire.ChannelPaceKey{Channel: fmt.Sprintf("pool:gw-%d:claude", ch), Model: "claude-sonnet"}
@@ -392,7 +392,7 @@ func TestParallelMultiChannelStressNoRace(t *testing.T) {
 func TestAcquireDeferredWorkersAdmittedAtRetryAt(t *testing.T) {
 	t.Run("dispatch_pacing_normal", func(t *testing.T) {
 		clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
-		coord := channelpace.New(clk.Now, zeroRand)
+		coord := pace.New(clk.Now, zeroRand)
 		key := assistantwire.ChannelPaceKey{Channel: "pool:main:claude", Model: "claude-sonnet"}
 		pol := &assistantwire.ChannelPacePolicy{DispatchPacing: true, PacingIntervalMs: 2000}
 
@@ -423,7 +423,7 @@ func TestAcquireDeferredWorkersAdmittedAtRetryAt(t *testing.T) {
 
 	t.Run("pacing_after_isolated_429", func(t *testing.T) {
 		clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
-		coord := channelpace.New(clk.Now, zeroRand)
+		coord := pace.New(clk.Now, zeroRand)
 		key := assistantwire.ChannelPaceKey{Channel: "pool:main:claude", Model: "claude-sonnet"}
 		pol := &assistantwire.ChannelPacePolicy{PacingIntervalMs: 2000}
 
@@ -449,7 +449,7 @@ func TestAcquireDeferredWorkersAdmittedAtRetryAt(t *testing.T) {
 
 	t.Run("ramp_up_after_probe_success", func(t *testing.T) {
 		clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
-		coord := channelpace.New(clk.Now, zeroRand)
+		coord := pace.New(clk.Now, zeroRand)
 		key := assistantwire.ChannelPaceKey{Channel: "pool:main:claude", Model: "claude-sonnet"}
 		pol := &assistantwire.ChannelPacePolicy{PacingIntervalMs: 2000, CooldownInitialSeconds: 10}
 
@@ -489,7 +489,7 @@ func TestAcquireDeferredWorkersAdmittedAtRetryAt(t *testing.T) {
 			}
 			return (seq * 137) % n
 		}
-		coord := channelpace.New(clk.Now, jitter)
+		coord := pace.New(clk.Now, jitter)
 		key := assistantwire.ChannelPaceKey{Channel: "pool:main:claude", Model: "claude-sonnet"}
 		pol := &assistantwire.ChannelPacePolicy{DispatchPacing: true, PacingIntervalMs: 2000}
 
@@ -510,7 +510,7 @@ func TestAcquireDeferredWorkersAdmittedAtRetryAt(t *testing.T) {
 func TestAllowFailoverUsesCurrentIncidentCooldownLevelNotLifetimeTrips(t *testing.T) {
 	t.Run("clean recovery resets failover trip threshold for subsequent incidents", func(t *testing.T) {
 		clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
-		coord := channelpace.New(clk.Now, zeroRand)
+		coord := pace.New(clk.Now, zeroRand)
 		key := assistantwire.ChannelPaceKey{Channel: "pool:main:claude", Model: "claude-sonnet"}
 		pol := &assistantwire.ChannelPacePolicy{
 			CooldownInitialSeconds: 15,
@@ -576,7 +576,7 @@ func TestAllowFailoverUsesCurrentIncidentCooldownLevelNotLifetimeTrips(t *testin
 
 	t.Run("unrelated single-trip incidents separated past burst window do not trigger failover", func(t *testing.T) {
 		clk := newFakeClock(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
-		coord := channelpace.New(clk.Now, zeroRand)
+		coord := pace.New(clk.Now, zeroRand)
 		key := assistantwire.ChannelPaceKey{Channel: "pool:main:codex", Model: "gpt-5"}
 		pol := &assistantwire.ChannelPacePolicy{
 			CooldownInitialSeconds: 15,

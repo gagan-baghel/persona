@@ -15,7 +15,7 @@ import (
 
 // DirectoryMissing: the start's directory is not on that computer (node/control.go "directory %s does not exist").
 // Choosing another directory or computer helps; a plain retry starts in the same one and fails again.
-const DirectoryMissing = "directory_missing"
+const DirectoryMissing = proto.CodeDirectoryMissing
 
 // directoryMissingWords is the node's words for a missing start directory; its group is the directory.
 var directoryMissingWords = lazyre.New(`^directory (.+?) does not exist(?::|$)`)

@@ -44,11 +44,12 @@
 .fl-none { font-size: var(--text-label); color: var(--ink-3); }
 
 /* a narrow card (a phone): each computer on two lines, its name with load per core and working Agents, then CPU and
-   memory side by side; the column labels move into the cells */
+   memory side by side; the column labels move into the cells. The 7-column live-rate table needs 548px of tracks+gaps
+   (580px with card padding), so it collapses earlier at 620px while the 5-column table stays at 560px. */
 .fl-cell-label { display: none; }
 .fl-meta { display: contents; }
 @container (max-width: 560px) {
-  .fl-table, .fl-table[data-live-rate] { display: block; }
+  .fl-table { display: block; }
   .fl-head { display: none; }
   .fl-row { display: grid; width: calc(100% + 16px); grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "name meta" "cpu mem"; gap: 6px 14px; padding: 9px 8px; }
   .fl-row > .fl-name { grid-area: name; }
@@ -58,6 +59,18 @@
   .fl-row > .fl-offline { grid-area: meta; text-align: right; }
   .fl-cell-label { display: inline; margin-right: 4px; font-size: var(--text-submeta); color: var(--ink-3); white-space: nowrap; }
   .fl-meter > .fl-value { width: auto; }
+}
+@container (max-width: 620px) {
+  .fl-table[data-live-rate] { display: block; }
+  .fl-table[data-live-rate] .fl-head { display: none; }
+  .fl-table[data-live-rate] .fl-row { display: grid; width: calc(100% + 16px); grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-areas: "name meta" "cpu mem"; gap: 6px 14px; padding: 9px 8px; }
+  .fl-table[data-live-rate] .fl-row > .fl-name { grid-area: name; }
+  .fl-table[data-live-rate] .fl-row > .fl-cpu { grid-area: cpu; }
+  .fl-table[data-live-rate] .fl-row > .fl-mem { grid-area: mem; }
+  .fl-table[data-live-rate] .fl-row > .fl-meta { grid-area: meta; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline; gap: 4px 10px; white-space: nowrap; }
+  .fl-table[data-live-rate] .fl-row > .fl-offline { grid-area: meta; text-align: right; }
+  .fl-table[data-live-rate] .fl-cell-label { display: inline; margin-right: 4px; font-size: var(--text-submeta); color: var(--ink-3); white-space: nowrap; }
+  .fl-table[data-live-rate] .fl-meter > .fl-value { width: auto; }
 }
 
 /* 5s live throughput card (LiveRateCard.tsx) */

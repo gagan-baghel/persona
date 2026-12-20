@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/assistant/askvalidation"
+	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/checkpointfork"
@@ -1094,7 +1095,13 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		sending, _ := params["text"].(string)
 		sentAt := time.Now()
+		sendOrigin := ""
+		if s.isInboxOrigin(ctx, machine, self, false) {
+			sendOrigin = OriginInbox
+		}
+		sendTaint := s.autonomyEngine().PropagateAndAttachTaskTaint(ctx, s.canonical(machine), []string{self}, source.InboxItem, sendOrigin, sending, params, sentAt)
 		finish := func(sendCtx context.Context, receipt string) (string, error) {
+			s.autonomyEngine().SetSessionContentTaint(s.canonical(am.ID), c.SessionID, sendTaint, time.Now())
 			receipt += effortNote
 			s.clearSpawnedDone(am.ID, c.SessionID)
 			receipt, err := persistInbox(sendCtx, receipt)
@@ -1675,6 +1682,11 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			inputID = "wait_" + randomHex(16)
 			params["client_msg_id"] = inputID
 		}
+		startOrigin := ""
+		if s.isInboxOrigin(ctx, machine, self, false) {
+			startOrigin = OriginInbox
+		}
+		startTaint := s.autonomyEngine().PropagateAndAttachTaskTaint(ctx, s.canonical(machine), []string{self}, task.InboxItem, startOrigin, a.Prompt, params, time.Now())
 		sctx = context.WithValue(sctx, placementBindKey{}, decision)
 		start := func() error {
 			return s.startWithCodexRouteNotice(sctx, task.ID, fit.Agent, params, func() error { return s.call(sctx, am.ID, DeviceSessionStart, params, &res) })
@@ -1707,7 +1719,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			if startResultUnknown(err) {
 				// The node may already have the session and a running agent although the answer never came back:
 				// do not report failure (the model would start it again, duplicating the run).
-				return s.startedWithoutAnswer(ctx, decision, am, picked, fit.Snapshot, a.Cwd, note, expectID, knownIDs, task, told, params["tab_name"].(string), a.Prompt, startRun) + dups, nil
+				return s.startedWithoutAnswer(autonomy.WithContentTaintContext(ctx, startTaint), decision, am, picked, fit.Snapshot, a.Cwd, note, expectID, knownIDs, task, told, params["tab_name"].(string), a.Prompt, startRun) + dups, nil
 			}
 			if !reusingTodo {
 				if ferr := s.failAgentStartTodo(ctx, task.ID, clip(oneLine(err.Error()), 200), startRun); ferr != nil {
@@ -1716,6 +1728,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			}
 			return "", err
 		}
+		s.autonomyEngine().SetSessionContentTaint(s.canonical(am.ID), res.Session.SessionID, startTaint, time.Now())
 		s.nameStartedAgent(sctx, am.ID, res.Session, title)
 		s.nameAgentTabLater(agentTabNameStart(am.ID, res.Session, title, a.Prompt))
 		s.models().RecordStartSuccess(ctx, am.ID, models.RanLauncher(launcher, res.Instead, res.Session))
@@ -1950,6 +1963,7 @@ var liveSendWait = 90 * time.Second
 func (s *Service) startedWithoutAnswer(ctx context.Context, decision *placement, m Device, launcher, launcherKind, cwd, note, expectID string, knownIDs map[string]bool, task Todo, told, requestedName, nameFrom string, run *db.TodoRun) string {
 	confirmed := func(sess proto.Session, source string) string {
 		// The machine confirmed this identity even if linking its task fails.
+		s.autonomyEngine().SetSessionContentTaint(s.canonical(m.ID), sess.SessionID, autonomy.ContentTaintFromContext(ctx), time.Now())
 		decision.markChosen(m.ID, sess.SessionID)
 		s.savePlacement(ctx, decision)
 		s.nameAgentTabLater(agentTabNameStart(m.ID, sess, requestedName, nameFrom))
@@ -2042,10 +2056,13 @@ type questions struct {
 	cards    decisionbrief.Book
 }
 
-func (s *Service) reserveDecision(ctx context.Context, id, todo string, i decisionbrief.Intent) (func(), error) {
+func (s *Service) reserveDecision(ctx context.Context, id, todo string, i *decisionbrief.Intent) (func(), error) {
 	s.loadAskLater(ctx)
+	t, _ := s.todoNow(todo)
+	v := cmp.Or(t.Supervision, &Supervision{})
+	*i = i.In(ctx, v.Round)
 	s.questions.mu.Lock()
-	err := s.questions.cards.Reserve(id, i, time.Now())
+	err := s.questions.cards.Reserve(id, *i, time.Now())
 	s.questions.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -2057,14 +2074,6 @@ func (s *Service) reserveDecision(ctx context.Context, id, todo string, i decisi
 		}
 		s.questions.mu.Unlock()
 	}
-	if todo == "" {
-		return release, nil
-	}
-	t, ok := s.todoNow(todo)
-	if !ok || t.Supervision == nil {
-		return release, nil
-	}
-	v := t.Supervision
 	err = i.History(len(v.Reviews), v.State == reviewNeedsUser, time.Now(), func(j int) decisionbrief.Round {
 		r := v.Reviews[j]
 		return decisionbrief.ReviewRound(r.DecisionKey, r.At, r.OwnerResponseAt, r.RecheckAt, r.RestateAt,
@@ -2109,7 +2118,8 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 		if ix.TodoID == "" {
 			ix = s.bindInteractionTodo(ctx, ix)
 		}
-		release, err := s.reserveDecision(ctx, ix.ID, string(ix.TodoID), decisionbrief.AskIntent(ix))
+		intent := decisionbrief.AskIntent(ix)
+		release, err := s.reserveDecision(ctx, ix.ID, string(ix.TodoID), &intent)
 		if err != nil {
 			return "", err
 		}

@@ -53,24 +53,16 @@ func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 	}
 	_, err = st.UpdateTodo(ctx, todo, nil, nil, new(true), now)
 	requireWorkspaceOK(t, err)
-	candidate := func() taskworkspace.ReclaimCandidate {
-		t.Helper()
-		rows, err := st.ReclaimCandidates(ctx, "assistant", window)
-		if err != nil || len(rows) != 1 {
-			t.Fatalf("closed candidates: %+v %v", rows, err)
-		}
-		return rows[0]
-	}
 	wantProbe := []string{identity.CanonicalURL + "/pull/3"}
-	if urls, err := st.TakeWorkspaceMergeProbes(ctx, candidate()); err != nil || !slices.Equal(urls, wantProbe) {
+	if urls, err := st.TakeWorkspaceMergeProbes(ctx, singleReclaimCandidate(t, st, window)); err != nil || !slices.Equal(urls, wantProbe) {
 		t.Fatalf("targeted lookups: %v %v", urls, err)
 	}
-	if urls, err := st.TakeWorkspaceMergeProbes(ctx, candidate()); err != nil || len(urls) != 0 {
+	if urls, err := st.TakeWorkspaceMergeProbes(ctx, singleReclaimCandidate(t, st, window)); err != nil || len(urls) != 0 {
 		t.Fatalf("repeated targeted lookups: %v %v", urls, err)
 	}
 	claim := func(want ...taskworkspace.MergeProof) {
 		t.Helper()
-		claimed, got, err := st.ClaimWorkspaceReclaim(ctx, candidate(), window)
+		claimed, got, err := st.ClaimWorkspaceReclaim(ctx, singleReclaimCandidate(t, st, window), window)
 		if err != nil || !slices.EqualFunc(want, got, func(a, b taskworkspace.MergeProof) bool {
 			return a.HeadOID == b.HeadOID && a.ResultOID == b.ResultOID && a.Repository == b.Repository &&
 				a.PRURL == b.PRURL && a.MergedAt.Equal(b.MergedAt)
@@ -80,7 +72,7 @@ func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 		reply := *claimed
 		reply.NodeOperationID, reply.ReclaimAttempt = op, claimed.ReclaimClaim.Attempt
 		reply.Error = taskworkspace.Failure("worktree_dirty", "reclaim", op, "web", "")
-		requireWorkspaceOK(t, st.SaveWorkspaceReclaim(ctx, candidate(), reply))
+		requireWorkspaceOK(t, st.SaveWorkspaceReclaim(ctx, singleReclaimCandidate(t, st, window), reply))
 	}
 	claim(proof)
 	_, err = st.SetTodoRepositoryLinkRole(ctx, todo, proof.PRURL, "reference")
@@ -94,7 +86,7 @@ func TestWorkspaceMergeProofRequiresCurrentDeliveryBinding(t *testing.T) {
 		t.Fatalf("record conflict: %v %v", changed, err)
 	}
 	claim()
-	if saved, _ := candidate().Snapshot(); len(saved.DeliveryMerges) != 2 || saved.DeliveryMerges[0].HeadOID != proof.HeadOID || saved.ReclaimError == nil || saved.ReclaimError.Code != "worktree_dirty" {
+	if saved, _ := singleReclaimCandidate(t, st, window).Snapshot(); len(saved.DeliveryMerges) != 2 || saved.DeliveryMerges[0].HeadOID != proof.HeadOID || saved.ReclaimError == nil || saved.ReclaimError.Code != "worktree_dirty" {
 		t.Fatalf("merge history or refusal lost: %+v", saved)
 	}
 }
@@ -114,29 +106,21 @@ func TestReclaimDeadLetterStopsAutomaticCandidates(t *testing.T) {
 	requireWorkspaceOK(t, err)
 	window := taskworkspace.ReclaimWindow{Setting: taskworkspace.RetentionSetting{Since: now.Add(-time.Hour)}, Cutoff: now}
 	requireWorkspaceOK(t, st.PutSetting(ctx, taskworkspace.RetentionSettingKey, window.Setting))
-	candidate := func() taskworkspace.ReclaimCandidate {
-		t.Helper()
-		rows, err := st.ReclaimCandidates(ctx, "assistant", window)
-		if err != nil || len(rows) != 1 {
-			t.Fatalf("expected automatic candidate: %v %v", rows, err)
-		}
-		return rows[0]
-	}
 	for range 10 {
 		skip := taskworkspace.Record{Error: taskworkspace.Failure("node_unavailable", "inspect", op, "web", "checkout")}
-		requireWorkspaceOK(t, st.SaveWorkspaceReclaim(ctx, candidate(), skip))
+		requireWorkspaceOK(t, st.SaveWorkspaceReclaim(ctx, singleReclaimCandidate(t, st, window), skip))
 	}
-	if saved, _ := candidate().Snapshot(); saved.ReclaimFailures != nil {
+	if saved, _ := singleReclaimCandidate(t, st, window).Snapshot(); saved.ReclaimFailures != nil {
 		t.Fatal("unclaimed offline skips consumed the retry budget")
 	}
 	for i := 0; i < 8; i++ {
-		claimed, _, err := st.ClaimWorkspaceReclaim(ctx, candidate(), window)
+		claimed, _, err := st.ClaimWorkspaceReclaim(ctx, singleReclaimCandidate(t, st, window), window)
 		requireWorkspaceOK(t, err)
 		reply := *claimed
 		reply.NodeOperationID, reply.ReclaimAttempt = op, claimed.ReclaimClaim.Attempt
 		reply.Error = taskworkspace.Failure("inspection_failed", "reclaim", op, "web", "checkout")
 		reply.Error.Reason = "output_limit"
-		requireWorkspaceOK(t, st.SaveWorkspaceReclaim(ctx, candidate(), reply))
+		requireWorkspaceOK(t, st.SaveWorkspaceReclaim(ctx, singleReclaimCandidate(t, st, window), reply))
 	}
 	if rows, err := st.ReclaimCandidates(ctx, "assistant", window); err != nil || len(rows) != 0 {
 		t.Fatalf("scheduled dead letter: %v %v", rows, err)
@@ -145,4 +129,13 @@ func TestReclaimDeadLetterStopsAutomaticCandidates(t *testing.T) {
 	if err != nil || saved == nil || !saved.ReclaimPaused(now) || saved.ReclaimError == nil || saved.ReclaimError.Reason != "output_limit" || saved.ReclaimError.Path != "checkout" {
 		t.Fatalf("lost dead letter: %+v %v", saved, err)
 	}
+}
+
+func singleReclaimCandidate(t *testing.T, st *Store, window taskworkspace.ReclaimWindow) taskworkspace.ReclaimCandidate {
+	t.Helper()
+	rows, err := st.ReclaimCandidates(t.Context(), "assistant", window)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("expected one closed candidate: %v %v", rows, err)
+	}
+	return rows[0]
 }

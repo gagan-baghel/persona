@@ -88,6 +88,7 @@ import persona.feature.chat.ComposerTool
 import persona.feature.chat.LocalSavedPromptPlacements
 import persona.feature.chat.LocalSavedPrompts
 import persona.feature.chat.MessageFooterAction
+import persona.feature.chat.MessageProcessBlock
 import persona.feature.chat.SavedPromptPlacement
 import persona.feature.chat.SavedPromptPlacementSource
 import persona.feature.chat.savedPromptDraftOwner
@@ -104,6 +105,7 @@ class ConversationPlacementSettingsTest {
     private val dark = mutableStateOf(false)
     private val phone = UIPlacementScope("android:compact")
     private val tablet = UIPlacementScope("android:regular")
+    private val global = UIPlacementScope("global")
     private val region = UIPlacementRegionID("core/conversation.header")
     private val promptRegion = UIPlacementRegionID("core/composer.saved-prompts")
     private val baseline = listOf(UIPlacementBucket(UIPlacementScope("global"), region, entries = Action.entries.map {
@@ -342,6 +344,150 @@ class ConversationPlacementSettingsTest {
             assertEquals(MessageFooterAction.Copy.id, set.target.id)
             editor.complete(chatSnapshot(accepted = true))
         }
+    }
+
+    @Test fun backgroundActivityOffersOnlyCollapsedAndExpandedAndSavesPinnedTarget() {
+        val initial = processBlocksSnapshot()
+        editor.state.value = UIPlacementEditorState(initial, UIPlacementAccess.Ready)
+        show { MessageProcessBlockPlacementSettings(editor) }
+        open("Message process blocks")
+        row("Background activity", "Collapsed").assertIsEnabled()
+
+        open("Background activity")
+        // The two-state fold switch never offers the generic More/Hide vocabulary.
+        choice("Collapsed").assertExists()
+        choice("Expanded").assertExists()
+        choice("Show in More").assertDoesNotExist()
+        choice("Hide").assertDoesNotExist()
+        choice("Expanded").performClick()
+        rule.runOnIdle {
+            val (preview, change) = editor.visibilityEdits.single()
+            // The fold toggle is one global decision: the write target must be global, never android:compact.
+            assertEquals(UIPlacementTarget(global, MessageProcessBlock.region.id, MessageProcessBlock.BackgroundActivity.id),
+                change.target)
+            assertEquals(UIPlacementVisibility.Pinned, change.visibility)
+            assertTrue(change.adoptBinding)
+            editor.complete(processBlocksSnapshot(accepted = true, pinned = true))
+        }
+        row("Background activity", "Expanded").assertIsEnabled()
+
+        // Switching back to Collapsed writes Hidden to the same target.
+        select("Background activity", "Collapsed")
+        rule.runOnIdle {
+            val change = editor.visibilityEdits.last().second
+            assertEquals(UIPlacementVisibility.Hidden, change.visibility)
+            assertEquals(MessageProcessBlock.BackgroundActivity.id, change.target.id)
+            editor.complete(processBlocksSnapshot(accepted = true))
+        }
+        row("Background activity", "Collapsed").assertIsEnabled()
+    }
+
+    @Test fun backgroundActivitySectionCapturesEveryStyleAndAppearance() {
+        editor.state.value = UIPlacementEditorState(processBlocksSnapshot(accepted = true), UIPlacementAccess.Ready)
+        show {
+            // The collapsible section emits its disclosure row and content column as siblings; the real JListPage
+            // item hosts them vertically, so the capture wraps them in a column the same way showChatSections does.
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                MessageProcessBlockPlacementSettings(editor)
+            }
+        }
+        open("Message process blocks")
+        capture("background-activity") { row("Background activity", "Collapsed").assertIsEnabled() }
+    }
+
+    @Test fun backgroundActivityRowIsReadOnlyWhenTheHubOmitsTheLeaf() {
+        // An older Hub's catalog has no core/message.process-blocks bucket for Android: the governed row cannot
+        // target a write, so it is disabled and the section explains the hub update (the fold itself falls back to
+        // the legacy boolean in ChatPageState).
+        val oldHub = processBlocksSnapshot(advertised = false)
+        editor.state.value = UIPlacementEditorState(oldHub, UIPlacementAccess.Ready)
+        show { MessageProcessBlockPlacementSettings(editor) }
+        open("Message process blocks")
+        row("Background activity", "Collapsed").assertIsNotEnabled()
+        rule.onNodeWithText("Update the hub to edit this layout.").assertExists()
+        assertTrue(editor.edits.isEmpty())
+    }
+
+    @Test fun backgroundActivityResetClearsTheGlobalOverrideNotAWindowScope() {
+        // A pinned global choice (the fixed write path) must be resettable through a global clear_override.
+        editor.state.value = UIPlacementEditorState(processBlocksSnapshot(accepted = true, pinned = true), UIPlacementAccess.Ready)
+        show { MessageProcessBlockPlacementSettings(editor) }
+        open("Message process blocks")
+        row("Background activity", "Expanded").assertIsEnabled()
+
+        open("Restore defaults for this section")
+        rule.runOnIdle {
+            val (preview, edit) = editor.edits.single()
+            val clears = edit.patch(preview).operations.filterIsInstance<UIPlacementClearOverride>()
+            assertEquals(1, clears.size)
+            val clear = clears.single()
+            assertEquals(global, clear.target.scope)
+            assertEquals(MessageProcessBlock.region.id, clear.target.regionId)
+            assertEquals(MessageProcessBlock.BackgroundActivity.id, clear.target.id)
+            assertEquals(UIPlacementLeaf.Visibility, clear.leaf)
+            // The reset must never address an android:compact window override for this global leaf.
+            assertTrue(clears.none { it.target.scope == phone })
+            editor.complete(processBlocksSnapshot(accepted = true))
+        }
+        row("Background activity", "Collapsed").assertIsEnabled()
+    }
+
+    @Test fun backgroundActivityStaleWindowOverrideStillReadsButWritesGlobal() {
+        // A row written by the earlier window-scope build leaves an android:compact override. The form projection
+        // still shows its effective value, but every NEW edit is bound to global so the toggle converges on the one
+        // global truth instead of perpetuating a device override.
+        val historicalCompact = UIPlacementSnapshot(
+            UIPlacementLayout(
+                revision = UIPlacementRevision("process"),
+                baseline = listOf(UIPlacementBucket(global, MessageProcessBlock.region.id,
+                    entries = listOf(UIPlacementEntry(MessageProcessBlock.BackgroundActivity.id,
+                        UIPlacementBinding(hosts = listOf("android")), UIPlacementVisibility.Hidden)))),
+                overrides = listOf(UIPlacementBucket(phone, MessageProcessBlock.region.id,
+                    entries = listOf(UIPlacementEntry(MessageProcessBlock.BackgroundActivity.id,
+                        visibility = UIPlacementVisibility.Pinned)))),
+            ),
+            UIPlacementRecommendation("process-catalog", listOf(UIPlacementBucket(global, MessageProcessBlock.region.id,
+                entries = listOf(UIPlacementEntry(MessageProcessBlock.BackgroundActivity.id,
+                    UIPlacementBinding(hosts = listOf("android")), UIPlacementVisibility.Hidden))))),
+        )
+        editor.state.value = UIPlacementEditorState(historicalCompact, UIPlacementAccess.Ready)
+        show { MessageProcessBlockPlacementSettings(editor) }
+        open("Message process blocks")
+        row("Background activity", "Expanded").assertIsEnabled()
+
+        open("Background activity")
+        choice("Collapsed").performClick()
+        rule.runOnIdle {
+            val (_, change) = editor.visibilityEdits.single()
+            assertEquals(global, change.target.scope)
+            assertEquals(UIPlacementVisibility.Hidden, change.visibility)
+        }
+    }
+
+    private fun processBlocksSnapshot(
+        advertised: Boolean = true,
+        accepted: Boolean = false,
+        pinned: Boolean = false,
+    ): UIPlacementSnapshot {
+        val host = UIPlacementBinding(hosts = listOf("android"))
+        val catalog = if (advertised) {
+            listOf(UIPlacementBucket(UIPlacementScope("global"), MessageProcessBlock.region.id,
+                entries = listOf(UIPlacementEntry(
+                    MessageProcessBlock.BackgroundActivity.id, host, UIPlacementVisibility.Hidden))))
+        } else emptyList()
+        val overrides = if (pinned) {
+            listOf(UIPlacementBucket(global, MessageProcessBlock.region.id,
+                entries = listOf(UIPlacementEntry(MessageProcessBlock.BackgroundActivity.id,
+                    visibility = UIPlacementVisibility.Pinned))))
+        } else emptyList()
+        return UIPlacementSnapshot(
+            UIPlacementLayout(
+                revision = UIPlacementRevision("process"),
+                baseline = if (accepted) catalog else emptyList(),
+                overrides = overrides,
+            ),
+            UIPlacementRecommendation("process-catalog", catalog),
+        )
     }
 
     private val compact = UIPlacementEntryVariantID("compact")

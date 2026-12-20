@@ -197,7 +197,7 @@ import {
 import type { TraySyncDecision, TraySyncSnapshot } from './AssistantTrays';
 import type { ConversationTray } from './ConversationTrayWire';
 import { HubRepository, segment } from './HubRepository';
-import { backgroundActivityFolded, backgroundActivityFoldPatch, composerModelVariantPatch, conversationHeaderPatch, conversationPlacementPatch, conversationPlacementReset } from '../core/ConversationPlacements';
+import { backgroundActivityFolded, backgroundActivityFoldPatch, backgroundActivityPlacementVisibility, composerModelVariantPatch, conversationHeaderPatch, conversationPlacementPatch, conversationPlacementReset } from '../core/ConversationPlacements';
 import type { ComposerModelChoice, ConversationHeaderAction, ConversationPlacementSection } from '../core/ConversationPlacements';
 import { savedPromptPlacementPatch, savedPromptPlacementReset } from '../core/SavedPromptPlacements';
 import { savedPromptsConcernsManager } from '../core/SavedPrompts';
@@ -1084,6 +1084,8 @@ export class ClientModel {
   @Trace mainBackgroundFolded: boolean = true;
   /** Device form factor used to resolve form-scoped placement layers; updated by the conversation shell. */
   private backgroundFoldFormFactor: UIPlacementFormFactor = 'compact';
+  /** Last effective fold value already pushed to the transcript; the first sync only seeds it. */
+  private backgroundFoldApplied: boolean | undefined = undefined;
   private launchDisplayModels: Map<string, string> = new Map();
   @Trace launchDisplayRevision: number = 0;
   @Trace sidebarConfig: string = '';
@@ -4109,7 +4111,46 @@ export class ClientModel {
   }
 
   private syncTranscriptBackgroundFold(): void {
-    this.transcript?.setBackgroundFoldEnabled?.(this.backgroundFoldEnabled());
+    const enabled = this.backgroundFoldEnabled();
+    this.transcript?.setBackgroundFoldEnabled?.(enabled);
+    // The first sync seeds the value the transcript was constructed with; only a real policy change
+    // re-reads the open chat with the new fold_background hint (mirrors Android
+    // HubChatRepository.setBackgroundFoldRequest: same value is a no-op, a change dispatches FetchLatest).
+    if (this.backgroundFoldApplied === undefined) {
+      this.backgroundFoldApplied = enabled;
+      return;
+    }
+    if (this.backgroundFoldApplied === enabled) return;
+    this.backgroundFoldApplied = enabled;
+    this.reloadOpenChatForBackgroundFold();
+  }
+
+  /**
+   * Re-fetch the currently open chat after a fold-policy change so the snapshot is rebuilt from the
+   * hub's answer: enabling gains server background placeholders, disabling drops them and restores the
+   * per-round view. This mirrors Android's existing-session check; a closed chat has no transcript and
+   * picks the value up on its next open via the new TranscriptModel.
+   */
+  private reloadOpenChatForBackgroundFold(): void {
+    if (!this.isChat() || !this.transcript) return;
+    if (this.transcriptKey !== this.target(this.selected)) return;
+    void this.loadChat(this.selected).catch((error: Error) => this.failure(error));
+  }
+
+  /**
+   * A remote `main_background_folded` edit (another device or a settings tool) can leave the cached
+   * governed leaf stale. When the incoming canonical value disagrees with the leaf projected for the
+   * current form factor, re-fetch the authoritative placements projection so the leaf cannot mask the
+   * new setting. An older Hub without the leaf is already governed by the canonical value and needs no
+   * refresh; the caller only invokes this for a value that actually changed, so a local optimistic echo
+   * of the same value does not trigger a redundant GET.
+   */
+  private refreshPlacementsForDivergentBackgroundFold(nextFolded: boolean): void {
+    const visibility = backgroundActivityPlacementVisibility(this.publicPlacementRead, this.backgroundFoldFormFactor);
+    if (visibility === undefined) return;
+    const leafFolded = visibility === 'hidden';
+    if (leafFolded === nextFolded) return;
+    void this.retryPublicPlacements();
   }
 
   /**
@@ -5718,8 +5759,15 @@ export class ClientModel {
   acceptAssistantSettings(assistant: Record<string, Object>, confirmedEdit: boolean = false, fullSnapshot: boolean = false): void {
     this.acceptConversationOrder(assistant, fullSnapshot);
     if (fullSnapshot || Wire.has(assistant, 'main_background_folded')) {
-      this.mainBackgroundFolded = Wire.bool(assistant, 'main_background_folded', true);
+      const nextBackgroundFolded = Wire.bool(assistant, 'main_background_folded', true);
+      const previousBackgroundFolded = this.mainBackgroundFolded;
+      this.mainBackgroundFolded = nextBackgroundFolded;
       this.syncTranscriptBackgroundFold();
+      // A real incoming change (the optimistic write already set the same value, so its echo is not a
+      // change) that disagrees with the cached governed leaf means the leaf is stale; re-fetch it.
+      if (nextBackgroundFolded !== previousBackgroundFolded) {
+        this.refreshPlacementsForDivergentBackgroundFold(nextBackgroundFolded);
+      }
     }
     const tlSupported = typeof assistant['timeline_highlights'] === 'boolean';
     const nextTimelineHighlights = tlSupported ? assistant['timeline_highlights'] === true : false;
@@ -7373,6 +7421,9 @@ export class ClientModel {
     }).catch((error: Error) => { if (current() && sequence === this.decisionRefreshSequence) this.failure(error); });
     if (!this.transcript || this.transcriptKey !== target) {
       this.closeTranscript(); this.transcriptKey = target;
+      const initialBackgroundFold = this.backgroundFoldEnabled();
+      // The new transcript is built with this hint, so it is the baseline for change detection.
+      this.backgroundFoldApplied = initialBackgroundFold;
       chatTrace.noteStoreMade(target, 0, 0);
       this.transcript = new TranscriptModel(row, this.repo(), this.local, target, (items: readonly TranscriptItem[], hasMore: boolean, historyReady: boolean) => {
         if (!this.owns(generation, scope) || this.target() !== target) return;
@@ -7401,7 +7452,7 @@ export class ClientModel {
         this.renderedMessages = this.projectMessages(this.revisionItems, this.turnWorking());
         this.publishMessages();
       }, true, {
-        backgroundFold: this.backgroundFoldEnabled(),
+        backgroundFold: initialBackgroundFold,
         onLoadState: (state: TranscriptLoadState): void => {
           if (this.owns(generation, scope) && this.target() === target) this.applyTranscriptLoadState(state);
         }

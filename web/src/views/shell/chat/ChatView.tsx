@@ -3107,6 +3107,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // The low-frequency ··· escape hatch is only meaningful where the default fold actually applies.
   const foldLogToggle = foldPolicyOn ? { fullLog, onToggle: toggleFullLog } : undefined;
   const assistantPlans = useFeed((s) => (assistant ? s.plans : undefined));
+  // Live to-do settlement status lets the background fold keep running/failed/attention dispatches visible (#36137).
+  const assistantTodos = useStore((s) => s.todos);
   const activePending = useMemo<ActivePendingSignals | undefined>(() => {
     if (!assistant) return undefined;
     let activeToolUseIds: Set<string> | undefined;
@@ -3491,11 +3493,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         internalReviews: inlineBackgroundFold,
         coalesceBackground: inlineBackgroundFold,
         plans: assistantPlans,
+        todos: assistantTodos,
         failedAnchorIds,
         blockedReviewIds,
       })
       : NO_DISPLAY_LINES),
-    [assistant, assistantLines, inlineBackgroundFold, assistantPlans, failedAnchorIds, blockedReviewIds],
+    [assistant, assistantLines, inlineBackgroundFold, assistantPlans, assistantTodos, failedAnchorIds, blockedReviewIds],
   );
   // Whether the replacement page paints any row on the main timeline. A page whose rounds are all unpromoted
   // background rounds is split into Background activity and leaves the timeline empty; the rewrite cascade guard

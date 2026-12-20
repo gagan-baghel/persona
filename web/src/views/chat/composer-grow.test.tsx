@@ -160,6 +160,55 @@ describe("the phone composer", () => {
   });
 });
 
+describe("measuring the composer", () => {
+  // A collapse-and-measure writes height 0px and then the measured height: count the writes that leave 0px behind.
+  let collapses: () => number;
+  beforeEach(() => {
+    Object.defineProperty(HTMLTextAreaElement.prototype, "clientHeight", {
+      configurable: true,
+      get(this: HTMLTextAreaElement) { return parseFloat(this.style.height) || 0; },
+    });
+  });
+  afterEach(() => {
+    delete (HTMLTextAreaElement.prototype as { clientHeight?: number }).clientHeight;
+  });
+  const watch = () => {
+    const records: MutationRecord[] = [];
+    const observer = new MutationObserver((list) => records.push(...list));
+    observer.observe(box(), { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+    collapses = () => {
+      records.push(...observer.takeRecords());
+      return records.filter((r) => r.oldValue?.includes("height: 0px")).length;
+    };
+  };
+
+  it("keeps its height without collapsing while added words still fit, and measures a new line, a deletion and another chat", () => {
+    phone = false;
+    act(() => root.render(<Composer draftKey="m1" placeholder="" onSend={async () => true} />));
+    type("a");
+    watch();
+    for (const value of ["ab", "abc", "abcd"]) type(value);
+    expect(collapses()).toBe(0);
+    expect(box().style.height).toBe("24px");
+
+    type("abcd\ne");
+    expect(collapses()).toBe(1);
+    expect(box().style.height).toBe(`${2 * 24}px`);
+    type("abcd\nef");
+    expect(collapses()).toBe(1);
+
+    type("abcd");
+    expect(collapses()).toBe(2);
+    expect(box().style.height).toBe("24px");
+
+    act(() => root.render(<Composer draftKey="m2" placeholder="" onSend={async () => true} />));
+    watch();
+    type("x\ny\nz");
+    expect(collapses()).toBe(1);
+    expect(box().style.height).toBe(`${3 * 24}px`);
+  });
+});
+
 describe("the expanded composer keyboard", () => {
   const open = (onSend: (m: { text: string; images: { mime: string; data: string }[] }) => Promise<boolean>, blocked?: ComponentProps<typeof Composer>["blocked"]) => {
     act(() => root.render(<Composer draftKey="expanded-keyboard" placeholder="" onSend={onSend} blocked={blocked} />));

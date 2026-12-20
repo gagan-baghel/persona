@@ -188,29 +188,44 @@ func LoadHubTLSNext(dir, currentFP string, managed bool) (string, RotationMetada
 	keyPath := filepath.Join(dir, hubNextKeyFileName)
 	_, cErr := os.Lstat(certPath)
 	_, kErr := os.Lstat(keyPath)
-	if errors.Is(cErr, os.ErrNotExist) && errors.Is(kErr, os.ErrNotExist) {
+	if !managed {
+		if cErr != nil && !errors.Is(cErr, os.ErrNotExist) {
+			return "", RotationMetadata{}, cErr
+		}
+		if kErr != nil && !errors.Is(kErr, os.ErrNotExist) {
+			return "", RotationMetadata{}, kErr
+		}
+		if cErr == nil || kErr == nil {
+			return "", RotationMetadata{}, errors.New("unexpected managed hub.next.* files present while external TLS is configured; run tls rotate --abort to clean up")
+		}
 		diskMeta, hasMeta, mErr := readRotationMetadata(dir)
 		if mErr != nil {
-			if managed {
-				_ = removeRegularIfPresent(dir, hubRotationFileName)
-				return "", RotationMetadata{State: linkwire.TLSRotationIdle, FP: currentFP}, nil
-			}
 			return "", RotationMetadata{}, mErr
 		}
-		if !managed && hasMeta && diskMeta.Source == "external" {
-			if currentFP != "" && diskMeta.FPNext == currentFP {
-				_ = removeRegularIfPresent(dir, hubRotationFileName)
-				_ = syncDir(dir)
-				return "", RotationMetadata{State: linkwire.TLSRotationIdle, FP: currentFP}, nil
-			}
-			if diskMeta.FP != "" && currentFP != "" && diskMeta.FP != currentFP {
-				return "", RotationMetadata{}, fmt.Errorf("%w: rotation.json active fp %s does not match current hub fp %s", ErrTLSPinMismatch, diskMeta.FP, currentFP)
-			}
-			if !ValidPin(diskMeta.FPNext) || diskMeta.FPNext == currentFP {
-				return "", RotationMetadata{}, fmt.Errorf("%w: invalid external fp_next in rotation.json", ErrTLSPinMismatch)
-			}
-			diskMeta.State = linkwire.TLSRotationPrepared
-			return diskMeta.FPNext, diskMeta, nil
+		if !hasMeta {
+			return "", RotationMetadata{State: linkwire.TLSRotationIdle, FP: currentFP}, nil
+		}
+		if diskMeta.Source != "external" {
+			return "", RotationMetadata{}, fmt.Errorf("%w: unexpected non-external rotation.json (source=%q) while external TLS is configured", ErrTLSPinMismatch, diskMeta.Source)
+		}
+		if currentFP != "" && diskMeta.FPNext == currentFP {
+			_ = removeRegularIfPresent(dir, hubRotationFileName)
+			_ = syncDir(dir)
+			return "", RotationMetadata{State: linkwire.TLSRotationIdle, FP: currentFP}, nil
+		}
+		if diskMeta.FP != "" && currentFP != "" && diskMeta.FP != currentFP {
+			return "", RotationMetadata{}, fmt.Errorf("%w: rotation.json active fp %s does not match current hub fp %s", ErrTLSPinMismatch, diskMeta.FP, currentFP)
+		}
+		if !ValidPin(diskMeta.FPNext) || diskMeta.FPNext == currentFP {
+			return "", RotationMetadata{}, fmt.Errorf("%w: invalid external fp_next in rotation.json", ErrTLSPinMismatch)
+		}
+		diskMeta.State = linkwire.TLSRotationPrepared
+		return diskMeta.FPNext, diskMeta, nil
+	}
+	if errors.Is(cErr, os.ErrNotExist) && errors.Is(kErr, os.ErrNotExist) {
+		if _, _, mErr := readRotationMetadata(dir); mErr != nil {
+			_ = removeRegularIfPresent(dir, hubRotationFileName)
+			return "", RotationMetadata{State: linkwire.TLSRotationIdle, FP: currentFP}, nil
 		}
 		// Clean up stale metadata if hub.next.* were already promoted offline (e.g. dr promote --promote-next-tls).
 		_ = removeRegularIfPresent(dir, hubRotationFileName)
@@ -299,9 +314,16 @@ func PrepareExternalHubTLSRotation(dir, currentFP, certFile, keyFile string, now
 	if fpNext == currentFP {
 		return RotationStatus{}, ErrTLSSamePin
 	}
+	if err := ensureRegularOrAbsentTLSFile(dir, hubRotationFileName); err != nil {
+		return RotationStatus{}, err
+	}
 	// External mode never keeps private keys inside hub.next.*; clean any leftover managed next files.
-	_ = removeRegularIfPresent(dir, hubNextCertFileName)
-	_ = removeRegularIfPresent(dir, hubNextKeyFileName)
+	if err := removeRegularIfPresent(dir, hubNextCertFileName); err != nil {
+		return RotationStatus{}, fmt.Errorf("remove stale managed %s: %w", hubNextCertFileName, err)
+	}
+	if err := removeRegularIfPresent(dir, hubNextKeyFileName); err != nil {
+		return RotationStatus{}, fmt.Errorf("remove stale managed %s: %w", hubNextKeyFileName, err)
+	}
 	preparedAt := now.UTC()
 	meta := RotationMetadata{
 		State:         linkwire.TLSRotationPrepared,
@@ -408,6 +430,9 @@ func PrepareHubTLSRotation(dir string, names []string, currentFP, certFile, keyF
 	}
 	if fpNext == currentFP {
 		return RotationStatus{}, ErrTLSSamePin
+	}
+	if err := ensureRegularOrAbsentTLSFile(dir, hubRotationFileName); err != nil {
+		return RotationStatus{}, err
 	}
 	if err := writeTLSPairAtomic(dir, hubNextCertFileName, hubNextKeyFileName, certPEM, keyPEM); err != nil {
 		return RotationStatus{}, err
@@ -554,7 +579,7 @@ func ReadHubTLSStatus(dir, currentFP, stagedFPNext string, currentExpires time.T
 				st.NextExpiresAt = meta.NextExpiresAt.UTC()
 			}
 		}
-		if st.State == linkwire.TLSRotationPrepared {
+		if st.State == linkwire.TLSRotationPrepared && managed {
 			if certPEM, err := readRegularTLSFile(filepath.Join(dir, hubNextCertFileName), false); err == nil {
 				if block, _ := pem.Decode(certPEM); block != nil {
 					if leaf, err := x509.ParseCertificate(block.Bytes); err == nil {
@@ -733,6 +758,24 @@ func ensureNoSymlinkPath(root, rel string) error {
 		if i < len(parts)-1 && !fi.IsDir() {
 			return fmt.Errorf("refusing non-directory TLS parent path %s", cur)
 		}
+	}
+	return nil
+}
+
+func ensureRegularOrAbsentTLSFile(dir, name string) error {
+	if err := ensureNoSymlinkPath(dir, name); err != nil {
+		return err
+	}
+	p := filepath.Join(dir, name)
+	fi, err := os.Lstat(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("refusing non-regular TLS path %s", p)
 	}
 	return nil
 }

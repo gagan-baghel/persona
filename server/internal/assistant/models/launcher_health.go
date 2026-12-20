@@ -157,12 +157,16 @@ type LauncherHealth struct {
 	// ModelCooldowns keeps each AGY model's retry independent of other models and estimated resets.
 	ModelCooldowns   map[string]modelQuotaCooldown `json:"model_cooldowns,omitempty"`
 	ModelSucceededAt map[string]time.Time          `json:"model_succeeded_at,omitempty"`
-	// AccountScope and AccountSince (native Antigravity, #36260): the signed-in account's scope as the computer last
-	// listed it (forgetPreviousAgyAccountQuota) or, before any listing, as the first evidence carried it, and when the
-	// hub last saw that account change. A turn no newer than AccountSince met an earlier account's quota. Evidence never
-	// moves AccountScope: the node labels a republished old turn with the scope in force when it publishes it.
-	AccountScope string    `json:"account_scope,omitempty"`
-	AccountSince time.Time `json:"account_since,omitempty"`
+	// AccountScope, AccountSeenAt and AccountSince (native Antigravity, #36260). AccountScope is the signed-in account's
+	// scope as the computer last listed it (forgetPreviousAgyAccountQuota) or, before any listing, as the record's
+	// first evidence carried it. Evidence never moves it: the node labels a republished old turn with the scope in
+	// force when it publishes it. AccountSeenAt is the latest moment the hub knows that account was signed in: when it
+	// asked for a listing that named it, or the time of a turn it read under that label. AccountSince is that moment
+	// of the account before, taken over when a listing names another account: a turn no newer met an earlier
+	// account's quota, and a newer one is the current account's own even though the hub saw the switch only later.
+	AccountScope  string    `json:"account_scope,omitempty"`
+	AccountSeenAt time.Time `json:"account_seen_at,omitzero"`
+	AccountSince  time.Time `json:"account_since,omitempty"`
 	// LimitResets: when each of LimitModels resets, for those whose reset is known. Without it a known ResetsAt is every
 	// family's reset (limitResets: records from before it).
 	LimitResets map[string]time.Time `json:"limit_resets,omitempty"`

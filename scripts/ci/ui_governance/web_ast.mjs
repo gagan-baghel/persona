@@ -672,6 +672,39 @@ function rowMark(node, rows, condition, claimedPlacements) {
   }
 }
 
+// A row's own title in another state is not a new entry on the row (#36345): `cond ? <Editor title={x} … /> :
+// <span …>{x}</span>`, the editor taking the place of a plain text span that shows `x` and editing that same `x`. The
+// editor must be a component of this file that draws one text <input /> and nothing else, and carry no spread,
+// placement, role or link of its own; the span may carry only styling and a ref. Anything else stays a row mark.
+const TITLE_SPAN_PROPS = new Set(["className", "ref", "style"]);
+const TITLE_EDITOR_REFUSED = new Set(["data-ui-placement", "placementId", "role", "href", "to", "id", "key"]);
+function inPlaceTitleEditor(node, functions) {
+  if (!ts.isJsxSelfClosingElement(node) || !/^[A-Z]/.test(ref(node.tagName))) return false;
+  let child = node, parent = node.parent;
+  while (parent && ts.isParenthesizedExpression(parent)) [child, parent] = [parent, parent.parent];
+  if (!parent || !ts.isConditionalExpression(parent) || parent.condition === child) return false;
+  const span = unwrap(parent.whenTrue === child ? parent.whenFalse : parent.whenTrue);
+  if (!span || !ts.isJsxElement(span) || ref(span.openingElement.tagName) !== "span") return false;
+  if (!span.openingElement.attributes.properties.every(field => ts.isJsxAttribute(field) && TITLE_SPAN_PROPS.has(field.name.getText()))) return false;
+  const text = span.children.filter(item => !(ts.isJsxText(item) && !item.text.trim()));
+  const shown = text.length === 1 && ts.isJsxExpression(text[0]) ? unwrap(text[0].expression) : undefined;
+  if (!shown || !ts.isIdentifier(shown)) return false;
+  const fields = node.attributes.properties;
+  if (fields.some(field => !ts.isJsxAttribute(field) || TITLE_EDITOR_REFUSED.has(field.name.getText()))) return false;
+  const title = fields.find(field => field.name.getText() === "title");
+  if (!title?.initializer || ref(title.initializer) !== shown.text) return false;
+  const editor = functions.get(ref(node.tagName));
+  if (!editor?.body) return false;
+  const drawn = [];
+  (function walk(n) {
+    if (jsx(n) || ts.isJsxFragment(n)) drawn.push(n);
+    ts.forEachChild(n, walk);
+  })(editor.body);
+  if (drawn.length !== 1 || !ts.isJsxSelfClosingElement(drawn[0]) || ref(drawn[0].tagName) !== "input") return false;
+  const type = props(drawn[0]).type;
+  return !type || (ts.isStringLiteralLike(type) && type.text === "text");
+}
+
 // The page owns the strips above the chat pane, including children supplied to the frame.
 // Do not treat the message stream or the dock as banners.
 function bannerOwner(node, banners) {
@@ -795,6 +828,7 @@ function discover(source, imports, line, offers, config, facts = {}) {
     }
   }
   const rows = config.rowHosts?.[source.fileName], banners = config.bannerHosts?.[source.fileName];
+  let localFunctions;
   const messages = config.messageHosts?.[source.fileName];
   const actions = config.actionHosts?.[source.fileName];
   const displays = config.displayHosts?.[source.fileName];
@@ -909,6 +943,7 @@ function discover(source, imports, line, offers, config, facts = {}) {
       ? rowMark(node, rows, condition, claimedPlacements) : undefined;
     const entry = { kind, id: id || value, owner: supplier || ref(owner?.name), position, condition, mark, banner, bannerGates,
       target: operation(fields), local, line: line(node) };
+    if (mark && inPlaceTitleEditor(node, localFunctions ??= bindings(source).functions)) entry.inPlaceTitle = true;
     const helper = helperInfo(node);
     if (helper) entry.helper = helper;
     // Cross-file projection correspondence is closed in Python from the parsed

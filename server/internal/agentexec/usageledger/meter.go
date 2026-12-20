@@ -140,6 +140,38 @@ func (m *Meter) LiveFrame(now time.Time) *proto.LiveRateFrame {
 	return m.Live.Drain(now)
 }
 
+// ObserveRuntime feeds one deduplicated non-file-metered runtime usage report
+// (buffered by the node's runtimeextras.UsageReports) into the same five-second
+// ring file-metered records use. Each accepted report is one counted request;
+// request-id deduplication already happened before the observation was buffered.
+// A nil meter or ring (historical/backfill meters) drops the event.
+func (m *Meter) ObserveRuntime(whenNanos int64, model, launcher, session string, out int64) {
+	if m == nil || m.Live == nil {
+		return
+	}
+	m.Live.Observe(whenNanos, model, launcher, session, out, true)
+}
+
+// RuntimeLiveSource is the node's buffer of accepted, deduplicated runtime
+// usage reports. The node binds it to runtimeextras.UsageReports; usageledger
+// never imports internal/node. DrainLive hands over every buffered observation
+// once and clears the buffer.
+type RuntimeLiveSource interface {
+	DrainLive(emit func(atNanos int64, model, launcher, session string, output int64))
+}
+
+// LiveFrameFromRuntime drains the node's buffered runtime observations into the
+// five-second ring and then drains the frame for now. Runtime agents therefore
+// enter the exact same sliding window and cadence as file-metered agents in one
+// tick, before the frame is emitted. A nil source is ignored; a meter without a
+// ring still drains the source so its buffer cannot grow.
+func (m *Meter) LiveFrameFromRuntime(now time.Time, source RuntimeLiveSource) *proto.LiveRateFrame {
+	if source != nil {
+		source.DrainLive(m.ObserveRuntime)
+	}
+	return m.LiveFrame(now)
+}
+
 func (m *Meter) opener() OpenFunc {
 	if m.Open != nil {
 		return m.Open

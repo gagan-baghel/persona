@@ -7,6 +7,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.JsonCodec
@@ -24,6 +25,7 @@ import persona.core.contracts.generated.UIPlacementLeaf
 import persona.core.contracts.generated.UIPlacementMoveBefore
 import persona.core.contracts.generated.UIPlacementRecommendation
 import persona.core.contracts.generated.UIPlacementRegionID
+import persona.core.contracts.generated.UIPlacementRevision
 import persona.core.contracts.generated.UIPlacementScope
 import persona.core.contracts.generated.UIPlacementSetEntryVariant
 import persona.core.contracts.generated.UIPlacementSetVisibility
@@ -237,6 +239,45 @@ class UIPlacementProjectionTest {
         assertTrue(clears.all { it.target.scope == form.clientScope && it.target.regionId == region.id })
         assertEquals(setOf(links, find), clears.filter { it.leaf == UIPlacementLeaf.Order }.mapNotNull { it.target.id }.toSet())
         assertEquals(setOf(find), clears.filter { it.leaf == UIPlacementLeaf.Visibility }.mapNotNull { it.target.id }.toSet())
+    }
+
+    @Test fun backgroundActivityGlobalTargetAndResetBindTheGlobalScopeOnly() {
+        // Round-1 review gap #1 (P1): core/message.background-activity is one global decision; its target and reset
+        // must bind "global", never android:compact/regular.
+        val bg = UIPlacementID("core/message.background-activity")
+        val bgRegion = UIPlacementRegion(UIPlacementRegionID("core/message.process-blocks"), setOf(bg))
+        val global = UIPlacementScope("global")
+        val catalog = listOf(UIPlacementBucket(global, bgRegion.id, entries = listOf(
+            UIPlacementEntry(bg, UIPlacementBinding(hosts = listOf("android")), UIPlacementVisibility.Hidden))))
+        val pinnedGlobal = UIPlacementBucket(global, bgRegion.id, entries = listOf(
+            UIPlacementEntry(bg, visibility = UIPlacementVisibility.Pinned)))
+        val preview = UIPlacementSnapshot(
+            UIPlacementLayout(revision = UIPlacementRevision("r"), baseline = catalog, overrides = listOf(pinnedGlobal)),
+            UIPlacementRecommendation("digest", catalog),
+        )
+
+        val target = requireNotNull(preview.globalVisibilityTarget(bgRegion, bg))
+        assertEquals(UIPlacementTarget(global, bgRegion.id, bg), target.target)
+        assertTrue(target.hasOverride)
+        val set = target.change(UIPlacementVisibility.Hidden).patch(preview).operations.single() as UIPlacementSetVisibility
+        assertEquals(global, set.target.scope)
+        assertEquals(UIPlacementVisibility.Hidden, set.visibility)
+
+        val clears = requireNotNull(preview.restoreGlobalRegion(bgRegion)).patch(preview).operations
+            .map { it as UIPlacementClearOverride }
+        assertEquals(listOf(UIPlacementClearOverride(
+            target = UIPlacementTarget(global, bgRegion.id, bg), leaf = UIPlacementLeaf.Visibility)),
+            clears)
+
+        // A historical android:compact override alone does not make the GLOBAL target overridden and is not cleared by
+        // the global reset: the write path stays global and never perpetuates a window-scope bucket.
+        val compactOnly = preview.copy(layout = preview.layout.copy(overrides = listOf(
+            UIPlacementBucket(UIPlacementScope("android:compact"), bgRegion.id, entries = listOf(
+                UIPlacementEntry(bg, visibility = UIPlacementVisibility.Pinned))))))
+        val compactTarget = requireNotNull(compactOnly.globalVisibilityTarget(bgRegion, bg))
+        assertEquals(global, compactTarget.target.scope)
+        assertFalse(compactTarget.hasOverride)
+        assertNull(compactOnly.restoreGlobalRegion(bgRegion))
     }
 
 }

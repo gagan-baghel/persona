@@ -361,6 +361,38 @@ func Pinned(fp string, fpNext ...string) *http.Client {
 	return tlsClient(PinnedTLSConfig(pins...), directDial(nil), nil)
 }
 
+// PinnedLive creates an HTTP/1.1 client whose TLS handshake verifies the hub leaf SPKI against a
+// live (fp, fp_next) pin pair, together with an apply function that validates authenticated
+// announcements via ApplyPinAnnouncement, updates the live pins, closes idle pooled connections
+// when the active pin promotes, and reports the updated (fp, fpNext, changed).
+func PinnedLive(fp, fpNext string) (client *http.Client, apply func(announcedFP, announcedFPNext string) (newFP, newFPNext string, changed bool)) {
+	fp = strings.TrimSpace(fp)
+	fpNext = strings.TrimSpace(fpNext)
+	if fpNext == fp || (ValidPin(fp) && fpNext != "" && !ValidPin(fpNext)) {
+		fpNext = ""
+	}
+	var pins livePins
+	pins.set(fp, fpNext)
+	client = tlsClient(livePinnedTLSConfig(pins.get), directDial(nil), nil)
+	var applyMu sync.Mutex
+	apply = func(announcedFP, announcedFPNext string) (string, string, bool) {
+		applyMu.Lock()
+		defer applyMu.Unlock()
+		curFP, curFPNext := pins.get()
+		nextFP, nextFPNext, changed := ApplyPinAnnouncement(curFP, curFPNext, announcedFP, announcedFPNext)
+		if !changed {
+			return curFP, curFPNext, false
+		}
+		pins.set(nextFP, nextFPNext)
+		pinRemoved := nextFP != curFP || (curFPNext != "" && curFPNext != nextFP && curFPNext != nextFPNext)
+		if pinRemoved {
+			client.CloseIdleConnections()
+		}
+		return nextFP, nextFPNext, true
+	}
+	return client, apply
+}
+
 // PinnedTLSConfig returns a TLS config verifying the server leaf SPKI against any valid non-empty pin in pins.
 func PinnedTLSConfig(pins ...string) *tls.Config {
 	var wants [][sha256.Size]byte

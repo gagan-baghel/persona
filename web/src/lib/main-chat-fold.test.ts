@@ -283,6 +283,81 @@ describe("backgroundFoldCategory", () => {
     expect(roundOf([relayed(1), incomplete, result(3, incomplete, "{}", true), answer(4)], { kind: "conversation" })).toBeUndefined();
   });
 
+  it("fails visible when an accepted/parked/rework task_review lacks a complete paired result (#36137)", () => {
+    const source = { kind: "conversation" as const };
+    // An accepted call with no paired tool_result (partial load window / receipt not persisted) is an unpaired call.
+    const acceptedNoResult = call(2, "task_review", { verdict: "accepted", note: "done" });
+    expect(roundOf([relayed(1), acceptedNoResult, answer(4)], source)).toBeUndefined();
+    const noResultSplit = splitBackgroundActivity(chatLines([relayed(1), acceptedNoResult, answer(4)], on), []);
+    expect(noResultSplit.activity).toHaveLength(0);
+    expect(noResultSplit.timeline.length).toBeGreaterThan(0);
+
+    // A paired but truncated receipt (stored.complete=false or full_size) is incomplete and must stay visible.
+    const acceptedCut = call(2, "task_review", { verdict: "accepted" });
+    const cutResult = { ...result(3, acceptedCut, '{"ok":true'), stored: { complete: false } };
+    expect(roundOf([relayed(1), acceptedCut, cutResult, answer(4)], source)).toBeUndefined();
+    const acceptedFull = call(2, "task_review", { verdict: "accepted" });
+    const fullResult = { ...result(3, acceptedFull, "{}"), full_size: 123456 };
+    expect(roundOf([relayed(1), acceptedFull, fullResult, answer(4)], source)).toBeUndefined();
+
+    // A truncated error receipt also fails closed (the generic error skip must not hide it).
+    const acceptedCutError = call(2, "task_review", { verdict: "accepted" });
+    const cutError = { ...result(3, acceptedCutError, "boom", true), stored: { complete: false } };
+    expect(roundOf([relayed(1), acceptedCutError, cutError, answer(4)], source)).toBeUndefined();
+
+    // Complete, non-error receipts fold under Plan A: an empty object and plain-text receipts are valid.
+    for (const receipt of ["{}", "Accepted autonomously.", '{"ok":true,"verdict":"accepted"}']) {
+      const accepted = call(2, "task_review", { verdict: "accepted", note: "All checks passed." });
+      expect(roundOf([relayed(1), accepted, result(3, accepted, receipt), answer(4)], source)).toBe("conversation");
+    }
+
+    // parked/rework without a result hit the same unpaired boundary; a complete non-escalating receipt still folds.
+    const parkedNoResult = call(2, "task_review", { verdict: "parked" });
+    expect(roundOf([relayed(1), parkedNoResult, answer(4)], source)).toBeUndefined();
+    const reworkNoResult = call(2, "task_review", { verdict: "rework" });
+    expect(roundOf([relayed(1), reworkNoResult, answer(4)], source)).toBeUndefined();
+    const parkedSettled = call(2, "task_review", { verdict: "parked" });
+    expect(roundOf([relayed(1), parkedSettled, result(3, parkedSettled, '{"background":true}'), answer(4)], source)).toBe("conversation");
+
+    // Strict detach also fails closed on a missing result for an accepted verdict.
+    const strictAccepted = call(2, "task_review", { verdict: "accepted" });
+    expect(backgroundFoldCategory({ items: [relayed(1), strictAccepted, answer(4)], source }, { strictDetach: true })).toBeUndefined();
+  });
+
+  it("keeps an unsourced main-triage task_review visible through the legacy activity path when unpaired/truncated (#36137 rework)", () => {
+    // No `source` on the supervision injection => triage=true in turns.ts. roundSignal alone removes foldCategory but
+    // the legacy else branch could still tag the round activity:true and strip it via splitBackgroundActivity.
+    const triage = item(1, "user", "text", {
+      text: "📋 督办：你派出去的任务有 1 个要你处理\n<persona-supervision level=\"triage\" />\n这是 Persona 的督办消息\nCheck the fictional task.", // i18n-ignore: fixed protocol input
+    });
+    const noResult = call(2, "task_review", { verdict: "accepted" });
+    const cutResultUse = call(2, "task_review", { verdict: "accepted" });
+    const cutResult = { ...result(3, cutResultUse, '{"ok":true'), stored: { complete: false } };
+    const fullSizeUse = call(2, "task_review", { verdict: "accepted" });
+    const fullSizeResult = { ...result(3, fullSizeUse, "{}"), full_size: 999 };
+    const cutErrorUse = call(2, "task_review", { verdict: "accepted" });
+    const cutError = { ...result(3, cutErrorUse, "boom", true), stored: { complete: false } };
+    const cutUse = { ...call(2, "task_review", { verdict: "accepted" }), stored: { complete: false } };
+
+    const cases: [string, Item[]][] = [
+      ["missing result", [triage, noResult]],
+      ["truncated result", [triage, cutResultUse, cutResult]],
+      ["full_size result", [triage, fullSizeUse, fullSizeResult]],
+      ["truncated error result", [triage, cutErrorUse, cutError]],
+      ["truncated use", [triage, cutUse, result(3, cutUse, "{}")]],
+    ];
+    for (const [name, items] of cases) {
+      const split = splitBackgroundActivity(chatLines(items, on), []);
+      expect(split.activity, name).toEqual([]);
+      expect(split.timeline.length, name).toBeGreaterThan(0);
+    }
+
+    // A complete autonomous acceptance is still folded in the same unsourced triage round.
+    const complete = call(2, "task_review", { verdict: "accepted" });
+    const folded = splitBackgroundActivity(chatLines([triage, complete, result(3, complete, "{}")], on), []);
+    expect(folded.activity).toHaveLength(1);
+  });
+
   it.each(["notice", "conversation", "patrol", "followup", "extension"])(
     "compacts a promoted %s input unless the owner asked to see that source",
     (kind) => {

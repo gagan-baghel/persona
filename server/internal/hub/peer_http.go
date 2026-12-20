@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -593,15 +594,8 @@ func isPublicArtifactRoute(path string) bool {
 		strings.HasPrefix(path, publicArtifactPreviewPrefix)
 }
 
-// isPublicArtifactStateRoute is a page's (or preview's) __state route as the dispatcher passes it on.
-func isPublicArtifactStateRoute(path string) bool {
-	rest, ok := strings.CutPrefix(path, publicArtifactSitePrefix)
-	if !ok {
-		rest, ok = strings.CutPrefix(path, publicArtifactPreviewPrefix)
-	}
-	_, rel, _ := strings.Cut(rest, "/")
-	return ok && strings.HasPrefix(rel, "__state/")
-}
+// isPublicArtifactStateRoute is a one-line forwarder to artifactrules.IsPublicStateRoute.
+func isPublicArtifactStateRoute(path string) bool { return artifactrules.IsPublicStateRoute(path) }
 
 // codeWriter remembers the final status written (and lets WebSocket upgrades through), stripping the peer-only auth
 // verdict header before any response reaches a client.

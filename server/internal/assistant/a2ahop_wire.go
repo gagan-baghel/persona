@@ -184,7 +184,7 @@ func toHopConv(m relayMsg) a2ahop.Conv {
 		LookByTold:           m.LookByTold,
 		Priority:             m.Priority,
 		QueueAlerted:         m.QueueAlerted,
-		FoldCount:            m.FoldCount,
+		FoldCount:            m.FoldCount, ContentTaint: m.ContentTaint,
 	}
 }
 
@@ -252,7 +252,7 @@ func fromHopConv(c a2ahop.Conv) relayMsg {
 		LookByTold:           c.LookByTold,
 		Priority:             c.Priority,
 		QueueAlerted:         c.QueueAlerted,
-		FoldCount:            c.FoldCount,
+		FoldCount:            c.FoldCount, ContentTaint: c.ContentTaint,
 	}
 }
 
@@ -528,6 +528,12 @@ func (d *a2aHopDeps) CheckDispatchCapacity(ctx context.Context, from a2ahop.Ref,
 }
 func (d *a2aHopDeps) AdmitA2ALaunchBudget(ctx context.Context, from a2ahop.Ref, taskID string) error {
 	return budgetRuntime(d.s).ReserveDispatch(ctx, from.Machine, from.Session, taskID)
+}
+func (d *a2aHopDeps) PropagateA2ATaint(ctx context.Context, from a2ahop.Ref, extra *proto.ContentTaint, text string, sessionScoped bool) *proto.ContentTaint {
+	return d.s.autonomyEngine().PropagateTaint(ctx, d.s.canonical(from.Machine), from.Session, extra, text, nil, "", sessionScoped, time.Now())
+}
+func (d *a2aHopDeps) RecordSessionContentTaint(machine, session string, ct *proto.ContentTaint) {
+	d.s.autonomyEngine().SetSessionContentTaint(d.s.canonical(machine), session, ct, time.Now())
 }
 
 func (d *a2aHopDeps) DispatchAdmitLock()   { d.s.dispatch.admit.Lock() }

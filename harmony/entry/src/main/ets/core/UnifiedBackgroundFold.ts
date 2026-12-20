@@ -227,6 +227,58 @@ export function stripResultTimestampHeaders(text: string): string {
   return text.replace(AGY_TS_HEADER, '').replace(/^Output:\r?\n/, '');
 }
 
+/**
+ * Anchor-prefix API/model error markers, mirrored from the server
+ * `assistantwire.APIErrorMarkers` / `refusalMarkers` and the transcript notice prefix used by
+ * `terminalInterruptOrAPIError`. Every marker is matched only at the very start of the text, so a
+ * background conclusion that merely quotes or discusses one of these phrases (or shows it inside an
+ * example code block) stays an ordinary foldable round.
+ */
+const ANCHORED_API_ERROR_PREFIXES: readonly string[] = [
+  'API 错误：', // i18n-ignore: transcript.APIErrorPrefix
+  'API Error:',
+  "There's an issue with the selected model",
+  'Failed to authenticate',
+  'OAuth token has expired',
+  'OAuth token revoked ·',
+  'Invalid API key',
+  'Not logged in ·',
+  'Please run /login',
+  'Login expired ·',
+  'Login reached its time limit ·',
+  'Request too large',
+];
+
+/**
+ * A genuine structured error receipt: the WHOLE text parses as one JSON object carrying an error
+ * signal (an optional leading timestamp wrapper is tolerated). Unlike the old first-`{`…last-`}`
+ * scan, this never matches a JSON example embedded in prose or a fenced code block.
+ */
+function rootErrorReceipt(text: string): Record<string, unknown> | undefined {
+  const trimmed = stripResultTimestampHeaders(text).trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(trimmed);
+  } catch {
+    return undefined;
+  }
+  const obj = asObject(value);
+  if (!obj) return undefined;
+  if (obj['is_error'] === true) return obj;
+  const error = obj['error'];
+  if (typeof error === 'string' ? error.trim() !== '' : error !== null && typeof error === 'object') return obj;
+  const code = obj['code'] ?? obj['error_code'];
+  if (typeof code === 'string' ? code.trim() !== '' : typeof code === 'number' && code !== 0) return obj;
+  return undefined;
+}
+
+/** True only for a prefix-anchored API/model error marker, never for the same words inside prose. */
+function hasAnchoredAPIErrorMarker(text: string): boolean {
+  if (/^api[ _]?error\s*:/i.test(text)) return true;
+  return ANCHORED_API_ERROR_PREFIXES.some((prefix) => text.startsWith(prefix));
+}
+
 /** A terminal (non-retrying) API error, interruption or refusal must stay visible. */
 export function isTerminalFailVisibleNotice(item: TranscriptItem): boolean {
   if (item.model_refusal !== undefined && item.model_refusal !== null) return true;
@@ -235,8 +287,8 @@ export function isTerminalFailVisibleNotice(item: TranscriptItem): boolean {
   if (!text) return false;
   if (INTERRUPT_MARKERS.has(text)) return true;
   if (text.endsWith(RETRY_SUFFIX)) return false;
-  // A structured API error receipt is terminal unless it is a transient retry notice.
-  return parsedJson(text)?.['code'] !== undefined || /api[_ ]?error|request failed|bad request|unauthorized|forbidden/i.test(text);
+  // Only a whole-text error receipt or an anchored marker is terminal.
+  return rootErrorReceipt(text) !== undefined || hasAnchoredAPIErrorMarker(text);
 }
 
 /**
@@ -246,9 +298,9 @@ export function isTerminalFailVisibleNotice(item: TranscriptItem): boolean {
 export function isTerminalAssistantText(item: TranscriptItem): boolean {
   if (item.role !== 'assistant' || item.kind !== 'text' || item.narration === true) return false;
   if (item.is_error === true) return true;
-  const text = typeof item.text === 'string' ? item.text.trimEnd() : '';
+  const text = typeof item.text === 'string' ? item.text.trim() : '';
   if (!text || text.endsWith(RETRY_SUFFIX)) return false;
-  return parsedJson(text)?.['code'] !== undefined || /api[_ ]?error|request failed|bad request|unauthorized|forbidden/i.test(text);
+  return rootErrorReceipt(text) !== undefined || hasAnchoredAPIErrorMarker(text);
 }
 
 const PLAN_NEEDS_START_RE = /^Plan\s+([^\s]+)\s+needs the user's Start\b/;

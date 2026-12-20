@@ -983,6 +983,9 @@ def page_entries(files, parse, owners, catalog, read=None, previous=None, *,
                     condition = " && ".join(filter(None, [frames[path][1]["condition"], condition]))
                 entries.append(Entry(surface, f"banner {identity}", bool(condition), path, item["line"],
                                      registered=registered, target=local if registered else "", condition=condition))
+            if item.get("inPlaceTitle"):
+                # The row's own title in another state (web_ast.mjs inPlaceTitleEditor, #36345), not a new entry.
+                continue
             if mark := item.get("mark"):
                 placement = mark["placement"]
                 imported = module["imports"].get(placement)

@@ -11,9 +11,14 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -341,4 +346,195 @@ func TestPinnedTLSConfigDualKeyHandshake(t *testing.T) {
 	err = liveCfg.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{c1.Leaf}})
 	requireThat(t, errors.Is(err, errPin), "retired key should be rejected after promotion: %v", err)
 	requireNoError(t, liveCfg.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{c2.Leaf}}))
+}
+
+func TestPinnedLiveClientRotation(t *testing.T) {
+	now := time.Now().UTC()
+	c1, fp1, err := LoadOrCreateHubTLS(filepath.Join(t.TempDir(), "tls1"), []string{"127.0.0.1"}, now)
+	requireNoError(t, err)
+	c2, fp2, err := LoadOrCreateHubTLS(filepath.Join(t.TempDir(), "tls2"), []string{"127.0.0.1"}, now)
+	requireNoError(t, err)
+	_, fp3, err := LoadOrCreateHubTLS(filepath.Join(t.TempDir(), "tls3"), []string{"127.0.0.1"}, now)
+	requireNoError(t, err)
+	_, fpEvil, err := LoadOrCreateHubTLS(filepath.Join(t.TempDir(), "tls4"), []string{"127.0.0.1"}, now)
+	requireNoError(t, err)
+
+	var active atomic.Pointer[tls.Certificate]
+	active.Store(&c1)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	requireNoError(t, err)
+	tlsLn := tls.NewListener(ln, &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return active.Load(), nil
+		},
+	})
+	httpSrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})}
+	go func() { _ = httpSrv.Serve(tlsLn) }()
+	t.Cleanup(func() { _ = httpSrv.Close() })
+	baseURL := "https://" + ln.Addr().String()
+
+	client, apply := PinnedLive(fp1, "")
+	resp, err := client.Get(baseURL)
+	requireNoError(t, err)
+	resp.Body.Close()
+
+	// Unknown active pin is rejected (anti-MITM).
+	gotFP, gotNext, changed := apply(fpEvil, fp1)
+	requireThat(t, !changed && gotFP == fp1 && gotNext == "", "unknown pin must be rejected: (%q, %q, %v)", gotFP, gotNext, changed)
+
+	getKeepAlive := func(url string) (reused bool, err error) {
+		req, rErr := http.NewRequest(http.MethodGet, url, nil)
+		if rErr != nil {
+			return false, rErr
+		}
+		req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+			GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
+		}))
+		resp, gErr := client.Do(req)
+		if gErr != nil {
+			return false, gErr
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return reused, nil
+	}
+
+	// Stage fp2 -> server swaps to c2 -> establish and confirm keep-alive connection on c2.
+	gotFP, gotNext, changed = apply(fp1, fp2)
+	requireThat(t, changed && gotFP == fp1 && gotNext == fp2, "prepare apply = (%q, %q, %v)", gotFP, gotNext, changed)
+	active.Store(&c2)
+	client.CloseIdleConnections()
+	_, err = getKeepAlive(baseURL)
+	requireNoError(t, err)
+	reused, err := getKeepAlive(baseURL)
+	requireNoError(t, err)
+	requireThat(t, reused, "expected keep-alive connection reuse on c2 before abort")
+
+	// Abort fp2 -> apply MUST evict idle keep-alive connections without manual CloseIdleConnections()!
+	gotFP, gotNext, changed = apply(fp1, "")
+	requireThat(t, changed && gotFP == fp1 && gotNext == "", "abort apply = (%q, %q, %v)", gotFP, gotNext, changed)
+	if _, err := getKeepAlive(baseURL); err == nil {
+		t.Fatal("expected aborted cert c2 keep-alive connection to be evicted immediately")
+	}
+
+	// Re-stage fp2, establish keep-alive on c2, then replace fp2 -> fp3: idle conn on c2 MUST be evicted!
+	_, _, changed = apply(fp1, fp2)
+	requireThat(t, changed, "re-stage fp2")
+	_, err = getKeepAlive(baseURL)
+	requireNoError(t, err)
+	reused, err = getKeepAlive(baseURL)
+	requireNoError(t, err)
+	requireThat(t, reused, "expected keep-alive connection reuse on c2 before re-stage")
+	_, _, changed = apply(fp1, fp3)
+	requireThat(t, changed, "replace fp2 with fp3")
+	if _, err := getKeepAlive(baseURL); err == nil {
+		t.Fatal("expected replaced cert c2 keep-alive connection to be evicted immediately")
+	}
+
+	// Stage fp2 again, commit fp2 -> old c1 is retired and idle conn on c1 is evicted.
+	_, _, _ = apply(fp1, fp2)
+	gotFP, gotNext, changed = apply(fp2, "")
+	requireThat(t, changed && gotFP == fp2 && gotNext == "", "commit apply = (%q, %q, %v)", gotFP, gotNext, changed)
+	active.Store(&c1)
+	client.CloseIdleConnections()
+	if resp, err := client.Get(baseURL); err == nil {
+		resp.Body.Close()
+		t.Fatal("expected retired cert c1 to fail after promotion")
+	}
+}
+
+func TestLoadHubTLSNextExternalModeRejectsOrphanManagedFilesAndSymlinkPrepareGuard(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Finding 3 [P2]: In !managed (external TLS) mode, orphan hub.next.{crt,key} with no rotation.json
+	// MUST return a diagnostic error and NEVER advertise the orphan managed key as fp_next.
+	extDir := filepath.Join(t.TempDir(), "tls-ext-orphan")
+	_, fpManaged, err := LoadOrCreateHubTLS(extDir, []string{"hub.persona.invalid"}, now)
+	requireNoError(t, err)
+	prep, err := PrepareHubTLSRotation(extDir, []string{"hub.persona.invalid"}, fpManaged, "", "", now)
+	requireNoError(t, err)
+	requireNoError(t, os.Remove(filepath.Join(extDir, "rotation.json")))
+
+	_, fpExternal, err := LoadOrCreateHubTLS(filepath.Join(t.TempDir(), "ext-active"), []string{"hub.example.com"}, now)
+	requireNoError(t, err)
+
+	gotFPNext, _, err := LoadHubTLSNext(extDir, fpExternal, false)
+	requireThat(t, err != nil, "expected error for orphan hub.next.{crt,key} in external mode")
+	requireEqual(t, gotFPNext, "")
+
+	// Orphan hub.next.crt alone in !managed mode also returns error.
+	requireNoError(t, os.Remove(filepath.Join(extDir, "hub.next.key")))
+	gotFPNext, _, err = LoadHubTLSNext(extDir, fpExternal, false)
+	requireThat(t, err != nil, "expected error for orphan hub.next.crt in external mode")
+	requireEqual(t, gotFPNext, "")
+
+	// AbortHubTLSRotation cleans up the orphan file so external mode returns clean idle.
+	requireNoError(t, AbortHubTLSRotation(extDir))
+	gotFPNext, st, err := LoadHubTLSNext(extDir, fpExternal, false)
+	requireNoError(t, err)
+	requireEqual(t, gotFPNext, "")
+	requireEqual(t, st.State, linkwire.TLSRotationIdle)
+
+	// Non-external rotation.json without hub.next.* in !managed mode returns a clear mismatch error.
+	nonExtMeta, _ := json.Marshal(RotationMetadata{
+		State: linkwire.TLSRotationPrepared, FP: fpExternal, FPNext: prep.FPNext, PreparedAt: now, Source: "generated",
+	})
+	requireNoError(t, os.WriteFile(filepath.Join(extDir, "rotation.json"), nonExtMeta, 0o600))
+	gotFPNext, _, err = LoadHubTLSNext(extDir, fpExternal, false)
+	requireThat(t, errors.Is(err, ErrTLSPinMismatch), "expected mismatch error for non-external rotation.json in external mode, got %v", err)
+	requireEqual(t, gotFPNext, "")
+
+	// Nit #2: PrepareHubTLSRotation checks rotation.json symlink BEFORE overwriting existing valid hub.next.{crt,key}.
+	symDir := filepath.Join(t.TempDir(), "tls-sym-meta")
+	_, fpBase, err := LoadOrCreateHubTLS(symDir, []string{"hub.persona.invalid"}, now)
+	requireNoError(t, err)
+	_, err = PrepareHubTLSRotation(symDir, []string{"hub.persona.invalid"}, fpBase, "", "", now)
+	requireNoError(t, err)
+	origNextCert, err := os.ReadFile(filepath.Join(symDir, "hub.next.crt"))
+	requireNoError(t, err)
+	origNextKey, err := os.ReadFile(filepath.Join(symDir, "hub.next.key"))
+	requireNoError(t, err)
+
+	decoy := filepath.Join(t.TempDir(), "decoy.json")
+	requireNoError(t, os.WriteFile(decoy, []byte("{}"), 0o600))
+	requireNoError(t, os.Remove(filepath.Join(symDir, "rotation.json")))
+	requireNoError(t, os.Symlink(decoy, filepath.Join(symDir, "rotation.json")))
+
+	_, err = PrepareHubTLSRotation(symDir, []string{"hub.persona.invalid"}, fpBase, "", "", now.Add(time.Minute))
+	requireThat(t, err != nil, "expected symlink rotation.json to fail PrepareHubTLSRotation")
+	afterNextCert, err := os.ReadFile(filepath.Join(symDir, "hub.next.crt"))
+	requireNoError(t, err)
+	afterNextKey, err := os.ReadFile(filepath.Join(symDir, "hub.next.key"))
+	requireNoError(t, err)
+	requireEqual(t, string(afterNextCert), string(origNextCert))
+	requireEqual(t, string(afterNextKey), string(origNextKey))
+
+	// Nit #4: PrepareHubTLSRotation also rejects a directory at rotation.json BEFORE touching hub.next.*.
+	requireNoError(t, os.Remove(filepath.Join(symDir, "rotation.json")))
+	requireNoError(t, os.Mkdir(filepath.Join(symDir, "rotation.json"), 0o700))
+	_, err = PrepareHubTLSRotation(symDir, []string{"hub.persona.invalid"}, fpBase, "", "", now.Add(2*time.Minute))
+	requireThat(t, err != nil, "expected directory rotation.json to fail PrepareHubTLSRotation")
+	afterNextCert, err = os.ReadFile(filepath.Join(symDir, "hub.next.crt"))
+	requireNoError(t, err)
+	afterNextKey, err = os.ReadFile(filepath.Join(symDir, "hub.next.key"))
+	requireNoError(t, err)
+	requireEqual(t, string(afterNextCert), string(origNextCert))
+	requireEqual(t, string(afterNextKey), string(origNextKey))
+
+	// P2 #1: PrepareExternalHubTLSRotation fails cleanly and does NOT write rotation.json if hub.next.{crt,key} is a symlink.
+	extNextSrc := filepath.Join(t.TempDir(), "ext-next-src")
+	_, _, err = LoadOrCreateHubTLS(extNextSrc, []string{"hub.example.com"}, now)
+	requireNoError(t, err)
+	for _, symName := range []string{hubNextCertFileName, hubNextKeyFileName} {
+		badExtDir := filepath.Join(t.TempDir(), "ext-sym-"+symName)
+		requireNoError(t, os.MkdirAll(badExtDir, 0o700))
+		requireNoError(t, os.Symlink(decoy, filepath.Join(badExtDir, symName)))
+		_, err := PrepareExternalHubTLSRotation(badExtDir, fpExternal, filepath.Join(extNextSrc, "hub.crt"), filepath.Join(extNextSrc, "hub.key"), now)
+		requireThat(t, err != nil, "expected PrepareExternalHubTLSRotation to fail when %s is a symlink", symName)
+		_, metaStatErr := os.Lstat(filepath.Join(badExtDir, hubRotationFileName))
+		requireThat(t, errors.Is(metaStatErr, os.ErrNotExist), "rotation.json must not be written when %s removal fails", symName)
+	}
 }

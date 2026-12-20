@@ -1505,4 +1505,18 @@
     <string name="spacepro_demo_older_user_prompt">Before we wrap up today, can you summarize our PICO Space Pro verification checklist from this morning?</string>
     <string name="spacepro_demo_older_report_preview">Morning verification summary:\n1. Arm64 and 16 KB ELF page alignment passed preflight.\n2. Cloud Crystal Light and Dark surface contrast checked across Assistant and Inbox… (truncated)</string>
     <string name="spacepro_demo_older_report_full">Morning verification summary:\n\n1. Arm64 and 16 KB ELF page alignment passed preflight on the latest debug APK.\n2. Cloud Crystal Light and Dark surface contrast passed across Assistant, Inbox, Todos, Knowledge, and Extensions.\n3. Sequential unit tests passed with zero Kotlin warnings and zero Android Lint errors.\n4. Ready for older transcript history paging, full-message expansion, and unread jump-to-latest verification on PICO.</string>
+    <string name="spacepro_files_tab_transcript">Transcript</string>
+    <string name="spacepro_chat_you_label">You</string>
+    <string name="spacepro_chat_copy_cta">Copy</string>
+    <string name="spacepro_chat_copied_badge">Copied</string>
+    <string name="spacepro_chat_quote_cta">Quote</string>
+    <string name="spacepro_chat_quoted_badge">Quoted</string>
+    <string name="spacepro_chat_search_placeholder">Search messages…</string>
+    <string name="spacepro_chat_search_count">%1$d / %2$d</string>
+    <string name="spacepro_chat_search_no_matches">No matches</string>
+    <string name="spacepro_chat_search_prev">Prev</string>
+    <string name="spacepro_chat_search_next">Next</string>
+    <string name="spacepro_chat_export_md_cta">Export Markdown</string>
+    <string name="spacepro_chat_export_copied">Markdown copied</string>
+    <string name="spacepro_chat_export_tools_summary">%1$d tool steps</string>
 </resources>

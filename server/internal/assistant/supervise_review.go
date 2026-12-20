@@ -89,13 +89,14 @@ type taskReviewOption struct {
 }
 
 type taskReviewArgs struct {
-	TodoID                string        `json:"todo_id"`
-	OwnerCancelDecisionID string        `json:"owner_cancel_decision_id"`
-	Verdict               string        `json:"verdict"`
-	ReworkKind            string        `json:"rework_kind"`
-	QualityDefect         bool          `json:"quality_defect"`
-	Checks                []ReviewCheck `json:"checks"`
-	Note                  string        `json:"note"`
+	TodoID                  string        `json:"todo_id"`
+	OwnerCancelDecisionID   string        `json:"owner_cancel_decision_id"`
+	OwnerDeliveryDecisionID string        `json:"owner_delivery_decision_id"`
+	Verdict                 string        `json:"verdict"`
+	ReworkKind              string        `json:"rework_kind"`
+	QualityDefect           bool          `json:"quality_defect"`
+	Checks                  []ReviewCheck `json:"checks"`
+	Note                    string        `json:"note"`
 	// The conclusion card's (conclusion.go): accepted's outcome (done, or cannot be done), its one sentence of why and
 	// its deliverable links; needs_user's concise first-screen headline, optional collapsible evidence_detail, and recommended option.
 	Outcome        string          `json:"outcome"`
@@ -601,7 +602,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			}
 		}
 		if a.Outcome != outcomeCannot {
-			if delivery, err = s.qualifyDelivery(ctx, t); err != nil {
+			if delivery, err = s.qualifyDelivery(taskapp.WithDeliveryWaiverDecision(ctx, a.OwnerDeliveryDecisionID), t); err != nil {
 				return "", err
 			}
 		}
@@ -694,7 +695,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	var intent decisionbrief.Intent
 	if mayRaiseDecision && !parkDelayConsent {
 		intent = decisionbrief.ReviewIntent(t.ID, decision.Headline, a.NewContext, decision.Options)
-		release, err := s.reserveDecision(ctx, "review_"+randomHex(8), t.ID, intent)
+		release, err := s.reserveDecision(ctx, "review_"+randomHex(8), t.ID, &intent)
 		if err != nil {
 			return "", err
 		}

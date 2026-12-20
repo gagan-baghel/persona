@@ -31,6 +31,45 @@ func ApplyDirectPeerRecordPins(fromHubID, recHubID string, p db.Peer, recFP, rec
 	return p, true
 }
 
+// ApplyDirectDuplicatePeerPins authenticates and applies a paired peer's SPKI pin update from a
+// same-(Epoch,Rev) duplicate record ONLY when it arrived directly over that peer's TLS-pinned link
+// (fromHubID == rec.HubID). Stale older records (different Epoch or Rev) and relayed records are ignored.
+// Caller holds ms.Mu.
+func (ms *Mesh) ApplyDirectDuplicatePeerPins(fromHubID string, cur, rec *Record) bool {
+	if fromHubID == "" || rec == nil || fromHubID != rec.HubID || cur == nil || rec.Epoch != cur.Epoch || rec.Rev != cur.Rev {
+		return false
+	}
+	p, paired := (*ms.Peers)[rec.HubID]
+	if !paired {
+		return false
+	}
+	updated, pinChanged := ApplyDirectPeerRecordPins(fromHubID, rec.HubID, p, rec.FP, rec.FPNext)
+	if !pinChanged {
+		return false
+	}
+	(*ms.Peers)[rec.HubID] = updated
+	ms.queuePeerSeen(updated, rec.Name, rankEndpoints(slices.Concat(rec.Endpoints, rec.PlainEndpoints)))
+	return true
+}
+
+// ApplyPeerRecordUpdate updates a paired peer's authenticated SPKI pins (only when fromHubID == rec.HubID)
+// and queues metadata persistence after rec replaced cur under ms.Mu.
+func (ms *Mesh) ApplyPeerRecordUpdate(fromHubID string, cur, rec *Record) {
+	p, paired := (*ms.Peers)[rec.HubID]
+	if !paired {
+		return
+	}
+	updated, pinChanged := ApplyDirectPeerRecordPins(fromHubID, rec.HubID, p, rec.FP, rec.FPNext)
+	if pinChanged {
+		p = updated
+		(*ms.Peers)[rec.HubID] = p
+	}
+	if pinChanged || cur == nil || cur.Name != rec.Name ||
+		!slices.Equal(cur.Endpoints, rec.Endpoints) || !slices.Equal(cur.PlainEndpoints, rec.PlainEndpoints) {
+		ms.queuePeerSeen(p, rec.Name, rankEndpoints(slices.Concat(rec.Endpoints, rec.PlainEndpoints)))
+	}
+}
+
 // ResolvedMemberPins chooses the authoritative (fp, fp_next) for a mesh member advertised to clients.
 // For directly paired peers with a pinned key (paired && p.FP != ""), authenticated ms.Peers pins always win
 // over raw gossiped record fields. For unpaired multi-hop members, recFPNext is scrubbed with link.ValidPin.
@@ -97,22 +136,29 @@ func FlushPeerSeen(ctx context.Context, ms *Mesh, ps PeerStore) {
 }
 
 func flushPeerSeenFallback(ctx context.Context, ps PeerStore, update db.Peer) (bool, error) {
-	if rows, err := ps.Peers(ctx); err == nil {
-		for _, row := range rows {
-			if row.HubID != update.HubID {
-				continue
-			}
-			if !samePairing(row, update) {
-				return false, nil
-			}
-			if row.FP != update.FP || row.FPNext != update.FPNext {
-				return true, ps.SavePeer(ctx, update)
-			}
-			return true, ps.UpdatePeerSeen(ctx, update.HubID, update.Name, update.Endpoints)
-		}
-		return false, nil
+	rows, err := ps.Peers(ctx)
+	if err != nil {
+		return false, err
 	}
-	return true, ps.UpdatePeerSeen(ctx, update.HubID, update.Name, update.Endpoints)
+	for _, row := range rows {
+		if row.HubID != update.HubID {
+			continue
+		}
+		if !samePairing(row, update) {
+			return false, nil
+		}
+		if row.FP != update.FP || row.FPNext != update.FPNext {
+			return true, ps.SavePeer(ctx, update)
+		}
+		return true, ps.UpdatePeerSeen(ctx, update.HubID, update.Name, update.Endpoints)
+	}
+	return false, nil
+}
+
+// ReconcilePeerRecord reconciles a topology snapshot with persisted peer metadata under ms.Mu
+// without mutating pins from gossiped snapshots.
+func (ms *Mesh) ReconcilePeerRecord(p db.Peer) {
+	ms.reconcilePeerRecord(p)
 }
 
 // reconcilePeerRecord mirrors root meshState.reconcilePeerRecord under the

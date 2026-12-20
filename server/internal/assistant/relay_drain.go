@@ -875,7 +875,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 				now := b.clock()
 				b.failedAt[id] = now
 				b.recordMsgFailedLocked(id, msg, now)
-				if failure == relayFailedSetup {
+				if supervisequeue.UsesSetupBackoff(failure, err) {
 					setupWait, notify := s.recordSetupFailureLocked(machine, id, err, now)
 					retry = max(retry, setupWait)
 					then = supervisequeue.ChainCtxFunc(then, notify)
@@ -1023,7 +1023,7 @@ func (s *Service) scheduleQueuedRetry(machine, id string, err error) {
 	if machine == "" || id == "" || err == nil {
 		return
 	}
-	if relayFailureOf(err) == relayFailedSetup {
+	if supervisequeue.UsesSetupBackoff(relayFailureOf(err), err) {
 		b := &s.relays
 		b.mu.Lock()
 		now := b.clock()

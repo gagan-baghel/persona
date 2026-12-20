@@ -3,12 +3,16 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatDate, t } from "../../i18n";
+import { chooseManager, MANAGER_HEADER, resetManagerChoice } from "../../lib/manager-choice";
 import type { MachineUsage, UsageRange } from "../../lib/tokens";
 import { UsageSection } from "./UsageSection";
 
 // the providers' names (#5029), without a read of the model configuration among the usage reads
 const providerNames = vi.hoisted(() => ({ list: [] as { name: string; display_name?: string }[] }));
-const storeFake = vi.hoisted(() => ({ features: [] as string[] }));
+const storeFake = vi.hoisted(() => ({
+  features: [] as string[],
+  machines: [] as { id: string; manager?: string }[],
+}));
 vi.mock("../../lib/provider-names", async (original) => ({ ...(await original<typeof import("../../lib/provider-names")>()), useProviderNames: () => providerNames.list }));
 vi.mock("../../lib/store", () => ({
   useStore: <T,>(select: (s: typeof storeFake) => T): T => select(storeFake),
@@ -25,7 +29,7 @@ const usage: MachineUsage = {
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
   status, headers: { "Content-Type": "application/json" },
 });
-type Read = { url: URL; signal: AbortSignal; resolve: (response: Response) => void };
+type Read = { url: URL; headers: Headers; signal: AbortSignal; resolve: (response: Response) => void };
 let reads: Read[];
 let root: Root;
 let host: HTMLDivElement;
@@ -37,8 +41,8 @@ const options = (index: number) => [...select(index).options].map((o) => o.value
 const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === label)!;
 const rangeButton = (range: UsageRange) => button(t(`machines-usage.range_${range}`));
 const retryButton = () => button(t("machines-usage.retry"));
-const render = async (mid = "computer-a") => {
-  await act(async () => root.render(<UsageSection mid={mid} heading={(right) => <header>{right}</header>} />));
+const render = async (mid = "computer-a", manager?: string) => {
+  await act(async () => root.render(<UsageSection mid={mid} manager={manager} heading={(right) => <header>{right}</header>} />));
   await flush();
 };
 const answer = async (read: Read, response: Response) => {
@@ -72,9 +76,11 @@ beforeEach(() => {
   reads = [];
   providerNames.list = [];
   storeFake.features = [];
+  storeFake.machines = [];
+  resetManagerChoice();
   // Keep late responses deliverable after abort, exercising ownership beyond cooperative cancellation.
   vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => new Promise<Response>((resolve) => {
-    reads.push({ url: new URL(url, "http://localhost"), signal: init.signal!, resolve });
+    reads.push({ url: new URL(url, "http://localhost"), headers: new Headers(init.headers), signal: init.signal!, resolve });
   })));
   host = document.createElement("div");
   document.body.append(host);
@@ -83,6 +89,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  resetManagerChoice();
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -506,5 +513,35 @@ describe("live readout and historical RPM mode", () => {
     await clickRange("7d");
     await answer(reads.at(-1)!, report({ range: "7d", step: 3600, points: [{ t: base, req: 30 }], total: { req: 30 } }));
     expect(host.querySelector("[data-usage-rate-readout]")?.textContent).toContain("0.5");
+  });
+
+  it("routes /machines/live-rate to the machine's owning manager and resubscribes when ownership changes", async () => {
+    storeFake.features = ["machines_live_rate"];
+    // Direct link to m-2's machine while default assistant is active
+    await render("computer-a", "m-2");
+    const firstLive = reads.find((r) => r.url.pathname === "/api/v1/machines/live-rate")!;
+    expect(firstLive).toBeDefined();
+    expect(firstLive.headers.get(MANAGER_HEADER)).toBe("m-2");
+    await answer(reads.find((r) => r.url.pathname === "/api/v1/machines/computer-a/usage")!, report());
+    await answer(firstLive, json(liveBody));
+    expect(host.querySelector("[data-usage-live-strip]")).not.toBeNull();
+
+    // Resubscribes with the new owner header if the machine's owning manager changes
+    const prevCount = reads.length;
+    await render("computer-a", "m-3");
+    const nextLive = reads.slice(prevCount).find((r) => r.url.pathname === "/api/v1/machines/live-rate")!;
+    expect(nextLive).toBeDefined();
+    expect(nextLive.headers.get(MANAGER_HEADER)).toBe("m-3");
+    expect(host.querySelector("[data-usage-live-strip]")).toBeNull();
+    await answer(nextLive, json({ ...liveBody, latest_tps: 91 }));
+    expect(host.querySelector("[data-usage-live-tps]")?.textContent).toContain("91 tok/s");
+
+    // Default-owned machine still routes to default even when another assistant is selected in the switcher
+    await act(async () => { chooseManager("m-1"); });
+    const beforeDefault = reads.length;
+    await render("computer-a", undefined);
+    const defaultLive = reads.slice(beforeDefault).find((r) => r.url.pathname === "/api/v1/machines/live-rate")!;
+    expect(defaultLive).toBeDefined();
+    expect(defaultLive.headers.get(MANAGER_HEADER)).toBe("assistant");
   });
 });

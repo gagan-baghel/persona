@@ -86,7 +86,7 @@ function strictQuietReceipt(res: Item): boolean {
 
 const isPlainObj = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === "object" && !Array.isArray(v));
 const isClippedObj = (v: unknown): boolean => isPlainObj(v) && "zz_persona_clipped" in v;
-const isIncompleteTool = (it: Item) => it.stored?.complete === false || Boolean(it.full_size);
+export const isIncompleteTool = (it: Item) => it.stored?.complete === false || Boolean(it.full_size);
 const isDispatcherName = (name?: string) => name === "persona_call" || name === "persona_tool_call";
 export const isOwnerInjected = (inj: ReturnType<typeof injectedOf>): boolean =>
   inj?.level === "user" || inj?.state === "limit_continue" || inj?.state === "limit_fallback" || inj?.state === "wake";
@@ -324,6 +324,10 @@ function roundSignal(items: readonly Item[], results?: ReadonlyMap<string, Item>
       continue;
     }
     if (!strictDetach && name === "task_review" && isIncompleteTool(it)) return "owner";
+    // A task_review without a complete paired receipt is still live or has an unknowable verdict. The server treats
+    // every unpaired tool_use as a hard fold boundary (fold_background.go pairedToolUseIDs), so fail closed in both
+    // fold modes. This runs before the error-result skip so a truncated error receipt fails visible too (#36137).
+    if (name === "task_review" && (!result || isIncompleteTool(result))) return "owner";
     if (!strictDetach && result?.is_error) continue;
     if (name === "task_plan") {
       if (!result) return "owner";
@@ -346,7 +350,7 @@ function roundSignal(items: readonly Item[], results?: ReadonlyMap<string, Item>
         if (strictDetach && !strictInternalReview(result)) return "owner";
       } else if (input.verdict === "parked" || input.verdict === "rework") {
         if (taskReviewEscalatedToOwner(result)) return "owner";
-        if (strictDetach && (!result || result.is_error || isIncompleteTool(result))) return "owner";
+        if (strictDetach && result?.is_error) return "owner";
       } else if (strictDetach && taskReviewEscalatedToOwner(result)) {
         return "owner";
       }

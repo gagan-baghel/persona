@@ -361,6 +361,15 @@ check compares view calls and their visibility conditions inside the declared ro
 button labels. On Mac, also check the condition that selects the row symbol. Changing the artwork
 alone preserves the entry.
 
+A Web row's own title in another state is not a new entry (#36345, the owner's choice of 2026-12-21:
+rename in place on by default). `cond ? <Editor title={x} … /> : <span …>{x}</span>` passes when the
+span carries only `className`, `ref` and `style` and shows one identifier, the editor's `title` is that
+same identifier, and the editor is a component of the same file that draws exactly one text
+`<input />` and nothing else. The editor may not carry a spread, a placement, a role, a link, an `id`
+or a `key` (`web_ast.mjs` `inPlaceTitleEditor`). An editor that draws anything more, edits other
+text, sits beside the title instead of in its place, or comes from another file is an ordinary row
+mark, and so is every other new control on the row.
+
 The catalog requires a nonempty `slots` array. Each record must specify the client,
 surface, adapter and binding. This example registers a watchOS supplier.
 

@@ -128,7 +128,7 @@ func (n *Node) meterUsage(ctx context.Context, stateLoaded <-chan struct{}) {
 					_ = n.peer.Notify("usage", params)
 				}
 			}
-			if fr := m.LiveFrame(now); fr != nil { // five-second live-rate frame, quiet when idle; a fresh Serve's first frame is Full
+			if fr := m.LiveFrameFromRuntime(now, &n.runtimeUsage); fr != nil { // runtime reports share the ring; five-second frame, quiet when idle; a fresh Serve's first frame is Full
 				_ = n.peer.Notify(proto.EventLiveRate, fr)
 			}
 		}

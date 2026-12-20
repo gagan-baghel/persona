@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1071,7 +1072,6 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		reconcileBudget()
 		// A turn cut off by the model service is no end of the work: an interrupted receipt (with "Continue" on the card),
 		// and nothing to judge or close (#1516).
-		s.observeTaskSoftFail(cctx, t, cut, taskapp.SameSessionItems(s.canonical(cut.MachineID), cut.SessionID, s.canonical(last.MachineID), last.SessionID, items), true, true)
 		s.logf("task %s: interrupted: %s", t.ID, clip(oneLine(cut.TurnError), 200))
 		where := [2]string{cut.MachineID, cut.SessionID}
 		body := receiptBody{Title: t.Title, State: "interrupted", Summary: i18n.T(s.lang(cctx), "assistant-tasks.interrupted"), Machine: name,
@@ -1092,6 +1092,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		if s.closedWhileRead(t.ID) {
 			return settleTaken
 		}
+		s.observeTaskSoftFail(cctx, t, cut, taskapp.SameSessionItems(s.canonical(cut.MachineID), cut.SessionID, s.canonical(last.MachineID), last.SessionID, items), true, true)
 		if read && turnread.Silent(items) && s.taskInboxTurnEnded(cctx, t, last, items, true) {
 			return settleTaken
 		}
@@ -1348,7 +1349,7 @@ func (s *Service) observeTaskSoftFail(ctx context.Context, t Todo, sess proto.Se
 	}
 	res := s.softFailTracker().Observe(obs)
 	if res.EmitNotice() && t.Origin != "" {
-		_, _ = s.appendFeedOnce(ctx, res.NoticeFeedID(t.ID), t.Origin, feedNotice, t.ID, noticeBody{Text: res.NoticeText(t.Title)})
+		_, _ = s.appendFeedOnce(ctx, res.NoticeFeedID(t.ID), t.Origin, feedNotice, t.ID, noticeBody{Text: res.NoticeText(s.lang(ctx), t.Title)})
 	}
 	return res
 }
@@ -1790,6 +1791,14 @@ func (s *Service) sendToTaskAgent(ctx context.Context, conversation, todoID stri
 	if askedAt, ok := taskDecisionSend(ctx); ok {
 		clientMsgID = decisionSendClientMsgID(todoID, askedAt, c.SessionID, text)
 		params["client_msg_id"] = clientMsgID
+	}
+	_, ownerAns := ownerAnswerContext(ctx)
+	if (ownerAns || devicewire.IsOwnerAnswer(ctx)) && s.autonomyEngine().DetectExternalDataTurn(text, nil, false) == "" {
+		s.autonomyEngine().ClearSessionContentTaint(s.canonical(c.MachineID), c.SessionID, time.Now())
+		s.autonomyEngine().AttachOwnerClearParam(params, text)
+	} else {
+		todo, _ := s.todoNow(todoID)
+		s.autonomyEngine().PutContentTaint(params, s.autonomyEngine().PropagateTaskTaint(ctx, "", conversation, todo.InboxItem, "", text, time.Now()))
 	}
 	err = s.call(sctx, c.MachineID, DeviceSessionSend, params, nil)
 	reconciled := false

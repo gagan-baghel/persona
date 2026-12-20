@@ -8,6 +8,7 @@ package softfail
 import (
 	"bytes"
 	"cmp"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/breakerreg"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -126,6 +128,7 @@ type Result struct {
 	suppress   bool
 	emitNotice bool
 	session    string
+	instanceID string
 }
 
 func (r Result) Mode() Mode             { return r.mode }
@@ -137,14 +140,40 @@ func (r Result) Episode() int           { return r.episode }
 func (r Result) SuppressAutoLoop() bool { return r.suppress }
 func (r Result) EmitNotice() bool       { return r.emitNotice }
 
-// NoticeFeedID returns a stable deduplication ID for appendFeedOnce.
+// NoticeFeedID returns a deduplication ID for appendFeedOnce that is stable within one stall episode
+// and unique across manager restarts.
 func (r Result) NoticeFeedID(todoID string) string {
-	return "softfail:" + strings.TrimSpace(todoID) + ":" + r.session + ":" + r.signal.String() + ":" + strconv.Itoa(r.episode)
+	base := "softfail:" + strings.TrimSpace(todoID) + ":" + r.session + ":" + r.signal.String() + ":" + strconv.Itoa(r.episode)
+	if r.instanceID != "" {
+		return base + ":" + r.instanceID
+	}
+	return base
 }
 
-// NoticeText renders a single concise non-blocking notice line when enforce mode suppresses auto-loops.
-func (r Result) NoticeText(title string) string {
-	return fmt.Sprintf("%s paused automatic retries/rework (%s).", cmp.Or(strings.TrimSpace(title), "Worker"), cmp.Or(r.reason, r.signal.String()))
+// SignalLabel returns the localized display text for a soft-failure signal.
+func SignalLabel(lang i18n.Lang, sig Signal) string {
+	switch sig {
+	case SignalToolLoop:
+		return i18n.T(lang, "softfail.signal_tool_loop")
+	case SignalZeroProgress:
+		return i18n.T(lang, "softfail.signal_zero_progress")
+	case SignalProtocolError:
+		return i18n.T(lang, "softfail.signal_protocol_error")
+	default:
+		return i18n.T(lang, "softfail.signal_generic")
+	}
+}
+
+// NoticeText renders a single concise localized non-blocking notice line when enforce mode suppresses auto-loops.
+func (r Result) NoticeText(lang i18n.Lang, title string) string {
+	who := strings.TrimSpace(title)
+	if who == "" {
+		who = i18n.T(lang, "softfail.default_title")
+	}
+	return i18n.T(lang, "softfail.paused_notice", i18n.Args{
+		"title":  who,
+		"signal": SignalLabel(lang, r.signal),
+	})
 }
 
 // Option configures a Tracker created by New.
@@ -210,15 +239,30 @@ type Tracker struct {
 	modeSet     bool
 	maxSessions int
 	episodeSeq  int
+	instanceID  string
 	nowFn       func() time.Time
 	logger      *slog.Logger
 	sessions    map[sessionKey]*sessionEntry
 	snap        atomic.Pointer[breakerCache]
 }
 
+func newInstanceID() string {
+	var b [6]byte
+	if _, err := rand.Read(b[:]); err == nil {
+		return hex.EncodeToString(b[:])
+	}
+	return strconv.FormatInt(time.Now().UnixNano(), 36)
+}
+
 // New constructs a Tracker with bounded capacity and lock-free breaker visibility.
 func New(opts ...Option) *Tracker {
-	t := &Tracker{maxSessions: DefaultMaxSessions, nowFn: time.Now, logger: slog.Default(), sessions: map[sessionKey]*sessionEntry{}}
+	t := &Tracker{
+		maxSessions: DefaultMaxSessions,
+		instanceID:  newInstanceID(),
+		nowFn:       time.Now,
+		logger:      slog.Default(),
+		sessions:    map[sessionKey]*sessionEntry{},
+	}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(t)
@@ -337,7 +381,7 @@ func (t *Tracker) Observe(obs TurnObservation) Result {
 	// Deduplicate repeated observation of the exact same turn timestamp when no new transcript items were added.
 	if !reopened && !obs.turnAt.IsZero() && obs.turnAt.Equal(e.lastTurnAt) && len(obs.items) == 0 &&
 		obs.errCode == e.lastErrCode && obs.errClass == e.lastErrClass && obs.errText == e.lastErrText {
-		res := resultForEntry(mode, obs.session, e, false)
+		res := resultForEntry(mode, obs.session, t.instanceID, e, false)
 		t.mu.Unlock()
 		return res
 	}
@@ -403,7 +447,7 @@ func (t *Tracker) Observe(obs TurnObservation) Result {
 	}
 
 	t.publishBreakerLocked()
-	res := resultForEntry(mode, obs.session, e, emitNotice)
+	res := resultForEntry(mode, obs.session, t.instanceID, e, emitNotice)
 	if !sig.IsZero() {
 		res.streak = streak
 	}
@@ -425,13 +469,13 @@ func resetEntryEpisode(e *sessionEntry) {
 	e.activeSignal, e.activeReason, e.triggeredAt, e.noticeEmitted = SignalNone, "", time.Time{}, false
 }
 
-func resultForEntry(mode Mode, session string, e *sessionEntry, emitNotice bool) Result {
+func resultForEntry(mode Mode, session, instanceID string, e *sessionEntry, emitNotice bool) Result {
 	if e.activeSignal.IsZero() {
-		return Result{mode: mode, session: session}
+		return Result{mode: mode, session: session, instanceID: instanceID}
 	}
 	return Result{
 		mode: mode, signal: e.activeSignal, reason: e.activeReason, episode: e.episode,
-		suppress: mode.IsEnforce(), emitNotice: emitNotice && mode.IsEnforce(), session: session,
+		suppress: mode.IsEnforce(), emitNotice: emitNotice && mode.IsEnforce(), session: session, instanceID: instanceID,
 	}
 }
 

@@ -42,16 +42,17 @@ type terminalCooldownKey struct {
 }
 
 type terminalCooldownEntry struct {
-	state        assistantwire.PurposeCircuitState
-	openedAt     time.Time
-	openUntil    time.Time
-	probing      bool
-	probeStarted time.Time
-	probeSeq     uint64
-	failures     int
-	lastFailedAt time.Time
-	canaryOnly   bool
-	reason       string
+	state           assistantwire.PurposeCircuitState
+	openedAt        time.Time
+	openUntil       time.Time
+	probing         bool
+	probeStarted    time.Time
+	probeSeq        uint64
+	failures        int
+	lastFailedAt    time.Time
+	canaryOnly      bool
+	probeFromCanary bool
+	reason          string
 }
 
 // terminalCooldownBook is the in-memory (provider, model) terminal-failure cooldown. Its zero value is ready.
@@ -162,11 +163,19 @@ func (b *terminalCooldownBook) Acquire(key terminalCooldownKey) (int, uint64) {
 			return purposeRouteFallback, 0
 		}
 		e.state, e.probing, e.probeStarted = assistantwire.PurposeCircuitHalfOpen, true, now
+		e.probeFromCanary = e.canaryOnly
+		if !b.disabled {
+			e.canaryOnly = false
+		}
 		e.probeSeq++
 		return PurposeRouteProbe, e.probeSeq
 	case assistantwire.PurposeCircuitHalfOpen:
 		if !e.probing || (!e.probeStarted.IsZero() && now.Sub(e.probeStarted) >= b.probeLimit()) {
 			e.probing, e.probeStarted = true, now
+			e.probeFromCanary = e.canaryOnly || e.probeFromCanary
+			if !b.disabled {
+				e.canaryOnly = false
+			}
 			e.probeSeq++
 			return PurposeRouteProbe, e.probeSeq
 		}
@@ -193,7 +202,7 @@ func (b *terminalCooldownBook) Trip(key terminalCooldownKey) bool {
 	now := b.clock()
 	newPeriod := e.state != assistantwire.PurposeCircuitOpen || e.canaryOnly
 	e.failures++
-	e.canaryOnly, e.reason = false, "model_unavailable"
+	e.canaryOnly, e.probeFromCanary, e.reason = false, false, "model_unavailable"
 	e.lastFailedAt, e.state, e.openedAt, e.openUntil = now, assistantwire.PurposeCircuitOpen, now, now.Add(b.term())
 	e.probing, e.probeStarted = false, time.Time{}
 	return newPeriod
@@ -213,7 +222,7 @@ func (b *terminalCooldownBook) TripCanary(key terminalCooldownKey, reason string
 	}
 	now := b.clock()
 	e.failures++
-	e.canaryOnly, e.reason = true, "canary:"+cmp.Or(strings.TrimSpace(reason), "unhealthy")
+	e.canaryOnly, e.probeFromCanary, e.reason = true, false, "canary:"+cmp.Or(strings.TrimSpace(reason), "unhealthy")
 	e.lastFailedAt, e.state, e.openedAt, e.openUntil = now, assistantwire.PurposeCircuitOpen, now, now.Add(b.term())
 	e.probing, e.probeStarted = false, time.Time{}
 	return true
@@ -229,13 +238,19 @@ func (b *terminalCooldownBook) RecordProbe(key terminalCooldownKey, token uint64
 		return
 	}
 	now := b.clock()
-	e.probing, e.probeStarted = false, time.Time{}
+	e.probing, e.probeStarted, e.probeFromCanary = false, time.Time{}, false
 	if success {
 		e.state, e.openUntil, e.failures = assistantwire.PurposeCircuitClosed, time.Time{}, 0
 		e.canaryOnly, e.reason = false, ""
 		return
 	}
-	e.state, e.openedAt, e.openUntil = assistantwire.PurposeCircuitOpen, now, now.Add(b.term())
+	if !b.disabled {
+		e.canaryOnly = false
+		if e.reason == "" || strings.HasPrefix(e.reason, "canary:") {
+			e.reason = "probe_failed"
+		}
+	}
+	e.lastFailedAt, e.state, e.openedAt, e.openUntil = now, assistantwire.PurposeCircuitOpen, now, now.Add(b.term())
 }
 
 // ClearCanary closes an open or half-open cooldown for key ONLY when it is canary-owned,
@@ -247,7 +262,7 @@ func (b *terminalCooldownBook) ClearCanary(key terminalCooldownKey) {
 	b.mu.Lock()
 	if e := b.entries[key]; e != nil && e.canaryOnly {
 		e.state, e.openUntil, e.failures = assistantwire.PurposeCircuitClosed, time.Time{}, 0
-		e.probing, e.probeStarted = false, time.Time{}
+		e.probing, e.probeStarted, e.probeFromCanary = false, time.Time{}, false
 		e.canaryOnly, e.reason = false, ""
 	}
 	b.mu.Unlock()
@@ -263,6 +278,9 @@ func (b *terminalCooldownBook) ReleaseProbe(key terminalCooldownKey, token uint6
 		return
 	}
 	e.probing, e.probeStarted = false, time.Time{}
+	if e.probeFromCanary {
+		e.canaryOnly, e.probeFromCanary = true, false
+	}
 	if e.state == assistantwire.PurposeCircuitHalfOpen {
 		e.state = assistantwire.PurposeCircuitOpen
 	}
@@ -279,6 +297,9 @@ func (b *terminalCooldownBook) DeferProbeUntil(key terminalCooldownKey, token ui
 	}
 	now := b.clock()
 	e.probing, e.probeStarted = false, time.Time{}
+	if e.probeFromCanary {
+		e.canaryOnly, e.probeFromCanary = true, false
+	}
 	e.state = assistantwire.PurposeCircuitOpen
 	next := until.UTC()
 	if next.IsZero() || !next.After(now) {

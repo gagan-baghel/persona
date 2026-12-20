@@ -954,7 +954,8 @@ internal fun SpatialInboxItemDeepControls(
                                 )
                             }
                         }
-                    } else if (!personalTodoSectionsError.isNullOrBlank()) {
+                    }
+                    if (!personalTodoSectionsError.isNullOrBlank()) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
                             verticalAlignment = Alignment.CenterVertically,

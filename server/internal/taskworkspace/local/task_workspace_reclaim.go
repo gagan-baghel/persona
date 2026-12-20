@@ -29,7 +29,7 @@ func (e *Executor) reclaim(ctx context.Context, req taskworkspace.ReclaimRequest
 		case req.Abort:
 			j.ReclaimError = e.reclaimProblem("reclaim_cancelled", "", j.Plan.RootPath)
 		default:
-			j.ReclaimError = e.reclaimCheckouts(ctx, req.Merges)
+			j.ReclaimError = e.reclaimCheckouts(ctx, req)
 		}
 		if !j.InFlight {
 			j.ReclaimAttempt = req.Attempt
@@ -49,12 +49,10 @@ func (e *Executor) reclaimProblem(code, repo, path string) *taskworkspace.Proble
 
 // The workspace and root locks are already held. Keep every shared-store
 // lock through preflight and removal, in a stable order across containers.
-func (e *Executor) reclaimCheckouts(ctx context.Context, merges []taskworkspace.MergeProof) *taskworkspace.Problem {
+func (e *Executor) reclaimCheckouts(ctx context.Context, req taskworkspace.ReclaimRequest) *taskworkspace.Problem {
 	j := &e.journal
 	root := j.Plan.RootPath
-	if len(j.Uses) != 0 || j.Launch != nil {
-		return e.reclaimProblem("worktree_in_use", "", root)
-	}
+	merges := req.Merges
 	if problem := e.lockReclaimStores(ctx, nil); problem != nil {
 		return problem
 	}
@@ -68,8 +66,8 @@ func (e *Executor) reclaimCheckouts(ctx context.Context, merges []taskworkspace.
 			return e.reclaimProblem(code, "", root)
 		}
 	}
-	if problem := e.InspectWorkspaceOccupancy(ctx); problem != nil {
-		return e.reclaimProblem(problem.Code, "", root)
+	if code := e.checkReclaimLeases(ctx, req); code != "" {
+		return e.reclaimProblem(code, "", root)
 	}
 	var missing []*taskworkspace.Instance
 	for i := range j.Repositories {
@@ -91,11 +89,22 @@ func (e *Executor) reclaimCheckouts(ctx context.Context, merges []taskworkspace.
 			}
 			continue
 		}
-		if problem := e.checkReclaimCheckout(ctx, r); problem != nil {
-			return problem
+		problem := e.checkReclaimCheckout(ctx, r)
+		if problem == nil {
+			if code := e.proveReclaimHead(ctx, r, merges, true); code != "" {
+				problem = e.reclaimProblem(code, r.RepoID, r.Path)
+			}
 		}
-		if code := e.proveReclaimHead(ctx, r, merges, true); code != "" {
-			return e.reclaimProblem(code, r.RepoID, r.Path)
+		if problem != nil {
+			// A stopped session need not pin a dirty or unmerged checkout.
+			// Recheck occupancy after Git inspection before retiring its lease.
+			switch problem.Code {
+			case "worktree_dirty", "worktree_ignored_files", "worktree_unmerged", "upstream_unverified":
+				if req.ReconcileLaunches && e.checkReclaimLeases(ctx, req) == "" {
+					e.settleReclaimLeases(req)
+				}
+			}
+			return problem
 		}
 	}
 	if !missingRoot {
@@ -103,9 +112,10 @@ func (e *Executor) reclaimCheckouts(ctx context.Context, merges []taskworkspace.
 			return e.reclaimProblem(problem.Code, "", root)
 		}
 	}
-	if code := e.reclaimOccupant(ctx, root); code != "" {
+	if code := e.checkReclaimLeases(ctx, req); code != "" {
 		return e.reclaimProblem(code, "", root)
 	}
+	e.settleReclaimLeases(req)
 	// A sibling check may take time. Never publish partial cleanup on a refusal.
 	for _, r := range missing {
 		if e.ownershipProblem(r.Path) != "workspace_drift" {
@@ -129,12 +139,17 @@ func (e *Executor) reclaimCheckouts(ctx context.Context, merges []taskworkspace.
 		}
 		// A network check or removal of a sibling may have taken time. Git's
 		// own final check will also refuse a dirty or locked worktree.
-		head := r.CurrentHead
+		head, branch := r.CurrentHead, r.CurrentBranch
 		if problem := e.checkReclaimCheckout(ctx, r); problem != nil {
 			return problem
 		}
-		if r.CurrentHead != head {
+		if r.CurrentHead != head || r.CurrentBranch != branch {
 			return e.reclaimProblem("workspace_drift", r.RepoID, r.Path)
+		}
+		if r.Input.Local != nil {
+			if code := e.proveReclaimHead(ctx, r, merges, false); code != "" {
+				return e.reclaimProblem(code, r.RepoID, r.Path)
+			}
 		}
 		if _, removed := e.removeReclaimCheckout(ctx, r); !removed {
 			return e.reclaimProblem("cleanup_failed", r.RepoID, r.Path)
@@ -166,6 +181,34 @@ func (e *Executor) lockReclaimStores(ctx context.Context, selected []repository.
 	return nil
 }
 
+// The Manager fences reopening and acquisition before dispatch. The Node
+// holds the same receipt lock as start and resume through the final save.
+// A preview can observe a stopped lease but must never change the receipt.
+func (e *Executor) checkReclaimLeases(ctx context.Context, req taskworkspace.ReclaimRequest) string {
+	j := &e.journal
+	if !j.OnlyLaunchUses() || len(j.Uses) != 0 && !req.ReconcileLaunches {
+		return "worktree_in_use"
+	}
+	if problem := e.inspectOccupancy(ctx, req.ReconcileLaunches); problem != nil {
+		return problem.Code
+	}
+	if code := e.reclaimOccupant(ctx, j.Plan.RootPath); code != "" {
+		return code
+	}
+	if ctx.Err() != nil || !e.launchStopped(ctx) {
+		return "worktree_in_use"
+	}
+	return ""
+}
+
+func (e *Executor) settleReclaimLeases(req taskworkspace.ReclaimRequest) {
+	if req.ReconcileLaunches && req.Attempt > 0 && !req.Abort {
+		j := &e.journal
+		j.Launch, j.Uses = nil, []string{}
+		j.ReconciledAttempt = req.Attempt
+	}
+}
+
 func (e *Executor) reclaimOccupant(ctx context.Context, root string) string {
 	if e.n.agentRunsIn(root) {
 		return "worktree_in_use"
@@ -192,12 +235,12 @@ func (e *Executor) removeReclaimCheckout(ctx context.Context, r *taskworkspace.I
 	if e.n != nil {
 		e.n.HarvestWorktreeTargetCache(ctx, r.Path)
 	}
-	seeded := PrepareSeededWorktreeRemoval(r.Path)
+	PrepareSeededWorktreeRemoval(r.Path)
 	measure := measureWorkspaceRemoval(r.Path, j.Cleanup)
+	// A late edit can cause Git to refuse. Never erase a cache tree and
+	// retry after losing the clean status observation.
 	if !managedworkspace.RemoveCheckout(ctx, r.CommonDir, r.Path, false, e.git) {
-		if !RemoveSeededPaths(seeded) || !managedworkspace.RemoveCheckout(ctx, r.CommonDir, r.Path, false, e.git) {
-			return nil, false
-		}
+		return nil, false
 	}
 	r.Removed = true
 	if e.n != nil {
@@ -258,6 +301,12 @@ func (e *Executor) checkReclaimCheckout(ctx context.Context, r *taskworkspace.In
 }
 
 func (e *Executor) proveReclaimHead(ctx context.Context, r *taskworkspace.Instance, merges []taskworkspace.MergeProof, allowFetch bool) string {
+	if r.Input.Local != nil {
+		if r.WorkspaceOrigin() != repository.WorkspaceOriginManaged || !e.sameGitDir(r) {
+			return "identity_mismatch"
+		}
+		return managedworkspace.VerifyLocalHead(ctx, r)
+	}
 	identity := r.Input.SourceSnapshot.Identity
 	for _, proof := range merges {
 		if proof.Valid() && proof.Repository == identity && string(proof.HeadOID) == r.CurrentHead {
@@ -267,8 +316,11 @@ func (e *Executor) proveReclaimHead(ctx context.Context, r *taskworkspace.Instan
 	// A local checkout without a frozen remote identity cannot use an
 	// arbitrary origin configured after the workspace was prepared.
 	upstream := r.Input.SourceSnapshot.CloneURL
+	if upstream == "" {
+		return "upstream_unverified"
+	}
 	actual, err := managedworkspace.ReadGit(ctx, r.CommonDir, "remote", "get-url", "--all", "origin")
-	if err != nil || upstream == "" || actual != upstream {
+	if err != nil || actual != upstream {
 		return "upstream_unverified"
 	}
 	listing, err := e.n.state.remoteFetches.run(ctx, upstream, func(ctx context.Context) (string, error) {

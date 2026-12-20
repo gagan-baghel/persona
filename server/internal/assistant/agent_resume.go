@@ -336,6 +336,7 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 		id, _ := params["client_msg_id"].(string)
 		startParams["client_msg_id"], startParams["message_source"] = cmp.Or(id, "agent-resume:"+randomHex(16)), params["message_source"]
 	}
+	s.autonomyEngine().ForwardContentTaintParam(startParams, params)
 	if task != nil {
 		sctx = context.WithValue(sctx, placementTaskKey{}, task.todo.ID)
 	}
@@ -359,6 +360,7 @@ func (s *Service) resumeAndSend(ctx context.Context, self string, am Device, c p
 	if owner, ok := ownerAnswerContext(ctx); ok {
 		owner.startSucceeded = true
 	}
+	s.autonomyEngine().RecordSessionTaintFromParams(s.canonical(am.ID), c.SessionID, startParams, time.Now())
 	compacted := ""
 	if full || goalBeforeText {
 		send := maps.Clone(params)

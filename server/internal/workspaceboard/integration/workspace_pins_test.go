@@ -1,6 +1,4 @@
-//go:build !assistant_shard || assistant_todo
-
-package assistant
+package integration_test
 
 import (
 	"context"
@@ -10,44 +8,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// #19323: the manager keeps one consistent native pin order per computer, whatever its catalog was merged from.
-func TestNumberNativePins(t *testing.T) {
-	order := func(rows []proto.Workspace, kept map[string]bool) map[string]int {
-		numberNativePins(rows, kept)
-		got := map[string]int{}
-		for _, w := range rows {
-			if w.PinOrder != 0 {
-				got[w.ID] = w.PinOrder
-			}
-		}
-		return got
-	}
-	// A current node's numbers stand as they are: numbering again changes nothing.
-	current := []proto.Workspace{{ID: "a", PinOrder: 2}, {ID: "b"}, {ID: "c", PinOrder: 1, PinnedAt: "2026-11-15T10:00:00Z"}}
-	if got := order(current, nil); !maps.Equal(got, map[string]int{"c": 1, "a": 2}) {
-		t.Errorf("a current node's order: %v", got)
-	}
-	if got := order(current, nil); !maps.Equal(got, map[string]int{"c": 1, "a": 2}) {
-		t.Errorf("numbering twice: %v", got)
-	}
-	// An older node gives Paseo's pins only a time: numbered newest first; an invalid time is no pin.
-	legacy := []proto.Workspace{{ID: "old", PinnedAt: "2026-11-15T10:00:00Z"}, {ID: "bad", PinnedAt: "soon"},
-		{ID: "new", PinnedAt: "2026-11-16T10:00:00Z"}, {ID: "negative", PinOrder: -3}}
-	if got := order(legacy, nil); !maps.Equal(got, map[string]int{"new": 1, "old": 2}) {
-		t.Errorf("an older node's pins: %v", got)
-	}
-	// The rows a failed source kept from the snapshot follow the rows listed now, each keeping its order, without a
-	// number twice.
-	merged := []proto.Workspace{{ID: "paseo", PinOrder: 1}, {ID: "orca-b", PinOrder: 2}, {ID: "orca-a", PinOrder: 1},
-		{ID: "paseo-legacy", PinnedAt: "2026-11-16T10:00:00Z"}}
-	got := order(merged, map[string]bool{"orca-a": true, "orca-b": true})
-	if want := map[string]int{"paseo": 1, "paseo-legacy": 2, "orca-a": 3, "orca-b": 4}; !maps.Equal(got, want) {
-		t.Errorf("kept rows: %v, want %v", got, want)
-	}
-}
 
 // Orca's pins reach the API, stay while the computer is unreachable (from its snapshot) and while Orca's catalog fails
 // (kept rows, after the pins listed now), and clear at the next successful read.
@@ -77,10 +40,10 @@ func TestOrcaWorkspacePinsSurviveSnapshotsAndFailures(t *testing.T) {
 		}
 		return proto.WorkspacesResponse{Workspaces: append(append([]proto.Workspace(nil), orca...), paseo)}, nil
 	})
-	s, _ := newBoardService(t, store, d)
-	read := func(service *Service) map[string]int {
+	s := newBoardService(store, d)
+	read := func(service *assistant.Service) map[string]int {
 		t.Helper()
-		w := discoverBoardCatalog(service)
+		w := catalogRequest(service, "/api/v1/workspaces?fresh=1")
 		var result proto.WorkspacesResponse
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Workspaces) != 4 {
 			t.Fatalf("workspace catalog: %d %s", w.Code, w.Body)
@@ -99,7 +62,7 @@ func TestOrcaWorkspacePinsSurviveSnapshotsAndFailures(t *testing.T) {
 		t.Fatalf("listed: %v, want %v", got, listed)
 	}
 	d.setOnline("laptop", false)
-	restarted, _ := newBoardService(t, store, d)
+	restarted := newBoardService(store, d)
 	if got := read(restarted); !maps.Equal(got, listed) {
 		t.Fatalf("unreachable computer, from its snapshot: %v, want %v", got, listed)
 	}
@@ -120,4 +83,50 @@ func TestOrcaWorkspacePinsSurviveSnapshotsAndFailures(t *testing.T) {
 	if got, want := read(restarted), map[string]int{"paseo": 1, "second": 0, "first": 0, "plain": 0}; !maps.Equal(got, want) {
 		t.Fatalf("unpinned in Orca: %v, want %v", got, want)
 	}
+}
+
+func TestPaseoWorkspacePinsSurviveSnapshotsAndClearOnRefresh(t *testing.T) {
+	store := newMemoryBoardStore()
+	d := newBoardDevs()
+	pin := "2026-11-16T13:00:00Z"
+	d.add("laptop", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != "workspaces.list" {
+			return nil, errors.New("unexpected workspace mutation")
+		}
+		return proto.WorkspacesResponse{Workspaces: []proto.Workspace{
+			{ID: "pinned", Source: "paseo", SourceID: "pinned", ProjectID: "project", Cwd: "/w/app", PinnedAt: pin, Available: true},
+			{ID: "sibling", Source: "paseo", SourceID: "sibling", ProjectID: "project", Cwd: "/w/app", Available: true},
+		}}, nil
+	})
+	s := newBoardService(store, d)
+	read := func(service *assistant.Service) []proto.Workspace {
+		t.Helper()
+		w := catalogRequest(service, "/api/v1/workspaces?fresh=1")
+		var result proto.WorkspacesResponse
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Workspaces) != 2 {
+			t.Fatalf("workspace catalog: %d %s", w.Code, w.Body)
+		}
+		return result.Workspaces
+	}
+	assertPin := func(rows []proto.Workspace, expected string) {
+		t.Helper()
+		for _, w := range rows {
+			want := ""
+			if w.SourceID == "pinned" {
+				want = expected
+			}
+			if w.PinnedAt != want || w.MachineID != "laptop" || w.Source != "paseo" {
+				t.Fatalf("native pin lost or assigned to its sibling: %+v", w)
+			}
+		}
+	}
+	assertPin(read(s), pin)
+	d.setOnline("laptop", false)
+	restarted := newBoardService(store, d)
+	assertPin(read(restarted), pin)
+	pin = ""
+	d.setOnline("laptop", true)
+	assertPin(read(restarted), "")
+	d.setOnline("laptop", false)
+	assertPin(read(restarted), "")
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -97,11 +98,7 @@ type InboxChainEntry struct {
 }
 
 // InboxChainMessage is one message of a received batch.
-type InboxChainMessage struct {
-	Sender string     `json:"sender,omitempty"`
-	Text   string     `json:"text"`
-	At     *time.Time `json:"at,omitempty"`
-}
+type InboxChainMessage = assistantwire.InboxChainMessage
 
 // InboxChainLink is where tapping an entry goes.
 type InboxChainLink struct {
@@ -171,6 +168,9 @@ func listedChain(it *InboxItem) []InboxChainEntry {
 	}
 	return inboxcontext.CloneSanitizedChain(it.Chain, func(e *InboxChainEntry) {
 		e.TurnAt = nil // node-side dedup bookkeeping, never sent to the apps
+		if e.Kind == ChainReceived && (e.Via == "mail" || e.Via == "" && it.Mail != nil) {
+			e.Messages = inboxview.CleanMailMessages(e.Messages)
+		}
 		if e.Kind == ChainConcluded {
 			e.Link = nil
 		}

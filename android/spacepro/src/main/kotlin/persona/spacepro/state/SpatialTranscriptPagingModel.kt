@@ -332,6 +332,13 @@ internal class SpatialUnreadTailTracker {
             reset(sessionKey, rows)
             return 0
         }
+        // Transitioning from an empty initial state (before first /items load arrived) into the
+        // initial transcript population must establish the baseline anchor rather than counting the
+        // entire loaded history as unread new messages.
+        if (lastSeenTailId == null && seenRowIds.isEmpty()) {
+            reset(sessionKey, rows)
+            return 0
+        }
         val anchorIdx = lastSeenTailId?.let { anchor ->
             rows.indexOfLast { it.stableId == anchor }
         } ?: -1

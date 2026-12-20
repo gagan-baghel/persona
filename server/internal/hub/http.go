@@ -36,6 +36,7 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
+	"github.com/nwverse/persona/server/internal/hub/startplan"
 	"github.com/nwverse/persona/server/internal/hub/transcripttext"
 	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -1536,6 +1537,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		replay.nodeCalled, replay.nodeErr = true, err
 	}
 	if err != nil {
+		err = startplan.DirectoryRefusal(err, startCwd(m, p.Cwd))
 		if canHold && errors.Is(err, errOffline) && h.tryHoldStart(ctx, w, r, m, orig, opID, false) {
 			return
 		}
@@ -1550,7 +1552,7 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	}
 	if !async && p.ResumeSessionID == "" && res.Session.SessionID != "" && res.Session.SourceKind == proto.SourceClaudeDesktop {
 		report.Started = &assistantwire.StartedSession{SessionID: assistantwire.AgentSessionID(res.Session.SessionID),
-			Title: res.Session.Title, NameFrom: cutNameFrom(nameFrom)}
+			Title: res.Session.Title, NameFrom: startplan.CutNameFrom(nameFrom)}
 	}
 	// Legacy managers expect the Hub to supply the final launcher and to
 	// report a model separately, once the session is actually running.
@@ -1728,18 +1730,6 @@ func startBudget(async bool) time.Duration {
 
 // claudeDesktopLauncher is the node's launcher that starts a session in Claude's desktop app (node/claudedesktop_new.go).
 const claudeDesktopLauncher = "claude-desktop"
-
-// cutNameFrom is what a started session is named from: the start of it, at most assistantwire.StartedNameFromRunes.
-func cutNameFrom(s string) string {
-	n := 0
-	for i := range s {
-		if n == assistantwire.StartedNameFromRunes {
-			return s[:i]
-		}
-		n++
-	}
-	return s
-}
 
 func desktopStartLauncher(launcher string) bool {
 	return launcher == claudeDesktopLauncher || launcher == "codex-app"

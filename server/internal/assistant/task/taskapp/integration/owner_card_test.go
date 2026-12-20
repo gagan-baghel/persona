@@ -89,6 +89,33 @@ func TestOwnerCardReviewAnswer(t *testing.T) {
 	review("")
 }
 
+// The same decision raised again in the same round is a repeat; after a rework it is the next round's and gets its
+// own card although it reads the same.
+func TestOwnerCardNextReworkRound(t *testing.T) {
+	s, _, id, _ := setupSupervisedStaleEnv(t, `{"verdict":"done","reason":"done"}`)
+	review := func(args map[string]any, want string) {
+		t.Helper()
+		_, err := runToolOn(t, s, "server", "main0001", "task_review", args)
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Fatalf("want %q, got %v", want, err)
+		}
+	}
+	review(ownerReview(id), "")
+	review(ownerReview(id), "already pending")
+	at := readStaleTodo(t, s, id).Supervision.Reviews[0].At
+	code, body := resumeHTTPJSON(t, s, http.MethodPost, "/api/v1/tasks/"+id+"/accept", map[string]any{"asked_at": at, "response": "not_what_i_asked"})
+	if code != http.StatusOK {
+		t.Fatalf("answer: %d %s", code, body)
+	}
+	review(ownerReview(id), "recently closed")
+	review(map[string]any{"todo_id": id, "verdict": "rework", "note": "Compare the remaining design tradeoffs."}, "")
+	review(ownerReview(id), "")
+	review(ownerReview(id), "already pending")
+	if v := readStaleTodo(t, s, id).Supervision; v.Round != 1 || len(v.Reviews) != 3 || v.Reviews[2].Verdict != "needs_user" {
+		t.Fatalf("next round: %+v", v)
+	}
+}
+
 func TestOwnerCardPromotedRework(t *testing.T) {
 	for _, pending := range []bool{false, true} {
 		fx := newDispositionFixture(t)

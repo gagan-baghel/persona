@@ -1,5 +1,8 @@
 package persona.spacepro.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.view.View
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -61,6 +64,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -104,6 +108,7 @@ import persona.spacepro.state.PairingStatus
 import persona.spacepro.state.ScrollTailFingerprint
 import persona.spacepro.state.SpatialBottomPinTracker
 import persona.spacepro.state.SpatialFollowBottomPolicy
+import persona.spacepro.state.SpatialTranscriptActionsModel
 import persona.spacepro.state.SpatialTranscriptPagingModel
 import persona.spacepro.state.SpatialUnreadTailTracker
 import java.lang.ref.WeakReference
@@ -271,6 +276,8 @@ fun ConversationPane(
     onClearHighlightedMessage: (() -> Unit)? = null,
 ) {
     val palette = LocalSpatialPalette.current
+    val context = LocalContext.current
+    val hubGen = state.machineTelemetry.hubGeneration
     val rawItems = state.itemsBySession[session.key].orEmpty()
     val itemsLoad = state.itemsLoadBySession[session.key]
     val optimistic = state.optimisticMessages[session.key].orEmpty()
@@ -303,7 +310,14 @@ fun ConversationPane(
                 chunkWarmEpoch++
             }
     }
-    var lightboxBitmap by remember(session.key) { mutableStateOf<ImageBitmap?>(null) }
+    var lightboxBitmap by remember(hubGen, session.key) { mutableStateOf<ImageBitmap?>(null) }
+    var copiedRowId by remember(hubGen, session.key) { mutableStateOf<String?>(null) }
+    LaunchedEffect(copiedRowId) {
+        if (copiedRowId != null) {
+            kotlinx.coroutines.delay(2_500L)
+            copiedRowId = null
+        }
+    }
     val draft = state.drafts[session.key].orEmpty()
     val composerGen = state.composerGenerations[session.key] ?: 0L
     val photos = state.pendingPhotos[session.key].orEmpty()
@@ -373,7 +387,7 @@ fun ConversationPane(
     }
     val unreadTracker = remember(session.key) { SpatialUnreadTailTracker() }
     var unreadTailCount by remember(session.key) { mutableIntStateOf(0) }
-    val initialScrollSettled = previousTail?.sessionKey == session.key
+    val initialScrollSettled = previousTail?.let { it.sessionKey == session.key && it.itemCount > 0 } == true
     LaunchedEffect(session.key, rows, pinnedToBottom, initialScrollSettled) {
         unreadTailCount = unreadTracker.onUpdate(
             sessionKey = session.key,
@@ -428,7 +442,9 @@ fun ConversationPane(
                 }
             }
         }
-        previousTail = currentTail
+        if (currentTail.itemCount > 0) {
+            previousTail = currentTail
+        }
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -544,6 +560,23 @@ fun ConversationPane(
                                         starredState = state.starredMessages,
                                         onToggleStar = starredActions?.let { actions ->
                                             { actions.onToggleStar(session, item.row, speaker) }
+                                        },
+                                        copied = copiedRowId == item.row.stableId,
+                                        onCopyMessage = if (item.row.optimisticStatus == null && item.row.text.isNotBlank()) {
+                                            {
+                                                val safeCopy = SpatialTranscriptActionsModel.prepareCopyText(item.row)
+                                                if (safeCopy.isNotEmpty()) {
+                                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                    val ok = clipboard != null && runCatching {
+                                                        clipboard.setPrimaryClip(ClipData.newPlainText("message", safeCopy))
+                                                    }.isSuccess
+                                                    if (ok) {
+                                                        copiedRowId = item.row.stableId
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            null
                                         },
                                         expandingFullItem = isExpandingFull,
                                         expandFullItemError = expandError,
@@ -1485,6 +1518,8 @@ private fun ChatBubbleRow(
     starSource: persona.core.contracts.api.StarredSource? = null,
     starredState: persona.spacepro.state.SpatialStarredMessagesState = persona.spacepro.state.SpatialStarredMessagesState(),
     onToggleStar: (() -> Unit)? = null,
+    copied: Boolean = false,
+    onCopyMessage: (() -> Unit)? = null,
     expandingFullItem: Boolean = false,
     expandFullItemError: String? = null,
     onExpandFullItem: (() -> Unit)? = null,
@@ -1578,9 +1613,9 @@ private fun ChatBubbleRow(
                 val isStarred = starSource != null && starredState.isStarred(starSource)
                 val showStarChip = starSource != null && onToggleStar != null &&
                     starredState.supported && (isStarred || starredState.canWrite)
-                if (row.optimisticStatus != null || showStarChip) {
+                if (row.optimisticStatus != null || showStarChip || onCopyMessage != null) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+                        horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         row.optimisticStatus?.let { status ->
@@ -1601,6 +1636,33 @@ private fun ChatBubbleRow(
                                 style = spatialMetaStyle(),
                                 color = statusColor,
                             )
+                        }
+                        if (onCopyMessage != null) {
+                            val copyShape = RoundedCornerShape(SpatialTokens.PillRadius)
+                            val copyBg = if (copied) palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.12f) else Color.Transparent
+                            val copyBorder = if (copied) palette.accent.copy(alpha = 0.45f) else palette.subtleBorder
+                            val copyInk = if (copied) palette.accent else PicoTheme.colorScheme.labelSecondary
+                            Row(
+                                modifier = Modifier
+                                    .spatialCompactHitTarget()
+                                    .clip(copyShape)
+                                    .background(copyBg)
+                                    .border(1.dp, copyBorder, copyShape)
+                                    .spatialControlFocus(SpatialTokens.PillRadius)
+                                    .then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
+                                    .clickable(role = Role.Button, onClick = onCopyMessage)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Text(
+                                    text = stringResource(if (copied) R.string.spacepro_chat_copied_badge else R.string.spacepro_chat_copy_cta),
+                                    style = spatialMetaStyle(),
+                                    color = copyInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                         if (starSource != null && onToggleStar != null && starredState.supported && (isStarred || starredState.canWrite)) {
                             SpatialMessageStarChip(

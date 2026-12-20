@@ -231,13 +231,14 @@ func (c *Component) QuotaRecoveredForSession(ctx context.Context, h LauncherHeal
 		if h.Launcher != launcher {
 			return false
 		}
-		if !h.AccountSince.IsZero() && !sess.UpdatedAt.After(h.AccountSince) {
+		sessScope := proto.AgyAccountScope(launcher, sess.QuotaScope())
+		if h.earlierAgyAccountTurn(sessScope, sess.UpdatedAt) {
 			return true // an earlier account's turn (#36260), whatever scope it carries now
 		}
 		if obsModel == "" {
 			return false
 		}
-		if sessScope := proto.AgyAccountScope(launcher, sess.QuotaScope()); sessScope != "" && h.QuotaScope != "" && h.QuotaScope != sessScope {
+		if sessScope != "" && h.QuotaScope != "" && h.QuotaScope != sessScope {
 			return false
 		}
 		ids := c.LauncherModelAliases(ctx, h.Machine, launcher, obsModel)

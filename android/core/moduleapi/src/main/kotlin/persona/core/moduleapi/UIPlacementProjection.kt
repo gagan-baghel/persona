@@ -228,7 +228,60 @@ fun UIPlacementSnapshot.visibilityTarget(
 }
 
 private fun List<UIPlacementBucket>.layers(region: UIPlacementRegion, form: UIPlacementFormFactor) =
-    form.layers.mapNotNull { scope -> firstOrNull { it.scope == scope && it.regionId == region.id } }
+    layers(region, form.layers)
+
+private fun List<UIPlacementBucket>.layers(region: UIPlacementRegion, scopes: List<UIPlacementScope>) =
+    scopes.mapNotNull { scope -> firstOrNull { it.scope == scope && it.regionId == region.id } }
+
+/** The one global scope the product-wide background-activity fold decision is written at (#36137). */
+private val globalPlacementScope = UIPlacementScope("global")
+
+/**
+ * Visibility target bound to the single [globalPlacementScope] for a product-wide leaf such as
+ * `core/message.background-activity`. That fold toggle is one global decision bridged to the canonical
+ * `assistant.main_background_folded` setting (server `ReconcileBackgroundActivityState`; the Web workbench writes
+ * `scope: "global"` too). Its edit must NOT use the form-factor client scope (`android:compact`/`android:regular`),
+ * which the hub reconciles against the global truth on read and would make the toggle bounce. The generic
+ * [visibilityTarget] stays form-scoped for every other action.
+ */
+fun UIPlacementSnapshot.globalVisibilityTarget(
+    region: UIPlacementRegion,
+    id: UIPlacementID,
+): UIPlacementVisibilityTarget? {
+    val scopes = listOf(globalPlacementScope)
+    val recommended = recommendation.baseline.layers(region, scopes)
+    if (id !in region.entries || AndroidHost !in recommended.bindingHosts(id)) return null
+    val overrides = layout.overrides.layers(region, scopes)
+    val accepted = layout.baseline.layers(region, scopes) + overrides
+    val adoptBinding = AndroidHost !in accepted.bindingHosts(id)
+    if (adoptBinding && recommendation.digest.isBlank()) return null
+    val ownEntry = overrides.firstOrNull { it.scope == globalPlacementScope }?.entries?.firstOrNull { it.id == id }
+    return UIPlacementVisibilityTarget(
+        UIPlacementTarget(globalPlacementScope, region.id, id),
+        adoptBinding,
+        // A newly bound Android action can inherit a different default from a saved Web baseline.
+        adoptVisibility = adoptBinding && layout.baseline.layers(region, scopes).visibilityOf(id)?.let {
+            it != recommended.visibilityOf(id)
+        } == true,
+        hasOverride = ownEntry?.visibility in UIPlacementVisibility.ALL,
+    )
+}
+
+/**
+ * Clear this region's global-scope visibility/order overrides for the actions it implements. The global counterpart
+ * of [restoreRegion], used by the product-wide background-activity leaf whose reset must land in `global` (#36137).
+ */
+fun UIPlacementSnapshot.restoreGlobalRegion(region: UIPlacementRegion): UIPlacementEdit? {
+    val own = layout.overrides.firstOrNull { it.regionId == region.id && it.scope == globalPlacementScope } ?: return null
+    val operations = buildList {
+        for (id in region.entries) {
+            val entry = globalVisibilityTarget(region, id) ?: continue
+            if (entry.hasOverride) add(UIPlacementClearOverride(target = entry.target, leaf = UIPlacementLeaf.Visibility))
+            if (id in own.order.orEmpty()) add(UIPlacementClearOverride(target = entry.target, leaf = UIPlacementLeaf.Order))
+        }
+    }
+    return operations.takeIf { it.isNotEmpty() }?.let(::UIPlacementBatchEdit)
+}
 
 private fun List<UIPlacementBucket>.bindingHosts(id: UIPlacementID): List<String> =
     asReversed().firstNotNullOfOrNull { bucket -> bucket.entries?.firstOrNull { it.id == id }?.binding }?.hosts.orEmpty()

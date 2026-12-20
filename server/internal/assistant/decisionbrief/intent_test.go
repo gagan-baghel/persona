@@ -1,6 +1,7 @@
 package decisionbrief
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -206,5 +207,52 @@ func TestOwnerCardClosedLimit(t *testing.T) {
 	b.End("pending", false, now.Add(cooldown))
 	if len(b.cards) != 1 || b.cards["pending"].closed.IsZero() {
 		t.Fatal("expired entries retained")
+	}
+}
+
+// A repeat in the same round is held back. The same decision in the task's next rework round, or in a raiser's next
+// round (a scheduled check's no-progress streak), is new once the earlier card closed; a pending card still holds its
+// matter in every round.
+func TestOwnerCardRounds(t *testing.T) {
+	now := time.Unix(100000, 0)
+	ctx := context.Background()
+	base := ReviewIntent("task", "Release?", "Tests passed", nil)
+	first, next := base.In(ctx, 1), base.In(ctx, 2)
+	streak := func(run string) Intent { return base.In(WithRound(ctx, run), 1) }
+	if base.In(ctx, 0) != base || base.In(WithRound(ctx, ""), 0) != base || first != base.In(ctx, 1) ||
+		first.matter != next.matter || first.Key() == next.Key() || streak("run-a").Key() == first.Key() {
+		t.Fatal("round identity")
+	}
+	check := func(i, earlier Intent, closed time.Time, pending bool, want string) {
+		t.Helper()
+		err := i.History(1, pending, now, func(int) Round {
+			return ReviewRound(earlier.Key(), now.Add(-time.Minute), closed, time.Time{}, time.Time{}, "", true, false)
+		})
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("want %q, got %v", want, err)
+		}
+	}
+	check(first, first, now, false, "recently closed")
+	check(next, first, now, false, "")
+	check(next, first, time.Time{}, true, "already pending")
+	check(streak("run-a"), streak("run-a"), now, false, "recently closed")
+	check(streak("run-b"), streak("run-a"), now, false, "")
+
+	var b Book
+	if err := b.Reserve("first", first, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Reserve("again", first, now); err == nil || !strings.Contains(err.Error(), "already pending") {
+		t.Fatalf("pending repeat: %v", err)
+	}
+	if err := b.Reserve("next", next, now); err == nil || !strings.Contains(err.Error(), "already pending") {
+		t.Fatalf("pending card in an earlier round: %v", err)
+	}
+	b.End("first", false, now)
+	if err := b.Reserve("again", first, now); err == nil || !strings.Contains(err.Error(), "recently closed") {
+		t.Fatalf("closed repeat: %v", err)
+	}
+	if err := b.Reserve("next", next, now); err != nil {
+		t.Fatal(err)
 	}
 }

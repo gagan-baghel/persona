@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -650,5 +651,134 @@ func TestFlushPeerSeenRaceDoesNotRevertConcurrentPrepareCommit(t *testing.T) {
 	FlushPeerSeen(context.Background(), ms, st)
 	if st.peers["hub-b"].FP != fpB2 || st.peers["hub-b"].FPNext != "" {
 		t.Fatalf("persisted peer after commit flush = %+v, want fp=%s fp_next=\"\"", st.peers["hub-b"], fpB2)
+	}
+}
+
+func TestDirectDuplicatePeerRecordAppliesPinsAfterRelayAndIgnoresStale(t *testing.T) {
+	_, fpB1 := genTestPinCert(t, "127.0.0.1")
+	_, fpB2 := genTestPinCert(t, "127.0.0.1")
+	_, fpEvil := genTestPinCert(t, "127.0.0.1")
+
+	st := newTestPeerMemStore()
+	peerB := db.Peer{HubID: "hub-b", Name: "B", FP: fpB1, CredentialID: "dev_b", Token: "sealed:b"}
+	st.peers["hub-b"] = peerB
+
+	ms := newTestMeshHandle()
+	(*ms.Peers)["hub-b"] = peerB
+
+	// Step 1 (B-C-A triangle race): C relays B's prepare record {epoch:1, rev:2, fp:fpB1, fp_next:fpB2} first.
+	relayedPrep := &Record{HubID: "hub-b", Name: "B", Epoch: 1, Rev: 2, FP: fpB1, FPNext: fpB2}
+	ms.Mu.Lock()
+	(*ms.Records)["hub-b"] = relayedPrep
+	ms.ApplyPeerRecordUpdate("hub-c", nil, relayedPrep)
+	ms.Mu.Unlock()
+	if (*ms.Peers)["hub-b"].FP != fpB1 || (*ms.Peers)["hub-b"].FPNext != "" {
+		t.Fatalf("relayed record from hub-c must not stage pins: %+v", (*ms.Peers)["hub-b"])
+	}
+
+	// Step 2: B delivers the identical {epoch:1, rev:2, fp:fpB1, fp_next:fpB2} directly over B's pinned link.
+	// Even though !rec.Newer(cur), ApplyDirectDuplicatePeerPins MUST stage fpB2 and queue persistence.
+	directPrep := &Record{HubID: "hub-b", Name: "B", Epoch: 1, Rev: 2, FP: fpB1, FPNext: fpB2}
+	ms.Mu.Lock()
+	cur := (*ms.Records)["hub-b"]
+	if directPrep.Newer(cur) {
+		ms.Mu.Unlock()
+		t.Fatal("expected duplicate record to satisfy !rec.Newer(cur)")
+	}
+	pinChanged := ms.ApplyDirectDuplicatePeerPins("hub-b", cur, directPrep)
+	ms.Mu.Unlock()
+	if !pinChanged {
+		t.Fatal("ApplyDirectDuplicatePeerPins failed to apply direct duplicate prepare record")
+	}
+	if (*ms.Peers)["hub-b"].FP != fpB1 || (*ms.Peers)["hub-b"].FPNext != fpB2 {
+		t.Fatalf("peer after direct duplicate prepare = %+v, want fp=%s fp_next=%s", (*ms.Peers)["hub-b"], fpB1, fpB2)
+	}
+	FlushPeerSeen(context.Background(), ms, st)
+	if st.peers["hub-b"].FP != fpB1 || st.peers["hub-b"].FPNext != fpB2 {
+		t.Fatalf("persisted peer after direct duplicate prepare = %+v", st.peers["hub-b"])
+	}
+
+	// Step 3: Even if C relayed a tampered copy of {epoch:1, rev:2} with fpEvil, B's direct copy never trusts C,
+	// and a second relayed duplicate from C cannot change pins.
+	ms.Mu.Lock()
+	if ms.ApplyDirectDuplicatePeerPins("hub-c", cur, &Record{HubID: "hub-b", Epoch: 1, Rev: 2, FP: fpB1, FPNext: fpEvil}) {
+		ms.Mu.Unlock()
+		t.Fatal("relayed duplicate from hub-c must be rejected")
+	}
+	ms.Mu.Unlock()
+
+	// Step 4: B commits {epoch:1, rev:3, fp:fpB2, fp_next:""} directly -> promotes cleanly to fpB2.
+	directCommit := &Record{HubID: "hub-b", Name: "B", Epoch: 1, Rev: 3, FP: fpB2, FPNext: ""}
+	ms.Mu.Lock()
+	prev := (*ms.Records)["hub-b"]
+	(*ms.Records)["hub-b"] = directCommit
+	ms.ApplyPeerRecordUpdate("hub-b", prev, directCommit)
+	ms.Mu.Unlock()
+	if (*ms.Peers)["hub-b"].FP != fpB2 || (*ms.Peers)["hub-b"].FPNext != "" {
+		t.Fatalf("peer after commit = %+v, want fp=%s fp_next=\"\"", (*ms.Peers)["hub-b"], fpB2)
+	}
+	FlushPeerSeen(context.Background(), ms, st)
+	if st.peers["hub-b"].FP != fpB2 || st.peers["hub-b"].FPNext != "" {
+		t.Fatalf("persisted peer after commit = %+v", st.peers["hub-b"])
+	}
+
+	// Step 5: Stale older record from B ({epoch:1, rev:1} or {epoch:0, rev:99}) MUST NOT mutate or revert pins!
+	ms.Mu.Lock()
+	cur = (*ms.Records)["hub-b"]
+	if ms.ApplyDirectDuplicatePeerPins("hub-b", cur, &Record{HubID: "hub-b", Epoch: 1, Rev: 1, FP: fpB2, FPNext: fpB1}) {
+		ms.Mu.Unlock()
+		t.Fatal("stale rev<cur.Rev direct record must be ignored")
+	}
+	if ms.ApplyDirectDuplicatePeerPins("hub-b", cur, &Record{HubID: "hub-b", Epoch: 0, Rev: 99, FP: fpB2, FPNext: fpB1}) {
+		ms.Mu.Unlock()
+		t.Fatal("stale epoch<cur.Epoch direct record must be ignored")
+	}
+	ms.Mu.Unlock()
+	if (*ms.Peers)["hub-b"].FP != fpB2 || (*ms.Peers)["hub-b"].FPNext != "" {
+		t.Fatalf("stale records mutated peer: %+v", (*ms.Peers)["hub-b"])
+	}
+}
+
+type failingFallbackPeerStore struct {
+	PeerStore
+	peersErr        error
+	updateSeenCalls int
+}
+
+func (f *failingFallbackPeerStore) Peers(context.Context) ([]db.Peer, error) { return nil, f.peersErr }
+func (f *failingFallbackPeerStore) SavePeer(context.Context, db.Peer) error  { return nil }
+func (f *failingFallbackPeerStore) UpdatePeerSeen(context.Context, string, string, []string) error {
+	f.updateSeenCalls++
+	return nil
+}
+
+func TestFlushPeerSeenFallbackReturnsErrorOnPeersFailureAndScrubsOfflinePins(t *testing.T) {
+	_, fpB1 := genTestPinCert(t, "127.0.0.1")
+	_, fpB2 := genTestPinCert(t, "127.0.0.1")
+
+	// Nit #1: When ps.Peers(ctx) errors on fallback store, FlushPeerSeen must NOT drop pin updates via UpdatePeerSeen;
+	// it must return the error and requeue the pending pin update for retry.
+	ps := &failingFallbackPeerStore{peersErr: errors.New("db unavailable")}
+	ms := newTestMeshHandle()
+	p := db.Peer{HubID: "hub-b", Name: "B", FP: fpB1, FPNext: fpB2, CredentialID: "dev_b", Token: "sealed:b"}
+	(*ms.Peers)["hub-b"] = p
+	(*ms.SeenPending)["hub-b"] = p
+
+	FlushPeerSeen(context.Background(), ms, ps)
+	if ps.updateSeenCalls != 0 {
+		t.Fatalf("fallback called UpdatePeerSeen (%d times) after Peers() error", ps.updateSeenCalls)
+	}
+	if _, requeued := (*ms.SeenPending)["hub-b"]; !requeued {
+		t.Fatal("failed fallback pin flush was not requeued in SeenPending")
+	}
+
+	// Nit #3: Offline paired peer pins scrubbed uniformly by ResolvedMemberPins.
+	fp, fpNext := ResolvedMemberPins(db.Peer{FP: fpB1, FPNext: "malformed"}, true, "", "")
+	if fp != fpB1 || fpNext != "" {
+		t.Fatalf("offline paired malformed fp_next not scrubbed: (%q, %q)", fp, fpNext)
+	}
+	fp, fpNext = ResolvedMemberPins(db.Peer{FP: fpB1, FPNext: fpB1}, true, "", "")
+	if fp != fpB1 || fpNext != "" {
+		t.Fatalf("offline paired duplicate fp_next not scrubbed: (%q, %q)", fp, fpNext)
 	}
 }
