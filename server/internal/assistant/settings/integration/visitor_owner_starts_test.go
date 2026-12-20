@@ -108,7 +108,7 @@ func (w *visitorWorld) ownersApp(id, out string, sentBefore int) {
 // the owner's Agent keeps mail_list, also after a restart.
 func TestVisitorStartsAnsweredUnderAnAppsStartReportedWithoutItsID(t *testing.T) {
 	for _, c := range []struct {
-		name, todo string
+		name, todo    string
 		reportedFirst bool
 	}{{"to-do, reported before the visitor's start", "todo_visitor", true}, {"to-do, reported while the visitor's start is under way", "todo_visitor", false},
 		{"no to-do, no results", "", true}} {
