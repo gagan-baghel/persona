@@ -129,6 +129,7 @@ func (e *Tracker) NoteExternalDataQueue(machine, session, status string, queued 
 	if e.extDataQueues == nil {
 		e.extDataQueues = map[externalDataKey]queueSeen{}
 	}
+	queued = max(queued, 0)
 	q.n, q.shows, q.at = queued, q.shows || queued > 0, now
 	e.extDataQueues[key] = q
 	if !q.shows {
