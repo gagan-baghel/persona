@@ -931,11 +931,11 @@ func sortNewestFirst(list []proto.Session) {
 		}
 	}
 }
-func (m quickMeta) turnOpen() bool { return m.claudeTurn && !m.turnClosed }
+func (m quickMeta) claudeTurnOpen() bool { return m.claudeTurn && !m.turnClosed }
 func (n *Node) claudeTranscriptOpen(id, path string, pass *codexListPass) bool {
 	p := cmp.Or(path, n.transcriptPathIn(id, pass))
 	st, err := pass.stat(p)
-	return p != "" && err == nil && n.meta(p, st).turnOpen()
+	return p != "" && err == nil && n.meta(p, st).claudeTurnOpen()
 }
 func (n *Node) decorate(s *proto.Session) { n.decorateIn(s, nil) }
 
