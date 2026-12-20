@@ -235,29 +235,34 @@ func TestTheSameTextSentAgainTakesAPlaceOfItsOwn(t *testing.T) {
 	}
 }
 
-// The owner's message from an app goes in while the manager has not seen the turn running ahead of it yet, and the
-// runtime queues it. The node reports that it queued it (session.send answered queued, for any sender's message), and
-// whether that report comes before or after a third-party message sent behind it is marked, the owner's message takes
-// its place ahead of the message: the message keeps its mark for its own turn, and the turn after it asks nothing.
+// The owner's messages from an app go in while the manager has not seen the turn running ahead of them yet, and the
+// runtime queues them. The node reports each as queued (session.send answered queued, whoever sent it), and whether
+// those reports come before or after a third-party message sent behind them is marked, each takes its place ahead of
+// the message: the message keeps its mark for its own turn, after both of theirs, and the turn after it asks nothing.
 func TestAnAppMessageQueuedBehindAnUnseenTurnKeepsTheMarkBehindIt(t *testing.T) {
 	for _, late := range []bool{false, true} {
-		t.Run(fmt.Sprintf("report_after_the_message=%v", late), func(t *testing.T) {
+		t.Run(fmt.Sprintf("reports_after_the_message=%v", late), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			svc, hub, _, _ := relayService(t, relayAnswers{})
 			listedQueue(svc, hub, proto.StatusIdle)
-			queued := json.RawMessage(`{"session_id":"main-sess","client_msg_id":"app-owner","queued":true}`)
-			sendOwnerText(t, ctx, svc, "app-owner", "owner message while the turn ahead is not listed yet")
-			if !late {
-				svc.NodeEvent("server", "session.turn", queued)
+			report := func(id string) {
+				svc.NodeEvent("server", "session.turn", json.RawMessage(`{"session_id":"main-sess","client_msg_id":"`+id+`","queued":true}`))
+			}
+			for _, id := range []string{"app-owner-1", "app-owner-2"} {
+				sendOwnerText(t, ctx, svc, id, "owner message "+id)
+				if !late {
+					report(id)
+				}
 			}
 			sendQuote(t, ctx, svc, "quote-1")
 			if late {
-				svc.NodeEvent("server", "session.turn", queued)
+				report("app-owner-1")
+				report("app-owner-2")
 			}
-			for i, want := range []bool{true, true, true, false} { // the turn ahead, the owner's, the message's own, the next
+			for i, want := range []bool{true, true, true, true, false} { // the turn ahead, the owner's two, the message's own, the next
 				if got := turnAsks(t, ctx, svc, hub, fmt.Sprintf("ix_app_owner_%d", i)); got != want {
-					t.Fatalf("turn %d (the turn ahead, the owner's, the message's own, the next) asked the owner: %v, want %v", i, got, want)
+					t.Fatalf("turn %d (the turn ahead, the owner's two, the message's own, the next) asked the owner: %v, want %v", i, got, want)
 				}
 			}
 		})
