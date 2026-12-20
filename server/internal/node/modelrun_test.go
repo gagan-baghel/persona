@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec"
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/agygeminidir"
@@ -719,6 +721,20 @@ func TestModelRunRejectsUnsupportedAgent(t *testing.T) {
 	}
 }
 
+// A launcher the discovery evidence names as a family outside the closed set is
+// a typed miss: model.run refuses before it starts anything and never silently
+// downgrades the unknown name to the Claude default driver.
+func TestModelRunRejectsUnknownFamilyTyped(t *testing.T) {
+	fakeModelRunCLIHome(t, "grok", "grok", "echo should-not-run\n")
+	_, err := runModel(t, proto.ModelRunParams{Launcher: "grok", Prompt: "ping"})
+	if err == nil || !strings.Contains(err.Error(), "can't answer these requests") {
+		t.Fatalf("expected unknown-family guidance refusal, got: %v", err)
+	}
+	if !errors.Is(err, agentexec.ErrUnknownLauncher) {
+		t.Fatalf("refusal must wrap the typed agentexec.ErrUnknownLauncher, got: %v", err)
+	}
+}
+
 // Regression test (#12043 P2): structured NDJSON stdout events whose model text contains "authentication required" or
 // "waiting for authentication" must never trigger early interactive-auth cancellation; once a complete SUCCESS result
 // has been emitted, it also wins deterministically even if a subsequent non-JSON diagnostic triggers early auth cancel.
@@ -797,7 +813,7 @@ func TestModelRunAgyFirstCancellationDeterminesOutcome(t *testing.T) {
 				cancelParent(context.DeadlineExceeded)
 			}
 			timeout := &rpc.Error{Code: proto.CodeModelRunTimeout}
-			answer, err := runAgyModelCommand(ctx, onAuth, cmd, proto.ModelRunParams{Launcher: "agy"}, timeout)
+			answer, err := runAgyModelCommandIn(ctx, onAuth, cmd, proto.ModelRunParams{Launcher: "agy"}, "", timeout)
 			if context.Cause(parent) != context.DeadlineExceeded || runCode(err) != tc.wantCode ||
 				(tc.wantCode == "" && (err != nil || answer.Text != "ok")) {
 				t.Fatalf("parent=%v answer=%q code=%q (want %q) err=%v", context.Cause(parent), answer.Text, runCode(err), tc.wantCode, err)
@@ -830,7 +846,7 @@ func TestModelRunAgyDeadlineReleasesInheritedOutput(t *testing.T) {
 	cmd.SysProcAttr = osproc.SessionGroupAttr()
 	cmd.Stdin = gate
 	var watchdog *time.Timer
-	out, _ := runWithEarlyAuthDetect(ctx, cancel, cmd, func(line string) bool {
+	out, _ := modelpool.RunWithEarlyAuthDetect(ctx, cancel, cmd, func(line string) bool {
 		if line == "holding" && setupGuard.Stop() {
 			// Start the cancellation and the regression guard only once the child owns stdout.
 			timer := time.AfterFunc(20*time.Millisecond, func() { cancel(context.DeadlineExceeded) })
@@ -894,10 +910,10 @@ printf '\n'
 		n, _ := runtimeNode(t)
 		n.home = home
 		const builtinInst = "builtin-agy-test-1"
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = builtinInst
-		n.runtimeHost.agy.bin = fakeAgyBin
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = builtinInst
+		n.runtimeHost.agy().bin = fakeAgyBin
+		n.runtimeHost.agy().mu.Unlock()
 
 		dialRuntime(t, n, map[string]any{
 			"runtime":  "agy",
@@ -1165,9 +1181,9 @@ printf '\n'
 
 	n, _ := runtimeNode(t)
 	n.home = home
-	n.runtimeHost.agy.mu.Lock()
-	n.runtimeHost.agy.bin = fakeAgyBin
-	n.runtimeHost.agy.mu.Unlock()
+	n.runtimeHost.agy().mu.Lock()
+	n.runtimeHost.agy().bin = fakeAgyBin
+	n.runtimeHost.agy().mu.Unlock()
 
 	reset := func(mode string) {
 		_ = os.Remove(argvLog)

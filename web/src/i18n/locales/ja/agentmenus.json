@@ -1,5 +1,8 @@
 {
   "back_to_chat": "チャットに戻る",
+  "keep_in_unread": "未読に戻す",
+  "kept_in_unread": "未読に戻しました",
+  "keep_in_unread_failed": "未読に戻せませんでした：{error}",
   "mark_seen": "確認済みにする",
   "unpin": "固定を解除",
   "pin": "固定",

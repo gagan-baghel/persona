@@ -49,15 +49,20 @@ enum RecordingDayCatchUp {
         schedule()
     }
 
-    /// The task's work: transcription first (the upload sends its text), then the upload, then retention. True when work
-    /// is left for another run. Also the DEBUG `-openDayCatchUp YES` launch, where the simulator never runs the task.
+    /// The task's work: transcription first (the upload sends its text), then text upload, then reconcile remote
+    /// staging/upload flags and drain opt-in audio upload, then retention. True when work is left for another run.
+    /// Also the DEBUG `-openDayCatchUp YES` launch, where the simulator never runs the task.
     static func catchUp() async -> Bool {
         await RecordingDayTranscriber.shared.drain()
         guard !Task.isCancelled else { return true }
-        let unsent = await RecordingDaySync.shared.drain()
+        let unsentText = await RecordingDaySync.shared.drain()
+        guard !Task.isCancelled else { return true }
+        await RecordingSync.shared.reconcileNow()
+        guard !Task.isCancelled else { return true }
+        let unsentAudio = await RecordingDayAudioSync.shared.drain()
         guard !Task.isCancelled else { return true }
         await RecordingDayKeeper.shared.run(force: true)
-        return unsent || RecordingDayTranscriber.shared.hasWork
+        return unsentText || unsentAudio || RecordingDayTranscriber.shared.hasWork
     }
 
     private static func run(_ task: BGTask) {

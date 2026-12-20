@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import type { BackgroundTask, Session } from "../../lib/types";
-import { QueuePanel, type QueuePanelProps } from "./QueuePanel";
+import { QueuePanel, type QueuePanelProps } from "../shell/chat/QueuePanel";
 
 let host: HTMLDivElement;
 let root: Root;

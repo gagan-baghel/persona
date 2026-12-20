@@ -3,14 +3,15 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/reviewgate"
+	"github.com/nwverse/persona/server/internal/assistant/task/supervision"
 	"github.com/nwverse/persona/server/internal/conversationlog/logread"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -23,9 +24,8 @@ const (
 	// Bound the historical wake search and page reads within the delivery timeout.
 	ownerResultWakeSearchLimit   = 32
 	ownerResultWakeMaxCandidates = 4
-	ownerResultRoundMaxPages     = 4               // Up to 2,000 items in one supervision round.
-	ownerResultFallbackMaxPages  = 16              // Older history without durable coverage.
-	ownerResultTimestampSkew     = 5 * time.Minute // Allow small backward clock steps.
+	ownerResultRoundMaxPages     = 4  // Up to 2,000 items in one supervision round.
+	ownerResultFallbackMaxPages  = 16 // Older history without durable coverage.
 )
 
 type ownerResultWakeSearchStore interface {
@@ -146,7 +146,7 @@ func (s *Service) ownerResultDelivery(ctx context.Context, self string, t Todo, 
 	}
 	turn, _ := s.turnOf(ctx, t.ID)
 	agents, gone, archived, ok := s.ownerResultAgents(ctx, t, turn)
-	if !ok || !taskAgentsSettledCurrent(t, s.proveStoppedAgents(ctx, currentTaskAgents(agents, gone)), gone) {
+	if !ok || !taskAgentsSettledCurrent(t, s.proveStoppedAgents(ctx, t, currentTaskAgents(agents, gone)), gone) {
 		return nil
 	}
 	delivery.archived = archived
@@ -235,7 +235,7 @@ func (s *Service) ownerResultAgents(ctx context.Context, t Todo, turn taskTurn) 
 // wait for it, and its persisted last turn must close through the same proof
 // required of a listed session (or an exact unnamed turnDone receipt).
 func (s *Service) ownerResultArchivedAgent(ctx context.Context, t Todo, link TodoAgent, turn taskTurn) (ownerResultArchivedProof, bool) {
-	if s.physicalDevices() == nil || !s.physicalSessionMissing(ctx, link.MachineID, link.SessionID) ||
+	if s.logicalHistory().PhysicalDevices() == nil || !s.logicalHistory().PhysicalSessionMissing(ctx, link.MachineID, link.SessionID) ||
 		s.ownerResultArchivedInteractionPending(link.MachineID, link.SessionID) {
 		return ownerResultArchivedProof{}, false
 	}
@@ -334,11 +334,11 @@ func (s *Service) ownerResultHistory(ctx context.Context, machine, conversation 
 		if replyID != "" || !more {
 			break
 		}
-		hasRound := hasSupervisionRoundInput(items)
+		hasRound := supervision.HasSupervisionRoundInput(items)
 		if turn == "" && (supervising || hasRound) {
 			break
 		}
-		if hasRound && ownerResultPagePredates(page.Items, after) {
+		if hasRound && supervision.OwnerResultPagePredates(page.Items, after) {
 			cutoff = true
 			break
 		}
@@ -350,7 +350,7 @@ func (s *Service) ownerResultHistory(ctx context.Context, machine, conversation 
 	if replyID, durableComplete, aborted = s.ownerResultDurableWakeReply(ctx, machine, conversation, history, before, after, turn); replyID != "" || aborted || durableComplete || ctx.Err() != nil {
 		return replyID, supervising
 	}
-	carry := ownerResultPrefixBeforeFirstInput(items)
+	carry := supervision.OwnerResultPrefixBeforeFirstInput(items)
 	for range ownerResultFallbackMaxPages {
 		if ctx.Err() != nil {
 			break
@@ -385,10 +385,10 @@ func (s *Service) ownerResultHistory(ctx context.Context, machine, conversation 
 		if !more {
 			break
 		}
-		if hasSupervisionRoundInput(page.Items) && ownerResultPagePredates(page.Items, after) {
+		if supervision.HasSupervisionRoundInput(page.Items) && supervision.OwnerResultPagePredates(page.Items, after) {
 			break
 		}
-		carry = ownerResultPrefixBeforeFirstInput(window)
+		carry = supervision.OwnerResultPrefixBeforeFirstInput(window)
 		before = first
 	}
 	return "", supervising
@@ -405,13 +405,13 @@ type ownerResultDurableTarget struct {
 }
 
 func (s *Service) ownerResultDurableWakeReply(ctx context.Context, machine, conversation, history string, before int, after time.Time, turn proto.TaskResultTurnID) (replyID string, durableComplete, aborted bool) {
-	if history == "" || !ownerResultNeedleSafe(string(turn)) {
+	if history == "" || !supervision.OwnerResultNeedleSafe(string(turn)) {
 		return "", false, false
 	}
 	var histStore conversationHistoryStore
 	var targets []ownerResultDurableTarget
 	isLogical := false
-	if logicalStore, ok := s.store().(logicalConversationStore); ok {
+	if logicalStore, ok := s.store().(logicalhistory.LogicalConversationStore); ok {
 		c, err := s.physicalLogicalConversation(ctx, logicalStore, machine, conversation)
 		if err != nil {
 			return "", false, false
@@ -633,19 +633,11 @@ func (s *Service) ownerResultRoundReply(ctx context.Context, machine, conversati
 		return "", true
 	}
 	roundItems := accumulated[wakeIdx:]
-	if !ownerResultItemsSafe(roundItems, true) {
+	if !supervision.OwnerResultItemsSafe(roundItems, true) {
 		return "", true
 	}
 	replyID, _ = transcript.AssistantReplyDelivery(roundItems, after, conversation, turn)
 	return replyID, true
-}
-
-func ownerResultNeedleSafe(s string) bool {
-	if s == "" {
-		return false
-	}
-	raw, err := json.Marshal(s)
-	return err == nil && len(raw) == len(s)+2 && raw[0] == '"' && raw[len(raw)-1] == '"' && string(raw[1:len(raw)-1]) == s
 }
 
 func ownerResultMatchesWakeItem(it proto.Item, conversation string, after time.Time, turn proto.TaskResultTurnID) bool {
@@ -660,43 +652,6 @@ func ownerResultMatchesWakeItem(it proto.Item, conversation string, after time.T
 		source.TaskResultTurnID == turn && source.ConversationID == conversation
 }
 
-func hasSupervisionRoundInput(items []proto.Item) bool {
-	for i := range items {
-		if transcript.IsSupervisionRoundInput(items, i) {
-			return true
-		}
-	}
-	return false
-}
-
-func ownerResultPrefixBeforeFirstInput(items []proto.Item) []proto.Item {
-	for i := range items {
-		if transcript.IsSupervisionRoundInput(items, i) {
-			if i == 0 {
-				return nil
-			}
-			return items[:i]
-		}
-	}
-	return items
-}
-
-func ownerResultPagePredates(items []proto.Item, after time.Time) bool {
-	if after.IsZero() {
-		return false
-	}
-	var maxTS time.Time
-	for _, it := range items {
-		if it.TS.After(maxTS) {
-			maxTS = it.TS
-		}
-		if it.Fold != nil && it.Fold.Until.After(maxTS) {
-			maxTS = it.Fold.Until
-		}
-	}
-	return !maxTS.IsZero() && maxTS.Before(after.Add(-ownerResultTimestampSkew))
-}
-
 // ownerResultPageIntegrityOK verifies page-level coverage and freshness: real coverage gaps,
 // offline/fallback snapshots, and external partial responses stay fail-closed.
 func ownerResultPageIntegrityOK(page historyPage, meta *historyPageMeta) bool {
@@ -706,58 +661,10 @@ func ownerResultPageIntegrityOK(page historyPage, meta *historyPageMeta) bool {
 	return !page.Partial || meta != nil && meta.observed && !meta.coveragePartial && meta.payloadIncomplete
 }
 
-// ownerResultItemsSafe verifies every incomplete item in items is a truncated payload that
-// cannot affect reply, round, or turn-boundary classification.
-func ownerResultItemsSafe(items []proto.Item, checkSupervisionTools bool) bool {
-	var uses map[string]proto.Item
-	if checkSupervisionTools {
-		uses = make(map[string]proto.Item)
-		for _, it := range items {
-			if it.Kind == proto.KindToolUse && it.ToolUseID != "" {
-				uses[it.ToolUseID] = it
-			}
-		}
-	}
-	for _, it := range items {
-		if it.Stored == nil || it.Stored.Complete {
-			continue
-		}
-		if !ownerResultIncompleteItemSafe(it, uses, checkSupervisionTools) {
-			return false
-		}
-	}
-	return true
-}
-
 // ownerResultPageUsable checks payload safety independently of page coverage: truncated
 // items can affect reply, round, or turn-boundary classification even when Partial is false.
 func ownerResultPageUsable(page historyPage, meta *historyPageMeta, checkSupervisionTools bool) bool {
-	return ownerResultPageIntegrityOK(page, meta) && ownerResultItemsSafe(page.Items, checkSupervisionTools)
-}
-
-func ownerResultIncompleteItemSafe(it proto.Item, uses map[string]proto.Item, checkSupervisionTools bool) bool {
-	if it.Wake || it.SupervisionUser || it.Injected != nil || it.Fold != nil {
-		return false
-	}
-	switch it.Kind {
-	case proto.KindToolResult:
-		if !checkSupervisionTools || it.ToolUseID == "" {
-			return true
-		}
-		use, ok := uses[it.ToolUseID]
-		return ok && !transcript.ToolUseMayAffectSupervision(use)
-	case proto.KindToolUse:
-		if !checkSupervisionTools {
-			return true
-		}
-		return !transcript.ToolUseMayAffectSupervision(it)
-	case proto.KindThinking:
-		return true
-	case proto.KindImage, proto.KindVisualization:
-		return it.FullSize == 0 && it.Stored != nil && it.Stored.SourceBytes <= logwire.MaxItemBytes
-	default:
-		return false
-	}
+	return ownerResultPageIntegrityOK(page, meta) && supervision.OwnerResultItemsSafe(page.Items, checkSupervisionTools)
 }
 
 func (d *ownerResultDelivery) messageID() string {
@@ -786,7 +693,7 @@ func (d *ownerResultDelivery) current(s *Service, t Todo) bool {
 		return false
 	}
 	for _, observed := range d.agents {
-		current, ok := s.nodeSessionNoDB(observed.Machine, observed.Session)
+		current, ok := s.logicalHistory().NodeSessionNoDB(observed.Machine, observed.Session)
 		if !ok || current.Starting || lookOf(current) != observed {
 			return false
 		}
@@ -796,7 +703,7 @@ func (d *ownerResultDelivery) current(s *Service, t Todo) bool {
 		// have a known list that omits the archived session; any reappearance,
 		// disconnect, reconnection grace or newly pending interaction refuses.
 		if proof.end.At.IsZero() ||
-			!physicalSessionUnlisted(s.physicalDevices(), proof.row.MachineID, proof.row.SessionID) ||
+			!logicalhistory.PhysicalSessionUnlisted(s.logicalHistory().PhysicalDevices(), proof.row.MachineID, proof.row.SessionID) ||
 			s.ownerResultArchivedInteractionPending(proof.row.MachineID, proof.row.SessionID) {
 			return false
 		}

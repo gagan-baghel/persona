@@ -43,31 +43,13 @@ func (s *Service) decorateWork(mid string, sess *proto.Session, asking map[strin
 // "Just finished", #9751). One a /loop wakes again is Waiting instead.
 func justFinished(sess proto.Session, since time.Time) bool {
 	w := sess.Work
-	return sess.State == proto.StateIdle && w != nil && w.Phase == proto.WorkDone && sess.Loop == nil && endedAt(sess).After(since)
+	return sess.State == proto.StateIdle && w != nil && w.Phase == proto.WorkDone && sess.Loop == nil && fleetstate.EndedAt(sess).After(since)
 }
 
 // endedAt is when the turn sess's work is about ended: the triage's own record of it, else the session's update time
 // (when the turn finished, agentState).
-func endedAt(sess proto.Session) time.Time {
-	if sess.Work != nil && !sess.Work.TurnAt.IsZero() {
-		return sess.Work.TurnAt
-	}
-	return sess.UpdatedAt
-}
 
 // finishedDue is when the first of list's Just finished rows runs out of its window, zero when none is.
-func finishedDue(list []proto.Session, window time.Duration) time.Time {
-	var due time.Time
-	for _, sess := range list {
-		if sess.Work == nil || !sess.Work.JustFinished {
-			continue
-		}
-		if at := endedAt(sess).Add(window); due.IsZero() || at.Before(due) {
-			due = at
-		}
-	}
-	return due
-}
 
 // noteFinishedDue keeps when machine's list, as decorated to be told, has its first Just finished row run out (zero:
 // none has one).

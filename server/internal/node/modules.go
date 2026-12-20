@@ -1,10 +1,14 @@
 package node
 
 import (
+	"context"
+	"encoding/json"
 	"sync/atomic"
 
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/node/screenport"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // hubModules is the run-time module switch as this computer's hub announced it (node.configure's hub_features, by the
@@ -45,6 +49,7 @@ func (n *Node) applyHubModules(features []string) {
 
 	if !screenport.On(nodeModules()) {
 		n.endScreenLinks()
+		screenport.EndAll(n.media)
 	}
 	if wasOn != on {
 		select {
@@ -80,4 +85,68 @@ func (n *Node) endScreenLinks() {
 	if n.links != nil {
 		n.links.EndAll()
 	}
+}
+
+// nodeScreenHost adapts the live Node to screenport.Host for the screen-share module's per-node service. Every method
+// reads n lazily: n.streams is created when the node starts serving, after New builds the media service.
+type nodeScreenHost struct{ n *Node }
+
+func (h *nodeScreenHost) Logf() func(string, ...any) {
+	if h.n.logger != nil {
+		return h.n.logger.Printf
+	}
+	return func(string, ...any) {}
+}
+
+func (h *nodeScreenHost) Streams() screenport.StreamHost { return h.n.streams }
+
+func (h *nodeScreenHost) AwakeWatch() func() { return awake.watch() }
+
+func (h *nodeScreenHost) Session(pair string) screenport.Session { return h.n.screenSession(pair) }
+
+// screenMedia returns the per-node screen-share media service when this build has the module and the hub has it on;
+// nil in a trimmed build or after the switch turns it off. Callers treat nil as "plain RFB relay only".
+func (n *Node) screenMedia() screenport.Media {
+	if n.media == nil || !screenport.MediaOn(nodeModules()) {
+		return nil
+	}
+	return n.media
+}
+
+// screenDial is the screen.dial dispatch. With the module present it delegates to the typed Media service; without it
+// (tag-cut build or hub switch off) it returns the same video_unavailable the node used to return off macOS.
+func (n *Node) screenDial(ctx context.Context, params json.RawMessage) (any, error) {
+	if m := n.screenMedia(); m != nil {
+		return m.Dial(ctx, params)
+	}
+	return nil, &rpc.Error{Code: "video_unavailable", Message: "no live-screen video helper on this node"}
+}
+
+// screenPhone is the screen.phone dispatch; without the module it returns the same unavailable the node used to return
+// off a Mac / without Phone Screen.
+func (n *Node) screenPhone(ctx context.Context, params json.RawMessage) (any, error) {
+	if m := n.screenMedia(); m != nil {
+		return m.Phone(ctx, params)
+	}
+	return nil, &rpc.Error{Code: "unavailable", Message: "phone screen needs a Mac"}
+}
+
+// screenVideoStatus is the computer/browser screen_video status through the module's Status port; nil when the
+// screen-share module is absent or switched off. screen_input stays a core status (inputhelper.go).
+func screenVideoStatus(ctx context.Context) *proto.ScreenVideo {
+	st := screenport.StatusFor(nodeModules())
+	if st == nil {
+		return nil
+	}
+	return st.Video(ctx)
+}
+
+// phoneScreenStatus is the phone_screen status through the module's Status port, sharing the core Input preflight
+// cache via screenport.InputHost.
+func phoneScreenStatus(ctx context.Context) *proto.PhoneScreen {
+	st := screenport.StatusFor(nodeModules())
+	if st == nil {
+		return nil
+	}
+	return st.Phone(ctx)
 }

@@ -94,7 +94,42 @@ class HttpTasksApiTodoDetailExtrasTest {
             assertEquals("POST", postReq.method)
             val delReq = server.takeRequest()
             assertEquals("DELETE", delReq.method)
-            assertEquals("/api/v1/todos/t-drop", delReq.path)
+            assertEquals("/api/v1/tasks/t-drop", delReq.path)
+        }
+    }
+
+    @Test
+    fun createTodoWithImagesRollbackTwinFallsBackToTodosWithExplicitOwner() = runBlocking {
+        MockWebServer().use { server ->
+            val api = apiFor(server)
+            // POST accepts the images payload but the persisted record omits them.
+            server.enqueue(
+                MockResponse().setBody(
+                    """{"todo":{"id":"t-drop-owner","manager":"mgr-rollback","title":"Dropped"}}""",
+                ),
+            )
+            // N-1 hub has no /tasks delete twin: provable router 404 -> one /todos retry.
+            server.enqueue(MockResponse().setResponseCode(404).setBody("Not Found"))
+            server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+            try {
+                api.createTodoWithImages(
+                    title = "Dropped",
+                    images = listOf(TodoImageUpload(id = "img-1", mime = "image/png", data = "iVBORw==", name = "shot.png")),
+                )
+                fail("Expected TodoImagesNotSavedException")
+            } catch (e: TodoImagesNotSavedException) {
+                assertFalse(e.cleanupFailed)
+            }
+            server.takeRequest() // POST /todos
+            val primary = server.takeRequest()
+            assertEquals("DELETE", primary.method)
+            assertEquals("/api/v1/tasks/t-drop-owner", primary.path)
+            assertEquals("mgr-rollback", primary.getHeader(ManagerHeader))
+            val legacy = server.takeRequest()
+            assertEquals("DELETE", legacy.method)
+            assertEquals("/api/v1/todos/t-drop-owner", legacy.path)
+            assertEquals("mgr-rollback", legacy.getHeader(ManagerHeader))
+            assertEquals(3, server.requestCount)
         }
     }
 

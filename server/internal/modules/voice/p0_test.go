@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -238,6 +239,17 @@ func hubServer(t *testing.T, seen *[]string) *hubClient {
 			http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
 		case r.URL.Path == "/api/v1/assistant":
 			_ = json.NewEncoder(w).Encode(map[string]any{"timezone": "Asia/Shanghai"})
+		case r.URL.Path == "/api/v1/tasks":
+			// The current contract honors include=owner_rows and marks the page.
+			w.Header().Set(ext.TaskOwnerRowsHeader, "1")
+			due := time.Date(2026, 12, 18, 1, 0, 0, 0, time.UTC) // 09:00 in Asia/Shanghai
+			_ = json.NewEncoder(w).Encode(map[string]any{"tasks": []map[string]any{
+				{"id": "t1", "title": "Book flights", "due_at": due},
+				{"id": "t2", "title": "Done thing", "done_at": due},
+				{"id": "t3", "title": "Pick a venue", "ask_pending": true},
+			}})
+		case r.URL.Path == "/api/v1/modules/personal-todos/items":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{}})
 		case r.URL.Path == "/api/v1/todos":
 			due := time.Date(2026, 12, 18, 1, 0, 0, 0, time.UTC) // 09:00 in Asia/Shanghai
 			_ = json.NewEncoder(w).Encode(map[string]any{"todos": []map[string]any{
@@ -287,8 +299,8 @@ func TestQuickReadTools(t *testing.T) {
 		t.Fatalf("schedule_list: %s", out)
 	}
 	want := []string{"GET /api/v1/kb-search?q=launch+owner&results=1", "GET /api/v1/kb/projects/launch", "GET /api/v1/kb/projects/gone",
-		"GET /api/v1/todos?closed_limit=1", "GET /api/v1/assistant",
-		"GET /api/v1/todos?closed_limit=1",
+		"GET /api/v1/tasks?include=owner_rows&limit=200", "GET /api/v1/modules/personal-todos/items", "GET /api/v1/assistant",
+		"GET /api/v1/tasks?include=owner_rows&limit=200", "GET /api/v1/modules/personal-todos/items",
 		"GET /api/v1/assistant/followups", "GET /api/v1/assistant"}
 	if !slices.Equal(seen, want) {
 		t.Fatalf("hub calls %q, want %q", seen, want)

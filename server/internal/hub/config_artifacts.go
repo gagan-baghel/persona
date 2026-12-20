@@ -9,15 +9,15 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/hub/artifactcsp"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 )
 
 const (
 	artifactModePath = "path"
 
-	artifactNetOffline  = artifactcsp.Offline
-	artifactNetStandard = artifactcsp.Standard
-	artifactNetOpen     = artifactcsp.Open
+	artifactNetOffline  = artifactrules.CSPOffline
+	artifactNetStandard = artifactrules.CSPStandard
+	artifactNetOpen     = artifactrules.CSPOpen
 )
 
 // ArtifactsConfig configures public static web-page publishing on a dedicated,
@@ -146,6 +146,13 @@ func (c ArtifactsLimitsConfig) effective() ArtifactsLimitsConfig {
 		d.MaxPreviewStateKeys = c.MaxPreviewStateKeys
 	}
 	return d
+}
+
+// artifactBundleLimits projects the effective quota config onto the pure bundle-rules Limits value object. The
+// bundle rules own no defaults; this keeps the same effective() defaults the moved root functions applied.
+func artifactBundleLimits(c ArtifactsLimitsConfig) artifactrules.Limits {
+	e := c.effective()
+	return artifactrules.NewLimits(e.MaxSiteBytes, e.MaxFileBytes, e.MaxFilesPerSite)
 }
 
 func defaultArtifactCDNHosts() []string {

@@ -3,6 +3,7 @@
 // instant) and is not resized (display:none would make xterm measure 100px and resize the pane, as in TerminalPage);
 // the chat keeps its scroll position and what was typed. Switching crossfades with a short slide.
 import { cx, EASE } from "../../ui/atoms";
+import { KeptPanelShownContext, useKeptPanelShown } from "../KeptPanelShown";
 
 const MS = 200;
 
@@ -24,6 +25,7 @@ export function ViewLayer({
   layerRef?: React.Ref<HTMLDivElement>;
   children: React.ReactNode;
 }) {
+  const parentShown = useKeptPanelShown();
   if (bare) return <>{children}</>;
   return (
     <div
@@ -37,7 +39,7 @@ export function ViewLayer({
         on ? cx("translate-none opacity-100", enter && "starting:translate-x-3 starting:opacity-0") : cx("pointer-events-none invisible opacity-0", from === "start" ? "-translate-x-3" : "translate-x-3"),
       )}
     >
-      {children}
+      <KeptPanelShownContext.Provider value={parentShown && on}>{children}</KeptPanelShownContext.Provider>
     </div>
   );
 }

@@ -58,7 +58,7 @@ var (
 
 func (s *Service) inboxSuggestionRoutes() {
 	s.handle("POST /api/v1/inbox/{id}/suggestion", func(w http.ResponseWriter, r *http.Request) {
-		if !s.inboxUp(w, r) {
+		if !inboxItemUp(s, w, r) {
 			return
 		}
 		var in suggestionReq
@@ -68,6 +68,9 @@ func (s *Service) inboxSuggestionRoutes() {
 		}
 		if key := inboxreconcile.ValidateSuggestionAction(in.Action, in.Text); key != "" {
 			apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish(key))
+			return
+		}
+		if !inboxcontext.CheckExtensionSuggestionConfirm(w, r, in.Action, suggestConfirm) {
 			return
 		}
 		if in.SelectedSender != "" && !ownFullDevice(r) {
@@ -384,7 +387,7 @@ func (s *Service) actOnSuggestion(ctx context.Context, id string, in suggestionR
 		b.setHandling(it, HandlingDone, "", now)
 		b.file(it, now, "user")
 	case g.Kind == SuggestHandoff:
-		delete(b.listMemo.kept, it.ID)
+		b.listMemo.forget(it.ID)
 	default:
 		b.chainAdd(it, confirmedEntry(l, text, edited, now))
 	}

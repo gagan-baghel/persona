@@ -3,7 +3,7 @@ import { t } from "../../i18n";
 import { AGENT_ARCHIVES_FEATURE, listArchived } from "../../lib/agent-archives";
 import { errorText } from "../../lib/api";
 import { CompleteSessions } from "../../lib/complete-sessions";
-import { isAgentIntroduced } from "../../lib/agent-filter";
+import { isAgentOrigin } from "../../lib/agent-filter";
 import { useHerdrTabName } from "../../lib/agents-display";
 import { agentSearchHit } from "../../lib/agent-search";
 import { activityOf, isStoppedAgent, sessionCan, sessionTitle } from "../../lib/format";
@@ -25,7 +25,7 @@ export type PickerAgent = { choice: AgentChoice; pinned: boolean; session: Sessi
 /** null hides a row entirely. Only readable rows can explain why they cannot take a hand-off. */
 function agentAvailability(s: Session, machine: Machine | undefined, owner?: string): string | null {
   if (!machine || !sameManager(machine.manager, owner) || !sameManager(s.manager, owner) || !s.session_id ||
-      s.assistant || s.hidden_by_directory || s.deleted || s.folded_under || isAgentIntroduced(s) || !sessionCan(s, "read")) return null;
+      s.assistant || s.hidden_by_directory || s.deleted || s.folded_under || isAgentOrigin(s) || !sessionCan(s, "read")) return null;
   if (s.archived) return t("inbox-quick.archived");
   // The same stop evidence as relaypriority.A2AStopped. Idle retirement alone is not an explicit stop.
   const cause = s.capabilities && "stop_cause" in s.capabilities ? s.capabilities.stop_cause : undefined;

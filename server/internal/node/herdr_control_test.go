@@ -169,7 +169,7 @@ func waitCalls(t *testing.T, f *fakeHerdr, method string, n int) {
 // waitReports waits until the resume report for pane has completed its per-pane turn. It follows the actual
 // asynchronous work rather than sleeping for a guessed amount of time before asserting that nothing was sent.
 func waitReports(n *Node, pane string) {
-	unlock := n.resumes.lock(pane)
+	unlock := n.resumes.Lock(pane)
 	unlock()
 }
 

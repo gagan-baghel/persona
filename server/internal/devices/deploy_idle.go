@@ -60,6 +60,7 @@ func (m *Machine) listForUpdate(ctx context.Context, handoff bool) (sessions []p
 	}
 	var list struct {
 		Sessions   []proto.Session `json:"sessions"`
+		Incomplete bool            `json:"incomplete"`
 		UpdateBusy *bool           `json:"update_busy"` // the node's own commit check (node_update_idle)
 	}
 	snapshot := new(sessionSnapshot)
@@ -69,7 +70,7 @@ func (m *Machine) listForUpdate(ctx context.Context, handoff bool) (sessions []p
 	if err != nil {
 		return nil, nil, explain(i18n.Err("devices-deploy.idle_check_failed", i18n.Args{"err": err.Error()}), err)
 	}
-	sessions, accepted := m.acceptSessionsList(snapshot, list.Sessions, false)
+	sessions, accepted := m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, !list.Incomplete, false)
 	m.mu.Lock()
 	ownCheck := nodeHas(m.info, nodeproto.NodeUpdateIdle) && list.UpdateBusy != nil
 	m.mu.Unlock()

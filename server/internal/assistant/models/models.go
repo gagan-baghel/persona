@@ -11,6 +11,8 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
+	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
+	"github.com/nwverse/persona/server/internal/assistant/models/staleread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -61,6 +63,7 @@ type ModelProvider struct {
 	Machines        []string                `json:"machines,omitempty"`
 	Hidden          bool                    `json:"hidden,omitempty"`
 	HasKey          bool                    `json:"has_key,omitempty"`
+	Fallbacks       []proto.FallbackTarget  `json:"fallbacks,omitempty"`
 	PermissionModes proto.PermissionModeSet `json:"permission_modes,omitempty"`
 	Models          []proto.ProviderModel   `json:"models,omitempty"`
 	ModelSync       *gatewayModelSync       `json:"model_sync,omitempty"`
@@ -176,6 +179,19 @@ func (c *Component) UnlockModels() { c.models.Mu.Unlock() }
 
 // SetModelsSecret is the key the models seal launcher keys and derive channel key fingerprints with (secret.key).
 func (c *Component) SetModelsSecret(k *secretkey.Box) { c.models.secret = k }
+
+// PVactSigningKey derives the Feishu pvact callback HMAC key from the models secret box; nil (fail closed) when
+// the box or the derivation is unavailable. Kept here so the assistant root needs no extra Service field.
+func (c *Component) PVactSigningKey() []byte {
+	if c == nil || c.models.secret == nil {
+		return nil
+	}
+	key, err := c.models.secret.Derive("persona pvact callback v1", 32)
+	if err != nil {
+		return nil
+	}
+	return key
+}
 
 // SettingsView is what the models read of the assistant's settings (the root's Settings, in effect): the root builds it
 // with NewSettingsView (modelSettings). Its fields are the models' own to read.
@@ -438,8 +454,8 @@ func ModelRecordID(p ModelPurpose) string {
 type modelsState struct {
 	Mu sync.Mutex `json:"-"` // one change of the configuration at a time (and the test stores without compare-and-set)
 
-	secret *secretkey.Box // secret.key; a key made for this run only in tests
-	quotas quotaCache     // the launchers' quota, kept a minute (models_quota.go)
+	secret *secretkey.Box              // secret.key; a key made for this run only in tests
+	quotas staleread.Cache[quotaEntry] // the launchers' quota (models_quota.go)
 
 	CacheMu          sync.Mutex                        `json:"-"`
 	CacheAt          map[string]time.Time              `json:"-"`
@@ -634,6 +650,9 @@ func catalogPluginPurpose(l i18n.Lang, id, name string) ModelPurpose {
 
 // legacyModelConfig reads the connection from the merged manager config and hello, before any purpose overrides.
 func (s *Component) legacyModelConfig(ctx context.Context, id string) ai.Config {
+	if !fallback.IsKnownLegacyProvider(id) {
+		return ai.Config{}
+	}
 	m := s.host.Hello(ctx).Models
 	c := m.AI
 	switch id {
@@ -724,7 +743,11 @@ func (s *Component) connectionProviders(ctx context.Context, launchers []ZshrcLa
 				FableModel: v.FableModel, SmallModel: v.SmallModel,
 			}})
 		}
-		out = append(out, ModelProvider{ID: "launcher." + v.Name, Name: cmp.Or(v.DisplayName, v.Name), Kind: kind, Source: v.Source, Agent: agent, API: apiName, ChatEffort: kind == "api" && apiName == "chat", Effort: v.Effort, Model: v.Model, Machines: v.Machines, Hidden: v.Hidden, HasKey: v.HasKey, PermissionModes: v.PermissionModes, Models: v.Models, ModelSync: v.ModelSync, ModelEfforts: ai.KnownConnectionEfforts(v.BaseURL, apiName), ModelAliases: aliases, builtinCompanion: v.builtinCompanion, companionMachines: v.companionMachines, modelRunMachines: v.ModelRunMachines, assistantMachines: v.assistantMachines, assistantCheckedMachines: v.assistantCheckedMachines, inboxMachines: v.inboxMachines, guestMachines: v.guestMachines})
+		hasKey := v.HasKey
+		if kind == proto.KindFallback {
+			apiName, agent, hasKey = "", "", len(v.Fallbacks) > 0
+		}
+		out = append(out, ModelProvider{ID: "launcher." + v.Name, Name: cmp.Or(v.DisplayName, v.Name), Kind: kind, Source: v.Source, Agent: agent, API: apiName, ChatEffort: kind == "api" && apiName == "chat", Effort: v.Effort, Model: v.Model, Machines: v.Machines, Hidden: v.Hidden, HasKey: hasKey, Fallbacks: v.Fallbacks, PermissionModes: v.PermissionModes, Models: v.Models, ModelSync: v.ModelSync, ModelEfforts: ai.KnownConnectionEfforts(v.BaseURL, apiName), ModelAliases: aliases, builtinCompanion: v.builtinCompanion, companionMachines: v.companionMachines, modelRunMachines: v.ModelRunMachines, assistantMachines: v.assistantMachines, assistantCheckedMachines: v.assistantCheckedMachines, inboxMachines: v.inboxMachines, guestMachines: v.guestMachines})
 	}
 	if !slices.ContainsFunc(out, func(p ModelProvider) bool { return p.ID == "launcher.claude" }) {
 		p := ModelProvider{ID: "launcher.claude", Name: Mc(l, "provider_claude_default"), Kind: "launcher", Source: "builtin", Agent: "claude"}

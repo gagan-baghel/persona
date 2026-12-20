@@ -18,6 +18,8 @@
   "node_files_detail": "自身のデータディレクトリだけに限定されません。",
   "node_macos_privacy_title": "Mac のシステム権限を要求",
   "node_macos_privacy_detail": "フルディスクアクセスやアクセシビリティなどの権限は、その Mac での承認が必要です。",
+  "node_agent_runtimes_title": "このコンピューターのランタイムソケットからエージェントを登録",
+  "node_agent_runtimes_detail": "プログラムは実行ディレクトリにあるプライベートなソケット（PERSONA_RUNTIME_SOCKET）を受け取り、Persona の runtime.sock だけへ接続できます。短寿命のチケットがソケットをこの実行に結び付けます。チケットがない場合、ランタイムは拡張機能名前空間の id に制限され、組み込みエージェント名を使えません。",
   "list_separator": "、",
   "sentence_separator": "；",
   "label_separator": "：",

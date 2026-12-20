@@ -141,9 +141,7 @@ func rsRead(t *testing.T, path string) []byte {
 	return b
 }
 
-// Restore closes the idle process and sends nothing: no message to it, the transcript (history, todo links, the
-// session id, the refusal record) byte for byte the same; the answer names the configured model the hub gives, not
-// one inferred from the refusal. The refusal signal and the fallback's error stay as they were.
+// Restore closes the idle process and sends nothing: transcript (history, todo links, session id, refusal record) is byte-for-byte unchanged; the answer names the configured model from the hub, not one inferred from the refusal, and the refusal signal and fallback error stay.
 func TestRestoreModelClosesIdleSendsNothing(t *testing.T) {
 	e := newRestoreEnv(t, rsUser, rsReplyOld, rsRefusal, rsNotFound)
 	p, c := rsProc(rsID)
@@ -204,8 +202,7 @@ func TestRestoreModelWithoutProcess(t *testing.T) {
 	}
 }
 
-// A process that looks idle but is not (a turn, background tasks, a compaction, a control request waiting for its
-// answer) is never closed, and no restore is marked.
+// A process that looks idle but is not (turn, background tasks, compaction, control request awaiting answer) is never closed and no restore is marked.
 func TestRestoreModelKeepsWorkingProcess(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -247,8 +244,7 @@ func TestRestoreModelKeepsWorkingProcess(t *testing.T) {
 	}
 }
 
-// A permission card waiting for the user (a PermissionRequest hook in flight) keeps the process; once answered,
-// restore goes ahead.
+// A permission card waiting for the user (a PermissionRequest hook in flight) keeps the process; once answered, restore proceeds.
 func TestRestoreModelWaitsOutPermissionRequest(t *testing.T) {
 	e := newRestoreEnv(t, rsUser, rsRefusal, rsNotFound)
 	p, counter := rsProc(rsID)
@@ -294,8 +290,7 @@ func TestRestoreModelWaitsOutPermissionRequest(t *testing.T) {
 	}
 }
 
-// A send or compaction holding the conversation (assistantLife) makes restore answer busy at once instead of
-// waiting: a request cancelled meanwhile can never close the process after. A cancelled request closes nothing.
+// A send or compaction holding the conversation (assistantLife) makes restore answer busy at once rather than wait: a request cancelled meanwhile can never close the process afterward; a cancelled request closes nothing.
 func TestRestoreModelLockHeldThenCancelled(t *testing.T) {
 	e := newRestoreEnv(t, rsUser, rsRefusal, rsNotFound)
 	p, counter := rsProc(rsID)
@@ -424,8 +419,7 @@ func TestRestoreModelWithoutFallback(t *testing.T) {
 	}
 }
 
-// The pending restore is the next start's only: API errors after it (a network error, an error line naming a model)
-// and reading the same lines again keep it; model evidence (a real reply from any model, a new refusal) ends it.
+// The pending restore is only the next start's: later API errors (network error, an error line naming a model) and re-reading the same lines keep it; model evidence (a real reply from any model, a new refusal) ends it.
 func TestRestoreMarkLifetime(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -435,8 +429,7 @@ func TestRestoreMarkLifetime(t *testing.T) {
 	}{
 		{"network error", []string{rsReset("2026-11-09T01:10:00Z")}, true, true},
 		{"error naming the fallback", []string{rsErrNamingModel("2026-11-09T01:10:00Z", "fallback-model")}, true, true},
-		// The transcript reader (#2289) takes any line naming a model other than the fallback's as the switch back,
-		// API error lines included; with the fallback gone there is no restore to show either.
+		// The transcript reader (#2289) treats any line naming a model other than the fallback's as the switch back, API error lines included; with the fallback gone there is no restore to show either.
 		{"error naming the configured model", []string{rsErrNamingModel("2026-11-09T01:10:00Z", "configured-model")}, false, false},
 		{"nothing new", nil, true, true},
 		{"reply from the fallback", []string{rsReply("2026-11-09T01:10:00Z", "fallback-model")}, false, true},
@@ -493,8 +486,7 @@ func TestRestoreMarkPartialLine(t *testing.T) {
 	}
 }
 
-// The configured model is asked for under the lock, after the fresh read; a request given up while the hub answers
-// closes nothing; and the answer names the setting as it is then.
+// The configured model is asked for under the lock after the fresh read; a request given up while the hub answers closes nothing, and the answer names the setting as it is then.
 func TestRestoreModelCancelledDuringReads(t *testing.T) {
 	e := newRestoreEnv(t, rsUser, rsReplyOld, rsRefusal, rsNotFound)
 	p, c := rsProc(rsID)
@@ -596,8 +588,7 @@ func TestRestoreModelDispatch(t *testing.T) {
 	}
 }
 
-// A long transcript whose fallback is beyond the quick tail and still being read in the background is not taken for
-// "no fallback": the restore is refused as unknown and nothing is closed.
+// A long transcript whose fallback is beyond the quick tail and still read in the background is not taken for "no fallback": restore is refused unknown and nothing is closed.
 func TestRestoreModelWhileScanPending(t *testing.T) {
 	blob := `{"type":"api-request-blob","content":"` + strings.Repeat("x", quickTail+1) + `"}`
 	e := newRestoreEnv(t, rsUser, rsRefusal, blob, rsNotFound)
@@ -614,8 +605,7 @@ func TestRestoreModelWhileScanPending(t *testing.T) {
 	}
 }
 
-// The list's read may be seconds old (metaMinInterval): a reply written since that ended the fallback is read again
-// under the lock, and nothing is closed for a fallback that is over.
+// The list read may be seconds old (metaMinInterval): a reply written since that ended the fallback is read again under the lock, and nothing is closed for a fallback that is over.
 func TestRestoreModelReadsAgain(t *testing.T) {
 	e := newRestoreEnv(t, rsUser, rsRefusal, rsNotFound)
 	p, c := rsProc(rsID)
@@ -632,8 +622,7 @@ func TestRestoreModelReadsAgain(t *testing.T) {
 	}
 }
 
-// Active bounded turn recovery refuses restore_model as busy both when a process is registered and while a model
-// switch temporarily leaves the process directory[id] nil; once recovery clears, restore proceeds and releases the switched marker.
+// Active bounded turn recovery refuses restore_model busy both with a registered process and while a switch temporarily leaves directory[id] nil; once recovery clears, restore proceeds and releases the switched marker.
 func TestRestoreModelRefusesActiveRecovery(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -645,11 +634,7 @@ func TestRestoreModelRefusesActiveRecovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRestoreEnv(t, rsUser, rsReplyOld)
 			e.n.state.put(rsID, sessionState{Cwd: identity.AssistantDir(e.n.home), IsMain: true})
-			e.n.putModelRecovery(rsID, &proto.ModelRecovery{
-				From: "configured-model",
-				To:   "fallback-model",
-				At:   time.Now().UTC(),
-			})
+			e.n.putModelRecovery(rsID, &proto.ModelRecovery{From: "configured-model", To: "fallback-model", At: time.Now().UTC()})
 			var p *assistantProc
 			var counter *stopCounter
 			if tc.withProc {
@@ -657,9 +642,8 @@ func TestRestoreModelRefusesActiveRecovery(t *testing.T) {
 				e.setProc(p)
 			}
 			e.n.mu.Lock()
-			e.n.recoveries = map[string]*assistantTurnRecovery{rsID: {proc: p}}
+			e.n.recoveryReg().Replace(map[string]*assistantTurnRecovery{rsID: {proc: p}})
 			e.n.mu.Unlock()
-
 			if _, err := e.n.restoreModel(context.Background(), rsID); codeOf(err) != restoreBusy {
 				t.Fatalf("err = %v, want %s", err, restoreBusy)
 			}
@@ -677,11 +661,9 @@ func TestRestoreModelRefusesActiveRecovery(t *testing.T) {
 			if s := e.view(t); s.ModelRestore != nil {
 				t.Fatalf("unexpected ModelRestore during active recovery: %+v", s.ModelRestore)
 			}
-
 			e.n.mu.Lock()
-			delete(e.n.recoveries, rsID)
+			e.n.recoveryReg().Delete(rsID)
 			e.n.mu.Unlock()
-
 			res, err := e.n.restoreModel(context.Background(), rsID)
 			if err != nil {
 				t.Fatalf("restoreModel after recovery cleared: %v", err)

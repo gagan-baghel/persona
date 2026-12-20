@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/db"
 )
 
 func mergeItems(h *inboxHub) {
@@ -199,11 +197,7 @@ func TestInboxTodoReplyItemIsAnObject(t *testing.T) {
 
 func TestInboxTodoUndoDeleteFailureKeepsRowFiled(t *testing.T) {
 	h := muteHub(t)
-	database, err := db.Open(context.Background(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	failing := &undoDeleteFailStore{Store: h.st, todoStore: database, fail: true}
 	h.Service.setStore(func() Store { return failing })
 	mergeItems(h)

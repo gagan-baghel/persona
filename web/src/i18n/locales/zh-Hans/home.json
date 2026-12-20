@@ -8,5 +8,7 @@
   "summary_separator": "，",
   "session": "会话",
   "offline": "离线",
-  "arrange": "整理总览"
+  "arrange": "整理总览",
+  "arrange_label": "整理总览",
+  "arrange_guide": "新手指南"
 }

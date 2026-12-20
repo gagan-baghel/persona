@@ -15,7 +15,7 @@ import { useUsageAlertAt } from "../lib/sidebar-usage";
 import { refreshUsageWindows } from "../lib/usage-refresh";
 import { AGY_QUOTA_COOLDOWN_MS, checkAGYQuota, readUsageWindows } from "../lib/manual-quota";
 import { accountPace } from "../lib/usage-pace";
-import { groupByProvider, planNote, popoverResetLabel as resetLabel, providerTitle, remainingText, TIMELINE_CAP_MS, TIMELINE_TICKS_HOURS, timelinePosition, type PopoverAccount, type ProviderGroup } from "../lib/usage-popover";
+import { accountUseLine, groupByProvider, planNote, popoverResetLabel as resetLabel, providerTitle, remainingText, TIMELINE_CAP_MS, TIMELINE_TICKS_HOURS, timelinePosition, type PopoverAccount, type ProviderGroup } from "../lib/usage-popover";
 import {
   buildUsageTable,
   createUsageAliasStore,
@@ -36,6 +36,7 @@ import {
 } from "../lib/usage-popover-model";
 import { isWindowPaused, unifiedTimeline, type TimelineLane, type UnifiedTimelineRow } from "../lib/usage-timeline";
 import { canAliasUsageAccount, canonicalUsageProvider, isBalanceAccount, isPinnableUsageAccount, liveAccounts, protectReserve, remainingPercent, remainingTone, resetPinnedUsageAccounts, sampleAge, selectSidebarUsageItems, setUsagePercentScale, sourceNames, togglePinnedUsageAccount, usageCanRefresh, usageWindowPinId, usedPercent, usePinnedUsageAccounts, useUsagePercentScale, useUsageWindows, windowKey, type UnconnectedProvider, type UsageAccount, type UsagePercentScale, type UsageWindow } from "../lib/usage-windows";
+import { useMacTitlebarInset } from "../lib/mac-chrome";
 import { mediaMatches, NARROW } from "../lib/viewport";
 import { AgentMark } from "../ui/AgentMark";
 import { Collapse, cx, IconButton } from "../ui/atoms";
@@ -197,6 +198,8 @@ export interface UsagePopoverLayoutInput {
   viewMode?: UsageViewMode;
   /** Number of data columns in table view (window columns + optional Other). */
   tableColCount?: number;
+  /** Band at the window's top the popover never enters (the macOS titlebar, lib/mac-chrome.ts); taller content scrolls. */
+  topInset?: number;
 }
 
 export interface UsagePopoverLayout {
@@ -221,12 +224,14 @@ export function computeUsagePopoverLayout(input: UsagePopoverLayoutInput): Usage
   const anchor = input.anchorRect;
   const rawLeft = anchor ? Math.max(8, anchor.left) : POPOVER_EDGE_PX;
   const availW = Math.max(200, vw - POPOVER_EDGE_PX - rawLeft);
-  const viewportAvailH = Math.max(120, vh - POPOVER_EDGE_PX * 2);
+  // the top edge stays below the macOS titlebar: there the traffic lights cover the header and clicks drag the window
+  const topEdge = Math.max(POPOVER_EDGE_PX, (input.topInset ?? 0) + POPOVER_GAP_PX);
+  const viewportAvailH = Math.max(120, vh - topEdge - POPOVER_EDGE_PX);
 
   let availH = viewportAvailH;
   let bottom = POPOVER_EDGE_PX;
   if (anchor) {
-    const spaceAbove = anchor.top - POPOVER_GAP_PX - POPOVER_EDGE_PX;
+    const spaceAbove = anchor.top - POPOVER_GAP_PX - topEdge;
     if (spaceAbove >= 120) {
       availH = Math.min(viewportAvailH, spaceAbove);
       bottom = Math.max(POPOVER_EDGE_PX, vh - anchor.top + POPOVER_GAP_PX);
@@ -865,6 +870,7 @@ export function UsagePopover({
   const [ready, setReady] = useState(false);
   const [reflow, setReflow] = useState<"none" | "a" | "b">("none");
   const [scrollState, setScrollState] = useState({ scrollable: false, fadeTop: false, fadeBottom: false });
+  const topInset = useMacTitlebarInset();
   const [layout, setLayout] = useState<UsagePopoverLayout>(() => {
     const vp = readViewport();
     const rect = anchor?.getBoundingClientRect();
@@ -878,6 +884,7 @@ export function UsagePopover({
       providerCount: groups.length || 1,
       viewMode: effectiveViewMode,
       tableColCount,
+      topInset,
     });
   });
 
@@ -905,6 +912,7 @@ export function UsagePopover({
       providerCount: groups.length || 1,
       viewMode: effectiveViewMode,
       tableColCount,
+      topInset,
     });
     if (prevColsRef.current !== null && next.cols !== prevColsRef.current) {
       setReflow((r) => (r === "a" ? "b" : "a"));
@@ -912,7 +920,7 @@ export function UsagePopover({
     prevColsRef.current = next.cols;
     setLayout((cur) => (sameLayout(cur, next) ? cur : next));
     updateScrollEdges(next.availH);
-  }, [anchor, fitAnchor, groups.length, effectiveViewMode, tableColCount, updateScrollEdges]);
+  }, [anchor, fitAnchor, groups.length, effectiveViewMode, tableColCount, topInset, updateScrollEdges]);
 
   useLayoutEffect(() => {
     if (phase !== "open") {
@@ -1304,6 +1312,7 @@ function ProviderCard({
             overlapWith={overlaps.get(a.id)}
             scale={scale}
             align={cardAlign}
+            usedAccounts={g.accounts.filter((x) => x.use).length}
           />
         </div>
       ))}
@@ -1695,6 +1704,7 @@ function AccountSection({
   overlapWith,
   scale = "remaining",
   align,
+  usedAccounts = 0,
 }: {
   a: PopoverAccount;
   onEditAlias: (a: PopoverAccount) => void;
@@ -1705,6 +1715,8 @@ function AccountSection({
   overlapWith?: string;
   scale?: UsagePercentScale;
   align: CardWindowAlign;
+  /** How many of the card's accounts the hub reported a use for (accountUseLine). */
+  usedAccounts?: number;
 }) {
   const [staleOverlapOpen, setStaleOverlapOpen] = useState(false);
   const name = a.alias ?? a.name;
@@ -1718,6 +1730,13 @@ function AccountSection({
   const showAge = !mergedHeader && Boolean(acctAge) && (Boolean(a.stale) || acctAge !== headerAge);
   const sections = groupAccountWindows(a);
   const collapseStaleOverlap = Boolean(a.stale && overlapWith);
+  const use = accountUseLine(a.use, usedAccounts, now);
+  const useLine = use && (
+    <div data-usage-account-use={use.state} className="flex min-w-0 items-center gap-1.5 text-submeta leading-snug text-ink-2">
+      <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", use.state === "active" ? "bg-green" : use.state === "cooling" ? "bg-orange" : "bg-ink-3")} />
+      <span className="min-w-0 truncate" title={use.text}>{use.text}</span>
+    </div>
+  );
 
   const renderBody = () => (
     <>
@@ -1843,6 +1862,7 @@ function AccountSection({
                 )}
               </span>
             </div>
+            {useLine}
             {problem && <div className="text-submeta leading-snug text-orange">{problem}</div>}
             {a.headline?.trim() && <div data-usage-headline className="text-submeta leading-snug text-ink-2">{a.headline.trim()}</div>}
             {a.notice?.trim() && <div data-usage-notice className="text-submeta leading-snug text-ink-3">{a.notice.trim()}</div>}
@@ -1853,7 +1873,7 @@ function AccountSection({
     );
   }
 
-  const hasSubMeta = from.length > 0 || showAge || Boolean(a.account_label || overlapWith || problem || a.headline?.trim() || a.notice?.trim());
+  const hasSubMeta = from.length > 0 || showAge || Boolean(useLine || a.account_label || overlapWith || problem || a.headline?.trim() || a.notice?.trim());
   return (
     <section
       aria-label={name}
@@ -1918,6 +1938,7 @@ function AccountSection({
               <span className="min-w-0 truncate">{tr("usage.overlap_hint", { name: overlapWith })}</span>
             </div>
           )}
+          {useLine}
           {problem && <div className="text-submeta leading-snug text-orange">{problem}</div>}
           {a.headline?.trim() && <div data-usage-headline className="text-submeta leading-snug text-ink-2">{a.headline.trim()}</div>}
           {a.notice?.trim() && <div data-usage-notice className="text-submeta leading-snug text-ink-3">{a.notice.trim()}</div>}

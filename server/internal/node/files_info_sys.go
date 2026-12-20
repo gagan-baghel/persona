@@ -4,24 +4,15 @@ import (
 	"os"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/larkgate"
-	"github.com/nwverse/persona/server/internal/machineops/local/fileinfo"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 )
 
-// fileInfoSys reads the platform owner/timestamp core. The implementation and its per-OS statx /
-// birth-time handling live in machineops/local/fileinfo; this maps that core value onto the
-// larkgate.FileOwner shape the node shares with the Lark gate engine.
+// fileInfoSys reads the platform owner/timestamp core; the implementation and
+// its per-OS statx / birth-time handling converged into node/workspace in
+// W8-1a (#33387). The fileOwner alias stays declared in files_info.go.
 func fileInfoSys(info os.FileInfo, path string) fileOwner {
-	o := fileinfo.Sys(info, path)
-	return larkgate.FileOwner{
-		UID:        o.UID(),
-		GID:        o.GID(),
-		OK:         o.OK(),
-		Ctime:      o.ChangeTime(),
-		Birth:      o.Birth(),
-		BirthKnown: o.BirthKnown(),
-	}
+	return workspace.FileInfoSys(info, path)
 }
 
 // fileChangeTime is the platform status-change time (ctime).
-func fileChangeTime(info os.FileInfo) time.Time { return fileinfo.ChangeTime(info) }
+func fileChangeTime(info os.FileInfo) time.Time { return workspace.FileChangeTime(info) }

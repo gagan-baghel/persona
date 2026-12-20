@@ -49,6 +49,44 @@ func fieldWeight(rel, line string, terms []string) float64 {
 	return 1
 }
 
+func fieldWeightAlias(rel, line string, groups [][]string) float64 {
+	// Score a field with exactly the same original-word and alternative boundary rules as line matching.
+	query := aliasQuery{groups: groups}
+	return fieldWeightMatch(rel, line, func(raw string) bool { return query.hasAll(fold(raw)) })
+}
+
+func fieldWeightMatch(rel, line string, fieldMatches func(string) bool) float64 {
+	switch {
+	case strings.HasSuffix(rel, ".json"):
+		// Stored metadata is normally indented, one field per line. For
+		// compact JSON check the matching value, not just the presence of a key.
+		if strings.HasPrefix(line, "{") {
+			var fields struct {
+				Title, Name, Summary, Minutes string
+				OneLine                       string `json:"one_line"`
+			}
+			if json.Unmarshal([]byte(line), &fields) == nil {
+				if fieldMatches(fields.Title) || fieldMatches(fields.Name) {
+					return 4
+				}
+				if fieldMatches(fields.Summary) || fieldMatches(fields.Minutes) || fieldMatches(fields.OneLine) {
+					return 2
+				}
+			}
+		}
+		key, _, _ := strings.Cut(line, ":")
+		switch strings.TrimSpace(key) {
+		case `"title"`, `"name"`:
+			return 4
+		case `"summary"`, `"minutes"`, `"one_line"`:
+			return 2
+		}
+	case strings.HasSuffix(rel, "/summary.md"), strings.HasSuffix(rel, "/minutes.md"), strings.HasSuffix(rel, "/"+recapMarkdown):
+		return 2
+	}
+	return 1
+}
+
 func searchEntity(rel string) (kind, entity string) {
 	kind, rest, _ := strings.Cut(rel, "/")
 	switch kind {

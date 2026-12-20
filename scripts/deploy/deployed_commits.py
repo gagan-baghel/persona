@@ -5,9 +5,14 @@ docs/assistant/todo-status-sop.md "Without GitHub").
     python3 scripts/deploy/deployed_commits.py --out <file or directory> [--commit <rev>] [--repo <owner>/<name>]
         [--max 3000] [--pr <N>[=<head sha>] ...] [--no-open-prs] [--base origin/main]
 
-The file is the header, "# repo: <owner>/<name>", a "# pr: <N> <head sha>" line for each PR whose head the deployed
-commit contains, then the deployed commit and its ancestors newest first ("<sha> <subject>", as git log prints them).
-The PR lines are for a build of a local branch that runs a PR before it is merged upstream. Open PRs are read with the
+The file is the header, "# repo: <owner>/<name>", a "# base: <sha>" line naming the upstream baseline the deployed
+commit actually shares with --base (their merge-base; the --base ref itself can have moved past the integration
+frozen point, so its tip is not necessarily in the build), then a "# pr: <N> <head sha>" line
+for each PR whose head the deployed commit contains, then the deployed commit and its ancestors newest first
+("<sha> <subject>", as git log prints them). The base line lets the hub prove a PR merged into upstream main is in a
+local integration build even when the merge commit falls outside the listed history window or the integration commit
+itself was never pushed: it asks GitHub whether the PR's merge commit is an ancestor of that base. The PR lines are
+for a build of a local branch that runs a PR before it is merged upstream. Open PRs are read with the
 GitHub CLI when it is installed and signed in (one call; --no-open-prs skips it); --pr names more, with its head or by
 number (its head read with gh). A PR counts when the deployed commit contains its head, or every commit of its own (not
 on --base, default origin/main) when the PR branch only merged the base since; its line then names its newest own
@@ -32,8 +37,14 @@ NAME = "deployed-commits.txt"
 SINCE = "2026-11-08T00:00:00+00:00"
 
 
-def git(*args, check=True):
-    run = subprocess.run(["git", *args], capture_output=True, text=True)
+def _git_env():
+    # Keep every local read-only query off the network on partial clones; Git 2.43.0 still scans
+    # promisor packs for missing objects even with this set, so main() avoids cat-file for open PRs.
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+
+
+def git(*args, check=True, input=None):
+    run = subprocess.run(["git", *args], env=_git_env(), input=input, capture_output=True, text=True)
     if check and run.returncode != 0:
         sys.exit(f"deployed-commits: git {' '.join(args)}: {run.stderr.strip()}")
     return run
@@ -75,13 +86,45 @@ def parse_since(raw):
     return dt.timestamp()
 
 
-def deployed_by(commit, head, base):
+def existing_commits(shas):
+    """Return the subset of full SHAs that peel to a local commit via a single cat-file --batch-check call."""
+    unique = sorted({sha for sha in shas if re.fullmatch(r"[0-9a-f]{40}", sha)})
+    if not unique:
+        return set()
+    run = git(
+        "cat-file",
+        "--batch-check=%(objectname) %(objecttype)",
+        check=False,
+        input="\n".join(f"{sha}^{{commit}}" for sha in unique) + "\n",
+    )
+    if run.returncode != 0:
+        return set()
+    lines = run.stdout.splitlines()
+    if len(lines) != len(unique):
+        return set()
+    return {
+        sha for sha, line in zip(unique, lines)
+        if len(parts := line.split()) == 2 and parts[1] == "commit"
+    }
+
+
+def deployed_by(commit, head, base, ancestors=None, known_commits=None):
     """The commit that shows the deployed commit runs the PR whose head is head: head itself when the deployed commit
     contains it; else, when the PR branch only merged base since, the PR's newest own commit (not on base) once the
-    deployed commit contains every one of them; "" when it runs none or only part of it (or this checkout lacks head)."""
-    if git("cat-file", "-e", f"{head}^{{commit}}", check=False).returncode != 0:
+    deployed commit contains every one of them; "" when it runs none or only part of it (or this checkout lacks head).
+
+    When ancestors (from git rev-list <commit>) is provided, ancestry hits return immediately without spawning git.
+    When known_commits is provided (e.g. ancestors | git rev-list --all, plus batch-checked explicit --pr commits),
+    heads absent from it return "" without calling git cat-file -e.
+    """
+    if ancestors is not None and head in ancestors:
+        return head
+    if known_commits is not None:
+        if head not in known_commits:
+            return ""
+    elif git("cat-file", "-e", f"{head}^{{commit}}", check=False).returncode != 0:
         return ""
-    if git("merge-base", "--is-ancestor", head, commit, check=False).returncode == 0:
+    if ancestors is None and git("merge-base", "--is-ancestor", head, commit, check=False).returncode == 0:
         return head
     if not base:
         return ""
@@ -152,17 +195,51 @@ def main():
         if since is None or int(at) >= since or not log:  # the deployed commit itself always comes first
             log.append(f"{sha} {subject}")
     listed = {line.split(" ", 1)[0] for line in log}
+    # The upstream ref tip classifies a PR's own commits (rev-list head ^base). The "# base:" proof anchor is different:
+    # it must be a commit the deployed build contains, so it is their merge-base. The ref can advance after the batch
+    # froze its integration; its tip then is not an ancestor of the deployed commit and cannot be listed or anchored.
     base = git("rev-parse", "--verify", "--quiet", f"{a.base}^{{commit}}", check=False).stdout.strip()
+    # The "# base:" proof anchor must itself be in the listed history. A criss-cross history can yield several
+    # merge-bases; pick one the log lists, falling back to the first (the hub still verifies containment).
+    candidates = git("merge-base", "--all", commit, a.base, check=False).stdout.split() if base else []
+    anchor = next((s for s in candidates if s in listed), candidates[0] if candidates else base)
+    named_heads = pr_heads(repo, a.pr, False)
+    open_heads = pr_heads(repo, [], not a.no_open_prs)
+    all_heads = {**open_heads, **named_heads}
+    ancestors = set(git("rev-list", commit).stdout.splitlines())
+    known_commits = set(ancestors)
+    # On partial clones with many promisor packs, Git 2.43.0 stalls even on a single git cat-file --batch-check
+    # for missing open-PR heads (with GIT_NO_LAZY_FETCH=1). Gate open PRs strictly on ancestors | rev-list --all;
+    # that covers all refs across worktrees and skips only unreferenced/dangling local objects (which cannot come
+    # from an unfetched open PR). Explicit --pr arguments not in those sets fall back to one batch-check call.
+    if any(re.fullmatch(r"[0-9a-f]{40}", head) and head not in ancestors for head in all_heads.values()):
+        all_refs_run = git("rev-list", "--all", check=False)
+        if all_refs_run.returncode == 0:
+            known_commits.update(all_refs_run.stdout.splitlines())
+        unknown_named = [
+            head for head in named_heads.values()
+            if re.fullmatch(r"[0-9a-f]{40}", head) and head not in known_commits
+        ]
+        if unknown_named:
+            known_commits.update(existing_commits(unknown_named))
     heads = {}
-    for n, head in sorted(pr_heads(repo, a.pr, not a.no_open_prs).items()):
-        if re.fullmatch(r"[0-9a-f]{40}", head) and (sha := deployed_by(commit, head, base)):
+    for n, head in sorted(all_heads.items()):
+        if re.fullmatch(r"[0-9a-f]{40}", head) and (sha := deployed_by(commit, head, base, ancestors, known_commits)):
             heads[n] = sha
     for n, sha in heads.items():
         if sha not in listed:  # older than the history listed: listed after it (its subject left out, it could name a
             log.append(f"{sha} (head of PR {n})")  # number), so the hub can check the PR line
             listed.add(sha)
+    if anchor and anchor not in listed and anchor in ancestors:
+        # The proof anchor is really contained by the deployed commit; keep it in the manifest even when it falls
+        # outside the --max window (marker subject matches no PR pattern). Never append an anchor the build lacks:
+        # the hub would otherwise read the marker as local proof of a commit that is not in the build.
+        log.append(f"{anchor} (upstream base)")
+        listed.add(anchor)
     out = os.path.join(a.out, NAME) if os.path.isdir(a.out) else a.out
-    text = "\n".join([HEADER, f"# repo: {repo}", *(f"# pr: {n} {sha}" for n, sha in heads.items()), *log]) + "\n"
+    base_line = [f"# base: {anchor}"] if anchor else []
+    text = "\n".join([HEADER, f"# repo: {repo}", *base_line,
+                      *(f"# pr: {n} {sha}" for n, sha in heads.items()), *log]) + "\n"
     with open(out + ".new", "w", encoding="utf-8") as f:
         f.write(text)
     os.replace(out + ".new", out)

@@ -2,6 +2,7 @@ package loadadmit
 
 import (
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -13,6 +14,8 @@ import (
 type ResourceFacts struct {
 	os          string
 	sampleT     int64
+	nodeSampleT int64
+	receivedAt  time.Time
 	cores       int
 	load1       *float64
 	available   int64
@@ -26,6 +29,7 @@ type ResourceFacts struct {
 	diskFree    *int64
 	diskTotal   *int64
 	diskMount   string
+	external    *proto.ExternalSignalSample
 }
 
 // OS is the lowercase OS name.
@@ -73,6 +77,17 @@ func (f ResourceFacts) DiskTotal() *int64 { return f.diskTotal }
 // DiskMount is the effective disk's mount point, when reported.
 func (f ResourceFacts) DiskMount() string { return f.diskMount }
 
+// External is the optional node-reported heavy-task/host-memory summary; nil from older nodes.
+func (f ResourceFacts) External() *proto.ExternalSignalSample { return f.external }
+
+// MachineTimezone returns the node-reported IANA zone, or "" when the system block is absent.
+func MachineTimezone(m *proto.Machine) string {
+	if m.System != nil {
+		return m.System.Timezone
+	}
+	return ""
+}
+
 // AssembleResourceFacts validates the scalar memory reading and copies one metric sample into the
 // gate's fact shape. reason is "" for a usable sample, "no_cores" or "memory_ambiguous"; freshness
 // and missing-sample handling stay with the caller's device source.
@@ -83,11 +98,17 @@ func AssembleResourceFacts(osName string, cores int, sample *proto.MetricSample,
 	if sample.MemTotal <= 0 || sample.MemUsed < 0 || sample.MemUsed > sample.MemTotal {
 		return ResourceFacts{}, "memory_ambiguous"
 	}
+	sampleT := sample.T
+	if obs := sample.ObservedAt(); !obs.IsZero() {
+		sampleT = obs.Unix()
+	}
 	f := ResourceFacts{
-		os: strings.ToLower(strings.TrimSpace(osName)), sampleT: sample.T, cores: cores, load1: sample.Load,
+		os: strings.ToLower(strings.TrimSpace(osName)), sampleT: sampleT, nodeSampleT: sample.T, receivedAt: sample.ReceivedAt,
+		cores: cores, load1: sample.Load,
 		available: sample.MemTotal - sample.MemUsed, memTotal: sample.MemTotal,
 		claudeProcs: sample.ClaudeProcs, problems: sample.Problems, pools: sample.RuntimePools,
 		disks: sample.Disks, diskFree: diskFree, diskTotal: diskTotal, diskMount: diskMount,
+		external: sample.External,
 	}
 	if sample.SwapTotal > 0 && sample.SwapUsed >= 0 && sample.SwapUsed <= sample.SwapTotal {
 		f.swapUsed, f.swapTotal = sample.SwapUsed, sample.SwapTotal

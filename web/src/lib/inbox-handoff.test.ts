@@ -177,4 +177,37 @@ describe("a hand-off held behind its toast", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(sent).toHaveLength(1);
   });
+
+  it("Undo calls restore with the job id before subscribers see the job dropped", () => {
+    const events: string[] = [];
+    let droppedId = -1;
+    queue.restore = (key, text, id) => {
+      expect(queue.snapshot().some((j) => j.id === id)).toBe(true);
+      events.push(`restore:${key}:${text}:${id}`);
+    };
+    queue.subscribe(() => {
+      if (droppedId !== -1 && !queue.snapshot().some((j) => j.id === droppedId)) {
+        events.push(`dropped:${droppedId}`);
+      }
+    });
+    const id = queue.queue(job({
+      typed: true,
+      ask: "",
+      label: "1 image",
+      preset: undefined,
+      images: [{ mime: "image/png", data: "AA" }],
+    }));
+    droppedId = id;
+    queue.undo(id);
+    expect(events).toEqual([`restore:item-1::${id}`, `dropped:${id}`]);
+  });
+
+  it("Undo still drops the job and cancels its timer if restore throws", async () => {
+    queue.restore = () => { throw new Error("restore failed"); };
+    const id = queue.queue(job({ typed: true, ask: "keep", label: "keep", preset: undefined }));
+    expect(() => queue.undo(id)).toThrow("restore failed");
+    expect(queue.snapshot()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sent).toEqual([]);
+  });
 });

@@ -109,15 +109,15 @@ describe("the Web shell boundary", () => {
       expect(await problems(file, 'export type { ShellHost } from "../../core/ui-contracts/index";')).toBe(0);
     }
     expect(await problems("src/core/ui-contracts/index.ts", 'import "../../lib/ui-placements-effective";')).toBe(0);
-    expect(await problems("src/views/chat/ChatView.tsx", 'import "../../core/ChatSlots";')).toBe(0);
+    expect(await problems("src/views/shell/chat/ChatView.tsx", 'import "../../../core/ChatSlots";')).toBe(0);
   });
 
   it("keeps contracts independent of the panel, modules and shell implementations", async () => {
     for (const code of [
-      'import type { Props } from "../../views/chat/ChatView";',
+      'import type { Props } from "../../views/shell/chat/ChatView";',
       'export * from "../../modules";',
       'export * from "../ShellSlots";',
-      'type View = import("/src/views/Sidebar").View;',
+      'type View = import("/src/views/shell/navigation/Sidebar").View;',
       'const load = () => import(`../../views/${view}`);',
     ]) expect(await problems("src/core/ui-contracts/index.ts", code), code).toBeGreaterThan(0);
   });
@@ -128,28 +128,28 @@ describe("the Web shell boundary", () => {
         'import "../../core/ShellSlots";',
         'export * from "../../core/ui-contracts/private";',
         'import type { Host } from "../../core/./ChatSlots.tsx";',
-        'type View = import("../../views/chat/ChatView").View;',
-        'export { Composer } from "../../views/chat/Composer";',
-        'import "../../views/chat/composer-layout/host";',
-        'import "../../views/chat/ComposerPinnedTool";',
-        'import "../../views/chat/CollapsibleComposer";',
-        'import("../../views/chat/RefinedAgentStatusLine");',
-        'import "../../views/chat/RunningStatusBar";',
-        'export * from "../../views/chat/StoppedAgentLine";',
-        'import "../../views/chat/QueueStrip";',
-        'import("../../views/chat/QueuePanel");',
-        'import("/src/views/SidebarRows.tsx?raw");',
-        'import "../../views/chat/MessageStream";',
-        'import "../../views/chat/message-action-model";',
-        'import "../../views/chat/message-display-mode";',
-        'export * from "../../views/chat/SelectionMenu";',
-        'import "../../views/chat/Picking";',
-        'import("../../views/chat/share-image");',
-        'import("../../views/chat/ExportImage");',
-        'import("../../views/chat/ExportDialog");',
-        'import { ConversationFrame } from "../../views/chat/ConversationFrame";',
-        'import { renderConversationRowDecorations } from "../../views/ConversationRowDecorations";',
-        'import(`../../views/chat/${name}`);',
+        'type View = import("../../views/shell/chat/ChatView").View;',
+        'export { Composer } from "../../views/shell/chat/Composer";',
+        'import "../../views/shell/chat/composer-layout/host";',
+        'import "../../views/shell/chat/ComposerPinnedTool";',
+        'import "../../views/shell/chat/CollapsibleComposer";',
+        'import("../../views/shell/chat/RefinedAgentStatusLine");',
+        'import "../../views/shell/chat/RunningStatusBar";',
+        'export * from "../../views/shell/chat/StoppedAgentLine";',
+        'import "../../views/shell/chat/QueueStrip";',
+        'import("../../views/shell/chat/QueuePanel");',
+        'import("/src/views/shell/navigation/SidebarRows.tsx?raw");',
+        'import "../../views/shell/chat/MessageStream";',
+        'import "../../views/shell/chat/message-action-model";',
+        'import "../../views/shell/chat/message-display-mode";',
+        'export * from "../../views/shell/chat/SelectionMenu";',
+        'import "../../views/shell/chat/Picking";',
+        'import("../../views/shell/chat/share-image");',
+        'import("../../views/shell/chat/ExportImage");',
+        'import("../../views/shell/chat/ExportDialog");',
+        'import { ConversationFrame } from "../../views/shell/chat/ConversationFrame";',
+        'import { renderConversationRowDecorations } from "../../views/shell/navigation/ConversationRowDecorations";',
+        'import(`../../views/shell/chat/${name}`);',
         'import("../../App");',
         'import("../../core/" + name);',
         'const slot = require("../../core/ChatSlots");',
@@ -164,8 +164,8 @@ describe("the Web shell boundary", () => {
         'import type { RootOverlay } from "../../views/shell/root-overlays";',
         'export * from "/src/views/shell/./root-overlays.ts";',
         'import("../../views/shell/root-overlays");',
-        'import "../../views/assistant/AssistantTrayContents";',
-        'import "../../views/assistant/IncomingCallHost";',
+        'import "../../views/shell/overlays/AssistantTrayContents";',
+        'import "../../views/shell/overlays/IncomingCallHost";',
         'import { registerContextCommands as add } from "../../lib/palette";',
         'import { useSidePanelHost } from "../../lib/panel";',
       ]) expect(await problems(file, code), code).toBe(1);
@@ -184,17 +184,17 @@ describe("the Web shell boundary", () => {
     for (const file of ["ui/MessageBody.tsx", "ui/Markdown.tsx", "ui/MarkdownOnDemand.tsx", "ui/markdown-text.tsx",
       "ui/stream/Chunk.tsx", "ui/PathTextOnDemand.tsx", "lib/assistant-card-text.ts", "views/chat/message-body/Detail.tsx"]) {
       for (const target of [
-        "views/chat/MessageStream", "views/chat/SegmentView", "views/chat/MessageActions", "views/chat/ReplyBar",
-        "views/chat/Interactions", "views/chat/WorkGroup", "views/chat/message-process-blocks-placements", "views/chat/message-display-mode",
+        "views/shell/chat/MessageStream", "views/chat/SegmentView", "views/shell/chat/MessageActions", "views/shell/chat/ReplyBar",
+        "views/chat/Interactions", "views/chat/WorkGroup", "views/chat/message-process-blocks-placements", "views/shell/chat/message-display-mode",
         "views/chat/chat-actions", "lib/ui-placements-client", "lib/ui-placements-projection", "core/ui-contracts",
         "ui/AssistantCardBody", "lib/assistant-blocks", "ui/context-menu",
       ]) expect(await problems("src/" + file, `import "/src/${target}";`), file + " -> " + target).toBe(1);
     }
     for (const code of [
-      'export * from "../views/chat/./MessageStream.tsx";',
+      'export * from "../views/shell/chat/./MessageStream.tsx";',
       'import("../views/chat/Interactions?raw");',
       'import(`../lib/ui-placements-${part}`);',
-      'const menu = require("../views/chat/SelectionMenu");',
+      'const menu = require("../views/shell/chat/SelectionMenu");',
     ]) expect(await problems("src/ui/Markdown.tsx", code), code).toBe(1);
   });
 
@@ -206,7 +206,7 @@ describe("the Web shell boundary", () => {
     `)).toBe(0);
     expect(await problems("src/ui/MarkdownOnDemand.tsx", 'const load = () => import("./Markdown");')).toBe(0);
     expect(await problems("src/ui/Markdown.tsx", 'import "./stream/Chunk"; import "./reply-images-lazy";')).toBe(0);
-    expect(await problems("src/views/chat/SegmentView.tsx", 'import "./MessageStream"; import "../../ui/MessageBody";')).toBe(0);
+    expect(await problems("src/views/chat/SegmentView.tsx", 'import "../shell/chat/MessageStream"; import "../../ui/MessageBody";')).toBe(0);
   });
 
   it("retires deleted edges from the baseline so they cannot come back", async () => {
@@ -302,7 +302,7 @@ describe("directory page roots", () => {
     // 6C-1 emptied shell-imports.baseline.json, so a shell host import is no longer debt-exempt for anyone. The page
     // root must still lock the matched source out; excluding the exact source removes the page classification.
     const source = "modules/health/Health.tsx";
-    const target = "views/chat/ChatView.tsx";
+    const target = "views/shell/chat/ChatView.tsx";
     const code = `import "/src/${target}";`;
     const root = `web/src/${source.split("/").slice(0, -1).join("/")}/`;
     const doc = { page_roots: [{ client: "web", root, rationale: "directory" }] };

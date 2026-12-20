@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -231,37 +232,6 @@ func mechanicalPRSet(f *fakeHub, pr map[string]any) {
 	f.answerNode("git.pr", func(string, json.RawMessage) (any, error) { return map[string]any{"pr": pr}, nil })
 }
 
-func TestMechanicalSignalFutureNativeWakeSurvivesTurnError(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		mutate func(*proto.Session)
-	}{
-		{name: "turn error", mutate: func(c *proto.Session) { c.TurnError = "synthetic turn failure" }},
-		{name: "needs you", mutate: func(c *proto.Session) {
-			c.State = proto.StateNeedsYou
-			c.PendingInteractions = 1
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s, f, todo, c, now := mechanicalFixture(t)
-			todo.Delivery = nil
-			next := now.Add(time.Hour)
-			tc.mutate(&c)
-			c.Loop = &proto.LoopInfo{Kind: "wakeup", NextAt: next}
-			f.setSessions("box", c)
-			s.todos.mu.Lock()
-			copy := copyTodoLocked(&todo)
-			s.todos.todos[todo.ID] = &copy
-			s.todos.mu.Unlock()
-			g := superviseSignal{Todo: todo.ID, Kind: sigIdle, Machine: c.MachineID, Session: c.SessionID, Key: "turn-1"}
-			handled, retry := s.mechanicalSignal(context.Background(), g, now)
-			if handled || !retry.Equal(next) {
-				t.Fatalf("%s overrode the future native wakeup: handled=%v retry=%v want=%v", tc.name, handled, retry, next)
-			}
-		})
-	}
-}
-
 func TestScreenMechanicalSignalsKeepsMixedInboxAndIdle(t *testing.T) {
 	s, f, todo, c, now := mechanicalFixture(t)
 	list := []superviseSignal{{Todo: todo.ID, Kind: sigInbox, Key: "new-comment", Machine: "box", Session: c.SessionID},
@@ -303,6 +273,19 @@ func TestScreenMechanicalSignalsDefersIdleWithReportSiblingAndWake(t *testing.T)
 	}
 	if state := todoNow(s, todo.ID).Supervision.State; state != "" {
 		t.Fatalf("wake-only screening changed supervision state to %q", state)
+	}
+	// Put back, it is not due again at once (the digest would spin on it), nor when the watch raises it again.
+	for _, raise := range []bool{false, true} {
+		if raise {
+			s.signalReplacing(nil, idle)
+		}
+		g, ok := pendingSuperviseSignal(s, todo.ID, sigIdle)
+		plain, _ := digestWait(now, time.Time{}, []superviseSignal{g}, superviseTimings{}) // each scheduler branch, and the due filter
+		policy, _ := digestWaitForPolicy(now, []superviseSignal{g}, superviseTimings{})
+		batch, _ := digestWaitWithBatchEnabled(now, time.Time{}, []superviseSignal{g}, superviseTimings{}, time.Minute, false)
+		if !ok || min(plain, policy, batch) < supervisequeue.HoldMin || !signalNotBeforePending(g, now) {
+			t.Fatalf("raised again=%v: due in %s, %s (digest policy), %s (batch), want held for at least %s", raise, plain, policy, batch, supervisequeue.HoldMin)
+		}
 	}
 }
 
@@ -370,11 +353,9 @@ func TestScreenMechanicalSignalsDefersIdleDuringWakeupTurn(t *testing.T) {
 	if len(got) != 0 {
 		t.Fatalf("the previous stop's idle was released during its wakeup turn: %+v", got)
 	}
-	s.supervise.mu.Lock()
-	_, deferred := s.supervise.pending[idle.id()]
-	s.supervise.mu.Unlock()
-	if !deferred {
-		t.Fatal("the wakeup turn's stale idle was not restored for rescreening")
+	g, deferred := pendingSuperviseSignal(s, todo.ID, sigIdle)
+	if wait, _ := digestWait(now, time.Time{}, []superviseSignal{g}, superviseTimings{}); !deferred || wait < supervisequeue.HoldMin {
+		t.Fatalf("the wakeup turn's stale idle was not held for rescreening: pending=%v due in %s", deferred, wait)
 	}
 }
 

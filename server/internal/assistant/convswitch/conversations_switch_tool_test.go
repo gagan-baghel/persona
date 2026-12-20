@@ -32,20 +32,66 @@ func TestFreshSegmentRechecksTheTurnBeforeHandoff(t *testing.T) {
 	c := New(fakeHost{})
 	item := ConversationSwitchItem{FreshSegment: true, Outcome: Queued}
 	row := proto.Session{Status: proto.StatusWorking, State: proto.StateWorking}
-	if got := c.readiness(&item, row); got != Queued {
+	if got, _ := c.readiness(&item, row); got != Queued {
 		t.Fatalf("running turn: %s", got)
 	}
 	row.State = proto.StateNeedsYou
-	if got := c.readiness(&item, row); got != Refused {
-		t.Fatalf("approval during turn: %s", got)
+	if got, reason := c.readiness(&item, row); got != Refused || reason != ReasonNeedsYou {
+		t.Fatalf("approval during turn: %s (%s)", got, reason)
 	}
 	row.Status, row.State = proto.StatusOffline, proto.StateOffline
-	if got := c.readiness(&item, row); got != Refused {
-		t.Fatalf("lost source: %s", got)
+	if got, reason := c.readiness(&item, row); got != Ready || reason != "" {
+		t.Fatalf("offline source with no old process to depend on: %s (%s)", got, reason)
 	}
 	row.Status, row.State = proto.StatusIdle, proto.StateIdle
-	if got := c.readiness(&item, row); got != Ready {
+	if got, _ := c.readiness(&item, row); got != Ready {
 		t.Fatalf("idle turn: %s", got)
+	}
+}
+
+type blockedReadinessHost struct {
+	fakeHost
+	blocked  bool
+	needsYou bool
+}
+
+func (h blockedReadinessHost) ConversationSwitchBlocked(string, string, proto.Session, bool) (bool, bool) {
+	return h.blocked, h.needsYou
+}
+
+func TestFreshSegmentReadinessReasons(t *testing.T) {
+	base := proto.Session{Status: proto.StatusIdle, State: proto.StateIdle}
+	for _, tc := range []struct {
+		name   string
+		row    proto.Session
+		host   blockedReadinessHost
+		want   string
+		reason string
+	}{
+		{name: "offline source", row: proto.Session{Status: proto.StatusOffline, State: proto.StateOffline}, want: Ready},
+		{name: "offline state with done status", row: proto.Session{Status: proto.StatusDone, State: proto.StateOffline}, want: Ready},
+		{name: "needs user", row: func() proto.Session { r := base; r.State = proto.StateNeedsYou; return r }(), want: Refused, reason: ReasonNeedsYou},
+		{name: "switch pending", row: func() proto.Session {
+			r := base
+			r.SetPendingChanges(&proto.PendingSwitch{Launcher: "alpha"}, nil)
+			return r
+		}(), want: Refused, reason: ReasonPendingSwitch},
+		{name: "unknown state", row: func() proto.Session { r := base; r.State = proto.StateUnknown; return r }(), want: Refused, reason: ReasonUnknown},
+		{name: "pending interaction from host", row: base, host: blockedReadinessHost{blocked: true, needsYou: true}, want: Refused, reason: ReasonNeedsYou},
+		{name: "blocked", row: base, host: blockedReadinessHost{blocked: true}, want: Refused, reason: ReasonBlocked},
+		{name: "offline state with stale working status", row: proto.Session{Status: proto.StatusWorking, State: proto.StateOffline}, want: Ready},
+		{name: "unavailable status", row: proto.Session{Status: proto.StatusInterrupted, State: proto.StateIdle}, want: Refused, reason: ReasonStateUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := tc.host
+			h.fakeHost = fakeHost{}
+			c := New(h)
+			item := ConversationSwitchItem{FreshSegment: true}
+			got, reason := c.readiness(&item, tc.row)
+			if got != tc.want || reason != tc.reason {
+				t.Fatalf("readiness = %s (%s), want %s (%s)", got, reason, tc.want, tc.reason)
+			}
+		})
 	}
 }
 

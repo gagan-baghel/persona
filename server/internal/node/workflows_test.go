@@ -260,8 +260,6 @@ func TestWorkflowLongLaunchLine(t *testing.T) {
 	}
 }
 
-func ptrTime(t time.Time) *time.Time { return &t }
-
 // expireWorkflow makes the next readWorkflow of the run in dir read it again, as if its last read were long ago.
 func expireWorkflow(dir string) {
 	wfCache.Lock()

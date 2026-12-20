@@ -4,13 +4,13 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec/termhost/orcahost/orcawire"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
@@ -29,7 +29,7 @@ const (
 )
 
 // runtimeID is the Persona runtime/session id shape.
-var runtimeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+var runtimeID = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
 // BookPath is the book's file; "" keeps it in memory only (tests).
 func BookPath() string {

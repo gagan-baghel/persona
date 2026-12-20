@@ -9,12 +9,16 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
+	"github.com/nwverse/persona/server/internal/node/bridgehub"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -129,7 +133,7 @@ func TestCompanionHelloWaitEndsWithLaunch(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				rh, wake := companionHelloTestHost(t.Context())
-				rh.opencode.instance = "builtin-test"
+				rh.opencode().instance = "builtin-test"
 				register := func() {
 					conn, hello := startOpencodeHello(t, ctx, rh, opencodeRuntimeID, "builtin-test")
 					if err := <-hello; err != nil {
@@ -145,9 +149,9 @@ func TestCompanionHelloWaitEndsWithLaunch(t *testing.T) {
 					rh.pipe = `\\.\pipe\persona-test-runtime`
 				}
 				exited := make(chan struct{})
-				rh.opencode.mu.Lock()
-				stop := rh.opencode.hello.watch(ctx, rh, exited)
-				rh.opencode.mu.Unlock()
+				rh.opencode().mu.Lock()
+				stop := rh.opencode().hello.watch(ctx, rh, exited)
+				rh.opencode().mu.Unlock()
 				defer stop()
 				switch reason {
 				case "registered after start":
@@ -177,8 +181,8 @@ func TestCompanionHelloIgnoresExternalAndPreviousInstances(t *testing.T) {
 		var previous companionHello
 		stopPrevious := previous.watch(ctx, rh, nil)
 		stopPrevious()
-		rh.opencode.instance = "current"
-		defer rh.opencode.hello.watch(ctx, rh, nil)()
+		rh.opencode().instance = "current"
+		defer rh.opencode().hello.watch(ctx, rh, nil)()
 		for _, id := range []string{opencodeRuntimeID + "-external", opencodeRuntimeID} {
 			conn, hello := startOpencodeHello(t, ctx, rh, id, "previous")
 			defer conn.Close()
@@ -306,5 +310,52 @@ func TestRuntimeBindingReplacedOnSameEndpoint(t *testing.T) {
 	disconnect()
 	if rh.current() != nil {
 		t.Fatal("stale connection after detach")
+	}
+}
+
+// TestRuntimeHostBridgeRegistryWiring binds every bridgeDrivers row to state and
+// hooks; the exhaustive 9-driver table is in bridgehub and attach/detach in the
+// lifecycle/engine-shutdown tables.
+func TestRuntimeHostBridgeRegistryWiring(t *testing.T) {
+	rh := testRuntimeHost(t, "test", "runtime.sock")
+	if rh.bridges.Len() != len(bridgeDrivers) || len(bridgeDrivers) != 9 {
+		t.Fatalf("registry=%d rows=%d, want 9", rh.bridges.Len(), len(bridgeDrivers))
+	}
+	// Each typed accessor must return the registry-owned pointer, never a second state.
+	accessorState := map[string]any{
+		cursor.ECursorACPRuntimeID: rh.cursorACP(), agyDesktopRuntimeID: rh.agyDesktop(), kiroRuntimeID: rh.kiro(),
+		opencodeRuntimeID: rh.opencode(), agyRuntimeID: rh.agy(), proto.EnginePaseo: rh.paseo(),
+		proto.EngineOrca: rh.orca(), proto.EngineCindy: rh.cindy(), proto.EngineT3Code: rh.t3code(),
+	}
+	for _, d := range bridgeDrivers {
+		e, err := rh.bridges.Resolve(bridgehub.LocalKey(d.family))
+		if err != nil || e.Driver() != d.family || e.State() == nil || !e.HooksBound() || accessorState[d.family] != e.State() {
+			t.Fatalf("bridge %s not fully wired: err=%v entry=%+v", d.family, err, e)
+		}
+		e.Enable(false) // never-started host: disable/stop are safe no-ops
+		e.Stop("wiring test")
+	}
+	if _, err := rh.bridges.Resolve(bridgehub.LocalKey("missing")); !errors.Is(err, bridgehub.ErrNotFound) {
+		t.Fatalf("missing key error=%v, want bridgehub.ErrNotFound", err)
+	}
+}
+
+// TestRuntimeHostBridgeShapeIsOneRegistry pins W5-7: one bridgehub.Registry and
+// no per-driver bridge fields, so a ninth driver is a table row, not a struct field.
+func TestRuntimeHostBridgeShapeIsOneRegistry(t *testing.T) {
+	rt := reflect.TypeOf(RuntimeHost{})
+	legacy := map[string]bool{"paseo": true, "orca": true, "cindy": true, "t3code": true, "agy": true, "agyDesktop": true, "opencode": true, "kiro": true, "cursorACP": true}
+	registry, old := 0, 0
+	for i := 0; i < rt.NumField(); i++ {
+		f := rt.Field(i)
+		if f.Type == reflect.TypeOf(bridgehub.Registry{}) {
+			registry++
+		}
+		if legacy[f.Name] {
+			old++
+		}
+	}
+	if registry != 1 || old != 0 {
+		t.Fatalf("bridge fields registry=%d legacy=%d, want 1/0", registry, old)
 	}
 }

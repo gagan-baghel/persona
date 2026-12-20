@@ -7,7 +7,7 @@ vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia;
 });
-vi.mock("./ChatView", () => ({
+vi.mock("../shell/chat/ChatView", () => ({
   ChatView: ({ sid, landAt }: { sid: string; landAt?: string }) => <div data-side-chat={sid} data-land={landAt} />,
 }));
 import { t } from "../../i18n";

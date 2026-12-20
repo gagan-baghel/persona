@@ -1,4 +1,4 @@
-{{if .Sota}}Relay to a chat, waking idle or queuing busy. wake=false for FYI. Quote users verbatim; never retry a refusal.{{else}}Default wake:true wakes idle; queues behind busy turns, no interrupt. wake:false: no reply/action, never wakes idle. Deadline: wake_by. Hop cap: main free; wake resets; 1st reply free. Refused: no retry. quote user words once free; main starts verbatim. Task titles.{{template "shared/mcp_language" .}}{{end}}
+{{if .Sota}}Relay to a chat (wakes idle, queues busy; wake=false FYI). Quote users verbatim; never retry refusals.{{else}}Default wake:true wakes idle; queues behind busy turns, no interrupt. wake:false: no reply/action, never wakes idle. Deadline: wake_by. Hop cap: main free; wake resets; 1st reply free. Refused: no retry. quote user words once free; main starts verbatim. Task titles.{{template "shared/mcp_language" .}}{{end}}
 
 ```json
 {

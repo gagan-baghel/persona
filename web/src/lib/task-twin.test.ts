@@ -40,6 +40,11 @@ describe("isPreHandlerRouteAbsent", () => {
     expect(isPreHandlerRouteAbsent(new ApiError(501, "Not Implemented", {}, false))).toBe(true);
   });
 
+  it("recognizes an empty-body 404 normalized to an empty JSON object by the api client as route absence", () => {
+    // An empty 404 (no apierr body) is parsed as {} with isJson=true; a matched handler always writes error/code keys.
+    expect(isPreHandlerRouteAbsent(new ApiError(404, "HTTP 404", {}, true))).toBe(true);
+  });
+
   it("recognizes the pre-handler Kernel/capability gate code", () => {
     expect(isPreHandlerRouteAbsent(new ApiError(409, "contracts unavailable", { code: "tasks_contracts_unavailable" }))).toBe(true);
   });

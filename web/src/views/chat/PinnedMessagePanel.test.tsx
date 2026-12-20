@@ -20,7 +20,7 @@ import { closePanel, getPanel, getPanelHistory, openPanel, SidePanelHeaderContex
 import { setStarredRows } from "../../lib/starred-rows";
 import { setStarredEnabled, setStarredSummary } from "../../lib/starred-summary";
 import { applyCompleteSessions } from "../../lib/store";
-import { SidePanel } from "../SidePanel";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import {
   ChatActionsContext,
   registerChatActions,
@@ -30,14 +30,14 @@ import {
 import { preloadCommentBar } from "./CommentBarOverlay";
 import { CommentMarks } from "./CommentMarks";
 import PinnedMessagePanel, { type MessagePanel } from "./PinnedMessagePanel";
-import type { openShareSelection } from "./share-image";
+import type { openShareSelection } from "../shell/chat/share-image";
 
 const toastSpy = vi.hoisted(() => vi.fn());
 const apiSpy = vi.hoisted(() => vi.fn());
 const openShareSelectionMock = vi.hoisted(() => vi.fn<typeof openShareSelection>(async () => {}));
 vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../ui/atoms")>()), toast: toastSpy }));
 vi.mock("../../lib/api", async (orig) => ({ ...(await orig<typeof import("../../lib/api")>()), api: apiSpy }));
-vi.mock("./share-image", async (orig) => ({ ...(await orig<typeof import("./share-image")>()), openShareSelection: openShareSelectionMock }));
+vi.mock("../shell/chat/share-image", async (orig) => ({ ...(await orig<typeof import("../shell/chat/share-image")>()), openShareSelection: openShareSelectionMock }));
 vi.mock("./FileCards", () => ({
   ReplyFiles: ({ text, mid, cwd }: { text: string; mid: string; cwd?: string }) => (
     <div data-mock-reply-files={mid} data-cwd={cwd ?? ""}>{text.length}</div>

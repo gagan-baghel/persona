@@ -58,8 +58,17 @@ var _ fleetlive.Host = fleetLiveHost{}
 
 func (h fleetLiveHost) Computers() ports.Devices { return h.s.devs }
 
-func (h fleetLiveHost) DecoratedInto(machine string, buf []proto.Session) []proto.Session {
-	return h.s.decoratedInto(machine, buf)
+type liveInventory struct {
+	s       *Service
+	cutoffs map[[2]string]time.Time
+}
+
+func (h fleetLiveHost) ReadRound() fleetlive.RoundReader {
+	return &liveInventory{h.s, h.s.supersededCutoffs()}
+}
+
+func (r *liveInventory) DecoratedInto(machine string, buf []proto.Session) []proto.Session {
+	return r.s.decoratedInto(machine, buf, inventoryOption{round: r})
 }
 
 func (h fleetLiveHost) FleetMachines() []fleetlive.Machine {
@@ -104,8 +113,8 @@ func (h fleetLiveHost) TodoCounts() opt.Option[assistantwire.TodoCounts] {
 	return h.s.fleet.live.counts.todos.kept()
 }
 
-func (h fleetLiveHost) TurnStarts() func(key string) time.Time { return h.s.turnsBook().startOf }
+func (h fleetLiveHost) TurnStarts() func(key string) time.Time { return h.s.turnsBook().StartOf }
 
-func (h fleetLiveHost) VisiblePendingCards() ([]proto.Interaction, map[string]bool) {
-	return h.s.visiblePendingCards()
+func (r *liveInventory) VisiblePendingCards() ([]proto.Interaction, map[string]bool) {
+	return r.s.visiblePendingCards(inventoryOption{round: r})
 }

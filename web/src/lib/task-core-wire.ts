@@ -2,6 +2,7 @@
 // Core Task list: The flat list contract for single-task execution and supervision (#19908). Each row is addressable by its manager and task ID.
 
 import type { ConversationID } from "./ids-wire";
+import type { TaskExternalRun } from "./task-external-run-wire";
 import type { CoreTaskWait } from "./task-wait-wire";
 
 /** Called with a closed enum's name and the raw value each time a parse function with x-unknown
@@ -108,6 +109,35 @@ export interface CoreTaskIdle {
   since?: string;
 }
 
+/**
+ * The task's priority level. The todos.priority column stores only the empty string (the normal default), high or low
+ * (constraint todos_priority_known); the write parser also accepts the explicit alias normal and folds it to the
+ * empty string. The projection maps the empty stored value to the zero value so the field is omitted, and maps a
+ * literal historical normal to this member. Values outside the closed set are not forged into a known priority; a
+ * decoder keeps the raw string and counts it as unknown.
+ */
+export type CoreTaskPriority = "high" | "normal" | "low";
+export const CORE_TASK_PRIORITIES: readonly CoreTaskPriority[] = ["high", "normal", "low"];
+
+/** A CoreTaskPriority this app does not know, kept as it came. */
+export interface UnknownCoreTaskPriority {
+  unknown: string;
+}
+
+/** A raw CoreTaskPriority: one this app knows, or UnknownCoreTaskPriority with the raw value. */
+export function parseCoreTaskPriority(raw: string): CoreTaskPriority | UnknownCoreTaskPriority {
+  const known = CORE_TASK_PRIORITIES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const hook = TaskCoreWireDefects.unknownEnum;
+  if (hook !== null) {
+    hook("CoreTaskPriority", raw);
+  }
+  const unknown: UnknownCoreTaskPriority = { unknown: raw };
+  return unknown;
+}
+
 export interface TaskSummary {
   id: TaskID;
   manager: TaskManagerID;
@@ -142,6 +172,17 @@ export interface TaskSummary {
   effective_direction_name?: string;
   /** Whether the task currently has an open ask awaiting the owner. */
   ask_pending?: boolean;
+  /**
+   * Whether the task is muted from supervision and digest nudges, aligned with PUT /api/v1/tasks/{id}/quiet and the
+   * committed TaskWritten.Quiet; absent when the task is not quiet.
+   */
+  quiet?: boolean;
+  /**
+   * The task's priority level; absent when no priority is stored (the normal default is the empty stored value). The
+   * projection maps the stored vocabulary to the closed CoreTaskPriority set instead of passing a bare string
+   * through.
+   */
+  priority?: CoreTaskPriority;
 }
 
 /**
@@ -158,6 +199,52 @@ export interface TaskList {
   counts: TaskListCounts;
   /** Omitted on the last page. */
   next_cursor?: TaskPageCursor;
+}
+
+/**
+ * The committed scalar row returned by a Core Task write (POST/PATCH/seen/Inbox commit/external-run), the `task`
+ * member of TaskWriteReply. It is the narrow Core receipt: the rich legacy `/todos` write delta carries additional
+ * personal fields and count deltas. The lifecycle clocks use omitzero, so an absent clock is the zero/cleared state;
+ * the v2 scalars (cancelled_at, due_at, project, priority) are additive and omitted by older managers.
+ */
+export interface TaskWritten {
+  id: TaskID;
+  manager: TaskManagerID;
+  title: TaskTitle;
+  /** The committed note body; always present, possibly empty. */
+  notes: string;
+  created_at: string;
+  updated_at: string;
+  /**
+   * When the task was completed; omitted while open. This omitzero clock is authoritative: an absent value means
+   * cleared.
+   */
+  done_at?: string;
+  /** When the task was last reopened; omitted when never reopened or the zero state. */
+  reopened_at?: string;
+  /** When the owner last looked; omitted while unseen. */
+  seen_at?: string;
+  /**
+   * When the task was cancelled, normalized with the same boundary rule as TaskSummary: a legacy cancellation whose
+   * own marker was never stored borrows the closed row's done_at. Omitted while open.
+   */
+  cancelled_at?: string;
+  /**
+   * The task's due moment; omitted when no due time is set. This is the moment scalar, not the personal due_date day
+   * field.
+   */
+  due_at?: string;
+  /** The slug of the project the task belongs to; omitted when it belongs to no project. */
+  project?: string;
+  /**
+   * The closed Core Task priority; omitted for the empty normal default. A newer value decodes to the explicit
+   * unknown case instead of a forged known priority.
+   */
+  priority?: CoreTaskPriority;
+  /** Whether the task is muted from supervision and digest nudges; always present. */
+  quiet: boolean;
+  /** The bound external run, when one exists. */
+  external_run?: TaskExternalRun;
 }
 
 /**

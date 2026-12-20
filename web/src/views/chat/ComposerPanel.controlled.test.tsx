@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FsListing } from "../../lib/files";
 import type { Session } from "../../lib/types";
-import type { ComposerPanelHandle, ComposerPanelProps, MentionDirectoryLoader, MentionDirectoryRequest, MentionRow, MentionSource } from "./ComposerPanel";
+import type { ComposerPanelHandle, ComposerPanelProps, MentionDirectoryLoader, MentionDirectoryRequest, MentionRow, MentionSource } from "../shell/chat/ComposerPanel";
 import { planComposerBuckets } from "./composer-layout/resolve";
 import { uIPlacementID, uIPlacementRegionID, uIPlacementScope } from "../../lib/ui-placements-wire";
 import type { SkillCatalogState } from "./useSkillCatalog";
@@ -35,7 +35,7 @@ vi.mock("../../lib/back-close", () => ({
   useCloseOnBack: (...args: unknown[]) => mocks.useCloseOnBack(...args),
 }));
 
-const { ComposerPanel } = await import("./ComposerPanel");
+const { ComposerPanel } = await import("../shell/chat/ComposerPanel");
 const { AssistantComposerPanel } = await import("./AssistantComposerPanel");
 const { t } = await import("../../i18n");
 

@@ -6,6 +6,7 @@ import {
   evaluateTierBlocked,
   isLauncherAllBlocked,
   launcherToProviderId,
+  launcherUnavailableMachines,
   normalizeLauncherName,
   providerToLauncherName,
 } from "./launcher-fleet-health";
@@ -226,6 +227,29 @@ describe("evaluateDefaultLauncherHealth and K1 forward compatibility", () => {
       sampleError: "upstream timeout",
     });
     expect(reportOnlyK1?.recommendedFallback).toBe("l3");
+  });
+
+  it("coordinates K1 failing counts when blocked_machines is omitted", () => {
+    const machines = Array.from({ length: 10 }, (_, i) => machine(`m${i + 1}`));
+    const fleet = aggregateLauncherFleetHealth({
+      machines,
+      k1: {
+        blocked_launchers: [{ launcher: "l1", total_machines: 10, failing_machines: 10, healthy_machines: 0 }],
+      },
+    });
+
+    const summary = fleet.get("l1");
+    expect(summary).toMatchObject({ totalMachines: 10, blockedMachines: 0, failingMachines: 10 });
+    expect(launcherUnavailableMachines(summary)).toBe(10);
+
+    const explicit = aggregateLauncherFleetHealth({
+      machines,
+      k1: {
+        blocked_launchers: [{ launcher: "l1", total_machines: 10, blocked_machines: 4, failing_machines: 3, healthy_machines: 3 }],
+      },
+    }).get("l1");
+    expect(explicit).toMatchObject({ blockedMachines: 4, failingMachines: 3 });
+    expect(launcherUnavailableMachines(explicit)).toBe(7);
   });
 
   it("rejects unknown or disabled K1 recommendations and unknown local candidates", () => {

@@ -34,6 +34,7 @@ const {
   resolveNewAgentPermissionModes,
   sentNewAgentPermissionMode,
   supportsFirstMessageAttachments,
+  supportsFirstMessageDirectStart,
   usableProjectFolder,
   validAbsoluteFolder
 }=await import('../entry/src/main/ets/core/NewAgentStart.ts');
@@ -122,6 +123,23 @@ test('All Chats leaves the presenting drawer in place until a conversation is se
     assert.equal(host.spacesShown,false);
   }
   assert.match(shell,/private openPickedChat\([^}]+this\.spacesShown = false; this\.drawerSearching = false; this\.chatSearchShown = false/);
+});
+
+test('New Agent promptOptional honors omitempty and never defers to the Codex descriptor', () => {
+  const shell = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
+  const promptMethod = shell.match(/private promptOptional\(\): boolean \{([\s\S]*?)\n  \}/)[1];
+  // The chosen launcher is read once and the explicit value stays authoritative.
+  assert.match(promptMethod, /const choice = this\.chosenLauncher\(\)/);
+  assert.match(promptMethod, /if \(Wire\.has\(choice, 'prompt_optional'\)\) return Wire\.bool\(choice, 'prompt_optional'\)/);
+  // The family descriptor fallback is gone from the page: absence must not grant Codex.
+  assert.doesNotMatch(promptMethod, /supportsFirstMessageDirectStart/);
+  assert.doesNotMatch(promptMethod, /first_message_direct_start/);
+  // The agent identity fallback still lets non-Codex launchers start with an empty draft.
+  assert.match(promptMethod, /const agent = Wire\.text\(choice,'agent'\)/);
+  // The meta parser reads the omitempty bool directly (absent and false are both false).
+  const metaMethod = shell.match(/private newAgentLauncherMeta\(\): NewAgentLauncherMeta \| undefined \{([\s\S]*?)\n  \}/)[1];
+  assert.match(metaMethod, /promptOptional: Wire\.bool\(chosen, 'prompt_optional'\)/);
+  assert.doesNotMatch(metaMethod, /Wire\.has\(chosen, 'prompt_optional'\)/);
 });
 
 test('the sidebar and full list use the same source and state marks', () => {
@@ -304,11 +322,31 @@ for (const name of required) {
 const nativeFormDependencies = { Wire, LaunchChoice, RecentAgentSetup, rememberAgentSetup, recentLaunchDirectories, providerStartModes, builtinLauncherTitle,
   normalizeDirectoryInput, usableProjectFolder, validAbsoluteFolder, resolveDefaultAgentFolder,
   resolveNewAgentPermissionModes, sentNewAgentPermissionMode, newAgentPermissionDetailKey,
-  supportsFirstMessageAttachments, buildFirstMessageText, normalizeSubmittedDirectory, resolveAgentStartBlocker,
+  supportsFirstMessageAttachments, supportsFirstMessageDirectStart, buildFirstMessageText, normalizeSubmittedDirectory, resolveAgentStartBlocker,
   tr: key => ({ flow_start_model_terminal_hint:'{about} /model', phone_start_configured_model:'Model Settings: {model}',
     phone_start_typed_model_id:'Typed model ID: {id}' }[key] ?? key) };
 const NativeAgentForm = new Function(...Object.keys(nativeFormDependencies), 'return ' + stripTypeScriptTypes(
   'class NativeAgentForm {\n' + [...required].map(name => formMethods.get(name)).join('\n') + '\n}'))(...Object.values(nativeFormDependencies));
+
+test('real Index.promptOptional blocks a blank Codex App start despite the Codex descriptor', () => {
+  const form = Object.assign(new NativeAgentForm(), {
+    launcher: '', defaultLauncherName: 'codex-app',
+    launcherData: [
+      // codex-app omits prompt_optional (omitempty) but its family descriptor advertises direct start.
+      { name: 'codex-app', agent: 'codex', driver: { family: 'codex', behaviors: { first_message_direct_start: true } } },
+      // The terminal Codex launcher explicitly opts in.
+      { name: 'codex', agent: 'codex', prompt_optional: true },
+      // An ordinary non-Codex launcher must stay allowed.
+      { name: 'claude', agent: 'claude' }
+    ]
+  });
+  assert.equal(typeof form.promptOptional, 'function');
+  assert.equal(form.promptOptional(), false);
+  form.defaultLauncherName = 'codex';
+  assert.equal(form.promptOptional(), true);
+  form.defaultLauncherName = 'claude';
+  assert.equal(form.promptOptional(), true);
+});
 
 test('Other Model keeps an unlisted ID on cancel and confirms one valid model to the current form after dismissal', async () => {
   const {modelIDProblem}=await import('../entry/src/main/ets/models/ModelID.ets');

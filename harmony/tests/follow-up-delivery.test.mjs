@@ -15,10 +15,10 @@ registerHooks({
     if (context.parentURL?.endsWith('/ClientModel.ets') && specifier === '../core/Markdown')
       return { url: new URL('../core/Markdown.ts', context.parentURL).href, shortCircuit: true };
     if (specifier === '@kit.ArkTS') return { url: 'followup-boundary:' + specifier, shortCircuit: true };
-    if (specifier === '../core/SessionSnapshot' || context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache' || context.parentURL?.endsWith('/BotmuxSettings.ts') && specifier === './BotmuxPresentation' || context.parentURL?.endsWith('/WithdrawnMessages.ts') && specifier === './WireCompatibility')
+    if (specifier === '../core/SessionSnapshot' || context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache' || context.parentURL?.endsWith('/BotmuxSettings.ts') && (specifier === './BotmuxPresentation' || specifier === './UnreadQuietRules') || context.parentURL?.endsWith('/WithdrawnMessages.ts') && specifier === './WireCompatibility')
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
-      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility', './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins', '../core/FollowUpDelivery', '../core/PendingWriteSummary'].includes(specifier)) {
+      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './TaskRouteCompat', './Compatibility', './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/FeedCacheSync', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', '../core/HubDictationWire', '../core/UnreadQuietRules', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/InterjectionPlacement', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins', '../core/FollowUpDelivery', '../core/PendingWriteSummary'].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
         return { url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true };
       }
@@ -37,7 +37,7 @@ registerHooks({
     }
     if ((context.parentURL?.endsWith('/SessionArchive.ets') || context.parentURL?.endsWith('/SessionRelations.ets') || context.parentURL?.endsWith('/NavigationContext.ets') || context.parentURL?.endsWith('/ChatDraftStore.ets') || context.parentURL?.endsWith('/Compatibility.ets')) && specifier === './Wire')
       return { url: new URL('./Wire.ets', context.parentURL).href, shortCircuit: true };
-    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ItemsLoadRecovery' || specifier === '../core/SupervisionFleet'))
+    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ItemsLoadRecovery' || specifier === '../core/SupervisionFleet' || specifier === '../core/DriverDescriptor'))
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     if (context.parentURL?.endsWith('/AgentAttention.ets') || (context.parentURL?.endsWith('/InteractionDecision.ets') && specifier.startsWith('.')))
       return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
@@ -351,4 +351,89 @@ test('HarmonyOS localization and settings UI wire unified follow-up copy without
   const settingsPageSrc = readFileSync(new URL('../entry/src/main/ets/components/SettingsPage.ets', import.meta.url), 'utf8');
   assert.match(settingsPageSrc, /this\.model\.interjectBackgroundSupported/);
   assert.match(settingsPageSrc, /\.id\('appearance\.follow-up-behavior'\)/);
+});
+
+test('ClientModel preserves omitted withdrawn_queued_ids, clears explicit [], and settles optimistically per target without restore', async () => {
+  const model = new ClientModel();
+  try {
+    const makeRow = (machine, sid, fields) => ResourceRow.from({
+      id: sid, session_id: sid, machine_id: machine, manager: 'work', status: 'working', ...fields
+    }, 'session');
+    const prev = [makeRow('m1', 's1', { withdrawn_queued_ids: ['DUP-1'] })];
+    const partial = [makeRow('m1', 's1', { status: 'idle' })];
+    const kept = model.preserveWithdrawnQueuedSummaries(prev, partial);
+    assert.deepEqual(kept[0].data().withdrawn_queued_ids, ['DUP-1']);
+
+    const explicitEmpty = [makeRow('m1', 's1', { withdrawn_queued_ids: [] })];
+    const cleared = model.preserveWithdrawnQueuedSummaries(prev, explicitEmpty);
+    assert.deepEqual(cleared[0].data().withdrawn_queued_ids, []);
+
+    let restoreCalls = 0;
+    model.scheduleWithdrawnRestore = () => { restoreCalls++; };
+    const t1 = model.target(makeRow('m1', 's1', {}));
+    const t2 = model.target(makeRow('m1', 's2', {}));
+    model.localMessages = [
+      { id: 'DUP-1', target: t1, text: 'from s1', at: 1, state: 'pending', imageCount: 0 },
+      { id: 'DUP-1', target: t2, text: 'from s2', at: 2, state: 'pending', imageCount: 0 }
+    ];
+    const authItem = { id: 'auth-1', role: 'user', text: 'authoritative transcript' };
+    model.renderedMessages = [authItem];
+    model.completeLocalDelivery = async () => {};
+    model.publishMessages = () => {};
+    model.syncOutboxState = () => {};
+    model.settleWithdrawnQueuedForSessions([makeRow('m1', 's1', { withdrawn_queued_ids: ['dup-1'] })]);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(restoreCalls, 0, 'withdrawn_queued_ids must never call scheduleWithdrawnRestore');
+    assert.equal(model.localMessages.length, 1);
+    assert.equal(model.localMessages[0].target, t2, 'duplicate ID in second target must survive');
+    assert.deepEqual(model.renderedMessages, [authItem], 'authoritative transcript must stay intact');
+
+    // R2-06: durable cleanup rejection restores entry for retry; partial summary omitting field preserves it for retry
+    let failFirst = true;
+    const removedPairs = [];
+    const origDiscard = model.local;
+    model.completeLocalDelivery = async (entry) => {
+      if (failFirst) { failFirst = false; throw new Error('disk_full'); }
+      removedPairs.push([entry.target, entry.id]);
+    };
+    const s1With = [makeRow('m1', 's1', { withdrawn_queued_ids: ['retry-1'] })];
+    const s1Partial = [makeRow('m1', 's1', { status: 'idle' })];
+    model.localMessages = [
+      { id: 'retry-1', target: t1, text: 'will retry', at: 3, state: 'pending', imageCount: 0 }
+    ];
+    model.sessions = model.preserveWithdrawnQueuedSummaries([], s1With);
+    model.settleWithdrawnQueuedForSessions(model.sessions);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(model.localMessages.length, 1, 'failed durable cleanup must restore entry for retry');
+    // Partial summary omits withdrawn_queued_ids -> preserveWithdrawnQueuedSummaries keeps it -> retry succeeds
+    model.sessions = model.preserveWithdrawnQueuedSummaries(model.sessions, s1Partial);
+    assert.deepEqual(model.sessions[0].data().withdrawn_queued_ids, ['retry-1']);
+    model.settleWithdrawnQueuedForSessions(model.sessions);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.deepEqual(removedPairs, [[t1, 'retry-1']]);
+    assert.equal(model.localMessages.length, 0);
+
+    // R2-08: real publishTranscript adopts single pre-echo turn (seq 7) immediately,
+    // and on batched echoes [7, 9] binds to earliest new turn (7) so stale preview never jumps to 9
+    model.liveStreamOwnerSeq = -2; // STREAM_OWNER_PRE_ECHO
+    model.lastObservedEchoedUserSeq = -1;
+    model.liveTranscriptText = 'Hel';
+    model.publishTranscript([{ id: 'u1', seq: 7, role: 'user', kind: 'text', text: 'first' }], true, true, true);
+    assert.equal(model.liveStreamOwnerSeq, 7, 'single echo adopts seq 7 via publishTranscript');
+    assert.equal(model.lastObservedEchoedUserSeq, 7);
+
+    // Batched echoes [11, 13] arriving while pre-echo binds to earliest new turn (11), not newest (13)
+    model.liveStreamOwnerSeq = -2; // STREAM_OWNER_PRE_ECHO
+    model.liveTranscriptText = 'Earlier preview';
+    model.publishTranscript([
+      { id: 'u1', seq: 7, role: 'user', kind: 'text', text: 'first' },
+      { id: 'u2', seq: 11, role: 'user', kind: 'text', text: 'owner' },
+      { id: 'u3', seq: 13, role: 'user', kind: 'text', text: 'interjection' }
+    ], true, true, true);
+    assert.equal(model.liveStreamOwnerSeq, 11, 'batched echo must bind to earliest new turn 11, not 13');
+    assert.equal(model.lastObservedEchoedUserSeq, 13);
+    assert.ok(model.latestEchoedUserSeq() > model.liveStreamOwnerSeq, 'placement helper sees newer echo 13 > owner 11');
+  } finally {
+    stopClientTimers(model);
+  }
 });

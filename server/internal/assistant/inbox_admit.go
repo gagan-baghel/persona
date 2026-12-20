@@ -59,14 +59,14 @@ func (b *inboxBook) sortBatch(batch *inboxBatch, changed []*InboxItem, now time.
 		}
 	}
 	for _, it := range batch.items {
-		if m := mutedBy(b.mutes, it); m != nil {
+		if m := b.mutedBy(it); m != nil {
 			b.roundWrite(it)
 			b.fileMuted(it, now, m.Name)
 		} else if it.TriagedAt != it.Last && it.Context != "" {
 			todo = append(todo, it)
 			continue
 		}
-		b.items[it.ID] = it
+		b.publishItem(it.ID, it)
 		kept = append(kept, it)
 	}
 	sort.Slice(todo, func(i, j int) bool { return todo[i].UpdatedAt.After(todo[j].UpdatedAt) })
@@ -137,6 +137,7 @@ func (s *Service) admit(ctx context.Context, batch *inboxBatch, todo []*InboxIte
 	held := map[string]inboxHeld{}
 	behind := false
 	rc := s.entityReconContext(ctx)
+	syncExtRuleVis(ctx, s)
 	b.mu.Lock()
 	for i, it := range todo {
 		v := verdicts[i]
@@ -177,7 +178,7 @@ func (s *Service) admit(ctx context.Context, batch *inboxBatch, todo []*InboxIte
 			it.TriagedAt = it.Last
 		}
 		b.noteTriaged(it)
-		b.items[it.ID] = it
+		b.publishItem(it.ID, it)
 		w := newWrite(it)
 		b.settle(w)
 		w.paced, in = b.pace.Admitted(it.ID, v.seen, v.state == ""), append(in, w) // once its row is saved

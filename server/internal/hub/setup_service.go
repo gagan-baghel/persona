@@ -4,10 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/xml"
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/update"
@@ -299,12 +299,12 @@ func (e *setupEnv) unitProgram(name string) string {
 	if data == "" {
 		data = filepath.Join(e.home, ".local", "share")
 	}
-	scope := unitScope{user: true, dirs: []string{e.unitDir(), "/etc/systemd/user", filepath.Join(data, "systemd", "user"), "/usr/lib/systemd/user"}}
-	u, ok := scope.units()[name]
+	scope := updateprogram.NewUnitScope(true, e.unitDir(), "/etc/systemd/user", filepath.Join(data, "systemd", "user"), "/usr/lib/systemd/user")
+	u, ok := scope.Units()[name]
 	if !ok {
 		return ""
 	}
-	programs := unitPrograms(u.path, u.dropins, e.home)
+	programs := unitPrograms(u.Path(), u.Dropins(), e.home)
 	if len(programs) == 0 {
 		return ""
 	}
@@ -631,13 +631,13 @@ func (e *setupEnv) otherHubAgent(bin string) string {
 			continue
 		}
 		job, ok := readLaunchdJob(f)
-		if !ok || len(job.args) == 0 {
+		if !ok || len(job.Args()) == 0 {
 			continue
 		}
-		label, prog := job.label, resolvedPath(homePath(job.args[0], e.home))
+		label, prog := job.Label(), resolvedPath(homePath(job.Args()[0], e.home))
 		switch {
-		case prog == personad && len(job.args) >= 2 && job.args[1] == "hub":
-		case prog == split && (len(job.args) == 1 || job.args[1] == "run" || job.args[1] == "hub"):
+		case prog == personad && len(job.Args()) >= 2 && job.Args()[1] == "hub":
+		case prog == split && (len(job.Args()) == 1 || job.Args()[1] == "run" || job.Args()[1] == "hub"):
 		default:
 			continue
 		}
@@ -649,77 +649,14 @@ func (e *setupEnv) otherHubAgent(bin string) string {
 	return ""
 }
 
-// resolvedPath is p with symlinks resolved, or just cleaned when it does not exist.
-func resolvedPath(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
-	}
-	return filepath.Clean(p)
-}
+// resolvedPath is the shared symlink-resolving path rule (hub/updateprogram).
+func resolvedPath(p string) string { return updateprogram.ResolvePath(p) }
 
-type plistNode struct {
-	XMLName xml.Name
-	Text    string      `xml:",chardata"`
-	Nodes   []plistNode `xml:",any"`
-}
+// plistJob/launchdJob are the shared launchd property-list shape and parser (hub/updateprogram); the root setup
+// and local-node adapters read its fields through the accessors.
+type plistJob = updateprogram.PlistJob
 
-// plistJob is what a launchd property list runs: args[0] is the program and the rest its arguments, and disabled says
-// launchd leaves the job unloaded.
-type plistJob struct {
-	label     string
-	args      []string
-	disabled  bool
-	stateRoot string
-}
-
-// launchdJob reads an XML property list's job. launchd runs Program when there is one, with ProgramArguments as its
-// argv (ProgramArguments[0] is only the name it is given), else ProgramArguments[0].
-func launchdJob(b []byte) (job plistJob, ok bool) {
-	var root plistNode
-	if err := xml.Unmarshal(b, &root); err != nil || root.XMLName.Local != "plist" || len(root.Nodes) == 0 || root.Nodes[0].XMLName.Local != "dict" {
-		return plistJob{}, false
-	}
-	var program string
-	kv := root.Nodes[0].Nodes
-	for i := 0; i+1 < len(kv); i += 2 {
-		if kv[i].XMLName.Local != "key" {
-			return plistJob{}, false
-		}
-		v := kv[i+1]
-		switch strings.TrimSpace(kv[i].Text) {
-		case "Label":
-			job.label = strings.TrimSpace(v.Text)
-		case "Program":
-			program = strings.TrimSpace(v.Text)
-		case "ProgramArguments":
-			for _, a := range v.Nodes {
-				job.args = append(job.args, a.Text)
-			}
-		case "Disabled":
-			job.disabled = v.XMLName.Local == "true"
-		case "EnvironmentVariables":
-			current, legacy := compat.EnvNames("PERSONA_HOME")
-			for i := 0; i+1 < len(v.Nodes); i += 2 {
-				switch v.Nodes[i].Text {
-				case current:
-					job.stateRoot = v.Nodes[i+1].Text
-				case legacy:
-					if job.stateRoot == "" {
-						job.stateRoot = v.Nodes[i+1].Text
-					}
-				}
-			}
-		}
-	}
-	if program != "" {
-		if len(job.args) == 0 {
-			job.args = []string{program}
-		} else {
-			job.args[0] = program
-		}
-	}
-	return job, true
-}
+func launchdJob(b []byte) (plistJob, bool) { return updateprogram.ParseLaunchdJob(b) }
 
 func (e *setupEnv) agentPlist(label string) string {
 	return filepath.Join(e.home, "Library", "LaunchAgents", label+".plist")
@@ -785,8 +722,8 @@ func (e *setupEnv) launchdService(ctx context.Context, cfg *Config, bin string) 
 	domain := "gui/" + strconv.Itoa(e.uid)
 	if label := e.otherHubAgent(bin); label != "" {
 		targetBin := bin
-		if job, ok := readLaunchdJob(e.agentPlist(label)); ok && len(job.args) > 0 {
-			targetBin = homePath(job.args[0], e.home)
+		if job, ok := readLaunchdJob(e.agentPlist(label)); ok && len(job.Args()) > 0 {
+			targetBin = homePath(job.Args()[0], e.home)
 		}
 		detail := i18n.T(e.l, "hub-setup.launchd_existing", i18n.Args{"label": label})
 		printOut, loadedErr := e.run(ctx, nil, "launchctl", "print", domain+"/"+label)
@@ -813,8 +750,8 @@ func (e *setupEnv) launchdService(ctx context.Context, cfg *Config, bin string) 
 	file := e.plistPath()
 	before, beforeErr := os.ReadFile(file)
 	programBefore := ""
-	if job, ok := readLaunchdJob(file); ok && len(job.args) > 0 {
-		programBefore = homePath(job.args[0], e.home)
+	if job, ok := readLaunchdJob(file); ok && len(job.Args()) > 0 {
+		programBefore = homePath(job.Args()[0], e.home)
 	}
 	// The program, as on Linux (splitHub), but for an agent that ran personad before (an installed Mac): it stays on
 	// personad (macStaysNote). One that runs it for the opt-out keeps the variable, and so is not that.

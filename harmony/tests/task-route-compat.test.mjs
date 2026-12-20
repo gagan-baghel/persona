@@ -18,6 +18,7 @@ const {
   mayRetryLegacyPrefix,
   legacyPathForTaskPath,
   taskPathForTodoPath,
+  canonicalMutationPath,
   taskAckRow
 } = await import('../entry/src/main/ets/models/TaskRouteCompat.ets');
 
@@ -161,4 +162,72 @@ test('taskAckRow accepts both Core {task} and legacy {todo} envelopes', () => {
   assert.deepEqual(taskAckRow({ task: { id: 't1', seen_at: 'x' } }), { id: 't1', seen_at: 'x' });
   assert.deepEqual(taskAckRow({ todo: { id: 't1' } }), { id: 't1' });
   assert.equal(taskAckRow({ ok: true }), undefined);
+});
+
+test('canonicalMutationPath folds legacy journal paths to /tasks for cross-upgrade dedup', () => {
+  // Migrated action/sub-resource families.
+  assert.equal(canonicalMutationPath('/api/v1/todos/t1/accept', 'POST'), '/api/v1/tasks/t1/accept');
+  assert.equal(canonicalMutationPath('/api/v1/todos/t1/retry', 'POST'), '/api/v1/tasks/t1/retry');
+  assert.equal(canonicalMutationPath('/api/v1/todos/t1/decisions/d1', 'PATCH'), '/api/v1/tasks/t1/decisions/d1');
+  assert.equal(canonicalMutationPath('/api/v1/todos/t1/asks/q/answer', 'POST'), '/api/v1/tasks/t1/asks/q/answer');
+  assert.equal(canonicalMutationPath('/api/v1/todos/t1/seen?manager=w', 'PUT'), '/api/v1/tasks/t1/seen?manager=w');
+  // Singular POST handoff maps to the plural canonical twin.
+  assert.equal(canonicalMutationPath('/api/v1/todos/t1/handoff', 'POST'), '/api/v1/tasks/t1/handoffs');
+  assert.equal(canonicalMutationPath('/api/v1/todos/t1/handoffs', 'GET'), '/api/v1/tasks/t1/handoffs');
+  // Bare write item routes (Widget toggle / Tray done / ResourcePage save&remove).
+  assert.equal(canonicalMutationPath('/api/v1/todos/t1?manager=w', 'PATCH'), '/api/v1/tasks/t1?manager=w');
+  assert.equal(canonicalMutationPath('/api/v1/todos/t1', 'DELETE'), '/api/v1/tasks/t1');
+  assert.equal(canonicalMutationPath('/api/v1/todos/t1', 'PUT'), '/api/v1/tasks/t1');
+  // Method omitted: journals only contain writes, so bare /todos/{id} still normalizes.
+  assert.equal(canonicalMutationPath('/api/v1/todos/t1'), '/api/v1/tasks/t1');
+  // Already canonical stays canonical.
+  assert.equal(canonicalMutationPath('/api/v1/tasks/t1/accept', 'POST'), '/api/v1/tasks/t1/accept');
+  // Non-migrated paths and the wide collection create are untouched.
+  assert.equal(canonicalMutationPath('/api/v1/todos', 'POST'), '/api/v1/todos');
+  assert.equal(canonicalMutationPath('/api/v1/todos?manager=w', 'POST'), '/api/v1/todos?manager=w');
+  assert.equal(canonicalMutationPath('/api/v1/sessions/m/s/messages', 'POST'), '/api/v1/sessions/m/s/messages');
+  assert.equal(canonicalMutationPath('/api/v1/assistant/conversations', 'POST'), '/api/v1/assistant/conversations');
+  // Explicit GET must not remap a bare item path (defensive; journals never store GETs).
+  assert.equal(canonicalMutationPath('/api/v1/todos/t1', 'GET'), '/api/v1/todos/t1');
+});
+
+test('canonicalMutationPath folds a redundant scope manager query onto legacy no-query records', () => {
+  // The W2 P2: old widget journal "/todos/t1" vs new "/tasks/t1?manager=work" in the same
+  // [hub, work] MutationStore scope must dedupe to one key.
+  assert.equal(
+    canonicalMutationPath('/api/v1/todos/t1', 'PATCH', 'work'),
+    '/api/v1/tasks/t1'
+  );
+  assert.equal(
+    canonicalMutationPath('/api/v1/tasks/t1?manager=work', 'PATCH', 'work'),
+    '/api/v1/tasks/t1'
+  );
+  assert.equal(
+    canonicalMutationPath('/api/v1/todos/t1?manager=work', 'PATCH', 'work'),
+    '/api/v1/tasks/t1'
+  );
+  // Other parameters survive the manager fold.
+  assert.equal(
+    canonicalMutationPath('/api/v1/tasks/t1?manager=work&x=1', 'PATCH', 'work'),
+    '/api/v1/tasks/t1?x=1'
+  );
+  // A query naming a DIFFERENT manager is real cross-manager routing and must stay distinct.
+  assert.equal(
+    canonicalMutationPath('/api/v1/tasks/t1?manager=other', 'PATCH', 'work'),
+    '/api/v1/tasks/t1?manager=other'
+  );
+  assert.equal(
+    canonicalMutationPath('/api/v1/todos/t1?manager=other', 'PATCH', 'work'),
+    '/api/v1/tasks/t1?manager=other'
+  );
+  // Without a scope manager the legacy behavior is preserved (query untouched).
+  assert.equal(
+    canonicalMutationPath('/api/v1/tasks/t1?manager=work', 'PATCH', ''),
+    '/api/v1/tasks/t1?manager=work'
+  );
+  // Sub-resource twins get the same fold.
+  assert.equal(
+    canonicalMutationPath('/api/v1/tasks/t1/retry?manager=work', 'POST', 'work'),
+    '/api/v1/tasks/t1/retry'
+  );
 });

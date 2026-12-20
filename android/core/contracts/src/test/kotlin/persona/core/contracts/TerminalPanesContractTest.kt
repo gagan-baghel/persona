@@ -164,13 +164,19 @@ class TerminalPanesContractTest {
         val claude = JsonCodec.decodeFromString<AgentLauncher>("""{"name":"claude","agent":"claude"}""")
         val codexRunHere = JsonCodec.decodeFromString<AgentLauncher>("""{"name":"codex","agent":"codex","run_here":true}""")
         val codexLegacy = JsonCodec.decodeFromString<AgentLauncher>("""{"name":"codex","agent":"codex"}""")
+        val codexExplicitNoHere = JsonCodec.decodeFromString<AgentLauncher>(
+            """{"name":"codex","agent":"codex","run_here":false,"driver":{"family":"codex","behaviors":{"run_here":true}}}""",
+        )
         val claudeDesktop = JsonCodec.decodeFromString<AgentLauncher>("""{"name":"claude-desktop","agent":"claude","source":"claude_desktop","run_here":true}""")
         val codexApp = JsonCodec.decodeFromString<AgentLauncher>("""{"name":"codex-app","agent":"codex","source":"codex_app","run_here":true}""")
 
         assertTrue(claude.canRunHere)
-        assertTrue(codexRunHere.runHere && codexRunHere.canRunHere)
-        assertFalse(codexLegacy.runHere)
+        assertTrue(codexRunHere.runHere == true && codexRunHere.canRunHere)
+        assertNull(codexLegacy.runHere)
         assertFalse(codexLegacy.canRunHere)
+        // An explicit per-launcher run_here=false wins over a descriptor run_here=true family default (#33387 P2).
+        assertEquals(false, codexExplicitNoHere.runHere)
+        assertFalse(codexExplicitNoHere.canRunHere)
         assertFalse(claudeDesktop.canRunHere)
         assertFalse(codexApp.canRunHere)
     }

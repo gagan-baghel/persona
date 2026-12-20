@@ -208,6 +208,16 @@ function itemWrite(owner: TodoDetachedOwner, method: 'POST' | 'PATCH' | 'DELETE'
     return method === 'POST' ? buildPersonalTodoItemsRequest(owner.managerId, method, body)
       : buildPersonalTodoItemRequest(owner.managerId, id, method, body);
   }
+  // All non-personal item writes stay on the wide /todos prefix. The /tasks/{id} twins share
+  // the handler but answer with the narrow assistantwire.TaskWritten / TaskWriteOK envelope,
+  // which omits due_at/due_date/remind_at/priority/project (and agents/spaces). reschedule()
+  // and updateInlineDetail() validate those fields against the acknowledgement, so routing
+  // them to /tasks reports server-accepted writes as request_updated / todo_detail_unsupported.
+  // DELETE's {ok:true} ack is likewise narrower than the wide todo reply. Move these to /tasks
+  // only after TaskWritten carries the wide fields (or the caller re-reads the wide row).
+  // POST create stays on /todos as well: POST /tasks forces item_type=task and its {task} ack
+  // drops the wide create classification. The repository's strict route-signature retry still
+  // covers N-1 Hubs for callers that use the canonical /tasks sub-resource routes.
   return { path: '/api/v1/todos' + (id ? '/' + pathPart(id) : '') + managerQuery(owner.managerId), method, body };
 }
 
@@ -1948,7 +1958,13 @@ export class TodoWorkspace {
   }
 
   private itemWriteData(result: Record<string, Object>, owner: TodoOwnerSnapshot, id: string = ''): Record<string, Object> {
-    if (owner.source !== 'personal_todos') return Wire.object(result, 'todo');
+    if (owner.source !== 'personal_todos') {
+      // itemWrite keeps ack-validated item writes on the wide /todos prefix, which answers
+      // {"todo":…}. Accept {"task": TaskWritten} too so a canonical /tasks twin reply (or a
+      // future path change) still unwraps; callers that validate due/remind/priority/project
+      // require the wide row and must not be pointed at the narrow envelope.
+      return taskAckRow(result) || Wire.object(result, 'todo');
+    }
     try { return personalTodoData(parsePersonalTodoItemResponse(result, id)); }
     catch (_) { return {}; }
   }

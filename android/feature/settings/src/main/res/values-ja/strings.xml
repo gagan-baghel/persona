@@ -58,4 +58,5 @@
     <string name="settings_ext_chart_reference_line_labeled">%1$s、基準線 %2$s</string>
     <string name="settings_ext_chart_reference_band">基準範囲 %1$s～%2$s</string>
     <string name="settings_ext_chart_reference_band_labeled">%1$s、基準範囲 %2$s～%3$s</string>
+    <string name="settings_oauth_redirect_uri">リダイレクト URI</string>
 </resources>

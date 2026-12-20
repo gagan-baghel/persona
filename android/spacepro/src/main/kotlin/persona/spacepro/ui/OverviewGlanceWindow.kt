@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -25,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -40,13 +40,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import persona.spacepro.R
-import persona.spacepro.state.GlanceComputer
 import persona.spacepro.state.GlanceDue
 import persona.spacepro.state.GlanceFollow
-import persona.spacepro.state.GlanceLoad
 import persona.spacepro.state.OverviewGlance
 import persona.spacepro.state.SpatialAppController
-import persona.spacepro.state.SpatialUiState
 import persona.spacepro.state.toOverviewWindowSlice
 import java.time.Instant
 import java.time.format.DateTimeFormatter
@@ -61,29 +58,56 @@ private const val OVERVIEW_REFRESH_MS = 60_000L
 @Composable
 fun OverviewGlanceWindow(
     controller: SpatialAppController,
+    bundleFocusEpoch: Long? = null,
     modifier: Modifier = Modifier,
 ) {
-    val initialSlice = remember(controller) { controller.state.value.toOverviewWindowSlice() }
-    val sliceFlow = remember(controller) {
-        controller.state.map(SpatialUiState::toOverviewWindowSlice).distinctUntilChanged()
+    val initialSlice = remember(controller, bundleFocusEpoch) {
+        controller.state.value.toOverviewWindowSlice(bundleFocusEpoch)
+    }
+    val sliceFlow = remember(controller, bundleFocusEpoch) {
+        controller.state.map { it.toOverviewWindowSlice(bundleFocusEpoch) }.distinctUntilChanged()
     }
     val slice by sliceFlow.collectAsState(initial = initialSlice)
     val palette = LocalSpatialPalette.current
+    val hostContext = LocalContext.current
     var now by remember { mutableStateOf(Instant.now()) }
-
-    DisposableEffect(controller) {
-        controller.setOverviewWindowOpen(true)
-        onDispose { controller.setOverviewWindowOpen(false) }
+    val boundFocusEpoch = remember(controller, bundleFocusEpoch) {
+        bundleFocusEpoch ?: if (!initialSlice.focusExcluded) initialSlice.overviewFocusEpoch else null
     }
-    LaunchedEffect(controller) {
+    val focusExcluded = slice.focusExcluded ||
+        (boundFocusEpoch != null && boundFocusEpoch < slice.overviewFocusEpoch)
+
+    DisposableEffect(controller, focusExcluded, boundFocusEpoch) {
+        val attachmentId = if (!focusExcluded) {
+            controller.attachOverviewWindow(
+                launchFocusEpoch = boundFocusEpoch,
+                context = hostContext,
+            )
+        } else {
+            null
+        }
+        onDispose {
+            if (attachmentId != null) {
+                controller.detachOverviewWindow(attachmentId)
+            }
+        }
+    }
+    LaunchedEffect(controller, focusExcluded) {
+        if (focusExcluded) {
+            controller.closeExcludedOverviewWindowIfStale(hostContext)
+            return@LaunchedEffect
+        }
         while (true) {
             now = Instant.now()
-            controller.refreshHubParity()
+            controller.refreshHubParity(automatic = true)
             delay(OVERVIEW_REFRESH_MS)
         }
     }
 
-    val glance = remember(slice, now) { OverviewGlance.from(slice, now) }
+    val effectiveSlice = remember(slice, focusExcluded) {
+        if (focusExcluded) slice.copy(connected = false, focusExcluded = true) else slice
+    }
+    val glance = remember(effectiveSlice, now) { OverviewGlance.from(effectiveSlice, now) }
 
     Column(
         modifier = modifier.fillMaxSize()
@@ -93,8 +117,8 @@ fun OverviewGlanceWindow(
     ) {
         OverviewHeader(
             glance = glance,
-            loading = slice.loading,
-            onRefresh = controller::refreshHubParity,
+            loading = effectiveSlice.loading,
+            onRefresh = { if (!focusExcluded) controller.refreshHubParity() },
         )
         if (!glance.connected) {
             Text(
@@ -312,47 +336,8 @@ private fun ComputersCard(glance: OverviewGlance) {
         },
     ) {
         if (glance.computers.isEmpty()) QuietLine(stringResource(R.string.spacepro_overview_computers_none))
-        glance.computers.take(OverviewGlance.MAX_COMPUTER_ROWS).forEach { ComputerLine(it) }
+        glance.computers.take(OverviewGlance.MAX_COMPUTER_ROWS).forEach { OverviewComputerTelemetryRow(it) }
     }
-}
-
-@Composable
-private fun ComputerLine(computer: GlanceComputer) {
-    val palette = LocalSpatialPalette.current
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        StatusDot(color = if (computer.online) palette.unreadDot else palette.tertiaryInk, size = 8.dp)
-        Text(
-            text = computer.name,
-            style = spatialBodyStyle(),
-            color = if (computer.online) PicoTheme.colorScheme.labelPrimary else PicoTheme.colorScheme.labelTertiary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
-        )
-        if (computer.online) {
-            LoadValue(R.string.spacepro_overview_cpu, computer.cpuPercent)
-            Spacer(Modifier.width(2.dp))
-            LoadValue(R.string.spacepro_overview_memory, computer.memoryPercent)
-        } else {
-            QuietLine(stringResource(R.string.spacepro_overview_offline))
-        }
-    }
-}
-
-@Composable
-private fun LoadValue(label: Int, percent: Int?) {
-    val palette = LocalSpatialPalette.current
-    val color: Color = when (GlanceLoad.of(percent)) {
-        GlanceLoad.High -> palette.dangerAccent
-        GlanceLoad.Raised -> palette.cautionText
-        GlanceLoad.Normal -> PicoTheme.colorScheme.labelSecondary
-    }
-    Text(
-        text = stringResource(label, percent?.let { "$it%" } ?: "–"),
-        style = spatialMetaStyle(),
-        color = color,
-        maxLines = 1,
-    )
 }
 
 @Composable

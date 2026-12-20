@@ -38,7 +38,7 @@ Complex capabilities sit behind settings or an advanced entry and open on reques
 - New advanced options default to off and live in Settings or an advanced group, not on the main chat or Agents screens.
 - Detail opens on request: tool execution stays one summary line (super rule 2); expert terms and raw values (model IDs, ports, paths, hub, node, MCP) appear only in the advanced area that needs them, or come with a plain explanation (`DESIGN_SYSTEM.md` section 5).
 - A new look is an opt-in style or theme color; the default style stays pixel-identical.
-- Temporary UI trials live in Web Labs and follow the 3-stage Labs lifecycle and preference placement rules in [Labs](../web/web.md#labs).
+- Temporary UI trials live in Web Labs and follow the Labs lifecycle (dev, beta, stable: [feature channels](../architecture/feature-channels.md)) and preference placement rules in [Labs](../web/web.md#labs).
 
 ### Settings Copy, Live Previews, and Habit-Changing Labs Guardrail
 
@@ -79,9 +79,11 @@ Start with the familiar behavior as the default and require explicit opt-in. Nam
 accounts, when the trial takes effect, and how to restore the previous behavior with one switch. Switching back
 preserves saved data and drafts. Define exit criteria in the tracking issue and use evidence from actual use to
 confirm stability before considering a default change or switch removal. Keep a lossless opt-out if the default changes.
-Follow the [three-stage Labs lifecycle](../web/web.md#labs). Graduation may set an approved default for new users;
-an upgrade or rollout alone must never switch existing users. Preserve the distinction between no choice and an
-explicit choice in either direction.
+Follow the [Labs lifecycle](../web/web.md#labs). Graduation may set an approved default for new users;
+an upgrade or rollout alone must never switch existing users: when such a change reaches stable, an existing assistant
+that never chose keeps the familiar behavior and Labs offers the new one. Choosing the beta or dev
+[feature channel](../architecture/feature-channels.md) counts as an explicit choice of the features at those stages.
+Preserve the distinction between no choice and an explicit choice in either direction.
 
 **Explicit exemptions (do not add toggles for these):**
 - **Bugfixes restoring prior commitments**: fixes that restore documented or tested behavior; the PR cites the original spec, test, or acceptance criterion.

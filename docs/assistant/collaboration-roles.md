@@ -144,7 +144,10 @@ The stage persists one strongly typed `verify_seats` entry per seat:
 When the pipeline advances to the stage it locks the commit the preceding commit-producing stage accepted
 (`last_produced_head`) on every seat, releases the previous stage's Agent, and starts one independent session per
 seat concurrently through the unified `/model-roles` resolution: each seat uses its role's real launcher, runtime,
-channel, model and effort, is forced into read-only plan mode with `enforce_readonly=true`, and receives the English
+channel, model and effort, is forced into `capability=readonly` with `enforce_readonly=true` (wire `permission_mode=plan`
+for older-node compatibility; on Claude the node launches in `default` (ask) mode under its fail-closed default-deny
+`PreToolUse` `readonlyguard` while keeping `PermissionRequest` / hub capability rules as a second gate, and Codex keeps
+its read-only sandbox), and receives the English
 single-source seat prompt naming its own `@role` and the exact commit SHA. Each seat is persisted and linked to the
 to-do as soon as its own start returns, so an early report is supervised while sibling starts are in flight. Before
 the previous stage's Agent is released, its session is recorded in `stage_sessions`, so rework or a later stage can

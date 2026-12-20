@@ -98,7 +98,7 @@ func (h scheduleHost) DefaultPermissionMode(ctx context.Context) string {
 }
 
 func (h scheduleHost) DirectionClearInProgress(ctx context.Context, machine string, id string) bool {
-	return h.s.directionClearInProgress(ctx, machine, id)
+	return h.s.logicalHistory().DirectionClearInProgress(ctx, machine, id)
 }
 
 func (h scheduleHost) DirectionTaskPrompt(ctx context.Context, t schedule.Task, due time.Time, now time.Time, loc *time.Location, manual bool, kb bool) string {
@@ -152,6 +152,11 @@ func (h scheduleHost) KeepWorkoutReceipt(ctx context.Context, t schedule.Task) e
 }
 
 func (h scheduleHost) KnownMain(ctx context.Context) (string, bool) { return h.s.knownMain(ctx) }
+
+func (h scheduleHost) SchedulesPaused(ctx context.Context) bool {
+	v, _ := h.s.settingsLastGood(ctx)
+	return schedulesPausedOf(v)
+}
 
 func (h scheduleHost) LastTurnItems(ctx context.Context, machine string, sid string) ([]proto.Item, bool) {
 	return h.s.lastTurnItems(ctx, machine, sid)
@@ -214,7 +219,8 @@ func (h scheduleHost) OwnQuestionOut(machine string, id string) bool {
 
 func (h scheduleHost) OwnerHold(now time.Time) func(schedule.Task, time.Time) time.Duration {
 	present := h.s.ownersPresent(now)
-	return func(task schedule.Task, due time.Time) time.Duration { return runHold(present, task, due, now) }
+	limits := h.s.relays.timings()
+	return func(task schedule.Task, due time.Time) time.Duration { return limits.runHold(present, task, due, now) }
 }
 
 func (h scheduleHost) PrepareSpace(ctx context.Context, machine string, space string) (string, error) {
@@ -252,9 +258,17 @@ func (h scheduleHost) ScheduleConclusionRelay(ctx context.Context) (string, *boo
 	v, _ := h.s.settingsLastGood(ctx) // not settings: its hello would ask the nodes after every run
 	return v.OrchestrationPolicy, v.ScheduleConclusionRelay
 }
+func (h scheduleHost) MainBackgroundToNotifications(ctx context.Context) bool {
+	v, _ := h.s.settingsLastGood(ctx)
+	return v.mainBackgroundToNotifications()
+}
 
 func (h scheduleHost) ConversationLink(ctx context.Context, machine, sid string) (string, string) {
 	return h.s.openLink(ctx, machine, sid)
+}
+
+func (h scheduleHost) KeepConclusionLater(to, src, title, text, onceID string) (int, bool) {
+	return h.s.keepRelayLater(to, relayMsg{From: src, FromTitle: title, Tool: src, Text: text, OnceID: onceID, At: time.Now().UTC()})
 }
 
 func (h scheduleHost) ScheduleLauncherFallback(ctx context.Context) (string, *bool) {
@@ -483,7 +497,7 @@ func (s *Service) knownMain(ctx context.Context) (string, bool) {
 func taskStartParams(t schedule.Task, text string, ex schedule.TaskExecution) startParams {
 	return startParams{modelSource: modelhttp.Source{Role: "routine", Todo: t.TodoID, Routine: t.ID}, Text: text, Source: schedule.TaskMessageSource(t), PermissionMode: t.PermissionMode,
 		Purpose: "task." + t.ID, Space: t.Space, Origin: OriginTask, OriginRef: t.ID, MachineID: ex.MachineID, Cwd: ex.Cwd,
-		TaskExecution: true, LegacyTaskExecution: ex.LegacyCompatible, PromptSelections: t.PromptSelections,
+		TaskExecution: true, LegacyTaskExecution: ex.LegacyCompatible, PromptSelections: t.PromptSelections, Visitor: t.Visitor,
 		TaskModel: &ModelBinding{Provider: models.LauncherProvider(ex.Launcher), Model: ex.Model, Effort: ex.Effort, PermissionMode: ex.PermissionMode}}
 }
 

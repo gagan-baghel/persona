@@ -47,7 +47,7 @@ func (c *Conn) call(ctx context.Context, method string, params, out any) error {
 // LoginStep needs the program running: a sign-in keeps its state (Telegram's code request) in it between steps.
 func (c *Conn) LoginStep(ctx context.Context, step string, values map[string]string) (connector.Prompt, error) {
 	var p connector.Prompt
-	if err := c.call(ctx, serve.MLoginStep, serve.LoginParams{Step: step, Values: values}, &p); err != nil {
+	if err := c.call(ctx, serve.MLoginStep, serve.LoginParams{Step: step, Values: values, CallbackURL: connectorwire.LoginCallbackURL(ctx)}, &p); err != nil {
 		if errors.Is(err, errNotRunning) {
 			return connector.Prompt{Step: step, Error: "先打开「同步 " + c.cfg.Name + "」再登录"}, nil
 		}

@@ -359,14 +359,7 @@ func TestAutoReviewBlockingFindingsRework(t *testing.T) {
 
 // A reviewer linked to a todo is left out of the session list the apps get, while the node lists it.
 func TestReviewerHiddenFromTheSessionList(t *testing.T) {
-	f := newFakeHub()
-	f.hello.Assistant.MachineID = "box"
-	f.hello.Assistant.Machines = []string{"box"}
-	f.devices = []Device{{ID: "box", Home: "/home/u"}}
-	d := newFleetDevs()
-	d.add("box", "Computer")
-	st := newFleetMem()
-	s := New(Options{Hub: f, Devices: d, Store: func() Store { return st }})
+	s, _, d := boxInventory()
 	ctx := context.Background()
 	todo, err := s.createTodo(ctx, "修登录崩溃", "iPad 横屏时登录页崩溃", "conv1", "")
 	requireSupervisionOK(t, err)

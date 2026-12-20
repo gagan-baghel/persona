@@ -122,7 +122,7 @@ func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 			api.HandleFunc(pattern, h.forwardAgentAutoname)
 			continue
 		}
-		if pattern == assistantwire.RouteOutboundAdaptTone {
+		if pattern == assistantwire.RouteOutboundAdaptTone || pattern == assistantwire.RouteOutboundDocBrief {
 			api.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 				if !userDeviceWrite(principalOf(r.Context())) {
 					writeErrCode(w, http.StatusForbidden, codeMessagingWriteNeedsDevice, errMessagingWriteNeedsDevice)
@@ -148,7 +148,7 @@ func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 			api.HandleFunc(pattern, h.startConversationOnce())
 			continue
 		}
-		if pattern == "POST /api/v1/task-plans/{id}/start" {
+		if pattern == "POST /api/v1/task-plans/{id}/start" || pattern == assistantwire.RoutePlanPermissionStart {
 			api.HandleFunc(pattern, h.startPlanRelayed())
 			continue
 		}
@@ -177,6 +177,20 @@ func (h *Hub) assistantRoutesRelayed(api *http.ServeMux) {
 		todoKind, todoReceipt := todoReceiptRoutes[pattern]
 		if todoReceipt { // relayed as a send: one cut off on the way may have been taken (todo_receipts.go)
 			relay = h.todoRelay(todoKind, by)
+		}
+		if pattern == "POST /api/v1/sessions/{mid}/{sid}/unread-promote" {
+			next := relay
+			relay = h.extensionControllable(func(w http.ResponseWriter, r *http.Request) {
+				if restrictedAgentData(r) {
+					if m := h.localMachine(r.PathValue("mid")); m != nil {
+						if s, ok := m.session(r.PathValue("sid")); !ok || s.Archived {
+							writeErr(w, http.StatusNotFound, errDeleteUnknown)
+							return
+						}
+					}
+				}
+				next(w, r)
+			})
 		}
 		if pattern == "GET /api/v1/machines/{mid}/launchers/{name}/start-options" {
 			next := relay
@@ -313,7 +327,9 @@ func (l assistantLink) helloBase() assistantwire.Hello {
 	if h.cfg == nil {
 		return out
 	}
-	out.Assistant = assistantwire.Placement{MachineID: h.defaultAssistantMachine(), Standby: h.isMember()}
+	// The address the apps are told the hub's links start with (hello.go): the managers write theirs from it (#36081).
+	out.PublicURL = strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/")
+	out.Assistant = assistantwire.Placement{MachineID: h.defaultAssistantMachine(), Standby: h.isMember() || h.drQuarantined(), DRQuarantine: h.drQuarantined()}
 	out.Assistant.Machines = h.machineIDs()
 	out.PersonaView, out.HTMLViews = true, true // for a manager from before #5509, which still reads them
 	out.DoneDelayMS = taskSettleDelay(h.cfg.Notify).Milliseconds()
@@ -630,8 +646,8 @@ func init() {
 	}
 	handleTypedBus(assistantwire.DeviceMethod, assistantwire.MethodDevice+": ", deviceCall)
 	handleTypedBus(assistantwire.DeviceRetireMethod, assistantwire.MethodDeviceRetire+": ", func(h *Hub, ctx context.Context, c *busConn, p assistantwire.DeviceCall) (json.RawMessage, error) {
-		if p.Method != nodeproto.StopIfIdle {
-			return nil, &rpc.Error{Code: bus.CodeInvalidParams, Message: "device.retire requires session.stop_if_idle"}
+		if !nodeproto.SupportsRetireCancel(p.Method) {
+			return nil, &rpc.Error{Code: bus.CodeInvalidParams, Message: "device.retire requires session.stop_if_idle, session.retire_guarded, or session.close"}
 		}
 		return deviceCall(h, ctx, c, p)
 	})
@@ -645,6 +661,9 @@ func init() {
 		return out, busCodedError(err)
 	})
 	handleTypedBus(assistantwire.NotifyMethod, assistantwire.MethodNotify+": ", func(h *Hub, ctx context.Context, c *busConn, p assistantwire.NotifyRequest) (assistantwire.NotifyResult, error) {
+		if h.drQuarantined() {
+			return assistantwire.NotifyResult{}, &rpc.Error{Code: h.admin.dr.ErrorCode(), Message: "hub is in disaster-recovery quarantine safe mode"}
+		}
 		from, id := c.managerID(), p.Notification.ID
 		var release func()
 		if id != "" {
@@ -833,13 +852,27 @@ func (h *Hub) legacyConfig() json.RawMessage {
 // assistantUpdated tells the connected assistant its hello answer changed (manager.updated): this hub's mesh role, the
 // machines (and with them the default machine). It is called wherever one of them may have changed, often (every
 // machine update): bursts are taken together, and only a different answer is sent.
-func (h *Hub) assistantUpdated() {
+func (h *Hub) assistantUpdated() { h.pushAssistantUpdated(false) }
+
+func (h *Hub) forceAssistantUpdated() { h.pushAssistantUpdated(true) }
+
+func (h *Hub) pushAssistantUpdated(force bool) {
 	for _, p := range h.busRoster() {
 		if p.Role == bus.RoleManager && p.ID != assistantwire.AssistantID {
-			h.managerUpdated(p.ID)
+			h.managerUpdatedForce(p.ID, force)
 		}
 	}
-	h.managerUpdated(assistantwire.AssistantID)
+	h.managerUpdatedForce(assistantwire.AssistantID, force)
+}
+
+func (h *Hub) managerUpdatedForce(id string, force bool) {
+	if force {
+		a := h.assistantOf(id)
+		a.helloMu.Lock()
+		a.lastHello = ""
+		a.helloMu.Unlock()
+	}
+	h.managerUpdated(id)
 }
 
 // managerUpdated is assistantUpdated for manager id.

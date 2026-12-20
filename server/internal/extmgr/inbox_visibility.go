@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/imessagewire"
 )
 
@@ -35,6 +37,18 @@ func (h *Manager) InboxVisibilityProvider(source string) bool {
 	}
 	c := h.connectors.Get(source)
 	return c != nil && c.Manifest().Has(connector.CapInboxVisibility)
+}
+
+// ExtensionDisplayName returns the localized display name of extension id, or "" when unknown.
+func (h *Manager) ExtensionDisplayName(id string, l i18n.Lang) string {
+	if h == nil || id == "" || h.extensions == nil || h.extensions.reg == nil {
+		return ""
+	}
+	p := h.extensions.reg.GetExact(id)
+	if p == nil || p.Full == nil {
+		return ""
+	}
+	return strings.TrimSpace(p.L10n.Name(l, p.Full.Name))
 }
 
 // inboxVisibilityConfigApplies reports whether the Inbox visibility control actively blocks source: a non-empty

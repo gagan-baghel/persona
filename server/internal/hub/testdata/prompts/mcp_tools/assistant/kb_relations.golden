@@ -1,0 +1,88 @@
+{
+  "name": "kb_relations",
+  "description": "Modify KB edges in a known writable space. to=kind/id; owns/decides people-\u003eproject/topic, reports_to people-\u003eperson, depends_on project-\u003eproject/topic, consumes_from project-\u003eproject, overlaps_with same kind. Agent cannot replace human.",
+  "input_schema": {
+    "type": "object",
+    "required": [
+      "kind",
+      "id"
+    ],
+    "properties": {
+      "kind": {
+        "type": "string",
+        "enum": [
+          "projects",
+          "people",
+          "topics"
+        ]
+      },
+      "id": {
+        "type": "string"
+      },
+      "relations_add": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "kind",
+            "to"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "owns",
+                "reports_to",
+                "depends_on",
+                "consumes_from",
+                "overlaps_with",
+                "decides_for"
+              ]
+            },
+            "to": {
+              "type": "string",
+              "description": "target kind/id"
+            },
+            "weight": {
+              "type": "integer"
+            },
+            "basis": {
+              "type": "string",
+              "description": "one line, \u003c=160 bytes"
+            },
+            "source": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "relations_remove": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": [
+            "kind",
+            "to"
+          ],
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "owns",
+                "reports_to",
+                "depends_on",
+                "consumes_from",
+                "overlaps_with",
+                "decides_for"
+              ]
+            },
+            "to": {
+              "type": "string",
+              "description": "target kind/id"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -265,6 +265,22 @@ describe("frozen pagination and bounded atomic deltas", () => {
     expect(requestParams().at(-1)?.since).toBe("target");
   });
 
+  it("asks a rider's keys on the first page of a first or delta read only, and hands it those pages", async () => {
+    const taken: unknown[] = [];
+    const list = make();
+    list.setRider({ query: () => ({ with_space_order: "1" }), take: (answer) => taken.push(answer.revision) });
+    await list.load();
+    await list.more();
+    pages.mockResolvedValueOnce(page([row("0", 20_000, "changed")], { revision: "target", has_more: true, next_cursor: "delta/+" }));
+    pages.mockResolvedValueOnce(page([], { revision: "target" }));
+    await list.load();
+    list.setRider(undefined);
+    pages.mockResolvedValueOnce(page([], { revision: "next" }));
+    await list.load();
+    expect(requestParams().map((query) => query.with_space_order ?? "-")).toEqual(["1", "-", "1", "-", "-"]);
+    expect(taken).toEqual(["baseline", "target"]);
+  });
+
   it("merges later frozen pages with unmaterialized updates/removals and never downgrades total/checkpoint", async () => {
     const list = make();
     await list.load();

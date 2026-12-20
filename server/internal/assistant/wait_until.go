@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/server/internal/assistant/parkwaitguard"
 	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -147,7 +148,7 @@ func (s *Service) toolWaitUntil(ctx context.Context, machine, session string, ra
 	if p := t.Supervision.parking(); p != nil {
 		switch classifyAgentWaitPark(s, t, p, machine, session, now) {
 		case taskapp.AgentWaitAlreadyWaiting:
-			return waitUntilExistingAnswer(t.ID, p), nil
+			return parkwatch.ExistingAnswer(t.ID, p.Until, p.Evidence.isScheduledRecheck()), nil
 		case taskapp.AgentWaitRejectSupervisorOwned:
 			return "", errors.New("the task already has a supervisor-owned wait or review; end this turn and let the supervisor decide")
 		}
@@ -157,7 +158,7 @@ func (s *Service) toolWaitUntil(ctx context.Context, machine, session string, ra
 	}
 	if r := latestAgentWaitReview(t); r != nil && s.canonical(r.AgentWait.Machine) == machine && r.AgentWait.Session == session &&
 		taskapp.AgentWaitActive(r.AgentWait.Outcome, r.AgentWait.WakeSentAt, r.Until, now, r.AgentWait.Fallback, r.WatchStopped) {
-		return waitUntilExistingAnswer(t.ID, r), nil
+		return parkwatch.ExistingAnswer(t.ID, r.Until, r.Evidence.isScheduledRecheck()), nil
 	}
 	var a waitUntilArgs
 	if err := json.Unmarshal(raw, &a); err != nil {
@@ -177,6 +178,12 @@ func (s *Service) toolWaitUntil(ctx context.Context, machine, session string, ra
 	p, err := s.waitUntilPark(a, now)
 	if err != nil {
 		return "", waitUntilArgumentError(a, err)
+	}
+	// A reason that really waits on the supervisor merging/approving/ruling is not an observable
+	// external condition; refuse the silent self-park and route the Agent to report. The guidance is
+	// already executable, so it is returned without generic condition examples.
+	if err := parkwaitguard.AgentWaitAdmission(p.Reason, p.Evidence.Target, p.Evidence.Wake, parkEvidenceHasExternalObject(p.Evidence)); err != nil {
+		return "", err
 	}
 	prWarn, err := s.admitPRWait(ctx, p.Evidence, t.Supervision.parking()) // the same PR: a takeover or a re-registration
 	if err != nil {
@@ -239,7 +246,7 @@ func (s *Service) resolveWaitMachine(ctx context.Context, caller, requested stri
 			available = append(available, m.Name)
 		}
 	}
-	if views, ok := s.physicalDevices().(interface{ Views() []devices.View }); ok {
+	if views, ok := s.logicalHistory().PhysicalDevices().(interface{ Views() []devices.View }); ok {
 		for _, v := range views.Views() {
 			if v.Info.MachineUID != "" && v.Info.MachineUID == requested {
 				return v.ID, nil
@@ -252,14 +259,6 @@ func (s *Service) resolveWaitMachine(ctx context.Context, caller, requested stri
 		return "", fmt.Errorf("unknown watch computer %q; no registered computers are available (omit machine to use the calling Agent's computer)", requested)
 	}
 	return "", fmt.Errorf("unknown watch computer %q; use a registered computer id or name: %s (or omit machine for the calling Agent's computer)", requested, strings.Join(available, ", "))
-}
-
-func waitUntilExistingAnswer(id string, p *TaskReview) string {
-	if p.Evidence.isScheduledRecheck() {
-		return parkwatch.RecheckAnswer(id, p.Until, assistantwire.WaitRecheckAlreadyWaiting, "This recheck is already registered. End this turn.")
-	}
-	return fmt.Sprintf(`{"ok":true,"todo_id":%q,"until":%q,"state":"already_waiting","instruction":"This wait is already registered. End this turn; do not poll."}`,
-		id, p.Until.Format(time.RFC3339))
 }
 
 func (s *Service) waitUntilPark(a waitUntilArgs, now time.Time) (Parked, error) {

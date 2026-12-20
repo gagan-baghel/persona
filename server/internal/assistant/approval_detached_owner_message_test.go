@@ -13,6 +13,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -466,11 +467,11 @@ func TestOwnerMessageBeforeTimerStartsDetachesOnceRegistered(t *testing.T) {
 		preparedTestConversation(ft)
 
 		ix := detachedTestCard("ix_pre_timer_owner_msg")
-		state := &preparedApproval{
-			caller:     context.Background(),
-			release:    make(chan struct{}),
-			deliveries: map[string]clarifyDelivery{},
-			op:         approvalops.Operation{Apply: func(context.Context, proto.Resolution) (string, error) { return "ok", nil }},
+		state := &approvaldurable.Prepared{
+			Caller:     context.Background(),
+			Release:    make(chan struct{}),
+			Deliveries: map[string]approvaldurable.ClarifyDelivery{},
+			Op:         approvalops.Operation{Apply: func(context.Context, proto.Resolution) (string, error) { return "ok", nil }},
 		}
 		p := &pending{ix: ix, done: make(chan proto.Resolution, 1), prepared: state, deadlineChanged: make(chan struct{}, 1)}
 		ft.s.record(ix)
@@ -556,7 +557,7 @@ func TestFeishuOwnerSendDetachesPendingCommandApproval(t *testing.T) {
 		machine: "mac",
 		session: proto.Session{MachineID: "mac", SessionID: "s1", Assistant: true},
 	}
-	if err := ft.s.startBotRun(context.Background(), rt, botTarget{Kind: targetMain}, "om_owner_1", "飞书发来的新消息", nil, "", "", nil, nil); err != nil {
+	if err := ft.s.startBotRun(context.Background(), rt, botTarget{Kind: targetMain}, "om_owner_1", "om_owner_1", "飞书发来的新消息", nil, "", "", nil, nil); err != nil {
 		t.Fatalf("startBotRun: %v", err)
 	}
 	select {
@@ -669,10 +670,7 @@ func TestOwnerMessageConcurrentWithResolveHasNoRace(t *testing.T) {
 	// OR early detach won first and then Allow minted one continuation grant (Allow=nil, Dismiss=true).
 	immediateAllow := got.res.Allow != nil && *got.res.Allow
 	if immediateAllow {
-		ft.s.approvals.detached.mu.Lock()
-		_, hasGrant := ft.s.approvals.detached.grants[ix.ID]
-		ft.s.approvals.detached.mu.Unlock()
-		if hasGrant {
+		if hasGrant := ft.s.approvals.Detached.Contains(ix.ID); hasGrant {
 			t.Fatal("immediate Allow also minted a duplicate detached grant")
 		}
 	} else {

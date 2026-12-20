@@ -187,5 +187,7 @@ func (c *Component) OwnerTaskID(w http.ResponseWriter, r *http.Request) (string,
 // Capabilities are the Core Task contracts the manager advertises to the hub.
 func Capabilities() []string {
 	return []string{assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskReadRoutes,
-		assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskInbox, assistantwire.CapabilityTaskSearch}
+		assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskInbox, assistantwire.CapabilityTaskSearch,
+		assistantwire.CapabilityTaskSummaryV2, assistantwire.CapabilityTaskRounds,
+		assistantwire.CapabilityTaskWriteAckV2}
 }

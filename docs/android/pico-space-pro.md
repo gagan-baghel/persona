@@ -84,6 +84,48 @@ The code is in `android/spacepro/src/main/kotlin/persona/spacepro/tunnel/`; the 
   - `android/spacepro/src/main/AndroidManifest.xml` declares `pico.spatial.windowcontainer.id`, `pico.spatial.windowcontainer.style` (`1` Planar for the launch container; `Form.Volumetric` is configured in `android/spacepro/src/main/kotlin/persona/spacepro/Main.kt`), `pico.spatial.use_experimental_api = 1`, `android:extractNativeLibs="false"`, and `PXRC-Package-R1001` icon arrays (`icon.3d.list` and `icon.sdf.list`).
   - `android/spacepro/src/main/res/values/drawables_3d.xml` binds the 3-layer 1024 × 1024 PNG artwork (`icon_3d_layer_0.png`, `icon_3d_layer_1.png`, `icon_3d_layer_2.png`) and generated SDF maps (`icon_3d_sdf_0.png`, `icon_3d_sdf_1.png`, `icon_3d_sdf_2.png`), with `mipmap-xxxhdpi/ic_spatial_launcher.png` as the launcher icon.
 
+## Code layout and Core UI governance
+
+The contributor-facing map and the concise registration rules live in [`android/spacepro/CLAUDE.md`](../../android/spacepro/CLAUDE.md) (the repository's `AGENTS.md` is a symlink to it). The package root is `android/spacepro/src/main/kotlin/persona/spacepro/`.
+
+| Package / file | Role |
+| --- | --- |
+| `Main.kt` | Spatial application and window bootstrap; declares the volumetric orb form. Protected name (`main`). |
+| `platform/` | `LaunchActivity.kt` entry activity and `PersonaSpatialApplication.kt` application. |
+| `ui/` | Compose windows, panes, workbenches and support components (governed hosts and relaxed surfaces below). |
+| `state/` | `SpatialAppController` and the `*Coordinator` / projection / geometry layer; most business truth lives here. |
+| `pairing/` | Camera QR scan activity, code parser and password login. |
+| `photo/` | Capture activity, sizing/staging policies and `PhotoMessage`. |
+| `remote/` | Hub `/screen/<machine>` WebView page, SPKI TLS pin, keysym and page-event bridges. |
+| `tunnel/` | One SSH route and the Android-Keystore-backed tunnel store. |
+| `hooks/` | PICO OS 6 intent hooks and Android App Functions dispatch. |
+| `voice/` | Voice orb engine/state, dictation client, IME bridge and permission activity. |
+| `i18n/` | `SpatialLocale` language mapping. |
+| `src/test/kotlin/...` | JVM unit/invariant tests (`SpacePro*Test`, plus `remote/` and `tunnel/`). |
+| `tools/check_quick_switcher.py` | Local quick-switcher consistency helper. |
+| `src/main/res/` | Drawables, layouts, XML and trilingual `values/` / `values-zh` / `values-ja` strings. |
+
+### Temporary relaxation of the directory whitelist
+
+The headset client is in a staged fast catch-up period. [`page-exemptions.json`](../../spec/ui-governance/page-exemptions.json) declares `page_root: "android/spacepro/"` (client `android`), so new controls inside the independent workbench bodies, secondary read-only panels, status and tool catalogs and UI support components are covered by the directory root instead of per-file page audits. The `ui/` surfaces that stay covered by the root are `SpatialKnowledgeWorkbench`, `SpatialUsageAndExtensionsWorkbenches`, `SpatialSessionFilesPane`, `SpatialMarkdown`, `SpatialThemeTokens`, `SpatialEntries` (the route/filter/prompt catalog), `SpatialConnectionStatus` and `AppFunctionsStatus` (read-only status), `SpatialImageCache`, `HubParityWebPane` (the web-parity content pane with atomic back/reload/open-settings chrome), `SshTunnelSection` (the SSH secondary settings body on the required pairing/connection path) and `VoiceOrbScene` (the 3D rendering); the whole `state/`, `pairing/`, `photo/`, `remote/`, `tunnel/`, `hooks/`, `voice/` and `i18n/` layers are also under the root. These retained files either are pure data/primitives/rendering, show read-only status, or contain only atomic operations (confirm/cancel/expand/copy/back/retry).
+
+The relaxation is deliberately narrow at the core-window boundary and is meant to narrow as the surfaces stabilize. The root's explicit `exclude` list holds **22 sources**, all remaining under **Core UI Governance**:
+
+- **The 11 `slots.json`-registered core window hosts** (all in `ui/`, client `android-spacepro`): `AgentSubwindowContent.kt`, `AgentsPane.kt`, `DetachedAgentWindow.kt`, `MainCockpitWindow.kt`, `OverviewGlanceWindow.kt`, `RemoteScreenWindow.kt`, `SpatialDictationBar.kt`, `SpatialQuickSwitcher.kt`, `SpatialSessionReviewCard.kt`, `SpatialWorkbenches.kt`, `VoiceOrbVolumeWindow.kt`.
+- **The conversation/composer and top-level settings core surfaces**: `ui/AssistantPane.kt` (`ConversationPane` transcript plus the private `SessionComposer` and photo composer actions), `ui/SpatialSavedPromptsPalette.kt` (the composer footer entry and palette actions), and `ui/SettingsPane.kt` (the Connection/Hub/Language/About first-level category switcher mounted in `MainCockpitWindow.kt`'s `MainContentSlot.Settings`).
+- **The optional-control builders supplied to registered Agent windows** under the builder-and-caller rule: `ui/SpatialAgentLifecycleUi.kt` and `ui/SpatialAgentModesUi.kt` (header actions and trays mounted by `AgentSubwindowContent.kt` and `DetachedAgentWindow.kt`) and `ui/SpatialPermissionAndItemsUi.kt` (the approval/permission/items controls mounted by `AgentSubwindowContent.kt`).
+- **The five protected-name production sources** that match the shared shell/conversation/message/main rule: `Main.kt`, `photo/PhotoMessage.kt`, `state/SpatialMessageSendCoordinator.kt`, `state/SpatialStarredMessagesCoordinator.kt`, `ui/SpatialStarredMessagesUi.kt`.
+
+Any future file under the root whose path contains `Chat`, `Conversation`, `Message`, `Timeline`, `Composer`, `Sidebar`, `Navigation`, `Shell`, `Root`, `Main` or `Index`, or that references a shared symbol such as `ChatView` or `MessageStream`, is protected automatically and is never covered by the root; it must be added to `exclude` with a rationale or registered as a slot host. A new optional-control builder mounted into one of the governed hosts or core panes is likewise excluded under the builder-and-caller rule. Resource files such as message-named vector drawables are not page sources and are not in the Kotlin `exclude` set.
+
+### Registering a headset control
+
+1. **Decide the surface.** A new user-visible control, entry, button, menu item or slot inside one of the 11 hosts, one of the six carved conversation/settings/builder files, or one of the five protected files is an optional Core entry and must be registered (a control builder mounted into a governed host is governed with its caller). Iterating inside a root-covered workbench body, read-only/atomic panel or pure `state/` logic does not require a slot record. Atomic confirm/cancel/close/expand/copy/back/retry/send/approve/pair operations stay outside optional-entry review.
+2. **Register the slot.** In [`slots.json`](../../spec/ui-governance/slots.json) add to the `android-spacepro` client under the existing `spatial-navigation` or `spatial-tools` surface (or a new surface when the window role is genuinely new). Key the binding by the exact repository-relative host path and declare `containers` and/or `bindings` with stable IDs; the current records bind e.g. `MainCockpitWindow.kt` to `CockpitTitleBar` / `ContextPaneRow` / `OverviewWindowButton`, and `SpatialWorkbenches.kt` to `WorkbenchActionToolbar` / `WorkbenchFilterRow`.
+3. **Reuse before adding.** Use an existing placement or slot when the control belongs to one; create a new slot only for a genuinely new container. Every new optional scope starts hidden and follows progressive disclosure — enabling it is a separate reviewed decision, and upgrade must preserve existing choices.
+4. **Core change control.** Editing `spec/ui-governance/` matches `guard spec/ui-governance` in [`core-paths.txt`](../../schema/core-paths.txt), so the PR carries the `core-change` label and a `## Why this must change the core` section answering the extension-first three questions; run `python3 scripts/hooks/core-change-check.py <PR_NUMBER>`.
+5. **Verify.** From the repository root run `python3 scripts/ci/changed_ratchets.py --ui-only --base origin/main --head HEAD` plus the exemption/slot/agents tests, and `cd android && ./gradlew :spacepro:testDebugUnitTest :spacepro:lintDebug`; inspect changed screens in light and dark. The full contract is in [Core UI governance](../architecture/core-ui-governance.md).
+
 ## WebSpatial React 2.0 track (`web/`)
 
 The web client in `web/` upgrades progressively when opened inside PICO OS 6's Chromium M138 spatial shell while keeping standard 2D browsers unaffected:
@@ -93,7 +135,7 @@ The web client in `web/` upgrades progressively when opened inside PICO OS 6's C
 - **Manifest**: `web/public/manifest.webmanifest` adds `xr_main_scene` (`type: "window"`, `1280 × 780`, `world_scaling: "dynamic"`, `world_alignment: "gravityAligned"`, `baseplate_visibility: "hidden"`).
 - **Spatial materials & ergonomics**: `web/src/styles.css` scopes core `--xr-background-material: translucent|thin` and `--xr-back` rules strictly under `:is(html.is-spatial, html[data-spatial="true"])`, while `web/src/views/SpatialBridge.tsx` lazily loads `web/src/views/spatial.css` (`--sp-hit-min: 60px`, `--sp-gap-min: 16px`, `--sp-destructive-gap: 24px`, concentric radii, `rem`-based `>=17px` body scale) and defaults to the collapsed leading vertical rail without hover-peek spam or `autoFocus` keyboard traps.
 - **Zero-backend Spatial Cockpit Demo**: Appending `?spatial=1&demo=1` (or selecting **Try Spatial Demo** when unpaired in spatial mode) lazily loads `web/src/views/SpatialCockpitDemo.tsx` showcasing the collapsed rail (`Inbox / Agents / Fleet / Approvals`), single bottom pill ornament, companion Agent subwindow, multi-window `initScene` triggers, and 1-tap approval chips with zero hub setup.
-- **Multi-window launch**: `web/src/lib/spatial.ts` exposes `openSpatialScene()`, `openAgentSpatialWindow(machineId, sessionId)` (wired in `web/src/views/chat/ChatView.tsx` and `web/src/views/AgentMenus.tsx` for Agent sessions only), and `openRemoteScreenSpatialWindow(machineId)` (wired in `web/src/views/machines/MachineDetail.tsx`).
+- **Multi-window launch**: `web/src/lib/spatial.ts` exposes `openSpatialScene()`, `openAgentSpatialWindow(machineId, sessionId)` (wired in `web/src/views/shell/chat/ChatView.tsx` and `web/src/views/AgentMenus.tsx` for Agent sessions only), and `openRemoteScreenSpatialWindow(machineId)` (wired in `web/src/views/machines/MachineDetail.tsx`).
 
 ## Localization (`en`, `zh-Hans`, `ja`)
 

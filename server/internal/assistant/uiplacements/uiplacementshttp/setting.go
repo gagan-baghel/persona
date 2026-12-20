@@ -18,11 +18,21 @@ type Setting struct {
 	hello   func(context.Context) w.Hello
 	store   func() Store
 	publish func(context.Context, w.UIPlacementInvalidation)
+	// backgroundActivity links the core/message.background-activity leaf to the canonical
+	// assistant.main_background_folded bool for persona_settings get/set/reset/restore. Nil keeps
+	// the generic layout tool usable in tests and compositions without the profile seam.
+	backgroundActivity *BackgroundActivityBridge
 }
 
 // NewSetting binds the same store and publisher as Routes. Discovery never reads the layout row.
 func NewSetting(manager string, hello func(context.Context) w.Hello, store func() Store, publish func(context.Context, w.UIPlacementInvalidation)) Setting {
-	return Setting{w.UIPlacementManagerID(manager), hello, store, publish}
+	return Setting{manager: w.UIPlacementManagerID(manager), hello: hello, store: store, publish: publish}
+}
+
+// WithBackgroundActivityBridge installs the canonical fold bridge for the persona_settings surface.
+func (s Setting) WithBackgroundActivityBridge(b *BackgroundActivityBridge) Setting {
+	s.backgroundActivity = b
+	return s
 }
 
 var errLayoutChanged = errors.New("Interface Layout changed. Get the current layout and try again")
@@ -72,6 +82,11 @@ func readPresentation(raw json.RawMessage) (w.UIPlacementState, error) {
 	return uiplacementsadapt.Read(uiplacementsadapt.Record{Stored: raw, EntryPresentation: true}, presentationRecommendation(publicRecommendation()))
 }
 
+// presentationPlacementView is the EntryPresentation view every persona_settings read/edit uses.
+func presentationPlacementView() placementView {
+	return placementView{recommendation: presentationRecommendation(publicRecommendation()), unified: true}
+}
+
 // A restore may remove a newly adopted binding. Only the exact previous row can
 // do this. Bind its bytes and a fresh nonce to the committed opaque revision.
 type undoLayout struct {
@@ -95,6 +110,9 @@ type proposal struct {
 	scopes  []w.UIPlacementScope
 	changes []layoutDiff
 	digest  string
+	// backgroundTouched records an explicit operation targeting the managed fold leaf (set/clear/adopt).
+	// Target-less restore relies on the committed before/after visibility diff instead.
+	backgroundTouched bool
 }
 
 // Prepare validates the entire edit in memory. A nil proposal means no visible change.
@@ -119,12 +137,11 @@ func (s Setting) Prepare(ctx context.Context, action string, value json.RawMessa
 		if restore.revision() != p.base {
 			return nil, errLayoutChanged
 		}
-		var row map[string]json.RawMessage
-		if err := json.Unmarshal(restore.Previous, &row); err != nil {
+		rebound, err := uiplacementsadapt.RebindRevision(uiplacementsadapt.Record{Stored: restore.Previous}, p.next)
+		if err != nil {
 			return nil, err
 		}
-		row["revision"], _ = json.Marshal(p.next)
-		p.stored, err = json.Marshal(row)
+		p.stored = rebound.Stored
 	} else {
 		req := w.UIPlacementPatch{Owner: p.owner, Revision: p.base, Operations: ops}
 		result, err := uiplacementsadapt.Patch(uiplacementsadapt.Record{Stored: raw, EntryPresentation: true}, state.Recommendation, req, p.next)
@@ -135,6 +152,7 @@ func (s Setting) Prepare(ctx context.Context, action string, value json.RawMessa
 			return nil, fmt.Errorf("layout edit rejected (%s). Check the entry choices and order with get", result.Rejection.Code)
 		}
 		p.stored = result.Stored
+		p.backgroundTouched = backgroundActivityTouched(ops)
 	}
 	if err != nil {
 		return nil, err
@@ -220,8 +238,36 @@ func (p *proposal) Apply(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Converge the canonical fold bool from the committed result before broadcasting, so a failed canonical write
+	// is reported to the caller instead of leaving the two surfaces divergent.
+	if err := p.syncBackgroundActivity(ctx); err != nil {
+		return "", err
+	}
 	p.Publish(ctx)
 	return "Interface Layout saved.", nil
+}
+
+// syncBackgroundActivity mirrors the HTTP route's committed-result sync for persona_settings set/reset/restore.
+// An explicit leaf operation always wins; a target-less restore/undo syncs only when the restored row moves the leaf;
+// unrelated layout edits leave a fold value changed from the canonical settings key untouched.
+func (p *proposal) syncBackgroundActivity(ctx context.Context) error {
+	b := p.setting.backgroundActivity
+	if b == nil {
+		return nil
+	}
+	view := presentationPlacementView()
+	afterVis, afterOK := committedBackgroundVisibility(p.stored, view)
+	if !afterOK {
+		return nil
+	}
+	if p.backgroundTouched {
+		return b.SetVisibility(ctx, afterVis)
+	}
+	beforeVis, beforeOK := committedBackgroundVisibility(p.undo.Previous, view)
+	if beforeOK && beforeVis != afterVis {
+		return b.SetVisibility(ctx, afterVis)
+	}
+	return nil
 }
 
 // Publish invalidates affected scopes only after a successful commit.

@@ -98,8 +98,13 @@ func TestWatchStallSkipsFailuresHitsAndUnstamped(t *testing.T) {
 	parkAt := time.Now().Add(-10 * time.Hour)
 	now := time.Now()
 	fail := &assistantwire.TodoWaitWatchFailure{Code: assistantwire.TodoWaitWatchFailureCodeExecutionFailed, Message: "boom"}
-	if _, ok := watchStall(parkAt, stallObs("h", now.Add(-9*time.Hour), fail, false), time.Minute, time.Minute, now); ok {
-		t.Fatal("a failed observation must not raise a stall")
+	// A failed observation never feeds the unchanged rule; with max_wait disabled the decision stays false.
+	if _, ok := watchStall(parkAt, stallObs("h", now.Add(-9*time.Hour), fail, false), 0, time.Minute, now); ok {
+		t.Fatal("a failed observation must not raise unchanged")
+	}
+	// The parkAt-clock max_wait backstop still fires for a persistently failing watch.
+	if d, ok := watchStall(parkAt, stallObs("h", now.Add(-9*time.Hour), fail, false), time.Minute, 0, now); !ok || d.Kind != stallMaxWait {
+		t.Fatalf("a failed observation past max_wait must raise max_wait, got %+v ok=%v", d, ok)
 	}
 	if _, ok := watchStall(parkAt, stallObs("h", now.Add(-9*time.Hour), nil, true), time.Minute, time.Minute, now); ok {
 		t.Fatal("a hit must not raise a stall")
@@ -108,5 +113,9 @@ func TestWatchStallSkipsFailuresHitsAndUnstamped(t *testing.T) {
 	unstamped.LastChangeAt = time.Time{}
 	if _, ok := watchStall(parkAt, unstamped, 0, time.Minute, now.Add(9*time.Hour)); ok {
 		t.Fatal("an observation without LastChangeAt must not raise unchanged")
+	}
+	// The same unstamped reading still answers to the independent max_wait clock.
+	if d, ok := watchStall(parkAt, unstamped, time.Minute, 0, now.Add(9*time.Hour)); !ok || d.Kind != stallMaxWait {
+		t.Fatalf("an unstamped observation past max_wait must raise max_wait, got %+v ok=%v", d, ok)
 	}
 }

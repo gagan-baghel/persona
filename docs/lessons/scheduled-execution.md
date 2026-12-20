@@ -92,6 +92,33 @@ A fixed-facts briefing fallback must also cover task/model admission before ordi
 failed run's fresh facts before its early return; a previous run's cached facts are not its snapshot. Keep this
 confirmed pre-delivery path separate from unknown delivery, which must neither resend the turn nor start a fallback.
 
+## A start's own login shell is not a preparation step it can afford (#34479)
+
+Every scheduled task's new conversation asks the node for the `legacy` Claude profile (`startSignedIn`). Resolving it
+ran a login shell of its own on every start, capped at 10 s. On a busy computer a login shell regularly takes 8–16 s,
+more while a deployment restarts processes, so a routine failed about 10 s after dispatch. The node returned the bare
+`context deadline exceeded`, which the hub reads as a lost answer (`sendUnknown`): the run was recorded as unconfirmed
+and the pre-delivery retry never ran, although nothing had been spawned.
+
+- Read shell-derived values from a probe the start already has: a shell launcher's own probe saw the login shell before
+  the launcher ran (`Probe.Shell`). Only a managed or external launcher, or a wrapper read from its text, falls back to
+  the kept shell probe (`keptProbe(ctx, "")`), which still runs one shared login shell when it is cold (after a quiet
+  hour or a node restart). Both are caches: an edit to a file the startup files source shows after the probe ages out
+  (up to ten minutes), and only exported variables count (`nodekit.LegacyShellConfigDir`).
+- When preparation still runs out of time (that cold shell, a launcher probe), refuse with a code:
+  `nodekit.PreparationTimeout` or `nodekit.PreparationFailed` (deadline, `delivered:"none"`, retryable). The code needs
+  the error chain: a probe failure flattened into a string (`launcherProbeCached` used to keep only
+  `LauncherDetail.Error`, and `assistantAgent` wrapped it with `%s`) cannot be told from any other refusal, so keep the
+  error and wrap it with `%w`. The scheduler retries the refusal for every kind of dispatch, except after a briefing
+  made its native thread (`nativeThreadStartedError`), where a retry would make another empty thread. Held messages and
+  held start replays read the same code as "not sent, wait and send again".
+
+`TestLegacyShellConfigDir*`, `TestPreparationFailedCodesOnlyATimeout`, the timeout case of
+`TestAssistantLauncherProbeFailureClosesStart`, `TestNewConversationPreparationTimeoutIsRetried`,
+`TestNodePreparationTimeoutIsTransientOnlyWithProof` and `TestHeldOutcomeOf` keep these. New tests for this live in
+`nodekit`: the node root package's test size only shrinks (`TestRootPackageSizeOnlyShrinks`), so a root test that needs
+new lines gives as many back in the same file.
+
 ## A schedule grant must bind to the model record its round consumed (#6800)
 
 Task model overrides live in their own settings record. Hashing only the task row misses model-only and effort-only

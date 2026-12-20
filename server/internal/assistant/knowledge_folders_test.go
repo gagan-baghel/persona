@@ -73,15 +73,7 @@ func TestRemoteKnowledgeTools(t *testing.T) {
 	}
 	call := func(session, tool string, assistant bool, args json.RawMessage) proto.ToolResult {
 		t.Helper()
-		raw, err := json.Marshal(map[string]any{"name": tool, "args": args, "session_id": session, "assistant": assistant})
-		if err != nil {
-			t.Fatal(err)
-		}
-		out, handled, err := s.NodeRequest(ctx, "mac", "mcp.call", raw)
-		if err != nil || !handled {
-			t.Fatalf("mcp.call: handled=%v, err=%v", handled, err)
-		}
-		return out.(proto.ToolResult)
+		return privacyRequest(t, s, "mac", "mcp.call", map[string]any{"name": tool, "args": args, "session_id": session, "assistant": assistant}).(proto.ToolResult)
 	}
 	search := json.RawMessage(`{"source":"notes","query":"synthesis","path":"~/outside"}`)
 	finishStart := s.beginAssistantStart("mac")

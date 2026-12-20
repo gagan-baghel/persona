@@ -11,7 +11,7 @@ import { connect, refreshAssistant, refreshTodos, reset } from "../lib/store";
 import { loadTodoProjects, useTodoProjects } from "../lib/todo-projects";
 import type { Todo } from "../lib/todos";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { installedMailbox, preloadMailbox } from "../test/installed-mailbox";
 import { MailBody } from "./inbox/InboxBodies";
 

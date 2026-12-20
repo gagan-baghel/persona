@@ -81,9 +81,7 @@ func forgetCodexCatalogs(t *testing.T) {
 		codexMissingUntil.Lock()
 		codexMissingUntil.until = time.Time{}
 		codexMissingUntil.Unlock()
-		agentExecutableMu.Lock()
-		delete(agentExecutableCache, "codex")
-		agentExecutableMu.Unlock()
+		agentExecutables.Forget("codex")
 	}
 	reset()
 	t.Cleanup(reset)
@@ -425,37 +423,6 @@ func TestLauncherEnvCodexCatalog(t *testing.T) {
 	}
 }
 
-func TestCodexVersionWords(t *testing.T) {
-	for _, c := range []struct {
-		out, version string
-		reads        bool
-	}{
-		{"codex-cli 0.167.0\n", "0.167.0", true},
-		{"codex-cli 0.161.0", "0.161.0", true},
-		{"codex-cli 1.0.0", "1.0.0", true},
-		{"codex-cli 0.160.9", "0.160.9", false},
-		{"codex-cli 0.161.0-alpha.2", "0.161.0-", false},
-		{"codex-cli 0.170.0-alpha.1", "0.170.0-", true},
-		{"codex-cli 0.167.0+build.5", "0.167.0", true},
-		{"codex-cli", "", false},
-		{"", "", false},
-		{"codex-cli 0.167", "", false},
-		{"codex-cli v0.167.0", "", false},
-		{"codex-cli 0.167.0\nnote: a newer version is out\n", "0.167.0", true},
-	} {
-		v := parseCodexVersion(c.out)
-		if v != c.version || codexReadsCatalog(v) != c.reads {
-			t.Errorf("%q: version %q reads %v, want %q %v", c.out, v, codexReadsCatalog(v), c.version, c.reads)
-		}
-	}
-	if got := codexCatalogClientVersion("0.170.0-"); got != "0.170.0" {
-		t.Errorf("client_version %q", got)
-	}
-	if strings.Contains(codexCatalogClientVersion("0.167.0"), "-") {
-		t.Error("a release's client_version")
-	}
-}
-
 // cutOff answers 200 with a length it does not send: part, then the connection closes.
 func cutOff(part string) func(w http.ResponseWriter, r *http.Request) {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -470,57 +437,6 @@ func cutOff(part string) func(w http.ResponseWriter, r *http.Request) {
 
 // A catalog is one Codex can read: every entry with every field Codex requires, of its kind, nested ones too. One that
 // lacks any (Codex then fails the whole list, lists nothing and runs models on fallback metadata) is none.
-func TestIsCodexCatalogNeedsWhatCodexNeeds(t *testing.T) {
-	if !isCodexCatalog([]byte(codexCatalogBody)) {
-		t.Fatal("a whole catalog is none")
-	}
-	without := func(field string) map[string]any {
-		e := catalogEntry("a", "list", "low")
-		delete(e, field)
-		return e
-	}
-	with := func(field string, v any) map[string]any {
-		e := catalogEntry("a", "list", "low")
-		e[field] = v
-		return e
-	}
-	cases := map[string]string{
-		"empty":         `{"models":[]}`,
-		"not JSON":      `{"models":[`,
-		"OpenAI's list": openAIModelsBody,
-		"the four fields the first check read": catalogJSON(map[string]any{"slug": "a", "display_name": "A", "visibility": "list",
-			"supported_reasoning_levels": []any{}}),
-		"duplicate slug":         catalogJSON(catalogEntry("a", "list"), catalogEntry("a", "list")),
-		"empty slug":             catalogJSON(catalogEntry(" ", "list")),
-		"slug a number":          catalogJSON(with("slug", 7)),
-		"nothing listed":         catalogJSON(catalogEntry("a", "hide")),
-		"priority a string":      catalogJSON(with("priority", "1")),
-		"priority a fraction":    catalogJSON(with("priority", 1.5)),
-		"limit in exponent form": catalogJSON(with("truncation_policy", map[string]any{"mode": "tokens", "limit": json.RawMessage("1e4")})),
-		"levels null":            catalogJSON(with("supported_reasoning_levels", nil)),
-		"a level no description": catalogJSON(with("supported_reasoning_levels", []any{map[string]any{"effort": "low"}})),
-		"a level a word":         catalogJSON(with("supported_reasoning_levels", []any{"low"})),
-		"truncation no limit":    catalogJSON(with("truncation_policy", map[string]any{"mode": "tokens"})),
-		"tools null":             catalogJSON(with("experimental_supported_tools", nil)),
-		"no slug":                catalogJSON(without("slug")),
-	}
-	for field := range codexCatalogFields {
-		cases["no "+field] = catalogJSON(without(field))
-	}
-	for name, body := range cases {
-		if isCodexCatalog([]byte(body)) {
-			t.Errorf("%s: taken for a catalog", name)
-		}
-	}
-	// What Codex reads with a default may be missing.
-	e := catalogEntry("a", "list")
-	delete(e, "description")
-	delete(e, "context_window")
-	if !isCodexCatalog([]byte(catalogJSON(e))) {
-		t.Error("an entry without the optional fields is none")
-	}
-}
-
 // launcher.env waits for the lookup at most codexCatalogWait (nodecmd's TestLaunchWaitsLongerThanTheCatalogLookup
 // keeps it well under what personad launch waits for the node): a gateway or a codex --version that does not answer
 // starts the provider's codex without a catalog and never fails the start, and the lookup goes on, so a later start

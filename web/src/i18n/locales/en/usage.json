@@ -106,5 +106,9 @@
   "refresh_success": "Refreshed",
   "refresh_error": "Couldn't refresh. Showing the last numbers.",
   "details_unavailable": "Account details aren't available. Usage is still shown.",
-  "view_in_resources": "View in Resources"
+  "view_in_resources": "View in Resources",
+  "use_active": "In use on {machines}",
+  "use_active_cooling": "In use on {machines} · quota used up · {reset}",
+  "use_standby": "Standby",
+  "use_cooling": "Quota used up · {reset}"
 }

@@ -7,13 +7,13 @@ import { awaitsReply, type AgentMutes } from "../lib/agent-groups";
 import { conversationPinsOrthogonal, resolveSidebarPinnedConversations } from "../lib/assistant-conversation-pins";
 import { isBackgroundSupervisor } from "../lib/background-supervisor";
 import { conversationGroups, groupConversations, withPendingTags, type ConversationTagGroup, type GroupPreview } from "../lib/conversation-groups";
-import { recentConversations, type TaskChatFallback } from "../lib/conversation-origins";
+import { recentConversations, type TaskChatFallback } from "../lib/conversation-origin-reads";
 import { directionExternal } from "../lib/direction-names";
 import { activityOf } from "../lib/format";
 import { ALWAYS_SHOWN_CAP, planRecent, type AlwaysKind, type RecentPlan } from "../lib/sidebar-recent";
 import type { AssistantInfo, ConversationGroup, Session } from "../lib/types";
 import { resolveSidebarDirections, type SidebarDirectionEntry } from "./SidebarDirections";
-import { unreadShown } from "./SidebarRows";
+import { unreadShown } from "./shell/navigation/SidebarRows";
 import type { ProjectedSidebarConversations } from "./sidebar-placements";
 
 // Recent's chats that take none of its count's places (#28535), by kind: 等你回复, a question or an approval waiting on
@@ -118,7 +118,7 @@ export function personaChatOrder(o: {
     orthogonal ? [] : leaders,
     a?.background_supervisor,
     a?.recent_task_chats === true,
-    a?.conversation_order,
+    o.compareRecent ? undefined : a?.conversation_order,
     o.timeOf,
     displayedPinIds,
     o.compareRecent,

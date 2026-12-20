@@ -65,10 +65,7 @@ func TestMinutesDaysSettingsTool(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
 	const key = "assistant.minutes_days"
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	get := func() string { out, _ := tool(`{"action":"get","key":"` + key + `"}`); return out }
 	set := func(value string) (string, bool) {
 		return tool(`{"action":"set","key":"` + key + `","value":` + value + `}`)
@@ -87,7 +84,7 @@ func TestMinutesDaysSettingsTool(t *testing.T) {
 		}
 	}
 	approve := func(card string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok || cardChange(q.Summary) != card {
 				t.Errorf("card %+v, want %q", q, card)
@@ -98,7 +95,7 @@ func TestMinutesDaysSettingsTool(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: raw}); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	approve(i18n.T(i18n.Default, "assistant-settings_tool.change_minutes_days", i18n.Args{"before": label(0), "after": label(30)}))
 	if out, _ := set(`30`); !strings.Contains(out, label(30)) || get() != label(30) {
@@ -243,10 +240,7 @@ func TestRecordingDaysMigration(t *testing.T) {
 func TestRecordingDaysSettingsTool(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	get := func(key string) string { out, _ := tool(`{"action":"get","key":"` + key + `"}`); return out }
 	set := func(key, value string) (string, bool) {
 		return tool(`{"action":"set","key":"` + key + `","value":` + value + `}`)
@@ -264,7 +258,7 @@ func TestRecordingDaysSettingsTool(t *testing.T) {
 		t.Fatalf("forever is the default: %s", out)
 	}
 	approve := func(card string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok || cardChange(q.Summary) != card {
 				t.Errorf("card %+v, want %q", q, card)
@@ -275,7 +269,7 @@ func TestRecordingDaysSettingsTool(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: raw}); err != nil {
 				t.Error(err)
 			}
-		}()
+		})
 	}
 	approve(i18n.T(i18n.Default, "assistant-settings_tool.change_recording_text_days", i18n.Args{"before": label(0), "after": label(400)}))
 	if out, isErr := set("assistant.recording_text_days", `400`); isErr || get("assistant.recording_text_days") != label(400) {

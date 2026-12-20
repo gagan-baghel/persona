@@ -49,6 +49,11 @@ func BuildLaunchFacts(snap assistantwire.LaunchFactsSnapshot) outcome.Of[launch.
 			f.MarkReadonlyUnsupported(machine, name)
 		}
 	}
+	for machine, rts := range snap.ReadonlyEnforced {
+		for _, rt := range rts {
+			f.MarkReadonlyEnforced(machine, rt)
+		}
+	}
 	for _, pc := range snap.PairCatalogs {
 		f.AddPairCatalog(pc)
 	}

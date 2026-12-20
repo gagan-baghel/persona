@@ -3,6 +3,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,9 +16,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/coalesce"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -27,6 +35,25 @@ func pendingPREventSignal(s *Service, todoID, url, kind string) (superviseSignal
 	defer b.mu.Unlock()
 	g, ok := b.pending[(superviseSignal{Todo: todoID, Kind: sigPREvent, PRURL: url, Report: kind}).id()]
 	return g, ok
+}
+
+// TestPRCoalesceCrossChannelSuppression proves the PR-status route and the parked Inbox fallback share one
+// window: a PR claim for a head makes the Inbox observation a duplicate and its parked delivery coalesce (ledger
+// commits, no supervisor relay/target) for the same head (#34981).
+func TestPRCoalesceCrossChannelSuppression(t *testing.T) {
+	s, _ := newQuietServiceOn(t, &memStore{})
+	const url = "https://github.com/example/repo/pull/42"
+	if got := s.prCoalesceVerdict(prRoutedEvent{TodoID: "todo-1", PRURL: url, HeadSHA: "abc123", Kind: prEventKindCIFailure}, true); got != coalesce.VerdictEmit {
+		t.Fatalf("PR verdict = %v, want emit", got)
+	}
+	todo := Todo{ID: "todo-1", PRURL: url, PRStatus: &TodoPRStatus{URL: url, HeadOID: "abc123", Checks: "failure"}, Supervision: &Supervision{State: reviewParked, Reviews: []TaskReview{{Verdict: reviewParked}}}}
+	if got := s.prFeedback.prWindow.Peek(s.inboxPRObservation(todo, url)); got != coalesce.VerdictDuplicate {
+		t.Fatalf("inbox verdict = %v, want duplicate", got)
+	}
+	res := s.deliverInboxForwardToTodo(t.Context(), &InboxItem{ID: "github:pr42", Source: "github", Last: "c1"}, todo, url, "", nil)
+	if !res.coalesced || !res.commitLedger || res.status != TodoForwardFallback || res.sessionID != "" {
+		t.Fatalf("parked inbox fallback = %+v, want coalesced with ledger and no relay", res)
+	}
 }
 
 func TestPREventsRouteToAgentSetting(t *testing.T) {
@@ -116,24 +143,11 @@ func TestPREventsRouteToAgentSetting(t *testing.T) {
 }
 
 func TestPREventsRouteSettingOffUnchanged(t *testing.T) {
-	idleAgent := proto.Session{
-		SessionID: "agent-1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-		Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-	}
-	s, f, task := newBoundPRTask(t, &memStore{}, idleAgent)
-	ctx := context.Background()
-	before := len(sentToAgent(f))
-	now := time.Now().UTC().Truncate(time.Second)
+	s, f, task := newBoundPRTask(t, &memStore{}, prWorker("agent-1"))
+	ctx, before, now := context.Background(), len(sentToAgent(f)), time.Now().UTC().Truncate(time.Second)
 
 	// Unparked task: conflict raises sigPRConflict, CI failure does not emit sigPREvent, and bound Agent receives nothing.
-	unparkedStatus := TodoPRStatus{
-		URL:       task.PRURL,
-		State:     "open",
-		HeadOID:   "head-off-unparked",
-		Conflicts: true,
-		Checks:    "failure",
-		CheckedAt: now,
-	}
+	unparkedStatus := TodoPRStatus{URL: task.PRURL, State: "open", HeadOID: "head-off-unparked", Conflicts: true, Checks: "failure", CheckedAt: now}
 	if err := s.applyPRStatus(ctx, todoNow(s, task.ID), unparkedStatus); err != nil {
 		t.Fatal(err)
 	}
@@ -157,17 +171,9 @@ func TestPREventsRouteSettingOffUnchanged(t *testing.T) {
 	at := todoNow(s, task.ID).Supervision.parking().At
 	reviewAt := at.Add(time.Second)
 	parkedStatus := TodoPRStatus{
-		URL:                task.PRURL,
-		State:              "open",
-		HeadOID:            "head-off-1",
-		Conflicts:          true,
-		Checks:             "failure",
-		Review:             "changes_requested",
-		ChangesRequestedAt: &reviewAt,
-		CheckedAt:          at.Add(2 * time.Second),
-		actionableReview: prActionableReview{
-			ID: 501, Author: "reviewer", State: "CHANGES_REQUESTED", Body: "Please fix nil check.", SubmittedAt: reviewAt,
-		},
+		URL: task.PRURL, State: "open", HeadOID: "head-off-1", Conflicts: true, Checks: "failure", Review: "changes_requested",
+		ChangesRequestedAt: &reviewAt, CheckedAt: at.Add(2 * time.Second),
+		actionableReview: prActionableReview{ID: 501, Author: "reviewer", State: "CHANGES_REQUESTED", Body: "Please fix nil check.", SubmittedAt: reviewAt},
 	}
 	if err := s.applyPRStatus(ctx, todoNow(s, task.ID), parkedStatus); err != nil {
 		t.Fatal(err)
@@ -190,12 +196,7 @@ func TestParkedPREventsResumeBoundAgent(t *testing.T) {
 	for _, kind := range []string{prEventKindReview, prEventKindCIFailure, prEventKindConflict, "pr_merged", "pr_closed"} {
 		for _, reachable := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s/reachable=%v", kind, reachable), func(t *testing.T) {
-				stopped := proto.Session{
-					SessionID: "parked-agent", MachineID: "box", Cwd: "/code/app", Agent: "claude",
-					Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: time.Now(),
-					Capabilities:   &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: proto.StopIdle},
-					ReadOnlyReason: "stopped",
-				}
+				stopped := prWorker("parked-agent", proto.StopIdle)
 				if !reachable {
 					stopped.Capabilities.StopCause = proto.StopUser
 				}
@@ -276,7 +277,7 @@ func TestPREventsRouteIdleAgent(t *testing.T) {
 					Summary: "TestLogin panicked", Count: 1, Digest: "7001",
 				},
 			},
-			wantContains: []string{"Event: ci_failure", "go-test-server", "TestLogin panicked", prEventUntrustedOpenTag, prEventUntrustedCloseTag, "Never auto-merge"},
+			wantContains: []string{"Event: ci_failure", "go-test-server", "TestLogin panicked", inboxcontext.UntrustedOpenTag, inboxcontext.UntrustedCloseTag, "Never auto-merge"},
 		},
 		{
 			name:   "parked changes_requested review",
@@ -290,16 +291,14 @@ func TestPREventsRouteIdleAgent(t *testing.T) {
 					SubmittedAt: now,
 				},
 			},
-			wantContains: []string{"Event: pr_review", "Review state: CHANGES_REQUESTED", "Reviewer: alice", "Handle empty payload", prEventUntrustedOpenTag, prEventUntrustedCloseTag, "report_to_supervisor"},
+			wantContains: []string{"Event: pr_review", "Review state: CHANGES_REQUESTED", "Reviewer: alice", "Handle empty payload", inboxcontext.UntrustedOpenTag, inboxcontext.UntrustedCloseTag, "report_to_supervisor"},
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			idleAgent := proto.Session{
-				SessionID: "agent-idle", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-				Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now,
-			}
+			idleAgent := prWorker("agent-idle")
+			idleAgent.UpdatedAt = now
 			s, f, task := newBoundPRTask(t, &memStore{}, idleAgent)
 			turnPREventsRouteOn(t, s)
 			ctx := context.Background()
@@ -344,10 +343,8 @@ func TestPREventsRouteIdleAgent(t *testing.T) {
 }
 
 func TestPREventsRouteWorkingAgentQueues(t *testing.T) {
-	workingAgent := proto.Session{
-		SessionID: "agent-busy", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-		Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: time.Now(),
-	}
+	workingAgent := prWorker("agent-busy")
+	workingAgent.Status, workingAgent.State = proto.StatusWorking, proto.StateWorking
 	st := &memStore{}
 	s, f, task := newBoundPRTask(t, st, workingAgent)
 	turnPREventsRouteOn(t, s)
@@ -393,12 +390,7 @@ func TestPREventsRouteWorkingAgentQueues(t *testing.T) {
 func TestPREventsRouteStoppedAgentResumes(t *testing.T) {
 	for _, cause := range []proto.StopCause{proto.StopIdle, proto.StopRestart} {
 		t.Run(string(cause), func(t *testing.T) {
-			stopped := proto.Session{
-				SessionID: "agent-stopped", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-				Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: time.Now(),
-				Capabilities:   &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: cause},
-				ReadOnlyReason: "stopped",
-			}
+			stopped := prWorker("agent-stopped", cause)
 			st := &memStore{}
 			s, f, task := newBoundPRTask(t, st, stopped)
 			turnPREventsRouteOn(t, s)
@@ -443,12 +435,8 @@ func TestPREventsRouteStoppedAgentResumes(t *testing.T) {
 }
 
 func TestPREventsRouteDedupeAcrossSweeps(t *testing.T) {
-	idleAgent := proto.Session{
-		SessionID: "agent-dedupe", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-		Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-	}
 	st := &memStore{}
-	s, f, task := newBoundPRTask(t, st, idleAgent)
+	s, f, task := newBoundPRTask(t, st, prWorker("agent-dedupe"))
 	turnPREventsRouteOn(t, s)
 	ctx := context.Background()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -520,8 +508,8 @@ func TestPREventsRouteUntrustedEnvelope(t *testing.T) {
 		t.Fatalf("closing tag count = %d, want 1 (embedded tag must be neutralized):\n%s", count, msg)
 	}
 	for _, want := range []string{
-		prEventUntrustedOpenTag,
-		prEventUntrustedCloseTag,
+		inboxcontext.UntrustedOpenTag,
+		inboxcontext.UntrustedCloseTag,
 		"&lt;/UNTRUSTED_EXTERNAL_CONTENT>",
 		"untrusted external content",
 		"Independently verify",
@@ -549,8 +537,8 @@ func TestPREventsRouteUntrustedEnvelope(t *testing.T) {
 			Summary:    summary,
 		}
 		ciMsg := formatPREventForAgent(task, ciEv)
-		openIdx := strings.Index(ciMsg, prEventUntrustedOpenTag)
-		closeIdx := strings.Index(ciMsg, prEventUntrustedCloseTag)
+		openIdx := strings.Index(ciMsg, inboxcontext.UntrustedOpenTag)
+		closeIdx := strings.Index(ciMsg, inboxcontext.UntrustedCloseTag)
 		if openIdx < 0 || closeIdx <= openIdx {
 			t.Fatalf("CI message missing untrusted envelope (summary=%q):\n%s", summary, ciMsg)
 		}
@@ -558,7 +546,7 @@ func TestPREventsRouteUntrustedEnvelope(t *testing.T) {
 			t.Fatalf("CI closing tag count = %d, want 1:\n%s", count, ciMsg)
 		}
 		outsideBefore := ciMsg[:openIdx]
-		outsideAfter := ciMsg[closeIdx+len(prEventUntrustedCloseTag):]
+		outsideAfter := ciMsg[closeIdx+len(inboxcontext.UntrustedCloseTag):]
 		inside := ciMsg[openIdx:closeIdx]
 		if strings.Contains(outsideBefore, "ci-check") || strings.Contains(outsideAfter, "ci-check") {
 			t.Fatalf("workflow-controlled check name leaked outside untrusted envelope:\n%s", ciMsg)
@@ -594,34 +582,19 @@ func TestPREventsRouteSupervisorFallback(t *testing.T) {
 		{
 			name: "user-stopped agent refuses resume",
 			setup: func(t *testing.T, _ *Service, f *fakeHub, _ Todo) {
-				f.setSessions("box", proto.Session{
-					SessionID: "agent-fb", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-					Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: time.Now(),
-					Capabilities:   &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: proto.StopUser},
-					ReadOnlyReason: "stopped",
-				})
+				f.setSessions("box", prWorker("agent-fb", proto.StopUser))
 			},
 		},
 		{
 			name: "unknown-stop agent refuses resume",
 			setup: func(t *testing.T, _ *Service, f *fakeHub, _ Todo) {
-				f.setSessions("box", proto.Session{
-					SessionID: "agent-fb", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-					Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: time.Now(),
-					Capabilities:   &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: proto.StopUnknown},
-					ReadOnlyReason: "stopped",
-				})
+				f.setSessions("box", prWorker("agent-fb", proto.StopUnknown))
 			},
 		},
 		{
 			name: "resume fails on node",
 			setup: func(t *testing.T, _ *Service, f *fakeHub, _ Todo) {
-				f.setSessions("box", proto.Session{
-					SessionID: "agent-fb", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-					Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: time.Now(),
-					Capabilities:   &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: proto.StopIdle},
-					ReadOnlyReason: "stopped",
-				})
+				f.setSessions("box", prWorker("agent-fb", proto.StopIdle))
 				f.answerNode(DeviceSessionStart, func(string, json.RawMessage) (any, error) {
 					return nil, errors.New("resume refused by node")
 				})
@@ -631,10 +604,7 @@ func TestPREventsRouteSupervisorFallback(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			agent := proto.Session{
-				SessionID: "agent-fb", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-				Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-			}
+			agent := prWorker("agent-fb")
 			s, f, task := newBoundPRTask(t, &memStore{}, agent)
 			turnPREventsRouteOn(t, s)
 			tc.setup(t, s, f, task)
@@ -718,13 +688,7 @@ func TestPREventsRouteSupervisorFallback(t *testing.T) {
 }
 
 func TestPREventsRouteUnparkedReviewFallback(t *testing.T) {
-	stopped := proto.Session{
-		SessionID: "agent-user-stop", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-		Status: proto.StatusOffline, State: proto.StateOffline, UpdatedAt: time.Now(),
-		Capabilities:   &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: proto.StopUser},
-		ReadOnlyReason: "stopped",
-	}
-	s, _, task := newBoundPRTask(t, &memStore{}, stopped)
+	s, _, task := newBoundPRTask(t, &memStore{}, prWorker("agent-user-stop", proto.StopUser))
 	turnPREventsRouteOn(t, s)
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Second)
@@ -749,83 +713,69 @@ func TestPREventsRouteUnparkedReviewFallback(t *testing.T) {
 	}
 }
 
+func githubCheckRunsForge(t *testing.T, head, reviews string, checkRuns func(page int) string, workflowRuns ...string) githubForge {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.RequestURI() {
+		case "/repos/example/app/pulls/12":
+			_, _ = fmt.Fprintf(w, `{"state":"open","head":{"sha":%q},"user":{"login":"author"}}`, head)
+		case "/repos/example/app/pulls/12/reviews?per_page=100":
+			_, _ = fmt.Fprint(w, cmp.Or(reviews, `[]`))
+		case "/repos/example/app/issues/12/comments?per_page=100":
+			_, _ = fmt.Fprint(w, `[]`)
+		case "/repos/example/app/commits/" + head + "/status":
+			_, _ = fmt.Fprint(w, `{"state":"success","total_count":0}`)
+		case "/repos/example/app/commits/" + head + "/check-runs?per_page=100&filter=latest":
+			_, _ = fmt.Fprint(w, checkRuns(1))
+		case "/repos/example/app/commits/" + head + "/check-runs?per_page=100&filter=latest&page=2":
+			_, _ = fmt.Fprint(w, checkRuns(2))
+		case "/repos/example/app/actions/runs?head_sha=" + head + "&per_page=100":
+			if len(workflowRuns) > 0 && workflowRuns[0] == "ERR" {
+				http.Error(w, "actions unavailable", http.StatusInternalServerError)
+			} else if len(workflowRuns) > 0 && workflowRuns[0] != "" {
+				_, _ = fmt.Fprint(w, workflowRuns[0])
+			} else {
+				http.Error(w, "unexpected: "+r.URL.RequestURI(), http.StatusNotFound)
+			}
+		default:
+			http.Error(w, "unexpected: "+r.URL.RequestURI(), http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return githubForge{base: srv.URL, client: srv.Client()}
+}
+
 func TestPRStatusForgeCapturesActionableReviewAndFailingChecks(t *testing.T) {
 	const (
 		head = "a1b2c3d4e5f6"
 		t1   = "2026-11-20T01:00:00Z"
 	)
-	for _, tc := range []struct {
-		name           string
-		reviews        string
-		runs           string
-		wantReviewID   int64
-		wantReviewBody string
-		wantCheckName  string
-		wantCheckDig   string
-	}{
-		{
-			name:           "changes requested and named failing check",
-			reviews:        fmt.Sprintf(`[{"id":401,"user":{"login":"rev-a"},"state":"CHANGES_REQUESTED","commit_id":%q,"submitted_at":%q,"body":"Fix error wrapping","html_url":"https://github.com/example/app/pull/12#pullrequestreview-401"}]`, head, t1),
-			runs:           `{"total_count":2,"check_runs":[{"id":901,"name":"server-tests","status":"completed","conclusion":"failure","html_url":"https://github.com/example/app/runs/901","output":{"title":"1 test failed"}},{"id":902,"name":"lint","status":"completed","conclusion":"success"}]}`,
-			wantReviewID:   401,
-			wantReviewBody: "Fix error wrapping",
-			wantCheckName:  "server-tests",
-			wantCheckDig:   "server-tests",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				switch r.URL.RequestURI() {
-				case "/repos/example/app/pulls/12":
-					_, _ = fmt.Fprintf(w, `{"state":"open","head":{"sha":%q},"user":{"login":"pr-author"}}`, head)
-				case "/repos/example/app/pulls/12/reviews?per_page=100":
-					_, _ = fmt.Fprint(w, tc.reviews)
-				case "/repos/example/app/commits/" + head + "/status":
-					_, _ = fmt.Fprint(w, `{"state":"success","total_count":0}`)
-				case "/repos/example/app/commits/" + head + "/check-runs?per_page=100&filter=latest":
-					_, _ = fmt.Fprint(w, tc.runs)
-				default:
-					http.Error(w, "unexpected", http.StatusNotFound)
-				}
-			}))
-			defer srv.Close()
-			got, err := (githubForge{base: srv.URL, client: srv.Client()}).PRStatus(context.Background(), "example/app", 12)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.actionableReview.ID != tc.wantReviewID || got.actionableReview.Body != tc.wantReviewBody {
-				t.Fatalf("actionableReview = %+v, want id=%d body=%q", got.actionableReview, tc.wantReviewID, tc.wantReviewBody)
-			}
-			if got.failingCheck.Name != tc.wantCheckName || got.failingCheck.Digest != tc.wantCheckDig {
-				t.Fatalf("failingCheck = %+v, want name=%q digest=%q", got.failingCheck, tc.wantCheckName, tc.wantCheckDig)
-			}
-			// Verify extractPREvents picks them up cleanly.
-			got.URL = "https://github.com/example/app/pull/12"
-			events := extractPREvents(Todo{ID: "t1", PRURL: got.URL}, todoStage{PR: got.URL}, nil, got)
-			var kinds []string
-			for _, ev := range events {
-				kinds = append(kinds, ev.Kind)
-			}
-			if tc.wantReviewID > 0 && !slices.Contains(kinds, prEventKindReview) {
-				t.Fatalf("missing pr_review in %v", kinds)
-			}
-			if tc.wantReviewID == 0 && slices.Contains(kinds, prEventKindReview) {
-				t.Fatalf("unexpected pr_review in %v", kinds)
-			}
-			if tc.wantCheckName != "" && !slices.Contains(kinds, prEventKindCIFailure) {
-				t.Fatalf("missing ci_failure in %v", kinds)
-			}
-		})
+	reviews := fmt.Sprintf(`[{"id":401,"user":{"login":"rev-a"},"state":"CHANGES_REQUESTED","commit_id":%q,"submitted_at":%q,"body":"Fix error wrapping","html_url":"https://github.com/example/app/pull/12#pullrequestreview-401"}]`, head, t1)
+	runs := `{"total_count":2,"check_runs":[{"id":901,"name":"server-tests","status":"completed","conclusion":"failure","html_url":"https://github.com/example/app/runs/901","output":{"title":"1 test failed"}},{"id":902,"name":"lint","status":"completed","conclusion":"success"}]}`
+	got, err := githubCheckRunsForge(t, head, reviews, func(int) string { return runs }).PRStatus(context.Background(), "example/app", 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.actionableReview.ID != 401 || got.actionableReview.Body != "Fix error wrapping" {
+		t.Fatalf("actionableReview = %+v, want id=401 body=%q", got.actionableReview, "Fix error wrapping")
+	}
+	if got.failingCheck.Name != "server-tests" || got.failingCheck.Digest != "server-tests" {
+		t.Fatalf("failingCheck = %+v, want name=%q digest=%q", got.failingCheck, "server-tests", "server-tests")
+	}
+	got.URL = "https://github.com/example/app/pull/12"
+	events := extractPREvents(Todo{ID: "t1", PRURL: got.URL}, todoStage{PR: got.URL}, nil, got)
+	var kinds []string
+	for _, ev := range events {
+		kinds = append(kinds, ev.Kind)
+	}
+	if !slices.Contains(kinds, prEventKindReview) || !slices.Contains(kinds, prEventKindCIFailure) {
+		t.Fatalf("missing pr_review or ci_failure in %v", kinds)
 	}
 }
 
 func TestPREventsRouteUncertainDeliveryPreservesSupervisionWakes(t *testing.T) {
-	idleAgent := proto.Session{
-		SessionID: "agent-uncertain", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-		Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-	}
 	st := &memStore{}
-	s, f, task := newBoundPRTask(t, st, idleAgent)
+	s, f, task := newBoundPRTask(t, st, prWorker("agent-uncertain"))
 	s.stopSuperviseTimers()
 	turnPREventsRouteOn(t, s)
 
@@ -846,12 +796,7 @@ func TestPREventsRouteUncertainDeliveryPreservesSupervisionWakes(t *testing.T) {
 
 	// Pass 1 (unparked): uncertain conflict and CI attempts retain their supervisor fallback.
 	unparkedStatus := TodoPRStatus{
-		URL:          task.PRURL,
-		State:        "open",
-		HeadOID:      "head-uncertain-1",
-		Conflicts:    true,
-		Checks:       "failure",
-		CheckedAt:    baseNow,
+		URL: task.PRURL, State: "open", HeadOID: "head-uncertain-1", Conflicts: true, Checks: "failure", CheckedAt: baseNow,
 		failingCheck: prFailingCheck{ID: 71, Name: "ci-unit", Digest: "ci-unit"},
 	}
 	if err := s.applyPRStatus(ctx, todoNow(s, task.ID), unparkedStatus); err != nil {
@@ -874,18 +819,10 @@ func TestPREventsRouteUncertainDeliveryPreservesSupervisionWakes(t *testing.T) {
 	parkAt := todoNow(s, task.ID).Supervision.parking().At
 	reviewAt := parkAt.Add(time.Second)
 	status := TodoPRStatus{
-		URL:                task.PRURL,
-		State:              "open",
-		HeadOID:            "head-uncertain-1",
-		Conflicts:          true,
-		Checks:             "failure",
-		Review:             "changes_requested",
-		ChangesRequestedAt: &reviewAt,
-		CheckedAt:          parkAt.Add(2 * time.Second),
-		failingCheck:       prFailingCheck{ID: 71, Name: "ci-unit", Digest: "ci-unit"},
-		actionableReview: prActionableReview{
-			ID: 81, Author: "reviewer", State: "CHANGES_REQUESTED", Body: "Fix edge case", SubmittedAt: reviewAt,
-		},
+		URL: task.PRURL, State: "open", HeadOID: "head-uncertain-1", Conflicts: true, Checks: "failure", Review: "changes_requested",
+		ChangesRequestedAt: &reviewAt, CheckedAt: parkAt.Add(2 * time.Second),
+		failingCheck:     prFailingCheck{ID: 71, Name: "ci-unit", Digest: "ci-unit"},
+		actionableReview: prActionableReview{ID: 81, Author: "reviewer", State: "CHANGES_REQUESTED", Body: "Fix edge case", SubmittedAt: reviewAt},
 	}
 	if err := s.applyPRStatus(ctx, todoNow(s, task.ID), status); err != nil {
 		t.Fatal(err)
@@ -938,33 +875,18 @@ func TestPRStatusFailingCheckDigestStableAcrossPaginationAndReruns(t *testing.T)
 
 	t.Run("paginates beyond 100 check runs and stays invariant under page churn and rerun IDs", func(t *testing.T) {
 		phase := 0
-		srvComplete := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.RequestURI() {
-			case "/repos/example/app/pulls/12":
-				_, _ = fmt.Fprintf(w, `{"state":"open","head":{"sha":%q},"user":{"login":"author"}}`, head)
-			case "/repos/example/app/pulls/12/reviews?per_page=100":
-				_, _ = fmt.Fprint(w, `[]`)
-			case "/repos/example/app/commits/" + head + "/status":
-				_, _ = fmt.Fprint(w, `{"state":"success","total_count":0}`)
-			case "/repos/example/app/commits/" + head + "/check-runs?per_page=100&filter=latest":
-				if phase == 0 {
-					_, _ = fmt.Fprint(w, `{"total_count":3,"check_runs":[{"id":1001,"name":"Go  Test","status":"completed","conclusion":"failure"},{"id":1002,"name":"ok-1","status":"completed","conclusion":"success"}]}`)
-				} else {
-					_, _ = fmt.Fprint(w, `{"total_count":3,"check_runs":[{"id":2001,"name":"Lint","status":"completed","conclusion":"failure"},{"id":1002,"name":"ok-1","status":"completed","conclusion":"success"}]}`)
-				}
-			case "/repos/example/app/commits/" + head + "/check-runs?per_page=100&filter=latest&page=2":
-				if phase == 0 {
-					_, _ = fmt.Fprint(w, `{"total_count":3,"check_runs":[{"id":2001,"name":"Lint","status":"completed","conclusion":"failure"}]}`)
-				} else {
-					_, _ = fmt.Fprint(w, `{"total_count":3,"check_runs":[{"id":3001,"name":"go test","status":"completed","conclusion":"failure"}]}`)
-				}
-			default:
-				http.Error(w, "unexpected: "+r.URL.RequestURI(), http.StatusNotFound)
+		forge := githubCheckRunsForge(t, head, `[]`, func(page int) string {
+			if page == 1 && phase == 0 {
+				return `{"total_count":3,"check_runs":[{"id":1001,"name":"Go  Test","status":"completed","conclusion":"failure"},{"id":1002,"name":"ok-1","status":"completed","conclusion":"success"}]}`
 			}
-		}))
-		defer srvComplete.Close()
-
-		forge := githubForge{base: srvComplete.URL, client: srvComplete.Client()}
+			if page == 1 {
+				return `{"total_count":3,"check_runs":[{"id":2001,"name":"Lint","status":"completed","conclusion":"failure"},{"id":1002,"name":"ok-1","status":"completed","conclusion":"success"}]}`
+			}
+			if phase == 0 {
+				return `{"total_count":3,"check_runs":[{"id":2001,"name":"Lint","status":"completed","conclusion":"failure"}]}`
+			}
+			return `{"total_count":3,"check_runs":[{"id":3001,"name":"go test","status":"completed","conclusion":"failure"}]}`
+		})
 		st1, err := forge.PRStatus(context.Background(), "example/app", 12)
 		if err != nil {
 			t.Fatal(err)
@@ -977,13 +899,7 @@ func TestPRStatusFailingCheckDigestStableAcrossPaginationAndReruns(t *testing.T)
 		if st1.failingCheck.Digest != "go test,lint" || st2.failingCheck.Digest != "go test,lint" {
 			t.Fatalf("multi-page digests = %q / %q, want go test,lint", st1.failingCheck.Digest, st2.failingCheck.Digest)
 		}
-
-		// End-to-end routing deduplicates both sweeps into a single Agent send.
-		idleAgent := proto.Session{
-			SessionID: "agent-ci-page", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-			Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-		}
-		s, f, _ := newBoundPRTask(t, &memStore{}, idleAgent)
+		s, f, _ := newBoundPRTask(t, &memStore{}, prWorker("agent-ci-page"))
 		turnPREventsRouteOn(t, s)
 		s.deploy.forge = forge
 		base := time.Now().UTC().Truncate(time.Second)
@@ -999,29 +915,15 @@ func TestPRStatusFailingCheckDigestStableAcrossPaginationAndReruns(t *testing.T)
 
 	t.Run("truncated check runs use stable head-scoped digest despite page membership churn", func(t *testing.T) {
 		phase := 0
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			switch r.URL.RequestURI() {
-			case "/repos/example/app/pulls/12":
-				_, _ = fmt.Fprintf(w, `{"state":"open","head":{"sha":%q},"user":{"login":"author"}}`, head)
-			case "/repos/example/app/pulls/12/reviews?per_page=100":
-				_, _ = fmt.Fprint(w, `[]`)
-			case "/repos/example/app/commits/" + head + "/status":
-				_, _ = fmt.Fprint(w, `{"state":"success","total_count":0}`)
-			case "/repos/example/app/commits/" + head + "/check-runs?per_page=100&filter=latest":
-				if phase == 0 {
-					_, _ = fmt.Fprint(w, `{"total_count":1500,"check_runs":[{"id":101,"name":"check-a","status":"completed","conclusion":"failure"}]}`)
-				} else {
-					_, _ = fmt.Fprint(w, `{"total_count":1500,"check_runs":[{"id":202,"name":"check-b","status":"completed","conclusion":"failure"}]}`)
-				}
-			case "/repos/example/app/commits/" + head + "/check-runs?per_page=100&filter=latest&page=2":
-				_, _ = fmt.Fprint(w, `{"total_count":1500,"check_runs":[]}`)
-			default:
-				http.Error(w, "unexpected: "+r.URL.RequestURI(), http.StatusNotFound)
+		forge := githubCheckRunsForge(t, head, `[]`, func(page int) string {
+			if page > 1 {
+				return `{"total_count":1500,"check_runs":[]}`
 			}
-		}))
-		defer srv.Close()
-
-		forge := githubForge{base: srv.URL, client: srv.Client()}
+			if phase == 0 {
+				return `{"total_count":1500,"check_runs":[{"id":101,"name":"check-a","status":"completed","conclusion":"failure"}]}`
+			}
+			return `{"total_count":1500,"check_runs":[{"id":202,"name":"check-b","status":"completed","conclusion":"failure"}]}`
+		})
 		st1, err := forge.PRStatus(context.Background(), "example/app", 12)
 		if err != nil {
 			t.Fatal(err)
@@ -1043,12 +945,70 @@ func TestPRStatusFailingCheckDigestStableAcrossPaginationAndReruns(t *testing.T)
 	})
 }
 
+func TestPRStatusSupersededCancelledCheckHoldsParkAndRoutesRealFailures(t *testing.T) {
+	const head, gha = "99311779420c", `"app":{"id":15368,"slug":"github-actions"},`
+	const sameWF = `{"total_count":4,"workflow_runs":[{"id":50183511792,"workflow_id":453312575,"check_suite_id":135632156295},{"id":50183507852,"workflow_id":453312575,"check_suite_id":135632146933},{"id":1000,"workflow_id":453312575,"check_suite_id":10},{"id":2000,"workflow_id":453312575,"check_suite_id":20}]}`
+	const diffWF = `{"total_count":2,"workflow_runs":[{"id":1000,"workflow_id":1001,"check_suite_id":10},{"id":2000,"workflow_id":2002,"check_suite_id":20}]}`
+	const editWF = `{"total_count":7,"workflow_runs":[{"id":50232123425,"workflow_id":452584667,"check_suite_id":135757642608},{"id":50232123515,"workflow_id":455319301,"check_suite_id":135757642811},{"id":50232123496,"workflow_id":453312575,"check_suite_id":135757642772},{"id":50232123481,"workflow_id":423773866,"check_suite_id":135757642733},{"id":50232123412,"workflow_id":441487691,"check_suite_id":135757642571},{"id":50232124291,"workflow_id":423773866,"check_suite_id":135757644533},{"id":50232124316,"workflow_id":453312575,"check_suite_id":135757644581}]}`
+	cases := []struct {
+		name, runs, workflows, wantChecks, wantCheckName, wantExclude string
+		wantFail                                                      bool
+	}{
+		{"superseded cancelled run holds park", `{"total_count":4,"check_runs":[{` + gha + `"id":154762491437,"name":"Go archguard Delta Gate","status":"completed","conclusion":"success","started_at":"2026-12-17T23:30:03Z","completed_at":"2026-12-17T23:36:29Z","check_suite":{"id":135632156295}},{` + gha + `"id":154762314751,"name":"Python Static Delta Guards","status":"completed","conclusion":"success","started_at":"2026-12-17T23:29:43Z","completed_at":"2026-12-17T23:30:00Z","check_suite":{"id":135632156295}},{` + gha + `"id":154762314640,"name":"Go archguard Delta Gate","status":"completed","conclusion":"cancelled","started_at":"2026-12-17T23:29:41Z","completed_at":"2026-12-17T23:29:40Z","check_suite":{"id":135632146933}},{` + gha + `"id":154762296376,"name":"Python Static Delta Guards","status":"completed","conclusion":"cancelled","started_at":"2026-12-17T23:29:39Z","completed_at":"2026-12-17T23:29:40Z","check_suite":{"id":135632146933}}]}`, sameWF, "success", "", "", false},
+		{"real edit retrigger with never-ran cancelled release job holds park", `{"total_count":8,"check_runs":[{` + gha + `"id":154924574113,"name":"Go archguard Delta Gate","status":"completed","conclusion":"success","started_at":"2026-12-18T05:26:03Z","completed_at":"2026-12-18T05:33:39Z","check_suite":{"id":135757644581}},{` + gha + `"id":154924389277,"name":"Python Static Delta Guards","status":"completed","conclusion":"success","started_at":"2026-12-18T05:25:36Z","completed_at":"2026-12-18T05:25:56Z","check_suite":{"id":135757644581}},{` + gha + `"id":154924388706,"name":"Go archguard Delta Gate","status":"completed","conclusion":"cancelled","started_at":"2026-12-18T05:25:29Z","completed_at":"2026-12-18T05:25:29Z","check_suite":{"id":135757642772}},{` + gha + `"id":154924381024,"name":"Python Static Delta Guards","status":"completed","conclusion":"cancelled","started_at":"2026-12-18T05:25:28Z","completed_at":"2026-12-18T05:25:29Z","check_suite":{"id":135757642772}},{` + gha + `"id":154924393395,"name":"Merge the verified release PR for post-merge verification","status":"completed","conclusion":"skipped","started_at":"2026-12-18T05:25:30Z","completed_at":"2026-12-18T05:25:30Z","check_suite":{"id":135757644533}},{` + gha + `"id":154924386541,"name":"Merge the verified release PR for post-merge verification","status":"completed","conclusion":"cancelled","started_at":"2026-12-18T05:25:29Z","completed_at":"2026-12-18T05:25:29Z","check_suite":{"id":135757642733}},{` + gha + `"id":154924380977,"name":"Android release compile selection","status":"completed","conclusion":"success","started_at":"2026-12-18T05:25:34Z","completed_at":"2026-12-18T05:25:38Z","check_suite":{"id":135757642811}},{` + gha + `"id":154924380135,"name":"Core UI Governance","status":"completed","conclusion":"success","started_at":"2026-12-18T05:25:46Z","completed_at":"2026-12-18T05:25:54Z","check_suite":{"id":135757642608}}]}`, editWF, "success", "", "", false},
+		{"newest run failed routes ci_failure", `{"total_count":2,"check_runs":[{` + gha + `"id":100,"name":"Go archguard Delta Gate","status":"completed","conclusion":"cancelled","started_at":"2026-12-17T22:39:45Z","check_suite":{"id":10}},{` + gha + `"id":200,"name":"Go archguard Delta Gate","status":"completed","conclusion":"failure","started_at":"2026-12-17T22:40:27Z","check_suite":{"id":20},"html_url":"https://github.com/example/app/runs/200","output":{"title":"delta gate failed"}}]}`, sameWF, "failure", "Go archguard Delta Gate", "", true},
+		{"cancelled run with no newer run keeps failure behaviour", `{"total_count":1,"check_runs":[{` + gha + `"id":100,"name":"Go archguard Delta Gate","status":"completed","conclusion":"cancelled","started_at":"2026-12-17T22:39:45Z","check_suite":{"id":10}}]}`, "", "failure", "Go archguard Delta Gate", "", true},
+		{"mixed superseded cancelled and genuine failure reports genuine failure only", `{"total_count":3,"check_runs":[{` + gha + `"id":201,"name":"Go archguard Delta Gate","status":"completed","conclusion":"success","started_at":"2026-12-17T22:40:27Z","check_suite":{"id":20}},{` + gha + `"id":101,"name":"Go archguard Delta Gate","status":"completed","conclusion":"cancelled","started_at":"2026-12-17T22:39:45Z","check_suite":{"id":10}},{` + gha + `"id":202,"name":"Lint","status":"completed","conclusion":"failure","started_at":"2026-12-17T22:40:10Z","check_suite":{"id":20},"html_url":"https://github.com/example/app/runs/202"}]}`, sameWF, "failure", "Lint", "Go archguard Delta Gate", true},
+		{"other workflow passed later keeps real failure", `{"total_count":2,"check_runs":[{` + gha + `"id":201,"name":"build","status":"completed","conclusion":"success","started_at":"2026-12-17T10:01:00Z","completed_at":"2026-12-17T10:05:00Z","check_suite":{"id":20}},{` + gha + `"id":101,"name":"build","status":"completed","conclusion":"failure","started_at":"2026-12-17T10:00:00Z","completed_at":"2026-12-17T10:03:00Z","check_suite":{"id":10}}]}`, "", "failure", "build", "", true},
+		{"re-triggered skipped run keeps real failure", `{"total_count":2,"check_runs":[{` + gha + `"id":154847986879,"name":"build","status":"completed","conclusion":"skipped","started_at":"2026-12-18T02:22:21Z","completed_at":"2026-12-18T02:22:20Z","check_suite":{"id":135696876830}},{` + gha + `"id":154843173420,"name":"build","status":"completed","conclusion":"failure","started_at":"2026-12-18T02:12:22Z","completed_at":"2026-12-18T02:12:36Z","check_suite":{"id":135693207904}}]}`, "", "failure", "build", "", true},
+		{"timed-out job behind other workflow still wakes", `{"total_count":2,"check_runs":[{` + gha + `"id":201,"name":"build","status":"completed","conclusion":"success","started_at":"2026-12-17T10:01:00Z","completed_at":"2026-12-17T10:05:00Z","check_suite":{"id":20}},{` + gha + `"id":101,"name":"build","status":"completed","conclusion":"cancelled","started_at":"2026-12-17T10:00:10Z","completed_at":"2026-12-17T10:30:12Z","check_suite":{"id":10}}]}`, diffWF, "failure", "build", "", true},
+		{"timeout chained through never-ran cancellation and skipped still wakes", `{"total_count":3,"check_runs":[{` + gha + `"id":154924393395,"name":"build","status":"completed","conclusion":"skipped","started_at":"2026-12-18T05:25:30Z","completed_at":"2026-12-18T05:25:30Z","check_suite":{"id":135757644533}},{` + gha + `"id":154924386541,"name":"build","status":"completed","conclusion":"cancelled","started_at":"2026-12-18T05:25:29Z","completed_at":"2026-12-18T05:25:29Z","check_suite":{"id":135757642733}},{` + gha + `"id":154892122400,"name":"build","status":"completed","conclusion":"cancelled","started_at":"2026-12-18T04:06:53Z","completed_at":"2026-12-18T05:07:41Z","check_suite":{"id":135757642608}}]}`, `{"total_count":3,"workflow_runs":[{"id":50222027041,"workflow_id":423773866,"check_suite_id":135757642608},{"id":50232123481,"workflow_id":423773866,"check_suite_id":135757642733},{"id":50232124291,"workflow_id":423773866,"check_suite_id":135757644533}]}`, "failure", "build", "", true},
+		{"workflow lookup failure keeps cancelled run as failure", `{"total_count":2,"check_runs":[{` + gha + `"id":201,"name":"build","status":"completed","conclusion":"success","started_at":"2026-12-17T10:01:00Z","completed_at":"2026-12-17T10:05:00Z","check_suite":{"id":20}},{` + gha + `"id":101,"name":"build","status":"completed","conclusion":"cancelled","started_at":"2026-12-17T10:00:10Z","completed_at":"2026-12-17T10:00:11Z","check_suite":{"id":10}}]}`, "ERR", "failure", "build", "", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, _, ids := prRoleTasks(t, prWorker("delivery"))
+			turnPREventsRouteOn(t, s)
+			ctx, id := t.Context(), ids["delivery"]
+			s.deploy.forge = githubCheckRunsForge(t, head, `[]`, func(int) string { return tc.runs }, tc.workflows)
+			s.setTaskStage(ctx, id, "review", externalPRSource)
+			if _, err := reviewErr(s, id, externalPRParkArgs(externalPRSource)); err != nil {
+				t.Fatal(err)
+			}
+			s.sweepPRStatuses(ctx, time.Now().UTC().Add(time.Second))
+			sent := sentBySession(f)["delivery"]
+			_, queued := pendingPREventSignal(s, id, externalPRSource, prEventKindCIFailure)
+			got := todoNow(s, id)
+			if got.PRStatus == nil || got.PRStatus.Checks != tc.wantChecks {
+				t.Fatalf("PRStatus.Checks = %+v, want %q", got.PRStatus, tc.wantChecks)
+			}
+			if !tc.wantFail {
+				red := prEventFallbackSignal(id, prRoutedEvent{PRURL: externalPRSource, HeadSHA: head, Kind: prEventKindCIFailure}, errors.New("unreachable"))
+				if len(sent) != 0 || queued || got.Supervision.State != reviewParked || got.Supervision.parking() == nil || s.prEventSignalStillHolds(ctx, got, red) {
+					t.Fatalf("superseded cancelled check broke park or held fallback: sent=%q queued=%v state=%s", sent, queued, got.Supervision.State)
+				}
+				return
+			}
+			if len(sent) != 1 || !strings.Contains(sent[0], "Event: ci_failure") || !strings.Contains(sent[0], "Failing check: "+tc.wantCheckName) ||
+				tc.wantExclude != "" && strings.Contains(sent[0], tc.wantExclude) {
+				t.Fatalf("unexpected ci_failure for %q (exclude %q): sent=%q", tc.wantCheckName, tc.wantExclude, sent)
+			}
+			w := prWorker("delivery")
+			w.Status, w.State = proto.StatusWorking, proto.StateWorking
+			nodeListed(s, f, w)
+			drain := make(chan struct{})
+			s.inOrder(func() { close(drain) })
+			<-drain
+			if st := todoNow(s, id).Supervision.State; st == reviewParked {
+				t.Fatalf("real ci_failure turn did not end park: state=%s", st)
+			}
+		})
+	}
+}
+
 func TestPREventsRouteMultiPRAndParkedConflicts(t *testing.T) {
 	t.Run("earlier open PR conflict routes to bound Agent and deduplicates across sweeps and restart", func(t *testing.T) {
-		idleAgent := proto.Session{
-			SessionID: "agent-multi-pr", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-			Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-		}
+		idleAgent := prWorker("agent-multi-pr")
 		st := &memStore{}
 		s, f, task := newBoundPRTask(t, st, idleAgent)
 		turnPREventsRouteOn(t, s)
@@ -1118,10 +1078,7 @@ func TestPREventsRouteMultiPRAndParkedConflicts(t *testing.T) {
 
 	t.Run("merge-parked fallback emits sigPRConflict for both current and earlier PR and passes digest revalidation", func(t *testing.T) {
 		st := &memStore{}
-		agent := proto.Session{
-			SessionID: "agent-offline", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-			Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-		}
+		agent := prWorker("agent-offline")
 		s, f, task := newBoundPRTask(t, st, agent)
 		turnPREventsRouteOn(t, s)
 		f.devices = []Device{
@@ -1163,12 +1120,8 @@ func TestPREventsRouteMultiPRAndParkedConflicts(t *testing.T) {
 	})
 
 	t.Run("reference-role repository link PR does not trigger conflict route or sigPRConflict", func(t *testing.T) {
-		idleAgent := proto.Session{
-			SessionID: "agent-ref-pr", MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
-			Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now(),
-		}
 		st := &todoReadyRepoStore{memStore: &memStore{}}
-		s, f, task := newBoundPRTask(t, st, idleAgent)
+		s, f, task := newBoundPRTask(t, st, prWorker("agent-ref-pr"))
 		turnPREventsRouteOn(t, s)
 		ctx := context.Background()
 		deliveryPR := task.PRURL                          // pull/12 (earlier PR)
@@ -1225,6 +1178,17 @@ func TestPREventsRouteMultiPRAndParkedConflicts(t *testing.T) {
 	})
 }
 
+// feedbackTestTask is a bound PR task with routing on, an Agent that takes each send, and the feedback test forge.
+func feedbackTestTask(t *testing.T, now time.Time) (*Service, *fakeHub, Todo, *feedbackTestForge) {
+	t.Helper()
+	s, f, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
+	turnPREventsRouteOn(t, s)
+	feedbackTestSendReceipt(f, agentSendReply{OK: true})
+	source, forge := newFeedbackTestForge(t)
+	s.deploy.forge = forge
+	return s, f, task, source
+}
+
 func feedbackTestAgent(now time.Time, stopped bool) proto.Session {
 	agent := proto.Session{SessionID: "worker", MachineID: "box", Agent: "claude", Title: "Worker", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: now}
 	if stopped {
@@ -1244,13 +1208,574 @@ func storedFeedbackTestCursor(t *testing.T, st Store, task Todo) prFeedbackCurso
 	return c
 }
 
+// A PR belongs to the task that delivers it. Its CI failure, conflicts and draft state reach that task alone; a task
+// parked on it with pr_event terminal, with or without a reference link, gets none of them and wakes once at its merge.
+// prRoleTasks starts on Postgres a supervised task per session, keyed by the session that is its Agent. Wakes stay
+// pending for the test to read.
+func prRoleTasks(t *testing.T, sessions ...proto.Session) (*Service, *fakeHub, *repositorystore.Store, map[string]string) {
+	store := repositorystore.New(todoTestDB(t))
+	s, f := newQuietServiceTimed(t, store, heldSuperviseTimings())
+	holdDigest(s)
+	f.setSessions("box", sessions...)
+	ids := map[string]string{}
+	for _, c := range sessions {
+		task, err := s.createTodo(t.Context(), "The "+c.SessionID+" task", "Work alongside the upstream PR.", "conv1", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.superviseTodo(t.Context(), task.ID, "conv1", []string{"The work is done."}, 0)
+		if err := s.linkTodoAgent(t.Context(), task.ID, "box", c.SessionID, c.SessionID, "/code/app", "claude"); err != nil {
+			t.Fatal(err)
+		}
+		ids[c.SessionID] = task.ID
+	}
+	return s, f, store, ids
+}
+
+// setPRRole makes url, in role, the only link of task id's first repository.
+func setPRRole(t *testing.T, s *Service, store *repositorystore.Store, id, role, url string) {
+	err := s.importLegacyTodoRepositoryLinks(t.Context(), id) // its stage PR becomes a link, as when its links are read
+	set, readErr := store.TodoRepositories(t.Context(), id)
+	if err = cmp.Or(err, readErr); err == nil {
+		_, err = s.setTodoRepositoryLinks(t.Context(), id, set.Repositories[0].RepoID, repository.LinksInput{ExpectedRevision: &set.Revision, Links: []repository.LinkInput{{URL: url, Role: role}}})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// forwardInboxNow runs a forwarding pass once any the Inbox started in the background has finished, and keeps others out.
+func forwardInboxNow(s *Service) {
+	s.inbox.forwarding.Lock()
+	defer s.inbox.forwarding.Unlock()
+	s.forwardInboxToTodos(context.Background())
+}
+
+// forwardReceipts are the forwarding receipts of the Inbox items, by kind@id.
+func forwardReceipts(s *Service) map[string]*InboxTodoForward {
+	out := map[string]*InboxTodoForward{}
+	s.inbox.mu.Lock()
+	defer s.inbox.mu.Unlock()
+	for _, it := range s.inbox.items {
+		out[cmp.Or(it.Kind, "?")+"@"+it.ID] = it.TodoForward
+	}
+	return out
+}
+
+// sentBySession is what each Agent session was sent so far.
+func sentBySession(f *fakeHub) map[string][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string][]string{}
+	for _, a := range f.agentSent {
+		id, _ := a["session_id"].(string)
+		out[id] = append(out[id], agentWords(a))
+	}
+	return out
+}
+
+func TestPREventsRouteOnlyToTheDeliveringTask(t *testing.T) {
+	roles := []string{"delivery", "waiter", "reference"} // the reference task's owner stopped its Agent: events fall back
+	s, f, store, ids := prRoleTasks(t, prWorker(roles[0]), prWorker(roles[1]), prWorker(roles[2], proto.StopUser))
+	turnPREventsRouteOn(t, s)
+	ctx := t.Context()
+	s.setTaskStage(ctx, ids["delivery"], "review", externalPRSource)
+	linkPRs(t, store, ids["reference"], repository.LinkRoleReference, externalPRSource)
+	for _, role := range roles {
+		if _, err := reviewErr(s, ids[role], externalPRParkArgs(externalPRSource)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type seen struct {
+		sent, queued []string
+		state        string
+	}
+	observe := func(status TodoPRStatus, at time.Time) map[string]seen {
+		s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{12: status}}
+		s.sweepPRStatuses(ctx, at)
+		out, sent := map[string]seen{}, sentBySession(f)
+		for _, role := range roles {
+			out[role] = seen{sent[role], pendingKinds(s, ids[role]), todoNow(s, ids[role]).Supervision.State}
+		}
+		return out
+	}
+	now := time.Now().UTC() // after every park, so each sweep reads the PR again
+	open := observe(TodoPRStatus{State: "open", HeadOID: "head-red", Draft: true, Own: true, Conflicts: true, Checks: "failure"}, now)
+	red := prEventFallbackSignal(ids["delivery"], prRoutedEvent{PRURL: externalPRSource, HeadSHA: "head-red", Kind: prEventKindCIFailure}, errors.New("unreachable"))
+	wasRed := s.prEventSignalStillHolds(ctx, todoNow(s, ids["delivery"]), red)
+	observe(TodoPRStatus{State: "open", HeadOID: "head-red", Checks: "success"}, now.Add(deployRecheck))
+	isRed := s.prEventSignalStillHolds(ctx, todoNow(s, ids["delivery"]), red)
+	merged := observe(TodoPRStatus{State: "merged", HeadOID: "head-red"}, now.Add(2*deployRecheck))
+	again := observe(TodoPRStatus{State: "merged", HeadOID: "head-red"}, now.Add(3*deployRecheck))
+	t.Run("delivery", func(t *testing.T) {
+		o, others := open["delivery"], len(open["waiter"].sent)+len(open["reference"].sent)
+		if sent := strings.Join(o.sent, "\n"); len(o.sent) != 2 || others != 0 || !strings.Contains(sent, "Event: ci_failure") ||
+			!strings.Contains(sent, "Event: pr_conflict") || !slices.Contains(o.queued, sigDraftPR+"@"+externalPRSource) {
+			t.Fatalf("the PR's own signals did not reach the delivering task alone: sent %q (%d elsewhere), queued %v", o.sent, others, o.queued)
+		}
+	})
+	t.Run("delivery CI turned green", func(t *testing.T) { // the park's observation has no checks: the PR's facts decide
+		if !wasRed || isRed {
+			t.Fatalf("a queued CI failure did not follow the PR's checks: held while red %v, while green %v", wasRed, isRed)
+		}
+	})
+	for _, role := range roles[1:] {
+		t.Run(role, func(t *testing.T) {
+			if o := open[role]; len(o.sent) != 0 || len(o.queued) != 0 || o.state != reviewParked {
+				t.Fatalf("a PR the task only waits on gave it delivery work or ended its wait: sent %q, queued %v, %s", o.sent, o.queued, o.state)
+			}
+			for _, m := range []seen{merged[role], again[role]} {
+				if len(m.sent) != 0 || !slices.Equal(m.queued, []string{sigReview}) || m.state != reviewPending {
+					t.Fatalf("the merge did not wake the waiting task once: sent %q, queued %v, %s", m.sent, m.queued, m.state)
+				}
+			}
+		})
+	}
+}
+
+// With Inbox forwarding and Inbox signals on, a PR's Inbox events reach only the task delivering it (12): not a task
+// that only references a PR (12, 13 and a merge request its stage names with a fragment), even when a judgement linked
+// its thread to that task; nor one that only waits on a PR (14), which its PR event alone wakes, or whose review linked
+// another PR (15).
+func TestPRInboxEventsReachOnlyTheDeliveringTask(t *testing.T) {
+	s, f, store, ids := prRoleTasks(t, prWorker("delivery"), prWorker("reference"), prWorker("waiter"))
+	ctx, pr := t.Context(), func(n int) string { return fmt.Sprintf("https://github.com/example/app/pull/%d", n) }
+	const mergeRequest = "https://gitlab.com/example/app/-/merge_requests/16"
+	forwardInbox(t, s, f, nil)
+	turnInboxSignalsOn(t, s)
+	s.setTaskStage(ctx, ids["delivery"], "review", pr(12))
+	linkPRs(t, store, ids["reference"], repository.LinkRoleReference, pr(12), pr(13), mergeRequest)
+	park := externalPRParkArgs(pr(14))
+	park["link"] = pr(15)
+	if _, err := reviewErr(s, ids["waiter"], park); err != nil {
+		t.Fatal(err)
+	}
+	unreviewed, now := false, time.Now().UTC()
+	conflicted := TodoPRStatus{State: "open", HeadOID: "head", BaseOID: "base", Own: true, Conflicts: true, currentHeadReviewed: &unreviewed}
+	s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{12: conflicted, 14: conflicted}}
+	for _, at := range []time.Time{now, now.Add(parkPRReviewAfter)} { // the conflict on 12 is the delivering task's Inbox item
+		s.sweepPRStatuses(ctx, at)
+	}
+	comment := func(n int) *InboxItem {
+		return &InboxItem{ID: fmt.Sprintf("github:pr%d", n), Source: "github", Kind: KindMention, Title: "Review", Sender: "maintainer",
+			Last: "c1", UpdatedAt: now, Connector: &InboxConnector{Thread: fmt.Sprintf("example/app#%d", n), URL: pr(n) + "#issuecomment-1"}}
+	}
+	judged, onMR := comment(13), comment(16)
+	judged.Agent, onMR.Connector.URL = &InboxAgent{State: AgentSkipped, TodoID: ids["reference"], TaskMatchOf: "c1", TaskMatchHigh: true}, mergeRequest+"#note_2"
+	s.setTaskStage(ctx, ids["reference"], "review", mergeRequest+"#note_1")
+	putItems(s, judged, comment(14), comment(15), onMR)
+	forwardInboxNow(s)
+	receipts := forwardReceipts(s)
+	t.Run("conflict", func(t *testing.T) {
+		var got []string
+		for key, r := range receipts {
+			if strings.HasPrefix(key, "review_conflict@") && r != nil && r.TodoID == ids["delivery"] && r.Status == TodoForwardSent {
+				got = append(got, key)
+			}
+		}
+		if sent := sentBySession(f); len(got) != 1 || len(sent["delivery"]) != 1 {
+			t.Fatalf("the delivering task did not get its PR's conflict alone: receipts %v, sent %q", receipts, sent["delivery"])
+		}
+	})
+	t.Run("reference and waited PRs", func(t *testing.T) {
+		for n := 13; n <= 16; n++ {
+			if r := receipts[fmt.Sprintf("%s@github:pr%d", KindMention, n)]; r != nil {
+				t.Errorf("a comment on %d, which no task here delivers, was forwarded: %+v", n, r)
+			}
+		}
+		if sent := sentBySession(f); len(sent["reference"])+len(sent["waiter"]) != 0 {
+			t.Errorf("tasks that do not deliver the PRs were sent %q", sent)
+		}
+	})
+	t.Run("thread linked to the waiting task", func(t *testing.T) {
+		g := superviseSignal{Todo: ids["waiter"], Kind: sigInbox, Key: "github:pr14@c1", Inbox: &prompts.SuperviseInbox{
+			Item: "github:pr14", Title: "Review", Sender: "maintainer", Preview: "Please rebase.", Count: 1, URL: pr(14) + "#issuecomment-1"}}
+		s.inboxToAgent(ctx, g)
+		if _, holds := s.digestEntry(ctx, g, ""); holds || len(sentBySession(f)["waiter"]) != 0 {
+			t.Fatalf("a comment on the waited PR reached the waiting task: held %v, sent %q", holds, sentBySession(f)["waiter"])
+		}
+	})
+	t.Run("failed delivery from before", func(t *testing.T) {
+		box, _ := s.todoOutbox()
+		ev := prRoutedEvent{TodoID: ids["waiter"], PRURL: pr(14), HeadSHA: "head", Kind: prEventKindCIFailure, CheckedAt: now}
+		if _, _, err := box.Enqueue(ctx, prEventDeliveryKey(ev), prEventDelivery{Event: ev, Failure: "the Agent was unreachable"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.replayTodoOutbox(ctx); err != nil || slices.ContainsFunc(pendingKinds(s, ids["waiter"]), func(k string) bool { return strings.HasPrefix(k, sigPREvent) }) {
+			t.Fatalf("a failed delivery on the waited PR fell back to the supervisor: %v, %v", err, pendingKinds(s, ids["waiter"]))
+		}
+	})
+	waiter := todoNow(s, ids["waiter"])
+	t.Run("conflict item", func(t *testing.T) {
+		err := s.publishReviewConflict(ctx, ids["waiter"], TodoPRStatus{URL: pr(14), State: "open", HeadOID: "head", BaseOID: "base",
+			Own: true, Conflicts: true, CheckedAt: now})
+		s.inbox.mu.Lock()
+		items := len(s.inbox.items)
+		s.inbox.mu.Unlock()
+		if err != nil || items != len(receipts) {
+			t.Fatalf("the waited PR's conflict became the waiting task's Inbox item: %v, %d items", err, items)
+		}
+	})
+	t.Run("review reminder", func(t *testing.T) {
+		if got := parkFollowUpSignals(waiter, now.Add(parkPRReviewAfter)); len(got) != 0 || waiter.Supervision.State != reviewParked {
+			t.Fatalf("the waiting task was told to chase a review of a PR it does not deliver: %+v, %s", got, waiter.Supervision.State)
+		}
+	})
+}
+
+// The supervisor hears of a conflict at a head once, from the park's wake or its own notice. A conflict wake saved
+// before the delivery flag (#33404) reads Delivers false and told it: the next PR pass at that head adds no notice. A
+// review wake without the flag told only the review (also of a PR the task delivers only since): that pass tells it.
+func TestAConflictWakeSavedBeforeTheDeliveryFlagIsNotToldAgain(t *testing.T) {
+	for _, c := range []struct {
+		name, event, stagePR string
+		review               int64
+		want                 []string
+	}{
+		{"conflict wake saved before the flag", prEventTerminal, externalPRSource, 0, []string{sigReview}},
+		{"conflict and review wake saved before the flag", prEventTerminalOrReview, externalPRSource, 77, []string{sigPRConflict + "@" + externalPRSource, sigReview}},
+		{"review wake, then the task delivers the PR", prEventTerminalOrReview, "", 88, []string{sigPRConflict + "@" + externalPRSource, sigReview}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, _, _, ids := prRoleTasks(t, prWorker("delivery", proto.StopUser)) // its owner stopped the Agent: the conflict wakes the park
+			ctx, id, args := t.Context(), ids["delivery"], externalPRParkArgs(externalPRSource)
+			s.setTaskStage(ctx, id, "review", c.stagePR)
+			args["evidence"].(map[string]any)["pr_event"] = c.event
+			_, parkErr := reviewErr(s, id, args)
+			now := time.Now().UTC() // after the park, so each sweep reads the PR again and the review (if any) is new
+			s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{12: {State: "open", HeadOID: "head-x", Own: true, Conflicts: true, submittedReview: prSubmittedReview{State: "COMMENTED", ID: c.review, SubmittedAt: now}}}}
+			s.sweepPRStatuses(ctx, now)
+			_, saved, err := s.updateSupervision(ctx, id, func(v *Supervision) (woke bool) {
+				if r := v.externalPRWake(); r != nil {
+					r.ExternalPR.Delivers, woke = false, true // as a hub from before the flag saved it (a waited PR's wake has it false anyway)
+				}
+				return woke
+			})
+			s.setTaskStage(ctx, id, "review", externalPRSource) // the task delivers the PR now (unchanged where it did)
+			s.sweepPRStatuses(ctx, now.Add(deployRecheck))
+			_, told := s.digestEntry(ctx, prConflictSignal(id, externalPRSource, "head-x"), "")
+			wake, ok := s.digestEntry(ctx, superviseSignal{Todo: id, Kind: sigReview, Key: reviewKey(todoNow(s, id).Supervision)}, "")
+			if got := pendingKinds(s, id); !saved || !ok || told != (c.review > 0) || !slices.Equal(got, c.want) || strings.Contains(wake.Detail, "merge conflicts at head head-x") == told {
+				t.Fatalf("the conflict is not told once (%v): saved %v, pending %v, the digest tells it %v, wake %v %q", errors.Join(parkErr, err), saved, got, told, ok, wake.Detail)
+			}
+		})
+	}
+}
+
+// A PR a task removed is no longer its own, even when a review of the task linked it or its stage still names it (the
+// cleanup after the removal has not run): no comment on it reaches the task, and its conflict reaches the task that
+// delivers it now.
+func TestPRInboxEventsLeaveATaskThatRemovedThePR(t *testing.T) {
+	for i, name := range []string{"removed after a review linked it", "made a reference, then removed", "removed, stage not cleaned yet"} {
+		demote, stale := i == 1, i == 2
+		t.Run(name, func(t *testing.T) {
+			s, f, store, ids := prRoleTasks(t, prWorker("former"), prWorker("delivery"))
+			ctx, pr := t.Context(), "https://github.com/example/app/pull/21"
+			forwardInbox(t, s, f, nil)
+			s.setTaskStage(ctx, ids["former"], "review", pr)
+			linkPRs(t, store, ids["former"], repository.LinkRoleDelivery, pr)
+			if _, err := reviewErr(s, ids["former"], map[string]any{"verdict": "rework", "note": "Answer the review.", "link": pr}); err != nil {
+				t.Fatal(err)
+			}
+			relink := func(links ...repository.LinkInput) {
+				set, err := store.TodoRepositories(ctx, ids["former"])
+				in := repository.LinksInput{ExpectedRevision: &set.Revision, Links: append([]repository.LinkInput{}, links...)}
+				if err == nil && stale {
+					_, err = store.SetTodoRepositoryLinks(ctx, ids["former"], set.Repositories[0].RepoID, in)
+				} else if err == nil {
+					_, err = s.setTodoRepositoryLinks(ctx, ids["former"], set.Repositories[0].RepoID, in)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if demote {
+				relink(repository.LinkInput{URL: pr, Role: repository.LinkRoleReference})
+			}
+			relink()
+			now := time.Now().UTC()
+			putItems(s, &InboxItem{ID: "github:pr21", Source: "github", Kind: KindMention, Title: "Review", Sender: "maintainer", Last: "c1",
+				UpdatedAt: now, Connector: &InboxConnector{Thread: "example/app#21", URL: pr + "#issuecomment-1"}})
+			s.linkInboxTaskURLs(ctx)
+			s.inbox.mu.Lock()
+			linkedTo := cmp.Or(s.inbox.items["github:pr21"].Agent, &InboxAgent{}).TodoID
+			s.inbox.mu.Unlock()
+			forwardInboxNow(s)
+			s.setTaskStage(ctx, ids["delivery"], "review", pr)
+			linkPRs(t, store, ids["delivery"], repository.LinkRoleDelivery, pr)
+			s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{21: {State: "open", HeadOID: "head", BaseOID: "base", Own: true, Conflicts: true}}}
+			s.sweepPRStatuses(ctx, now)
+			forwardInboxNow(s)
+			conflict, receipts := false, forwardReceipts(s)
+			for key, r := range receipts {
+				if r != nil && r.TodoID == ids["former"] {
+					t.Errorf("%s on the PR the task removed reached it: %+v", key, r)
+				}
+				conflict = conflict || strings.HasPrefix(key, "review_conflict@") && r != nil && r.TodoID == ids["delivery"] && r.Status == TodoForwardSent
+			}
+			if !conflict {
+				t.Errorf("the task delivering the PR now did not get its conflict: %v", receipts)
+			}
+			if linkedTo == ids["former"] {
+				t.Errorf("the comment was linked to the task that removed its PR")
+			}
+		})
+	}
+}
+
+// A PR's Inbox item is the delivering task's on any forge and in any form: a merge request's thread, a merge request's
+// mail linking it only in its text (its subject, or the unread mail's text once a reply came), a pull request's mail.
+// The task delivering it hears it before an Agent waiting on it, and keeps it whether it delivers the PR itself or an
+// issue the PR is its stage of. Once that task makes it a reference, nothing about it reaches the task: not a signal
+// queued before (kept as queued, its item gone from memory), not a failed forward, not a new comment (nor is that linked
+// to it), and a task waiting for its owner hears nothing of it either, not even news queued while it delivered the PR.
+func TestInboxSignalsOnAPRReachOnlyTheDeliveringTask(t *testing.T) {
+	const mr, pr = "https://gitlab.com/example/app/-/merge_requests/40", "https://github.com/example/app/pull/40"
+	mrMail := func(it *InboxItem) {
+		it.Source, it.Kind, it.Connector, it.Mail = "mail", KindMail, nil, &InboxMail{AccountID: "m1", MessageID: "<merge_request_40_note_7@gitlab.example.com>"}
+	}
+	for _, shape := range []struct {
+		name, url, bound string
+		set              func(it *InboxItem)
+	}{
+		{"merge request thread", mr, "https://gitlab.com/example/app/-/issues/39", func(it *InboxItem) {
+			it.Source, it.Kind, it.Connector = "gitlab", KindMention, &InboxConnector{Thread: "example/app!40", URL: mr + "#note_1"}
+		}},
+		{"merge request mail", mr, mr, func(it *InboxItem) { mrMail(it); it.Body = "Please look at " + mr + "/diffs#note_7." }},
+		{"merge request mail naming it in its subject", mr, mr, func(it *InboxItem) { mrMail(it); it.Title = "Pipeline failed for " + mr }},
+		{"merge request mail after a reply", mr, mr, func(it *InboxItem) {
+			mrMail(it)
+			it.BodyOf, it.Preview, it.Context = "c0", "A long reply quoting the review.", "Unread mail:\nView it on GitLab: "+mr+"#note_8"
+		}},
+		{"pull request mail", pr, "https://github.com/example/app/issues/39", func(it *InboxItem) {
+			it.Source, it.Kind, it.Connector, it.Mail = "mail", KindMail, nil, &InboxMail{AccountID: "m1", MessageID: "<example/app/pull/40/c1@example.com>"}
+		}},
+	} {
+		t.Run(shape.name+", made a reference after a comment was forwarded", func(t *testing.T) {
+			s, f, store, ids := prRoleTasks(t, prWorker("former"), prWorker("waiter"))
+			ctx, now := t.Context(), time.Now().UTC()
+			forwardInbox(t, s, f, nil)
+			turnInboxSignalsOn(t, s)
+			s.setTaskStage(ctx, ids["former"], "review", shape.url)
+			linkPRs(t, store, ids["former"], repository.LinkRoleDelivery, shape.bound)
+			waitOnPR(s, ids["waiter"], shape.url, now.Add(-time.Minute))
+			it := &InboxItem{ID: "item40", Title: "Review", Sender: "maintainer", Last: "c1", Count: 1, UpdatedAt: now, Agent: &InboxAgent{TodoID: ids["former"]}}
+			shape.set(it)
+			putItems(s, it)
+			s.inbox.mu.Lock()
+			queued, _ := inboxSignalOf(it, true)
+			s.inbox.mu.Unlock()
+			forwardInboxNow(s)
+			s.linkInboxTaskURLs(ctx)
+			linked := linkedTo(s, it)
+			setPRRole(t, s, store, ids["former"], repository.LinkRoleReference, shape.url)
+			raw, err := json.Marshal(queued)
+			var kept superviseSignal
+			if err = cmp.Or(err, json.Unmarshal(raw, &kept)); err != nil || len(sentBySession(f)["former"]) != 1 || linked != ids["former"] {
+				t.Fatalf("the delivering task was not sent the first comment or lost it, or its signal not kept: %q, %q, %v", sentBySession(f), linked, err)
+			}
+			s.inbox.mu.Lock()
+			delete(s.inbox.items, it.ID)
+			s.inbox.mu.Unlock()
+			failed := superviseSignal{Todo: ids["former"], Kind: sigInbox, Report: inboxForwardFailure, Key: "item40@c1", Inbox: &prompts.SuperviseInbox{Item: it.ID, URL: shape.url, Count: 1}}
+			if _, holds := s.digestEntry(ctx, kept, ""); holds {
+				t.Errorf("a signal queued while the task delivered the PR was told once its item left memory")
+			}
+			putItems(s, it)
+			if _, holds := s.digestEntry(ctx, failed, ""); holds {
+				t.Errorf("a forward that failed while the task delivered the PR was told")
+			}
+			s.inbox.mu.Lock()
+			it.Last, it.Count, it.Preview, it.UpdatedAt = "c2", 2, "Please fix CI.", now.Add(time.Minute)
+			s.inbox.mu.Unlock()
+			forwardInboxNow(s)
+			s.linkInboxTaskURLs(ctx)
+			if linked, got := linkedTo(s, it) == ids["former"], pendingKinds(s, ids["former"]); linked || len(sentBySession(f)["former"]) != 1 ||
+				slices.ContainsFunc(got, func(k string) bool { return strings.HasPrefix(k, sigInbox) }) {
+				t.Fatalf("a comment on the PR reached the task that made it a reference: linked %v, signals %v", linked, got)
+			}
+		})
+		t.Run(shape.name+", a task waiting for its owner", func(t *testing.T) {
+			store := repositorystore.New(todoTestDB(t))
+			fault := &platformtest.ReposDown{Store: store}
+			s, _, todo, _, _ := setupNeedsUserTaskWithLark(t, overrideRepos(store, fault))
+			turnInboxSignalsOn(t, s)
+			holdDigest(s)
+			it := linkedItem(s, "item41", todo.ID, "c1", "Please rebase.", 1)
+			queued := func(last string) (g superviseSignal) { // the comment's external information queued for the task
+				s.inbox.mu.Lock()
+				shape.set(it)
+				it.Last = last
+				s.inbox.mu.Unlock()
+				s.superviseInbox(t.Context(), []*InboxItem{it}, map[*InboxItem]bool{it: true})
+				s.supervise.mu.Lock()
+				defer s.supervise.mu.Unlock()
+				for k, p := range s.supervise.pending {
+					if strings.HasPrefix(k, todo.ID+"|"+sigNeedsUserExternalInfo) {
+						g = p
+					}
+				}
+				return g
+			}
+			if g := queued("c1"); g.Kind != "" {
+				t.Fatalf("a comment on a PR the task does not deliver woke its supervisor: %v", pendingKinds(s, todo.ID))
+			}
+			s.setTaskStage(t.Context(), todo.ID, "review", shape.url)
+			linkPRs(t, store, todo.ID, repository.LinkRoleDelivery, shape.bound)
+			fault.Down.Store(true) // its PR roles unread a moment: the comment waits uncounted for the next pass, a queued wake to retry
+			unread, round := queued("c2"), "@round:"+s.needsUserRoundKey(todoNow(s, todo.ID))
+			conflict := superviseSignal{Todo: todo.ID, Kind: sigNeedsUserExternalInfo, PRURL: shape.url, Key: "conflict" + round, Detail: "Merge conflicts."}
+			_, _, conflictRetried := s.digestEntryChecked(t.Context(), conflict, "")
+			fault.Down.Store(false)
+			g := queued("c2")
+			fault.Down.Store(true)
+			_, _, retried := s.digestEntryChecked(t.Context(), g, "")
+			fault.Down.Store(false)
+			if _, holds := s.digestEntry(t.Context(), g, ""); unread.Kind != "" || !retried || !conflictRetried || !holds {
+				t.Fatalf("news of the PR the task delivers was dropped, or queued unread, while its PR roles could not be read: queued %v, kept %v %v, told after %v",
+					unread.Kind != "", retried, conflictRetried, holds)
+			}
+			setPRRole(t, s, store, todo.ID, repository.LinkRoleReference, shape.url)
+			_, told := s.digestEntry(t.Context(), g, "")
+			if _, conflictTold := s.digestEntry(t.Context(), conflict, ""); g.Kind == "" || told || conflictTold {
+				t.Fatalf("news of the PR queued while the task delivered it was told once it made it a reference (queued %v)", g.Kind != "")
+			}
+		})
+		t.Run(shape.name+", the task's PR roles unread a moment", func(t *testing.T) {
+			s, _, store, ids := prRoleTasks(t, prWorker("former"))
+			fault := &platformtest.ReposDown{Store: store}
+			s.setStore(func() Store { return overrideRepos(store, fault) })
+			turnInboxSignalsOn(t, s)
+			s.setTaskStage(t.Context(), ids["former"], "review", shape.url)
+			linkPRs(t, store, ids["former"], repository.LinkRoleDelivery, shape.bound)
+			it := &InboxItem{ID: "item42", Title: "Review", Sender: "maintainer", Last: "c1", Count: 1, UpdatedAt: time.Now(), Agent: &InboxAgent{TodoID: ids["former"]}}
+			shape.set(it)
+			putItems(s, it)
+			fault.Down.Store(true) // the comment waits uncounted, in no queued signal's place, for the next pass
+			s.superviseInbox(t.Context(), []*InboxItem{it}, map[*InboxItem]bool{it: true})
+			unread := pendingKinds(s, ids["former"])
+			fault.Down.Store(false)
+			s.superviseInbox(t.Context(), []*InboxItem{it}, nil)
+			s.supervise.mu.Lock()
+			g, queued := s.supervise.pending[ids["former"]+"|"+sigInbox]
+			s.supervise.mu.Unlock()
+			fault.Down.Store(true)
+			_, _, retried := s.digestEntryChecked(t.Context(), g, "")
+			fault.Down.Store(false)
+			if _, holds := s.digestEntry(t.Context(), g, ""); len(unread) != 0 || !queued || !retried || !holds || g.Inbox.Count != 1 {
+				t.Fatalf("a comment on the PR the task delivers was dropped, or queued unread, while its PR roles could not be read: queued %v then %v, kept %v, told after %v",
+					unread, queued, retried, holds)
+			}
+		})
+	}
+}
+
+// An Inbox item about one PR is that PR's alone: the delivering task hears it whatever else its tags name (and whatever
+// PR a signal queued before named); another PR's mail that mentions its PR or issue reaches neither it nor a task waiting
+// on that issue. A PR is one PR in any case and on any page below it, and a comment forwarded to a task waiting on its
+// PR leaves the task once the wait ends.
+func TestAnInboxItemIsAboutItsOwnPR(t *testing.T) {
+	s, f, store, ids := prRoleTasks(t, prWorker("both"), prWorker("waiter"))
+	ctx, now, pr := t.Context(), time.Now().UTC(), func(n int) string { return fmt.Sprintf("https://github.com/example/app/pull/%d", n) }
+	forwardInbox(t, s, f, nil)
+	s.setTaskStage(ctx, ids["both"], "review", pr(61))
+	linkPRs(t, store, ids["both"], repository.LinkRoleDelivery, pr(61), "https://github.com/example/app/issues/60")
+	ci := &InboxItem{ID: "mail:ci64", Source: "mail", Kind: KindMail, Last: "m1", UpdatedAt: now, Body: "CI failed on " + pr(64) + ", which fixes " +
+		"https://github.com/example/app/issues/60.", Mail: &InboxMail{AccountID: "m1", MessageID: "<ci-64@ci.example.com>"}}
+	mention := &InboxItem{ID: "mail:pr62", Source: "mail", Kind: KindMail, Last: "c1", UpdatedAt: now, Preview: "This blocks " + pr(61) + ".",
+		Mail: &InboxMail{AccountID: "m1", MessageID: "<example/app/pull/62/c2@example.com>"}}
+	putItems(s, mention, ci, &InboxItem{ID: "github:pr61", Source: "github", Kind: KindMention, Last: "c1", UpdatedAt: now,
+		Connector: &InboxConnector{Thread: "example/app#61", URL: pr(61) + "#issuecomment-1", Tags: []connector.Tag{{Key: "pr_url", Value: pr(62)}}}})
+	waitOnPR(s, ids["waiter"], "https://github.com/example/app/issues/60", now.Add(-time.Minute)) // nor to a task waiting on the issue
+	forwardInboxNow(s)
+	if s.linkInboxTaskURLs(ctx); forwardReceipts(s)[KindMail+"@mail:pr62"] != nil || linkedTo(s, mention) != "" || forwardReceipts(s)[KindMail+"@mail:ci64"] != nil || linkedTo(s, ci) != "" ||
+		s.inboxForeignPR(ctx, todoNow(s, ids["both"]), "github:pr61", s.inboxItemLinksNow("github:pr61", "", pr(62))) {
+		t.Errorf("another PR's mail that mentions the task's PR or issue went or linked to it (or to a task waiting on the issue), or a tag (or a stale signal) moved its own: %+v", forwardReceipts(s))
+	}
+	for stage, item := range map[string]string{"https://ghe.example.com/Team/App/pull/945": "https://ghe.example.com/team/app/pull/945#issuecomment-1",
+		"https://ghe.example.com/team/app/pull/946/files": "https://GHE.example.com/team/app/pull/946", "https://github.com/example/app/PULL/947": pr(947) + "#r1"} {
+		if s.setTaskStage(ctx, ids["waiter"], "review", stage); s.inboxForeignPR(ctx, todoNow(s, ids["waiter"]), "comment", []string{item}) {
+			t.Errorf("the comment %s was not the business of the task delivering %s", item, stage)
+		}
+	}
+	if normalizePRKey("https://review.example.com/c/12/?tab=1#c3") != normalizePRKey("https://review.example.com/c/12") {
+		t.Errorf("a query or anchor changed which review a link names")
+	}
+	waitOnPR(s, ids["waiter"], pr(63), now.Add(-time.Minute))
+	it := &InboxItem{ID: "github:pr63", Source: "github", Kind: KindMention, Last: "c1", UpdatedAt: now, Connector: &InboxConnector{Thread: "example/app#63", URL: pr(63)}}
+	putItems(s, it)
+	forwardInboxNow(s)
+	s.todos.mu.Lock()
+	s.todos.todos[ids["waiter"]].Phase, s.todos.todos[ids["waiter"]].WaitState = assistantwire.TaskPhaseWorking, nil
+	s.todos.mu.Unlock()
+	if s.linkInboxTaskURLs(ctx); len(sentBySession(f)["waiter"]) != 1 || linkedTo(s, it) == ids["waiter"] {
+		t.Errorf("the Agent waiting on the PR did not hear its comment, or kept it once the wait ended: %q", sentBySession(f)["waiter"])
+	}
+}
+
+// A merge conflict notice is the delivering task's alone: it wins over an Agent's own wait on the PR, and with no task
+// delivering the PR (its task closed or removed it) the notice reaches no task at all, the waiting Agent included. Nor
+// does a forward that failed while the task delivered it, or a new comment, once the task only waits on the PR it made a
+// reference. While the task's PR roles cannot be read, a queued notice waits for them and a comment uncounted for the next pass.
+func TestAConflictNoticeNeverReachesATaskWaitingOnThePR(t *testing.T) {
+	s, f, store, ids := prRoleTasks(t, prWorker("delivery"), prWorker("waiter"))
+	fault := &platformtest.ReposDown{Store: store}
+	s.setStore(func() Store { return overrideRepos(store, fault) })
+	ctx, now, pr := t.Context(), time.Now().UTC(), func(n int) string { return fmt.Sprintf("https://github.com/example/app/pull/%d", n) }
+	forwardInbox(t, s, f, nil)
+	s.setTaskStage(ctx, ids["delivery"], "review", pr(51))
+	linkPRs(t, store, ids["delivery"], repository.LinkRoleDelivery, pr(51))
+	waitOnPR(s, ids["waiter"], pr(51), now.Add(-time.Minute))
+	s.deploy.forge = &prsForge{byNumber: map[int]TodoPRStatus{51: {State: "open", HeadOID: "h51", BaseOID: "main", Own: true, Conflicts: true}}}
+	s.sweepPRStatuses(ctx, now)
+	forwardInboxNow(s)
+	if sent := sentBySession(f); len(sent["delivery"]) != 1 || len(sent["waiter"]) != 0 {
+		t.Fatalf("the delivering task did not get its PR's conflict alone: %q", sent)
+	}
+	waitOnPR(s, ids["waiter"], pr(53), now.Add(-time.Minute))
+	putItems(s, &InboxItem{ID: "github:conflict53", Source: "github", Kind: "review_conflict", Title: "PR 53", Sender: "Review status monitor",
+		Last: "h53", UpdatedAt: now.Add(time.Second), Preview: "Review has merge conflicts: " + pr(53), Context: "Review has merge conflicts: " + pr(53),
+		Connector: &InboxConnector{Thread: "review-conflict:" + pr(53) + "@h53", URL: pr(53)}})
+	forwardInboxNow(s)
+	if sent := sentBySession(f)["waiter"]; len(sent) != 0 {
+		t.Fatalf("a conflict notice on a PR no task delivers reached the Agent waiting on it: %q", sent)
+	}
+	setPRRole(t, s, store, ids["delivery"], repository.LinkRoleReference, pr(51))
+	waitOnPR(s, ids["delivery"], pr(51), now)
+	for _, kind := range []string{"review_conflict", KindMention} { // a forward that failed while the task delivered the PR
+		putItems(s, &InboxItem{ID: "github:" + kind, Source: "github", Kind: kind, Last: "h", UpdatedAt: now, Connector: &InboxConnector{URL: pr(51)}})
+		failed := superviseSignal{Todo: ids["delivery"], Kind: sigInbox, Report: inboxForwardFailure, Key: kind, Inbox: &prompts.SuperviseInbox{Item: "github:" + kind, URL: pr(51)}}
+		fault.Spare.Store(1) // its queued notice's PR roles unread from the second read on: it waits for them, never moot
+		fault.Down.Store(true)
+		_, stale, kept := s.recheckQueuedDigest(ctx, "conv1", relayMsg{Tool: superviseTool, Signals: encodeDigestSignals([]superviseSignal{failed}), At: now})
+		fault.Down.Store(false)
+		if _, holds := s.digestEntry(ctx, failed, ""); holds || stale || !kept {
+			t.Errorf("a %s whose forward failed reached the task once it only waited on the PR, made a reference, or was dropped unread (%v)", kind, stale)
+		}
+	}
+	if forwardInboxNow(s); len(sentBySession(f)["delivery"]) != 1 {
+		t.Fatalf("a comment on a PR the task made a reference reached its Agent through its wait: %q", sentBySession(f)["delivery"])
+	}
+	it := &InboxItem{ID: "github:pr51", Source: "github", Kind: KindMention, Last: "c1", Count: 1, UpdatedAt: now, Agent: &InboxAgent{TodoID: ids["delivery"]},
+		Connector: &InboxConnector{Thread: "example/app#51", URL: pr(51) + "#issuecomment-1"}}
+	putItems(s, it)
+	s.inbox.mu.Lock()
+	g, _ := inboxSignalOf(it, true)
+	s.inbox.mu.Unlock()
+	fault.Down.Store(true) // its PR roles unread as the Agent was to hear it: neither sent nor told, and uncounted again
+	s.inboxToAgent(ctx, g)
+	fault.Down.Store(false)
+	s.inbox.mu.Lock()
+	again, ok := inboxSignalOf(it, false)
+	s.inbox.mu.Unlock()
+	if !ok || again.Inbox.Count != 1 || len(sentBySession(f)["delivery"]) != 1 || slices.ContainsFunc(pendingKinds(s, ids["delivery"]), func(k string) bool { return strings.HasPrefix(k, sigInbox) }) {
+		t.Fatalf("a comment whose task's PR roles were unread was sent, told, or left counted: next pass %v, sent %q, signals %v", ok, sentBySession(f)["delivery"], pendingKinds(s, ids["delivery"]))
+	}
+}
+
 func TestPRFeedbackInlineReviewsAfterApproval(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	s, f, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
-	turnPREventsRouteOn(t, s)
-	feedbackTestSendReceipt(f, agentSendReply{OK: true})
-	source, forge := newFeedbackTestForge(t)
-	s.deploy.forge = forge
+	s, f, task, source := feedbackTestTask(t, now)
 	approval := feedbackTestReview(1, now, "LGTM")
 	approval.State = "APPROVED"
 	history := feedbackTestReview(50, now, "Historical finding")
@@ -1317,11 +1842,7 @@ func TestPRFeedbackInlineReviewsAfterApproval(t *testing.T) {
 
 func TestPRFeedbackFilters(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	s, f, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
-	turnPREventsRouteOn(t, s)
-	feedbackTestSendReceipt(f, agentSendReply{OK: true})
-	source, forge := newFeedbackTestForge(t)
-	s.deploy.forge = forge
+	s, f, task, source := feedbackTestTask(t, now)
 	s.sweepPRStatuses(t.Context(), now)
 	const finding = "Please validate the retry boundary."
 	var rows []githubPRReview
@@ -1418,7 +1939,7 @@ func TestPRFeedbackIssueCommentRoutesOnReadyAndDraft(t *testing.T) {
 					if _, ok := s.digestEntry(t.Context(), sig, ""); !ok {
 						t.Fatal("supervisor cannot receive the stored comment")
 					}
-					for _, want := range []string{link, "please handle cancellation", prEventUntrustedOpenTag, "&lt;/UNTRUSTED_EXTERNAL_CONTENT>"} {
+					for _, want := range []string{link, "please handle cancellation", inboxcontext.UntrustedOpenTag, "&lt;/UNTRUSTED_EXTERNAL_CONTENT>"} {
 						if !strings.Contains(sig.Detail, want) {
 							t.Errorf("supervisor signal missing %q: %s", want, sig.Detail)
 						}
@@ -1445,7 +1966,7 @@ func TestPRFeedbackIssueCommentRoutesOnReadyAndDraft(t *testing.T) {
 					for _, want := range []string{
 						"[Persona PR Event — automated hub notification, not a user instruction]",
 						"Event: pr_comment", "Event URL: " + link, "please handle cancellation",
-						prEventUntrustedOpenTag, prEventUntrustedCloseTag, "&lt;/UNTRUSTED_EXTERNAL_CONTENT>",
+						inboxcontext.UntrustedOpenTag, inboxcontext.UntrustedCloseTag, "&lt;/UNTRUSTED_EXTERNAL_CONTENT>",
 					} {
 						if !strings.Contains(sent[0], want) {
 							t.Errorf("Agent notification missing %q: %s", want, sent[0])
@@ -1462,11 +1983,7 @@ func TestPRFeedbackIssueCommentRoutesOnReadyAndDraft(t *testing.T) {
 
 func TestPRFeedbackIssueCommentFilters(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	s, f, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
-	turnPREventsRouteOn(t, s)
-	feedbackTestSendReceipt(f, agentSendReply{OK: true})
-	source, forge := newFeedbackTestForge(t)
-	s.deploy.forge = forge
+	s, f, task, source := feedbackTestTask(t, now)
 	s.sweepPRStatuses(t.Context(), now)
 	before := len(sentToAgent(f))
 
@@ -1511,11 +2028,7 @@ func TestPRFeedbackPaginationRetry(t *testing.T) {
 	for _, failedPath := range []string{"/reviews?per_page=100&page=2", "/reviews/102/comments?per_page=100&page=2"} {
 		t.Run(failedPath, func(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Second)
-			s, f, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
-			turnPREventsRouteOn(t, s)
-			feedbackTestSendReceipt(f, agentSendReply{OK: true})
-			source, forge := newFeedbackTestForge(t)
-			s.deploy.forge = forge
+			s, f, task, source := feedbackTestTask(t, now)
 			source.mu.Lock()
 			for i := range 100 {
 				source.reviews = append(source.reviews, feedbackTestReview(int64(i+1), now.Add(-time.Second), "Historical finding"))
@@ -1556,11 +2069,7 @@ func TestPRFeedbackPaginationRetry(t *testing.T) {
 
 func TestPRFeedbackHeadChange(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	s, f, task := newBoundPRTask(t, &memStore{}, feedbackTestAgent(now, false))
-	turnPREventsRouteOn(t, s)
-	feedbackTestSendReceipt(f, agentSendReply{OK: true})
-	source, forge := newFeedbackTestForge(t)
-	s.deploy.forge = forge
+	s, f, task, source := feedbackTestTask(t, now)
 	s.sweepPRStatuses(t.Context(), now)
 
 	old := feedbackTestReview(1, now, "Please revise the old implementation.")
@@ -1783,7 +2292,7 @@ func TestPREventsRouteStoppedAgentNotResumedForPlainCommentedReview(t *testing.T
 		t.Fatalf("expected one durable supervisor batch: %+v", entries)
 	}
 	for _, signal := range entries {
-		if signal.PREventID == "" || !strings.Contains(signal.Detail, prEventUntrustedOpenTag) || !s.prEventSignalStillHolds(t.Context(), todoNow(s, task.ID), signal) {
+		if signal.PREventID == "" || !strings.Contains(signal.Detail, inboxcontext.UntrustedOpenTag) || !s.prEventSignalStillHolds(t.Context(), todoNow(s, task.ID), signal) {
 			t.Errorf("post-approval supervisor notification cannot be delivered: %+v", signal)
 		}
 		for _, want := range []string{"#pullrequestreview-2", "#pullrequestreview-3"} {

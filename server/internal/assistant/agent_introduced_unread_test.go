@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -33,7 +34,7 @@ func TestBuildFleetDecorateAndDisplayHideAgentIntroducedUnread(t *testing.T) {
 	if list[0].Hierarchy != nil || !list[1].AgentIntroduced() || !list[2].AgentIntroduced() {
 		t.Fatalf("decorate: %+v", list)
 	}
-	s.pruneSubagentChecked("m1", []proto.Session{{SessionID: "u-manual"}}, archivedPart{})
+	s.pruneSubagentChecked("m1", []proto.Session{{SessionID: "u-manual"}}, archiveread.Part{})
 	if _, still := s.fleet.subagents[[2]string{"m1", "a-task"}]; still {
 		t.Fatal("pruneSubagentChecked leaked vanished entry")
 	}

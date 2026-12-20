@@ -298,7 +298,7 @@ export class TerminalWebgl {
     }
     if (!this.disposed) {
       this.onChange({ renderer: "standard", rendererFellBack: false });
-      this.repaint();
+      if (this.visible) this.repaint();
     }
   }
 

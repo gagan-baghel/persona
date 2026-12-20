@@ -351,9 +351,9 @@ it("fences an old 401 and retained failure after credential replacement, but han
   await load([first]); await confirm(); const old = deletes()[0];
   await act(async () => setToken("synthetic-b")); await open();
   const fresh = reads().at(-1)!;
-  await answer(old, {}, 401); expect(unauthorized).not.toHaveBeenCalled();
+  await answer(old, { error: "invalid token" }, 401); expect(unauthorized).not.toHaveBeenCalled();
   expect(row(first.cwd)).toBeUndefined();
-  await answer(fresh, {}, 401); expect(unauthorized).toHaveBeenCalledOnce();
+  await answer(fresh, { error: "invalid token" }, 401); expect(unauthorized).toHaveBeenCalledOnce();
   expect(new Headers(old.init.headers).get("Authorization")).toBe("Bearer synthetic-a");
   expect(new Headers(fresh.init.headers).get("Authorization")).toBe("Bearer synthetic-b");
 });
@@ -367,10 +367,10 @@ it.each(["manager", "manager-return", "navigation"])("does not let a retired %s 
     if (mode === "navigation") root.render(<p>Another page</p>);
   });
   if (mode !== "navigation") await open();
-  await answer(old, {}, 401);
+  await answer(old, { error: "invalid token" }, 401);
   expect(unauthorized).not.toHaveBeenCalled();
   if (mode !== "navigation") {
-    await answer(reads().at(-1)!, {}, 401);
+    await answer(reads().at(-1)!, { error: "invalid token" }, 401);
     expect(unauthorized).toHaveBeenCalledOnce();
   }
 });
@@ -382,9 +382,9 @@ it.each(["manager", "navigation"])("does not let a retired %s removal sign out t
     if (mode === "manager") chooseManager("work");
     else root.render(<p>Another page</p>);
   });
-  await answer(old, {}, 401); expect(unauthorized).not.toHaveBeenCalled();
+  await answer(old, { error: "invalid token" }, 401); expect(unauthorized).not.toHaveBeenCalled();
   if (mode === "manager") {
-    await open(); await answer(reads().at(-1)!, {}, 401); expect(unauthorized).toHaveBeenCalledOnce();
+    await open(); await answer(reads().at(-1)!, { error: "invalid token" }, 401); expect(unauthorized).toHaveBeenCalledOnce();
   }
 });
 
@@ -414,6 +414,6 @@ it("does not sign out for an obsolete StrictMode read when the replacement is cu
   const unauthorized = vi.fn(); handleUnauthorized(unauthorized);
   await act(async () => root.render(<StrictMode><AssistantSettings /></StrictMode>)); await open();
   expect(reads().length).toBeGreaterThan(1);
-  await answer(reads()[0], {}, 401); expect(unauthorized).not.toHaveBeenCalled();
-  await answer(reads().at(-1)!, {}, 401); expect(unauthorized).toHaveBeenCalledOnce();
+  await answer(reads()[0], { error: "invalid token" }, 401); expect(unauthorized).not.toHaveBeenCalled();
+  await answer(reads().at(-1)!, { error: "invalid token" }, 401); expect(unauthorized).toHaveBeenCalledOnce();
 });

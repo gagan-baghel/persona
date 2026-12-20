@@ -1,5 +1,37 @@
 schema_version: 1
 items:
+  - id: selective-background-unread
+    title: Selective background results in Agents Unread
+    priority: P2
+    kind: feature
+    client_changes:
+      - Use the manager's Unread group and count, with a per-visit reveal.
+      - Keep actual session origin for handoffs and ownership.
+    impact: People can inspect background results without losing human work in the same list.
+    rollout: Off by default. The previous filter and all read marks survive opting out.
+    clients:
+      server:
+        status: experiment
+        note: Local projection, bounded lists, counts and legacy display copies.
+      web:
+        status: experiment
+        note: Shared preference under Agents display settings and the existing reveal control.
+      ios:
+        status: gap
+        note: Existing quiet mode can consume the projected display group. No separate native switch.
+      android:
+        status: gap
+        note: The preference is set on Web. Independent native selection remains open.
+      harmony:
+        status: gap
+        note: The preference is set on Web. Independent native selection remains open.
+    exit_bar: Confirm opt-in use, owner takeovers and rollback on each client before wider rollout.
+    evidence:
+      issues: [34961]
+      paths:
+        - server/internal/assistant/fleetinventory/background_unread.go
+        - server/internal/hub/assistant_subagent_test.go
+        - web/src/views/settings/AgentsDisplayRow.tsx
   - id: extension-page-uploads
     title: Files from the user on extension pages
     priority: P2
@@ -238,7 +270,7 @@ items:
         - harmony/entry/src/main/ets/components/PhoneAllChats.ets
         - harmony/tests/client-operations.test.mjs
         - harmony/tests/assistant-recent-chats.test.mjs
-        - web/src/views/Sidebar.tsx
+        - web/src/views/shell/navigation/Sidebar.tsx
         - web/src/views/assistant/History.tsx
         - docs/protocol/protocol.md
   - id: subscription-quota-account-label
@@ -315,7 +347,7 @@ items:
       paths:
         - server/internal/assistantwire/relays_deliver.go
         - server/internal/assistant/keptwatch/deliver.go
-        - web/src/views/chat/QueuePanel.tsx
+        - web/src/views/shell/chat/QueuePanel.tsx
         - docs/assistant/quiet-relay-delivery.md
         - harmony/entry/src/main/ets/components/ComposerTopStrip.ets
         - harmony/entry/src/main/ets/models/RelayDelivery.ets
@@ -1434,7 +1466,7 @@ items:
         note: "`server/internal/textlang` reads a reply's language off its words; the node sets `text_lang` on assistant text items on every path to the hub, which forwards it (`node/text_lang.go`)."
       web:
         status: shipped
-        note: "`offersTranslation` in `lib/reply-translation.ts`; Translate moves into the reply's ⋯ / context menu (`views/chat/MessageActions.tsx`)."
+        note: "`offersTranslation` in `lib/reply-translation.ts`; Translate moves into the reply's ⋯ / context menu (`views/shell/chat/MessageActions.tsx`)."
       ios:
         status: shipped
         note: "`ReplyLanguage.offersTranslation` and `ReplyTranslations.menuAction` in `Views/Chat/ReplyUsage.swift`; Translate in the long-press bar."
@@ -1491,7 +1523,7 @@ items:
       paths:
         - server/internal/assistant/todo_accept_verifications.go
         - web/src/lib/accept-verifications.ts
-        - web/src/views/assistant/AssistantTrayContents.tsx
+        - web/src/views/shell/overlays/AssistantTrayContents.tsx
         - apple/Persona/Views/Assistant/Tasks/AcceptAllVerifications.swift
         - apple/Persona/Views/Assistant/Tasks/AssistantActionBar.swift
         - apple/PersonaTests/AcceptAllVerificationsTests.swift
@@ -2106,7 +2138,7 @@ items:
     clients:
       server:
         status: shipped
-        note: "First-share enrollment (`AutoEnrollFirstShareDevice`), the sharing site setting (`server/internal/hub/sharing_site.go`) and `show_tools` for Persona conversation shares (#26515)."
+        note: "First-share enrollment (`AutoEnrollFirstShareDevice`), the sharing site setting (`server/internal/hub/publicshare/sharing_site.go`) and `show_tools` for Persona conversation shares (#26515)."
       web:
         status: shipped
         note: "`web/src/sharing/SharingDialog.tsx`, `web/src/sharing/model.ts`, the menu layout (`web/src/views/agent-menu-layout.ts`), and Settings › Hub › Sharing links (#26515). Share defaults to the `⋯` menu (including old-hub/fallback headers, #30772) unless explicitly pinned in Interface Layout."
@@ -2123,7 +2155,7 @@ items:
     evidence:
       issues: [26515, 26554, 26555, 26838, 30772, 31232]
       paths:
-        - server/internal/hub/sharing_site.go
+        - server/internal/hub/publicshare/sharing_site.go
         - server/internal/db/owner_subjects.go
         - web/src/sharing/SharingDialog.tsx
         - web/src/views/settings/SharingSiteSettings.tsx
@@ -2166,8 +2198,8 @@ items:
     evidence:
       issues: [26752, 26768, 26769, 26838]
       paths:
-        - server/internal/hub/sharing_site.go
-        - server/internal/hub/sharing_http.go
+        - server/internal/hub/publicshare/sharing_site.go
+        - server/internal/hub/publicshare/sharing_http.go
         - web/src/sharing/model.ts
         - web/src/sharing/SharingDialog.tsx
         - web/src/views/settings/SharingSiteSettings.tsx
@@ -2572,7 +2604,7 @@ items:
         - apple/PersonaTests/StarterCallTests.swift
         - apple/PersonaUITests/StarterCallUITests.swift
         - web/src/modules/voice/dialing.ts
-        - web/src/views/PersonaAssistant.tsx
+        - web/src/views/shell/overlays/PersonaAssistant.tsx
         - docs/assistant/voice.md
         - harmony/entry/src/main/ets/core/StarterCallCoordinator.ts
         - harmony/entry/src/main/ets/components/ConversationVoiceHost.ets
@@ -2625,8 +2657,8 @@ items:
         status: experiment
         note: "Provider-neutral meetings layer with persisted bookings, series following, overlap rule and the Feishu provider behind the meetingwire.Provider seam (#33037)."
       web:
-        status: gap
-        note: "The booking interface follows in a separate change; the Feishu meeting option keeps working on the Feishu-only routes."
+        status: experiment
+        note: "Online meetings card on /meetings against the generic API: upcoming meetings by day with one action each, a pasted link or number with an optional start, the bookings with skip and cancel, and the join's states; an optional placement (module/recording/online-meetings) the owner turns on in Settings › Labs › Integrations, hidden by default; while it is off the Feishu meeting option keeps working on the Feishu-only routes."
       ios:
         status: gap
         note: "Follows in a separate task."
@@ -2634,8 +2666,8 @@ items:
         status: gap
         note: "Not started (#33038)."
       harmony:
-        status: gap
-        note: "Generated MeetingsWire.ets, MeetingsBooking domain contract, MeetingsBookingModel state layer, 4-locale strings, and read-only Recordings summary section landed (#33039); interactive join/book/skip/cancel buttons await Core UI Governance placement binding or standalone page audit."
+        status: experiment
+        note: "Generated MeetingsWire.ets from meetings.schema.json with interactive provider-neutral upcoming meetings, join/wait/cancel, single/series booking, skip/cancel, overlap notice, calendar grant, and load-more flows mounted in audited standalone Recordings (KnowledgeWorkspacePage, #33039); gated on hub meetings_join with silent hide on forbidden/meetings_off (server placements module/recording/online-meetings are web-host-only today, so Harmony Labs/placement binding follows once harmony hosts are added, and action=provider_settings renders localized Persona guidance text while Harmony lacks a native provider-settings destination route); 4 locales."
     exit_bar: Every client offers upcoming meetings, joining now, booking one meeting or a series, and the bookings list against the generic API.
     evidence:
       issues: [33037, 33038, 33039]
@@ -2647,7 +2679,7 @@ items:
         - harmony/entry/src/main/ets/models/MeetingsWire.ets
         - harmony/entry/src/main/ets/core/MeetingsBooking.ts
         - harmony/entry/src/main/ets/models/MeetingsBookingModel.ets
-        - harmony/entry/src/main/ets/components/MeetingsBookingSection.ets
+        - harmony/entry/src/main/ets/components/KnowledgeWorkspacePage.ets
   - id: meetings-auto-join-rules
     title: Owner rules that make the assistant join meetings automatically
     priority: P2
@@ -2671,8 +2703,8 @@ items:
         status: gap
         note: "Not started (#34164)."
       harmony:
-        status: gap
-        note: "Not started (#34165)."
+        status: experiment
+        note: "Auto-join rules (organizer, title keywords, accepted), exclusions (exclude keywords, skip private, skip unanswered), fail-closed known-kind PUT replacement refusing edits when a newer hub advertises rule kinds unknown to this client (keeping the provider readable with a localized update prompt), rollback on failure, authoritative GET baseline validation, coming-up rule bookings with Skip, silent hide on 403/404/405/410/501 or forbidden/meetings_off across GET and PUT, and 4-locale strings mounted in audited standalone Recordings (KnowledgeWorkspacePage, #34165; server placements module/lark/meeting-auto-join are web-host-only today)."
     exit_bar: Every client sets the rules and skips a match against the generic API.
     evidence:
       issues: [34154, 34164, 34165]
@@ -2680,6 +2712,9 @@ items:
         - schema/wire/meetings.schema.json
         - server/internal/meetings/rules.go
         - web/src/views/settings/integrations/MeetingRules.tsx
+        - harmony/entry/src/main/ets/core/MeetingsAutoJoinRules.ts
+        - harmony/entry/src/main/ets/models/MeetingsAutoJoinRulesModel.ets
+        - harmony/entry/src/main/ets/components/KnowledgeWorkspacePage.ets
   - id: lark-meeting-join
     title: Send the Feishu meeting bot into a meeting the owner picks
     priority: P2
@@ -2743,7 +2778,7 @@ items:
         note: "Native Compose Live Swarm Board sheet, multi-hub GroupTranslation routing, and top-bar entry across :feature:chat and :feature:assistant; en, zh, and ja resources (#34448)."
       harmony:
         status: gap
-        note: "Not yet implemented on HarmonyOS."
+        note: "SwarmBoard domain contract, SwarmBoardModel incremental-fetch model (identity/zero-cursor reset & generation fencing), read-only SwarmBoardPanel, and 4-locale strings landed; Conversation/Assistant mount awaits Core UI Governance slot registration."
     exit_bar: Every client supporting Coding Agent sessions and Assistant conversations exposes the read-only Live Swarm Board with consistent member states and incremental message sync.
     evidence:
       issues: [34448]
@@ -2755,4 +2790,80 @@ items:
         - web/src/lib/swarm-board.ts
         - web/src/views/chat/SwarmBoardDialog.tsx
         - android/core/contracts/src/main/kotlin/persona/core/contracts/SwarmBoard.kt
+        - harmony/entry/src/main/ets/core/SwarmBoard.ts
+        - harmony/entry/src/main/ets/models/SwarmBoardModel.ets
+        - harmony/entry/src/main/ets/components/SwarmBoardPanel.ets
         - android/feature/chat/src/main/kotlin/persona/feature/chat/SwarmBoardSheet.kt
+  - id: long-picture-slices
+    title: Long screenshots sent as ordered slices
+    priority: P2
+    kind: feature
+    client_changes:
+      - "Cut a picture only when all three readability gates hold (#36170): an orientation-aware ratio past 2.5:1 tall or 3:1 wide, a whole-picture max_side scaling that leaves the short side under 600 px, and a slice short side whose scaled long side reaches at least 1.5 × max_side; the slices keep the short side, are max_side long and overlap by 48 px. Moderate diagrams and barely-over-max_side images stay whole."
+      - Fit the slices to per_message and request_bytes by lowering JPEG quality, then the short side (never under 720), then sending only the first slices with a notice.
+      - Show the long picture as one thumbnail with a slice-count badge and add a short note for the Agent after the words.
+    impact: A scrolling screenshot reaches the Agent with readable text instead of a strip about 205 px wide.
+    rollout: Automatic for long pictures only. Ordinary photos take the old path unchanged; older hubs need nothing new.
+    clients:
+      server:
+        status: n/a
+        note: The slices are ordinary pictures under the existing image limits; the hub is unchanged.
+      web:
+        status: shipped
+        note: "`lib/image-slices.ts` with `fitPicture`, the tray's slice-count label and the slice note (#35106)."
+      ios:
+        status: gap
+        note: "`MessagePhotos` still scales long pictures as a whole; follow-up with the same constants."
+      android:
+        status: shipped
+        note: "`LongImageSlices.kt` in the chat composer, the thumbnail badge and the slice note (#35106)."
+      harmony:
+        status: gap
+        note: Not yet implemented on HarmonyOS.
+    exit_bar: Every client that sends pictures in a message cuts long ones with the constants in docs/protocol/protocol.md "Pictures in a message".
+    evidence:
+      issues: [35106, 35218, 35244]
+      paths:
+        - android/feature/chat/src/main/kotlin/persona/feature/chat/LongImageSlices.kt
+        - web/src/lib/image-slices.ts
+        - docs/protocol/protocol.md
+  - id: main-background-to-notifications
+    title: Opt-in detachment of routine background rounds and scheduled conclusions from Main Chat
+    priority: P1
+    kind: feature
+    client_changes:
+      - Gate detachment behind `assistant.main_background_to_notifications` (default false) so default-off timelines remain unchanged.
+      - Move verified routine non-owner background rounds off the Main Chat timeline into Background Activity with a per-conversation monotonic `main_seen_by_session` watermark (`POST /api/v1/assistant/notifications/seen`), while keeping owner provenance, pending interactions, errors/refusals, and attempted owner-facing alerts/reviews/escalations inline.
+      - Surface attention-first scheduled-task failures and completed non-quiet updates in Scheduled tasks with monotonic `routines_seen_at`, backed by atomic `ScheduleRun.Summary` and `CompletedAt` persistence.
+    impact: Main Chat stays focused on interactive owner conversation and agent dispatch instead of recurring background patrol/relay chatter, while scheduled-task exceptions remain immediately actionable.
+    rollout: Opt-in behind `assistant.main_background_to_notifications` (default false). Turning it off restores every round inline without mutating transcript items.
+    clients:
+      server:
+        status: shipped
+        note: Setting, settings tool/profile wiring, strict fail-open transcript classifier (with `owner_alert` and `unrecovered_error` fold enums), atomic `ScheduleRun.Summary`/`CompletedAt` conclusion detachment, per-conversation `main_seen_by_session` and `routines_seen_at` watermarks, and `unhandled_routine_count` / `schedule_incomplete` / `handled_run_ids_complete` completeness signals (#24004).
+      web:
+        status: shipped
+        note: Strict Main Chat projection detachment, per-conversation Background Activity unseen badges and explicit Mark seen, attention-first Scheduled tasks tiers and quiet-run toggle, and Settings › Automation preview toggle (#24004).
+      ios:
+        status: gap
+        note: Follow-up needed to read `main_background_to_notifications`, `background_seen`, `owner_alert`, and `unrecovered_error`, detach eligible Main Chat rounds, and expose per-conversation Mark seen (#24004).
+      android:
+        status: gap
+        note: Follow-up needed to read `main_background_to_notifications`, `background_seen`, `owner_alert`, and `unrecovered_error`, detach eligible Main Chat rounds, and expose per-conversation Mark seen (#24004).
+      harmony:
+        status: gap
+        note: Not yet implemented on HarmonyOS (#24004).
+    exit_bar: Server, Web, iOS, and Android honor `assistant.main_background_to_notifications`, the shared `spec/fixtures/main-chat-background/cases.json` fail-open rules, and server-backed per-conversation seen watermarks.
+    evidence:
+      issues: [24004]
+      paths:
+        - spec/fixtures/main-chat-background/cases.json
+        - server/internal/assistantwire/background_seen.go
+        - server/internal/assistant/scheduledrun/detach_policy.go
+        - server/internal/transcript/background_reply.go
+        - server/internal/assistant/schedule/schedule_conclusion_relay.go
+        - server/internal/assistant/notifylog/notifications_log.go
+        - web/src/lib/main-chat-fold.ts
+        - web/src/lib/background-seen.ts
+        - web/src/views/chat/BackgroundActivity.tsx
+        - web/src/views/assistant/RoutinesAttentionSection.tsx

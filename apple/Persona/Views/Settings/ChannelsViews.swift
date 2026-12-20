@@ -359,7 +359,7 @@ struct ChannelDetailView: View {
     private static func tag(_ t: ChannelTarget?) -> String {
         switch t?.kind {
         case "new": "new"
-        case "conversation": "c:" + (t?.machineID ?? "") + "/" + (t?.sessionID ?? "")
+        case "conversation": "c:\(t?.machineID ?? "")/\(t?.sessionID ?? "")"
         case "agent": "agent"
         default: "main"
         }

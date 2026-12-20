@@ -4,50 +4,21 @@ import (
 	"context"
 	"path/filepath"
 
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
-// The helper selects and labels metadata. The HTTP adapter exposes only these
-// fields, so recovery manifests and private helper data stay on the Hub.
-type developmentBackupBrowseEntry struct {
-	Name                string `json:"name"`
-	Path                string `json:"path"`
-	Kind                string `json:"kind"`
-	Size                *int64 `json:"size,omitempty"`
-	FileCount           *int64 `json:"file_count,omitempty"`
-	Included            bool   `json:"included"`
-	HubVersionCoupled   bool   `json:"hub_version_coupled"`
-	Category            string `json:"category"`
-	PurposeKey          string `json:"purpose_key"`
-	Purpose             string `json:"purpose"`
-	HasChildren         bool   `json:"has_children"`
-	HasNestedExclusions bool   `json:"has_nested_exclusions"`
-}
+// Development backup browse DTOs and their wire projection moved to hub/updateprogram/backups.go. The root keeps
+// the updater-bound development helper orchestration (the subprocess runner, settings and restore start).
 
-type developmentBackupTree struct {
-	Path        string `json:"path"`
-	Parent      string `json:"parent"`
-	Breadcrumbs []struct {
-		Name string `json:"name"`
-		Path string `json:"path"`
-	} `json:"breadcrumbs"`
-	Entries []developmentBackupBrowseEntry `json:"entries"`
-}
-
-type developmentBackupScope struct {
-	developmentBackupTree
-	PolicyVersion int `json:"policy_version"`
-}
-
-type developmentBackupEntries struct {
-	developmentBackupTree
-	Backup struct {
-		update.DevelopmentVersion
-		PolicyVersion int `json:"policy_version,omitempty"`
-	} `json:"backup"`
-}
+type (
+	developmentBackupBrowseEntry = updateprogram.BackupBrowseEntry
+	developmentBackupTree        = updateprogram.BackupTree
+	developmentBackupScope       = updateprogram.BackupScope
+	developmentBackupEntries     = updateprogram.BackupEntries
+)
 
 func (u *updater) developmentBackupReadErr() error {
 	if !u.selectedDevelopment() {

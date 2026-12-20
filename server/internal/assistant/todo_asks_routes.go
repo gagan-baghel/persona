@@ -6,12 +6,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -98,7 +98,7 @@ func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {
 		writeTypedNothing(w, http.StatusBadRequest, "", err)
 		return
 	}
-	if err := checkTodoAnswer(in); err != nil {
+	if err := taskapp.CheckTodoAnswer(in, ownerResponses, decisionTextMax); err != nil {
 		writeTypedNothing(w, http.StatusBadRequest, "", err)
 		return
 	}
@@ -120,6 +120,24 @@ func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {
 		writeTypedNothing(w, http.StatusNotFound, "ask_not_found", err)
 		return
 	}
+	var ok bool
+	if ctx, ok = permconfirm.ParseRouteExecution(ctx, in.ExecutionMode, in.ExecutionRevision,
+		in.Option == "" || ask.kind != assistantwire.OwnerAskKindDecision || isAskTodo(ask.todo) || !ownerFindingDropRequest(r),
+		func() { writeTypedNothing(w, http.StatusBadRequest, "", errDecisionOption) }); !ok {
+		return
+	}
+	if in.SuccessorRuntime != "" {
+		runtime := strings.ToLower(strings.TrimSpace(in.SuccessorRuntime))
+		if in.Text == "" || ask.kind == assistantwire.OwnerAskKindRetry || !s.collaborationRolesEnabled(ctx) || r.Header.Get(ExtensionHeader) != "" {
+			writeTypedNothing(w, http.StatusBadRequest, "", errors.New("successor_runtime requires a text answer and collaboration roles"))
+			return
+		}
+		if _, ok := s.models().RuntimeCaps(ctx)[runtime]; !ok {
+			writeTypedNothing(w, http.StatusBadRequest, "", errors.New("unknown successor runtime"))
+			return
+		}
+		ctx = context.WithValue(ctx, successorRuntimeKey{}, runtime)
+	}
 	out := assistantwire.TodoAskAnswered{Ask: askID, Outcome: assistantwire.TodoAskOutcomeAnswered}
 	switch ask.kind {
 	case assistantwire.OwnerAskKindRetry:
@@ -134,32 +152,6 @@ func (s *Service) postTodoAskAnswer(w http.ResponseWriter, r *http.Request) {
 		out.Todo = row
 	}
 	apierr.WriteJSON(w, out)
-}
-
-// checkTodoAnswer refuses a body that is not one answer: more than one of option, response, text and outcome, words
-// that are only space, a response or an outcome of no known kind, or a receipt that does not go with an undo.
-func checkTodoAnswer(in assistantwire.TodoAskAnswer) error {
-	given := 0
-	for _, v := range []string{in.Option, in.Response, in.Text, in.Outcome} {
-		if v != "" {
-			given++
-		}
-	}
-	switch {
-	case given > 1:
-		return errors.New("give one of option, response, text and outcome")
-	case in.Text != "" && strings.TrimSpace(in.Text) == "":
-		return errors.New("text is empty")
-	case utf8.RuneCountInString(strings.TrimSpace(in.Text)) > decisionTextMax: // kept whole with the decisions, or refused
-		return errors.New("text is longer than 4000 characters")
-	case in.Response != "" && !slices.Contains(ownerResponses, in.Response):
-		return errors.New("response must be decide_yourself, not_what_i_asked or explain_first")
-	case in.Outcome != "" && !slices.Contains(assistantwire.TodoAskAnswerOutcomes, in.Outcome):
-		return errors.New("outcome must be later, decline or undo")
-	case (in.Outcome == answerUndo) != (in.Receipt != ""):
-		return errors.New("undo takes the receipt the decline answered, and only undo takes one")
-	}
-	return nil
 }
 
 // ownAskOf is the ask of to-do row's row that id names: one of its own, or one of a step's (step:<step>/<id>, a to-do
@@ -402,6 +394,8 @@ func (s *Service) writeAnswerError(w http.ResponseWriter, r *http.Request, id st
 		return true
 	}
 	switch {
+	case errors.Is(err, permconfirm.ErrExecutionPermissionChanged):
+		writeTypedNothing(w, http.StatusConflict, "execution_permission_changed", err)
 	case errors.Is(err, errAskStale):
 		s.writeAskStale(w, r, id, err)
 	case errors.Is(err, errCloseNotConfirmed):

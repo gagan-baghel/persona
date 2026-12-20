@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -85,27 +86,15 @@ func (n *Node) runtimeStart(ctx context.Context, p runtimeStartParams) (*proto.S
 
 const runtimeStartBudget = nodeproto.SessionStartSeconds * time.Second
 
-// runtimeStartTimeoutMS returns the remaining context deadline in milliseconds (>= 1)
-// so a runtime can bound pre-spawn waits and abort in-flight session creation before
-// the caller gives up.
-func runtimeStartTimeoutMS(ctx context.Context) int64 {
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		return 0
-	}
-	ms := time.Until(deadline).Milliseconds()
-	if ms < 1 {
-		return 1
-	}
-	return ms
-}
-
 // runtimeStartOn starts a session in runtime h (session.start): the directory, the first message, the launcher picked
 // and what the form chose with it (model, permission mode, effort), the kind of agent a launcher it does not have
 // starts (agent_type, caps.same_kind), the session to continue. Fields are sent only when set: a runtime that knows
 // none of them still starts its own way. Its answer is the session and what it was asked for and does not run with
 // (instead: a runtime that runs only its own launchers says it), nil when it runs as asked.
 func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStartParams) (*proto.Session, *proto.StartInstead, error) {
+	if h.quarantined() {
+		return nil, nil, runtimeextras.ErrRuntimeQuarantined(h.label())
+	}
 	if p.Resume != "" || p.SessionID != "" {
 		if err := n.awaitStateLoaded(ctx); err != nil {
 			return nil, nil, err
@@ -124,6 +113,14 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 			}
 			return nil, nil, errGuestAgent
 		}
+	}
+	if h.agent() == agyAgent && (p.EnforceReadonly || (p.Resume != "" && n.isDispatchReadonly(p.Resume))) {
+		_, isDiscoveredWrapper := discoveredAgyWrapperEnv(p.Launcher)
+		if p.Shell || isDiscoveredWrapper {
+			return nil, nil, readonlyStartUnsupported()
+		}
+		p.EnforceReadonly = true
+		p.PermissionMode = proto.ModeDefault
 	}
 	if p.PermissionMode == "plan" {
 		// Only a runtime that promises read-only starts (caps.readonly) gets one: without that promise its provider
@@ -184,12 +181,8 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 			}
 			params["orchestrator"] = orch
 		}
-		ch, err := n.agyChannelForRuntime(ctx, h, p.Launcher)
-		if err != nil {
+		if err := n.applyAgySessionParams(ctx, h, "", p.Launcher, params, p.EnforceReadonly, true); err != nil {
 			return nil, nil, err
-		}
-		if ch != nil {
-			params["channel"] = ch
 		}
 	} else if !p.Orchestrator.Empty() {
 		return nil, nil, errRuntimeUnsupported(h.label(), "Orchestrator")
@@ -229,27 +222,25 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		}
 	}
 	sentAt := time.Now()
+	startGen := h.currentProfileGen()
 	if p.SessionID != "" && p.Prompt != "" {
-		n.ttft.arm(p.SessionID, sentAt, "")
+		n.ttft.armOwned(n.runtimeTrackKey(h, startGen, p.SessionID), h.serial, startGen, sentAt, "")
 	}
-	if ms := runtimeStartTimeoutMS(ctx); ms > 0 {
+	if ms := runtimeextras.RuntimeStartTimeoutMS(ctx); ms > 0 {
 		params["timeout_ms"] = ms
 	}
 	// A workspace retry relies on the durable launch receipt. Keep its lock
 	// briefly after cancellation so a crossed success or refusal can settle it.
-	var grace time.Duration
-	if localws.LaunchFrom(ctx) != nil {
-		grace = 2 * time.Second
-	}
+	grace := runtimeextras.BackendStartGrace(localws.LaunchFrom(ctx) != nil)
 	if err := h.peer.CallWithCancelGrace(ctx, "session.start", params, &res, grace); err != nil {
 		if grace > 0 && (errors.Is(err, rpc.ErrNotSent) || errors.Is(err, rpc.ErrNotWritten)) {
 			return nil, nil, refusal("backend_workspace_start_refused", err.Error(), nil)
 		}
 		if p.SessionID != "" && p.Prompt != "" && !maybeDelivered(err) {
-			n.ttft.disarm(p.SessionID, sentAt)
+			n.ttft.disarmOwned(n.runtimeTrackKey(h, startGen, p.SessionID), h.serial, startGen, sentAt)
 		}
 		n.logf("runtime %s session.start failed (reason=%s)", h.id(), creationFailureReason(err))
-		return nil, nil, err
+		return nil, nil, runtimeextras.NormalizeAgyAuthError(h.agent() == agyAgent, err, cmp.Or(p.Launcher, agyAgent))
 	}
 	var s proto.Session
 	var row struct {
@@ -265,17 +256,29 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		if strings.HasPrefix(p.Launcher, agyProfilePrefix) {
 			s.Launcher = p.Launcher
 		}
-		n.recordAgyRuntimeStart(h, &s, p)
+		if h.agent() == agyAgent && p.PermissionMode == "auto" && s.PermissionMode == proto.ModeBypass {
+			s.AutoDegraded = true
+		}
 		if !h.isDaemon() && s.StartError == "" {
-			transcript := row.Transcript
-			if !namesTranscript(s.SessionID, transcript) || n.transcriptPath(transcript) == "" {
-				transcript = ""
-			}
-			n.recordRuntimeStart(h, &s, p, transcript)
 			s.StartedByPersona = true
 		}
 	}
-	started, err := n.listStarted(h, s, row.Transcript)
+	started, err := n.listStartedAtGenWith(h, startGen, s, row.Transcript, func(accepted *proto.Session) {
+		if p.Resume != "" || !runtimeIDRe.MatchString(accepted.SessionID) {
+			return
+		}
+		if _, gerr := n.runtimes.checkPeerGen(h, isAgyDesktopSessionID(accepted.SessionID), startGen, true); gerr != nil {
+			return
+		}
+		n.recordAgyRuntimeStart(h, accepted, p)
+		if !h.isDaemon() && accepted.StartError == "" {
+			transcript := row.Transcript
+			if !namesTranscript(accepted.SessionID, transcript) || n.transcriptPath(transcript) == "" {
+				transcript = ""
+			}
+			n.recordRuntimeStart(h, accepted, p, transcript)
+		}
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -285,7 +288,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		n.runtimes.mu.Unlock()
 	}
 	if p.Prompt != "" && started.SessionID != "" && p.SessionID == "" {
-		n.ttft.armIfUnarmed(started.SessionID, sentAt, "")
+		n.ttft.armIfUnarmedOwned(n.runtimeTrackKey(h, startGen, started.SessionID), h.serial, startGen, sentAt, "")
 	}
 	return started, cleanInstead(res.Instead), nil
 }
@@ -299,11 +302,13 @@ func (n *Node) recordAgyRuntimeStart(h *runtimeConn, s *proto.Session, p runtime
 		return
 	}
 	managedAgy := p.Launcher != "" && p.Launcher != agyAgent
-	if p.PermissionMode == "" && !managedAgy {
+	if p.PermissionMode == "" && !managedAgy && !p.EnforceReadonly {
 		return
 	}
 	mode := ""
-	if p.PermissionMode != "" {
+	if p.EnforceReadonly {
+		mode = proto.ModeDefault
+	} else if p.PermissionMode != "" {
 		mode = cmp.Or(s.PermissionMode, p.PermissionMode)
 	}
 	autoDegraded := p.PermissionMode == "auto" && s.PermissionMode == proto.ModeBypass
@@ -318,6 +323,10 @@ func (n *Node) recordAgyRuntimeStart(h *runtimeConn, s *proto.Session, p runtime
 		changed := false
 		if mode != "" && st.AppMode != mode {
 			st.AppMode = mode
+			changed = true
+		}
+		if p.EnforceReadonly && !st.DispatchReadonly {
+			st.DispatchReadonly = true
 			changed = true
 		}
 		if p.PermissionMode != "" && st.AutoDegraded != autoDegraded {
@@ -337,14 +346,15 @@ func (n *Node) recordAgyRuntimeStart(h *runtimeConn, s *proto.Session, p runtime
 		return
 	}
 	n.state.put(s.SessionID, sessionState{
-		Launcher:     launcher,
-		Cwd:          cmp.Or(s.Cwd, p.Cwd),
-		Model:        cmp.Or(s.Model, p.Model),
-		ModelEffort:  cmp.Or(s.Effort, p.Effort),
-		AppMode:      mode,
-		AutoDegraded: autoDegraded,
-		RemoteAgent:  h.remoteAgent(),
-		StartedAt:    time.Now().UTC(),
+		Launcher:         launcher,
+		Cwd:              cmp.Or(s.Cwd, p.Cwd),
+		Model:            cmp.Or(s.Model, p.Model),
+		ModelEffort:      cmp.Or(s.Effort, p.Effort),
+		AppMode:          mode,
+		AutoDegraded:     autoDegraded,
+		DispatchReadonly: p.EnforceReadonly,
+		RemoteAgent:      h.remoteAgent(),
+		StartedAt:        time.Now().UTC(),
 	})
 }
 
@@ -358,6 +368,10 @@ func (n *Node) recordRuntimeStart(h *runtimeConn, s *proto.Session, p runtimeSta
 	effort := cmp.Or(strings.TrimSpace(s.Effort), strings.TrimSpace(p.Effort))
 	if n.state.update(s.SessionID, func(st *sessionState) bool {
 		changed := false
+		if p.EnforceReadonly && !st.DispatchReadonly {
+			st.DispatchReadonly = true
+			changed = true
+		}
 		if h.remoteAgent() && !st.RemoteAgent {
 			st.RemoteAgent = true
 			changed = true
@@ -390,6 +404,14 @@ func (n *Node) recordRuntimeStart(h *runtimeConn, s *proto.Session, p runtimeSta
 // listStarted records a newly started session immediately (before runtime.sessions) and runs recomputeOwners;
 // transcript is the Claude transcript the started row names (runtimetranscript.go, transcriptMoved).
 func (n *Node) listStarted(h *runtimeConn, started proto.Session, transcript string) (*proto.Session, error) {
+	return n.listStartedAtGen(h, h.currentProfileGen(), started, transcript)
+}
+
+func (n *Node) listStartedAtGen(h *runtimeConn, startGen uint64, started proto.Session, transcript string) (*proto.Session, error) {
+	return n.listStartedAtGenWith(h, startGen, started, transcript, nil)
+}
+
+func (n *Node) listStartedAtGenWith(h *runtimeConn, startGen uint64, started proto.Session, transcript string, onAccepted func(*proto.Session)) (*proto.Session, error) {
 	list := n.normalizeRuntimeSessionsWithForkDenied(h, []proto.Session{started}, nil)
 	if len(list) == 0 {
 		return nil, fmt.Errorf("%s started a session without a valid id", h.label())
@@ -399,6 +421,11 @@ func (n *Node) listStarted(h *runtimeConn, started proto.Session, transcript str
 	b := n.runtimes
 	b.mu.Lock()
 	h.mu.Lock()
+	if b.conns[h.serial] != h || h.superseded || h.profileGen != startGen {
+		h.mu.Unlock()
+		b.mu.Unlock()
+		return nil, n.runtimeAway(context.Background(), h.label())
+	}
 	sessions := slices.Clone(h.sessions)
 	found := false
 	for i := range sessions {
@@ -449,6 +476,9 @@ func (n *Node) listStarted(h *runtimeConn, started proto.Session, transcript str
 	b.mu.Unlock()
 	if tell != nil && tell.peer != nil {
 		_ = tell.peer.Notify("runtime.driven", map[string]any{"session_id": s.SessionID})
+	}
+	if onAccepted != nil {
+		onAccepted(&s)
 	}
 	awaitList(n.publishSessionsSoon())
 	return &s, nil

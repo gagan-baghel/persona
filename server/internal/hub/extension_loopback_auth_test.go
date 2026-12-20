@@ -186,3 +186,50 @@ func TestHubRelayForwardsLoopbackOriginOnlyForLocalPlaintext(t *testing.T) {
 		t.Fatalf("LAN relay must strip loopback origin: code=%d gotOrigin=%q", rec.Code, gotOrigin)
 	}
 }
+
+func TestHubOAuthOriginUsesObservedTransport(t *testing.T) {
+	var origin, spoof string
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/connectors/example/login", func(w http.ResponseWriter, r *http.Request) {
+		origin = r.Header.Get(extwire.HeaderOAuthOrigin)
+		spoof = r.Header.Get("X-Persona-Forged")
+		w.WriteHeader(http.StatusOK)
+	})
+	h, _, server := relayTestHubVia(t, mux, nil)
+	_, token := relayDevice(t, server, h.cfg.Token, "Browser", "web")
+	for _, tc := range []struct {
+		name, remote, host, want string
+		secure                   bool
+	}{
+		{"local", "127.0.0.1:55555", "localhost:7777", "http://localhost:7777", false},
+		{"remote plaintext", "192.0.2.1:55555", "localhost:7777", "", false},
+		{"remote TLS", "192.0.2.1:55555", "example.com", "https://example.com", true},
+		{"invalid authority", "127.0.0.1:55555", "user@example.com", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/connectors/example/login", strings.NewReader(`{}`))
+			req.RemoteAddr = tc.remote
+			req.Host = tc.host
+			if tc.secure {
+				req.TLS = &tls.ConnectionState{}
+			}
+			req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
+			req.Header.Set(extwire.HeaderOAuthOrigin, "https://forged.example.com")
+			req.Header.Set("X-Persona-Forged", "forged")
+			if tc.name == "remote plaintext" {
+				req.Header.Set("X-Forwarded-Proto", "https")
+			}
+			rec := httptest.NewRecorder()
+			h.routes().ServeHTTP(rec, req)
+			wantStatus := http.StatusOK
+			if tc.name == "remote plaintext" {
+				wantStatus = http.StatusForbidden
+				origin = ""
+				spoof = ""
+			}
+			if rec.Code != wantStatus || origin != tc.want || spoof != "" {
+				t.Fatalf("status=%d origin=%q spoof=%q", rec.Code, origin, spoof)
+			}
+		})
+	}
+}

@@ -16,7 +16,7 @@ vi.mock("./store", async (importOriginal) => {
 
 const { useScopedInteractions } = await import("./current-assistant");
 const { waitingAgents: managerWaiting } = await import("./manager-attention");
-const { waitingAgents: inboxWaiting } = await import("./inbox");
+const { waitingAgents: inboxWaiting } = await import("./inbox-list");
 const { detectNewCards } = await import("./attention");
 const { userCards } = await import("./supervisor-held");
 

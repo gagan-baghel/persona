@@ -178,6 +178,8 @@ func TestExtensionCommandRefusesUnknownArguments(t *testing.T) {
 		{args: []string{"install", "./notes", "-y"}, want: `"-y"`},
 		{args: []string{"install", "./notes", "--yse"}, want: "--yse"},
 		{args: []string{"upgrade", "example-extension", "./notes", "--force"}, want: "--force"},
+		{args: []string{"upgrade", "example-extension"}, want: "upgrade <id> <source>"},
+		{args: []string{"upgrade", "example-extension", "./notes", "--approve-builtin"}, want: `"./notes"`},
 		{args: []string{"secret", "example-extension", "api_key", "--delet"}, stdin: "s3cret\n", want: "--delet"},
 		{args: []string{"secret", "example-extension", "api_key", "extra"}, stdin: "s3cret\n", want: `"extra"`},
 		{args: []string{"secret", "example-extension", "api_key"}, stdin: "", want: "--delete"},
@@ -396,5 +398,83 @@ func TestSandboxCommandReportsUnavailable(t *testing.T) {
 	}
 	if got := run("sandbox", "boxed", "on"); !strings.Contains(got, "boxed: ") || !strings.Contains(got, "no bwrap") {
 		t.Fatalf("the refusal and its cause: %q", got)
+	}
+}
+
+func TestExtensionCommandApproveBuiltin(t *testing.T) {
+	t.Setenv("PERSONA_LANG", "en")
+	t.Setenv("LC_ALL", "en_US.UTF-8")
+	var detail ExtensionDetail
+	var approvedDigest string
+	var posts int
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "GET" && r.URL.Path == "/api/v1/extensions/volc/-/":
+			_ = json.NewEncoder(w).Encode(detail)
+		case r.Method == "POST" && r.URL.Path == "/api/v1/extensions/volc/-/upgrade":
+			posts++
+			var in struct {
+				ApproveBuiltin bool   `json:"approve_builtin"`
+				Digest         string `json:"permissions_digest"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil || !in.ApproveBuiltin {
+				http.Error(w, "bad body", http.StatusBadRequest)
+				return
+			}
+			approvedDigest = in.Digest
+			updated := detail
+			updated.Version = updated.PendingVersion
+			updated.Status = "running"
+			updated.PendingVersion = ""
+			updated.PendingDigest = ""
+			updated.PendingPermissions = nil
+			_ = json.NewEncoder(w).Encode(updated)
+		default:
+			http.NotFound(w, r)
+		}
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	home := t.TempDir()
+	t.Setenv("PERSONA_HOME", home)
+	t.Setenv("PERSONA_LISTEN", "")
+	b, _ := json.Marshal(map[string]any{"listen": ln.Addr().String(), "token": "test-token"})
+	if err := os.WriteFile(filepath.Join(home, "hub.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// No pending built-in upgrade: fail cleanly without posting.
+	detail = ExtensionDetail{ExtensionView: ExtensionView{ID: "volc", Version: "1.0.0", Status: "running"}}
+	var out, errOut bytes.Buffer
+	if err := ExtensionCommand(context.Background(), []string{"upgrade", "volc", "--approve-builtin", "--yes"}, strings.NewReader(""), &out, &errOut); err == nil || !strings.Contains(err.Error(), "no pending built-in permission upgrade") {
+		t.Fatalf("without pending digest: err = %v", err)
+	}
+	if posts != 0 {
+		t.Fatalf("posts = %d, want 0", posts)
+	}
+
+	// Pending built-in upgrade declined at prompt.
+	detail.PendingVersion = "2.0.0"
+	detail.PendingDigest = "sha256:pending-digest"
+	detail.PendingPermissions = []extension.PermissionLine{{Key: "hub", Title: "Speech provider", Detail: "Provide speech services"}}
+	out.Reset()
+	if err := ExtensionCommand(context.Background(), []string{"upgrade", "volc", "--approve-builtin"}, strings.NewReader("n\n"), &out, &errOut); err == nil || !strings.Contains(err.Error(), "Permissions not approved") {
+		t.Fatalf("declined approval: err = %v, out = %s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "Speech provider: Provide speech services") || posts != 0 {
+		t.Fatalf("declined output = %q, posts = %d", out.String(), posts)
+	}
+
+	// Confirmed with --yes posts approve_builtin and the pending digest.
+	out.Reset()
+	if err := ExtensionCommand(context.Background(), []string{"upgrade", "volc", "--approve-builtin", "--yes"}, strings.NewReader(""), &out, &errOut); err != nil {
+		t.Fatalf("approved upgrade: %v\n%s", err, out.String())
+	}
+	if posts != 1 || approvedDigest != "sha256:pending-digest" || !strings.Contains(out.String(), "volc 2.0.0: running") {
+		t.Fatalf("posts=%d digest=%q out=%q", posts, approvedDigest, out.String())
 	}
 }

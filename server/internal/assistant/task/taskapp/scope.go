@@ -124,16 +124,6 @@ func InboxItemRefs(rawURL, repo string, n uint64) (link, thread string) {
 	return link, thread
 }
 
-// InboxItemPR extracts a pull_request ref from an Inbox item's connector URL, or "".
-func InboxItemPR(rawURL string) string {
-	if rawURL != "" {
-		if ref, kind := InboxLinkRef(rawURL); kind == "pull_request" {
-			return ref
-		}
-	}
-	return ""
-}
-
 // JudgeEvidence reports whether ev is a valid quote copied from task's title or notes.
 func JudgeEvidence(task prompts.InboxTask, ev string) bool {
 	ev = FoldSpace(ev)

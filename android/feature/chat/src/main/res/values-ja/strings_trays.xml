@@ -49,6 +49,11 @@
     <string name="chat_tray_done">完了</string>
     <string name="chat_tray_finished_empty">直近 24 時間に完了したタスクはありません</string>
     <string name="chat_tray_finished_done">完了</string>
+    <string name="chat_tray_finished_clear_seen">確認済みを消去</string>
+    <string name="chat_tray_finished_cleared_seen">確認済みのタスクを「完了」から除きました</string>
+    <string name="chat_tray_finished_remove">「%1$s」を完了から外す</string>
+    <string name="chat_tray_finished_removed">「%1$s」を完了から外しました。タスクは ToDo に残っています</string>
+    <string name="chat_tray_finished_undo">元に戻す</string>
     <string name="chat_tray_accepted">検収済み</string>
     <string name="chat_tray_in_progress">進行中</string>
     <string name="chat_tasks_dismiss_draft">対応しない</string>

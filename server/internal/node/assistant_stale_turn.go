@@ -214,7 +214,7 @@ func (n *Node) reconcileStaleTurn(p *assistantProc) bool {
 		return false
 	}
 	n.mu.Lock()
-	_, recovering := n.recoveries[p.id]
+	_, recovering := n.recoveryReg().Get(p.id)
 	n.mu.Unlock()
 	if recovering {
 		return false
@@ -283,7 +283,7 @@ func (n *Node) maybeProbeStaleCodexTurn(p *assistantProc) {
 }
 
 func (n *Node) canReconcileCodexTurnLocked(p *assistantProc) bool {
-	return n.processes.Session(p.id) == p && n.recoveries[p.id] == nil && p.alive() && !p.stopped.Load() &&
+	return n.processes.Session(p.id) == p && n.recoveryReg().Lookup(p.id) == nil && p.alive() && !p.stopped.Load() &&
 		p.busy && !p.compacting && !p.manual && len(p.cx.asks) == 0 &&
 		p.reading.Load() == 0 && !slices.ContainsFunc(p.written, p.holdsLocked)
 }
@@ -353,6 +353,7 @@ func (n *Node) recycleQuietCodexTurn(p *assistantProc, turn staleCodexTurn) {
 	}) {
 		return
 	}
+	n.retireAuthority(true, p, false) // withQuietCodexTurn released n and p; k alone is lock-order safe (#33387)
 	p.stop()
 	n.rememberAssistantExitError(p.id, timeoutText, proto.TurnErrorTransient, nil)
 	n.rememberTasks(p.id, nil)

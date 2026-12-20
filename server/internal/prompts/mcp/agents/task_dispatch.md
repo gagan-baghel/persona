@@ -1,4 +1,4 @@
-{{if .Sota}}Delegate one task to a coding Agent. Discover `task_plan` for multiple tasks, dependencies, continuation, or approval gates.{{else}}Delegate one task to a coding Agent under Persona supervision. For owner approvals, dependencies, multiple tasks, or advanced settings, discover `task_plan`.{{end}}{{template "shared/mcp_language" .}}
+{{if .Sota}}Delegate one task to a coding Agent. Discover `task_plan` for multiple tasks, deps, continuation, or approval gates.{{else}}Delegate one task to a coding Agent under Persona supervision. For owner approvals, dependencies, multiple tasks, or advanced settings, discover `task_plan`.{{end}}{{template "shared/mcp_language" .}}
 
 ```json
 {

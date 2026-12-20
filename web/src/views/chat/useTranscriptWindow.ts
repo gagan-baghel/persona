@@ -79,7 +79,7 @@ export function useTranscriptWindow(mid: string, sid: string, live: Transcript, 
   const loadLater = useCallback(() => void load("after"), [load]);
 
   const transcript: Transcript = view ? {
-    ...live, items: view.items, streaming: "", streamEnded: false, streamEndedThrough: undefined,
+    ...live, items: view.items, streaming: "", streamingInput: undefined, retiredPreviews: undefined, streamEnded: false, streamEndedThrough: undefined,
     hasMore: view.before !== undefined, loadingEarlier: view.loading === "before", earlierPage: view.earlierPage,
     loadEarlier, expandFold: noFold, tailBranches: undefined,
   } : live;

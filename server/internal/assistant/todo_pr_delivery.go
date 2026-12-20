@@ -85,14 +85,15 @@ func (s *Service) dispatchPREvent(ctx context.Context, box todoruntime.Outbox, e
 	if d.Signal != nil {
 		return prRouteAnswer{}, nil
 	}
-	if d.Failure != "" {
-		if d.Event.isFeedback() {
-			if _, valid, err := s.prEventTarget(ctx, d); err != nil || !valid {
-				if err != nil {
-					return prRouteAnswer{}, err
-				}
-				return prRouteAnswer{}, box.Discard(ctx, e)
-			}
+	if d.Failure != "" { // a failed delivery falls back to the supervisor only for a PR the task still delivers
+		valid, err := s.stageDelivery(ctx, d.Event.TodoID, d.Event.PRURL)
+		if valid && d.Event.isFeedback() {
+			_, valid, err = s.prEventTarget(ctx, d)
+		}
+		if err != nil {
+			return prRouteAnswer{}, err
+		} else if !valid {
+			return prRouteAnswer{}, box.Discard(ctx, e)
 		}
 		return prRouteAnswer{fallback: e.Key(), cause: errors.New(d.Failure)}, nil
 	}
@@ -195,6 +196,10 @@ func (s *Service) prEventTarget(ctx context.Context, d prEventDelivery) (Todo, b
 	if d.Round != "" && (!needsUserWakeEligible(t) || s.needsUserRoundKey(t) != d.Round) {
 		return t, false, nil
 	}
+	// Only a PR the task delivers takes an event to its Agent: a PR it only waits on wakes the park instead.
+	if delivers, err := s.stageDelivery(ctx, t.ID, ev.PRURL); !delivers {
+		return t, false, err
+	}
 	if !d.ParkAt.IsZero() {
 		p := todoParking(t)
 		if p != nil && p.At.Equal(d.ParkAt) && externalParkPRURL(p) == triageNormalizePRURL(ev.PRURL) {
@@ -202,13 +207,9 @@ func (s *Service) prEventTarget(ctx context.Context, d prEventDelivery) (Todo, b
 			return t, f == nil || ev.CheckedAt.After(f.CheckedAt) || f.State == "open" && f.HeadOID == ev.HeadSHA, nil
 		}
 	}
-	excluded, err := s.stagePRExclusions(ctx, t.ID)
-	if err != nil || excluded[normalizePRKey(ev.PRURL)] {
-		return t, false, err
-	}
 	if !ev.ParkAt.IsZero() {
 		p := prFacts(t, ev.PRURL)
-		if p == nil || !s.stageFollows(t.ID, ev.PRURL) || p.HeadOID != ev.HeadSHA {
+		if p == nil || p.HeadOID != ev.HeadSHA {
 			return t, false, nil
 		}
 		switch ev.Kind {
@@ -225,7 +226,7 @@ func (s *Service) prEventTarget(ctx context.Context, d prEventDelivery) (Todo, b
 		return t, p != nil && (ev.followsPRDiscussion() || p.HeadOID == ev.HeadSHA), nil
 	}
 	p := prFacts(t, ev.PRURL)
-	if p == nil || !s.stageFollows(t.ID, ev.PRURL) || p.State != "open" || p.HeadOID != ev.HeadSHA {
+	if p == nil || p.State != "open" || p.HeadOID != ev.HeadSHA {
 		return t, false, nil
 	}
 	switch ev.Kind {
@@ -251,6 +252,10 @@ func (s *Service) queuePRFallback(ctx context.Context, t Todo, ev prRoutedEvent,
 	if t.Supervision == nil {
 		return answer.cause
 	}
+	// Register the PR-channel announcement with the shared window so a concurrent Inbox parked fallback for the
+	// same head collapses onto this wake instead of raising a second supervision round (#34981). The durable wake
+	// below stays authoritative; the window only coordinates the redundant cross-channel announcement.
+	s.prCoalesceVerdict(ev, !ev.ParkAt.IsZero())
 	g := prEventFallbackSignal(t.ID, ev, answer.cause)
 	if ev.Kind == prEventKindConflict {
 		g = prConflictSignal(t.ID, ev.PRURL, ev.HeadSHA)

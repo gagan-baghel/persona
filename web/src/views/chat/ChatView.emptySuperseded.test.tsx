@@ -41,7 +41,7 @@ vi.mock("../assistant/Tasks", () => ({
 const store = await import("../../lib/store");
 const { setToken } = await import("../../lib/api");
 const { t } = await import("../../i18n");
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { resetStalePullsForTests } = await import("./useTranscript");
 const { loadPages } = await import("../../lib/lazy-page");
 await loadPages();
@@ -227,5 +227,45 @@ describe("ChatView empty-response confirmation for a turn a new message pushed o
 
     await settle(5000);
     expect(calls()).toBe(2);
+  });
+
+  it("does not mark an earlier open turn empty when the confirming reread fails with 502 or timeout", async () => {
+    let failConfirm = true;
+    const calls = await mount((call) => {
+      if (call >= 2 && failConfirm) {
+        return Promise.resolve(new Response(JSON.stringify({ code: "timeout", error: "gateway timeout" }), {
+          status: 504,
+          headers: { "Content-Type": "application/json" },
+        }));
+      }
+      if (call >= 2) {
+        return Promise.resolve(json({ items: [question, thinking, next, nextThinking], history: "h1", has_more: false, to_seq: 13 }));
+      }
+      return undefined;
+    });
+
+    await sendNext();
+    await settle(1500);
+    await act(async () => { await vi.dynamicImportSettled(); });
+
+    expect(calls()).toBeGreaterThanOrEqual(2);
+    expect(noReply()).toBe(false);
+    expect(retryButton()).toBeUndefined();
+
+    // Even after waiting longer while still failing, openTurns.done must not be populated and no retry loop occurs.
+    const callsWhileFailing = calls();
+    await settle(3000);
+    expect(noReply()).toBe(false);
+    expect(calls()).toBe(callsWhileFailing);
+
+    // After recovery with a fresh authoritative page (e.g. on reconnect), the empty notice is shown.
+    failConfirm = false;
+    await act(async () => {
+      hub.drop();
+      hub.accepting = true;
+    });
+    await settle(3000);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(noReply()).toBe(true);
   });
 });

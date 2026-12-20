@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -33,8 +34,20 @@ func (s *Component) BindingAPIWarning(ctx context.Context, kind string, b assist
 		return claudeAPIWarning(s.RequestCtxLang(ctx), c.BaseURL, model)
 	}
 	if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
-		for _, p := range s.StoredLaunchers(ctx) {
-			if p.Name != name || p.BaseURL == "" || (p.Kind != "api" && !MessagesAPI(p.API)) {
+		stored := s.StoredLaunchers(ctx)
+		for _, p := range stored {
+			if p.Name != name {
+				continue
+			}
+			if p.Kind == proto.KindFallback {
+				for _, t := range fallback.Expand(managedLaunchersOf(stored), name, b.Model, b.Effort) {
+					if w := s.BindingAPIWarning(ctx, kind, assistantwire.ModelBinding{Provider: t.Provider, Model: t.Model, Effort: t.Effort}); w != "" {
+						return w
+					}
+				}
+				return ""
+			}
+			if p.BaseURL == "" || (p.Kind != "api" && !MessagesAPI(p.API)) {
 				continue
 			}
 			model := b.Model

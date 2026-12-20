@@ -1,6 +1,10 @@
 package assistantwire
 
-import "time"
+import (
+	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+)
 
 // The multi-role stage pipeline (Labs: collaboration_roles). A to-do may carry an ordered list of role stages:
 // investigate (read-only, hands an artifact on) → implement (in an isolated worktree, hands a commit on) → review
@@ -220,7 +224,17 @@ type RolePipelineHotSwap struct {
 // RolePipeline is one to-do's pipeline document (the durable row's body).
 type RolePipelineTodoID string
 
+// RoleStageDelivery is the one outstanding handoff for this document.
+// Target.SessionID is set for a message to an existing worker, empty for a new start.
+type RoleStageDelivery struct {
+	PriorState RolePipelineState         `json:"prior_state"`
+	Key        proto.StartIdempotencyKey `json:"key"`
+	Target     RolePipelineStageSession  `json:"target"`
+	Previous   RolePipelineSessionID     `json:"previous,omitempty"`
+}
+
 type RolePipeline struct {
+	Delivery        *RoleStageDelivery    `json:"delivery,omitempty"`
 	PersonalTurn    *RolePersonalTurn     `json:"personal_turn,omitempty"`
 	TodoID          RolePipelineTodoID    `json:"todo_id"`
 	Title           string                `json:"title,omitempty"`

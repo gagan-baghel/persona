@@ -1,0 +1,31 @@
+{
+  "manifest_version": 1,
+  "id": "proposal-brief",
+  "name": "Proposal brief",
+  "description": "Document-surface Decision Brief: deterministic prechecks, a bounded anonymous document-write ledger, and a model-written decision summary that fails open.",
+  "version": "0.1.0",
+  "engines": {
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/proposal-brief-linux-amd64",
+      "linux-arm64": "bin/proposal-brief-linux-arm64",
+      "darwin-amd64": "bin/proposal-brief-darwin-amd64",
+      "darwin-arm64": "bin/proposal-brief-darwin-arm64"
+    },
+    "rpc": "stdio"
+  },
+  "activation_events": ["on_startup"],
+  "permissions": {
+    "hub": ["models"]
+  },
+  "contributes": {
+    "outbound": [
+      {
+        "id": "proposal-brief",
+        "surfaces": ["document"]
+      }
+    ]
+  }
+}

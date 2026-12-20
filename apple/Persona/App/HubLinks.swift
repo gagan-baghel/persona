@@ -246,6 +246,16 @@ final class HubLink: Identifiable {
         LarkSync.shared.displayChanged()
     }
 
+    /// Updates active socket and capability-gate pins in lockstep after an authenticated `wsHello` rotation.
+    func syncActivePins(from previous: ServerConfig, to pin: HubTLSPin?, next: HubTLSPin?) {
+        live.updateActivePins(pin, next: next)
+        if var cap = surfaceCapabilitiesConfig, cap == previous {
+            cap.spkiPin = pin
+            cap.spkiPinNext = next
+            surfaceCapabilitiesConfig = cap
+        }
+    }
+
     func received(_ hello: HubHello) {
         self.hello = hello
         if surfaceCapabilitiesConfig != config { surfaceCapabilitiesConfig = config }
@@ -293,11 +303,15 @@ extension AppModel {
     #endif
 
     /// Sends the error reports kept on disk to `group`'s hub (the caller passes the hub-level one), or deletes them when its last hello has no
-    /// `error_reports` (#5621, docs/protocol/protocol.md "Error reports"). The watch and visionOS do not report yet.
+    /// `error_reports` (#5621, docs/protocol/protocol.md "Error reports"); starts or stops the Sentry SDK as the hello's
+    /// `telemetry_sdk` says (#35649). The watch and visionOS do not report yet.
     func flushErrorReports(_ group: String) {
         #if os(iOS)
         guard let link = link(group), !link.isDemo else { return }
         let features = link.features, api = link.api
+        #if canImport(Sentry)
+        SDKTelemetry.hubSaid(features: features, api: api) // the Sentry SDK runs while the hub offers it (#35649)
+        #endif
         Task.detached(priority: .utility) { _ = await ErrorReportSender.shared.flush(features: features, api: api) }
         #endif
     }
@@ -491,9 +505,12 @@ extension AppModel {
         // On an added address, a hello from another hub (the probe let through what it could not tell apart) changes
         // nothing: the paired hub keeps who it is.
         if paired, on != r.hubs[i].config, let known = r.hubs[i].hubID, !known.isEmpty, hello.hubID != known { return }
+        let previousConfig = r.hubs[i].config
+        let previousAddresses = r.hubs[i].addresses
         if paired {
             if let id = hello.hubID, !id.isEmpty { r.hubs[i].hubID = id }
             if let name = hello.hubName, !name.isEmpty { r.hubs[i].hubName = name }
+            r.hubs[i].applyPinRotation(fp: hello.fp, fpNext: hello.fpNext)
             // No mesh in its hello (a hub before the mesh, or one that left it): it lists nobody now. A mesh kept from
             // an earlier hello would show its old peers (and itself, under an old hub_id) as hubs of the group.
             if hello.mesh == nil { r.hubs[i].mesh = nil }
@@ -519,7 +536,10 @@ extension AppModel {
                         centerName: r.hubs[i].hubName,
                         memberID: prior?.hubID,
                         memberName: prior?.name,
-                        memberURL: on.url
+                        memberURL: on.url,
+                        memberTLSPort: prior?.tlsPort ?? (on.spkiPin != nil ? on.url.port : nil),
+                        memberFP: prior?.fp ?? on.spkiPin?.base64URL,
+                        memberFPNext: prior?.fpNext ?? on.spkiPinNext?.base64URL
                     )
                 }
             } else {
@@ -538,12 +558,25 @@ extension AppModel {
         guard regrouped != registry else { return }
         defer { relabelMachines() } // the hub may have a new name
         let groupsChanged = regrouped.groups != registry.groups || regrouped.hubs.map(\.group) != registry.hubs.map(\.group)
+        let pinsChanged = r.hubs[i].config.spkiPin != previousConfig.spkiPin
+            || r.hubs[i].config.spkiPinNext != previousConfig.spkiPinNext
+            || r.hubs[i].addresses != previousAddresses
         registry = regrouped
+        if pinsChanged {
+            if HubAddressInput.key(link.fallback.url) == HubAddressInput.key(r.hubs[i].config.url) {
+                link.fallback.spkiPin = r.hubs[i].config.spkiPin
+                link.fallback.spkiPinNext = r.hubs[i].config.spkiPinNext
+            }
+            if let on, let updated = r.hubs[i].configs.first(where: { HubAddressInput.key($0.url) == HubAddressInput.key(on.url) }) {
+                link.syncActivePins(from: on, to: updated.spkiPin, next: updated.spkiPinNext)
+            }
+        }
         saveRegistry(regrouped)
         guard groupsChanged else {
             // Same groups, a new address to try: the socket picks among them from its next attempt.
             for l in links where !l.isDemo { l.live.route = routePicker(l.group) }
             arrangeAddresses()
+            if pinsChanged { pushWatchConfigs() }
             return
         }
         // Groups merged or split: the groups that are gone take their lists with them (the group that stays lists

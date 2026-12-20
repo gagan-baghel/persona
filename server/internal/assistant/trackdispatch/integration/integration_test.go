@@ -532,10 +532,11 @@ func TestHealthTrackPrivacyIsolationUnchanged(t *testing.T) {
 
 	// Metadata, category, template, and usage rules remain immutable.
 	health := findTrack(t, s, identity.SpaceHealth)
+	wantHealthUsage := []assistantwire.TrackUsageRule{{Scene: "kb_write", Category: "*", Rule: "deny"}}
 	if !health.Builtin || health.Template != "health" || health.Config.Template != "health" ||
 		!slices.Equal(health.DefaultCategories, []string{"health"}) ||
 		!slices.Equal(health.Config.DefaultCategories, []string{"health"}) ||
-		len(health.Config.Usage) != 0 {
+		!slices.Equal(health.Config.Usage, wantHealthUsage) {
 		t.Fatalf("health invariants mutated: %+v", health)
 	}
 
@@ -545,13 +546,14 @@ func TestHealthTrackPrivacyIsolationUnchanged(t *testing.T) {
 		t.Fatalf("extension start in health: %d %s, want 403", w.Code, w.Body)
 	}
 
-	// NoKBWrite: a health conversation cannot write to the shared knowledge base.
+	// NoKBWrite: a health conversation cannot write to the shared knowledge base and discloses scene/rule/categories.
 	kbRes := s.Tool(t.Context(), assistant.ToolCall{
 		Name: "kb_update", MachineID: "server", SessionID: "health-existing",
 		Arguments: json.RawMessage(`{"path":"notes.md","content":"private health note"}`),
 	})
-	if !kbRes.IsError {
-		t.Fatalf("health kb_update was not blocked: %+v", kbRes)
+	kbBytes, _ := json.Marshal(kbRes)
+	if !kbRes.IsError || !strings.Contains(string(kbBytes), "scene: kb_write") || !strings.Contains(string(kbBytes), "categories: health") {
+		t.Fatalf("health kb_update was not blocked with observable categories: %+v", kbRes)
 	}
 
 	// DenyMainRead: main conversation cannot list or read health sessions.

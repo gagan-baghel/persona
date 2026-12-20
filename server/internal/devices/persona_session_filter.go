@@ -138,7 +138,14 @@ func (m *Machine) applyInheritedPersonaSessionFilter(ctx context.Context) bool {
 	return m.applyPersonaSessionFilterMode(ctx, true)
 }
 
+// applyPersonaSessionFilterMode sends the switch as a node.configure the way m.call sends one (callOnce): under
+// configureMu and with the Claude directories added (withClaudeDirs), since the node takes a configure without them
+// as having none and forgets the ones it was given. It cannot use m.call itself: a connection's handoff takes
+// configureMu and then personaFilterMu (configureConnectedNode), and m.call under personaFilterMu would take them in
+// the other order, so configureMu is taken first here too.
 func (m *Machine) applyPersonaSessionFilterMode(ctx context.Context, onlyIfInherited bool) bool {
+	m.configureMu.Lock()
+	defer m.configureMu.Unlock()
 	m.personaFilterMu.Lock()
 	defer m.personaFilterMu.Unlock()
 	m.mu.Lock()
@@ -167,7 +174,7 @@ func (m *Machine) applyPersonaSessionFilterMode(ctx context.Context, onlyIfInher
 		}
 		params["older_persona_starts"] = ids
 	}
-	if err := peer.Call(ctx, nodeproto.MethodConfigure, params, nil); err != nil {
+	if err := peer.Call(ctx, nodeproto.MethodConfigure, m.withClaudeDirs(ctx, params), nil); err != nil {
 		m.d.logf("[%s] apply Persona session filter: %v", m.cfg.ID, err)
 		return false
 	}

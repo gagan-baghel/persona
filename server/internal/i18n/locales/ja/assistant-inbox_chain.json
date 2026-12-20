@@ -49,6 +49,7 @@
   "failed_send": "送信できませんでした",
   "failed_start": "対応の会話を開始できませんでした",
   "suggested_reply": "アシスタントが返信を提案",
+  "suggested_reply_extension": "拡張機能「{extension}」が返信を提案",
   "suggested_agent": "アシスタントが Agent の起動を提案",
   "suggested_agent_continue": "アシスタントが既存の Agent の続行を提案",
   "suggested_agent_continue_named": "アシスタントが Agent「{title}」の続行を提案",

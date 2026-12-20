@@ -14,7 +14,7 @@ type Item struct {
 	Where    string    `json:"where,omitempty"` // where it came from (a chat id, "calendar"…)
 	Projects []string  `json:"projects,omitempty"`
 	Note     string    `json:"note,omitempty"`
-	Seen     time.Time `json:"seen"`
+	Seen     time.Time `json:"seen"` // ingestion assigns first discovery and preserves it on updates
 	// Signals are why the item concerns the owner, as far as the source can tell (Signal*): the knowledge base's
 	// selection decides by them which documents it keeps. A source that cannot tell one leaves it out.
 	Signals []string `json:"signals,omitempty"`
@@ -105,11 +105,14 @@ func CanonicalSignals(in []string) []string {
 
 // Tagging is how an entity is tagged, as the knowledge base writes it into the entity's metadata.
 type Tagging struct {
-	Importance string    `json:"importance,omitempty"` // P0 (critical) … P3 (ignorable)
-	Relevance  int       `json:"relevance"`            // 0–100: how much it concerns the owner
-	Tags       []string  `json:"tags,omitempty"`
-	Locked     bool      `json:"locked,omitempty"`
-	TaggedAt   time.Time `json:"tagged_at,omitempty"`
+	Importance string   `json:"importance,omitempty"` // P0 (critical) … P3 (ignorable)
+	Relevance  int      `json:"relevance"`            // 0–100: how much it concerns the owner
+	Tags       []string `json:"tags,omitempty"`
+	// SensitiveCategories holds add-only sensitive information categories attached to this entity by policy inspection.
+	// Stored separately from user-editable Tags so tag edits cannot erase sensitivity and tag filters do not index it.
+	SensitiveCategories []string  `json:"sensitive_categories,omitempty"`
+	Locked              bool      `json:"locked,omitempty"`
+	TaggedAt            time.Time `json:"tagged_at,omitempty"`
 	// Pinned contains confirmed facts; pipeline writes cannot replace or clear it.
 	Pinned string `json:"pinned,omitempty"`
 	// LockedFields names update fields that automatic writes must preserve.

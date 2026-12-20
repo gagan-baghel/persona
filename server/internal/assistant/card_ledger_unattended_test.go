@@ -10,8 +10,7 @@ import (
 	"time"
 )
 
-// The tasks a conversation handed out that nothing works on are listed for the main conversation to assign, once a
-// day with the card ledger; the owner's own to-dos, and tasks something carries, are not.
+// Tasks a conversation handed out that nothing works on are listed for the main chat to assign once a day via the card ledger; the owner's own to-dos and carried tasks are excluded.
 func TestUnattendedHandedOutTasksGoToTheMainConversation(t *testing.T) {
 	s, f := newQuietService(t)
 	ctx := context.Background()
@@ -36,7 +35,6 @@ func TestUnattendedHandedOutTasksGoToTheMainConversation(t *testing.T) {
 	put(Todo{ID: "later", Title: "Someday", Origin: "lead1", SomedayUntil: &later})
 	put(Todo{ID: "quiet", Title: "Quiet", Origin: "main", Quiet: true})
 	put(Todo{ID: "older", Title: "Rename the module", Origin: "conv2", CreatedAt: now.Add(-3 * time.Hour)})
-
 	list := s.unattendedHandedOut()
 	if len(list) != 2 || list[0].ID != "older" || list[1].ID != "lone" {
 		t.Fatalf("unattended = %+v, want older then lone", list)
@@ -50,9 +48,7 @@ func TestUnattendedHandedOutTasksGoToTheMainConversation(t *testing.T) {
 	if unattendedReport(nil, nil) != "" {
 		t.Error("no unattended tasks: a report")
 	}
-
-	// With the ledger: told to the main conversation the next day, even with nothing pushed, never pushed to the owner.
-	pushes := len(f.pushed())
+	pushes := len(f.pushed()) // With the ledger: told to the main conversation the next day, even with nothing pushed, never pushed to the owner.
 	loc := s.location(ctx)
 	today := time.Now().In(loc)
 	s.reportCardLedger(ctx, time.Date(today.Year(), today.Month(), today.Day(), 23, 30, 0, 0, loc))
@@ -76,7 +72,6 @@ func TestUnattendedReportNamesTheFirstTen(t *testing.T) {
 		t.Fatalf("report:\n%s", r)
 	}
 }
-
 func TestUnattendedReportSplitsOwnerlessFromQueued(t *testing.T) {
 	s, _ := newQuietService(t)
 	ctx := context.Background()
@@ -85,23 +80,19 @@ func TestUnattendedReportSplitsOwnerlessFromQueued(t *testing.T) {
 	s.todos.mu.Lock()
 	s.todos.loaded = true
 	s.todos.todos = map[string]*Todo{}
-	for i, todo := range []Todo{
-		{ID: "stray", Title: "Rename the module", Origin: "conv2"},
-		{ID: "opened", Title: "Fix the flaky test", Origin: "lead1"},
-		{ID: "filed", Title: "Write the notes", Origin: "conv2", DirectionID: "lead1"},
-		{ID: "followed", Title: "Ship it", Origin: "conv2", Supervision: &Supervision{Supervisor: "conv3"}},
-	} {
+	for i, todo := range []Todo{{ID: "stray", Title: "Rename the module", Origin: "conv2"}, {ID: "opened", Title: "Fix the flaky test", Origin: "lead1"},
+		{ID: "filed", Title: "Write the notes", Origin: "conv2", DirectionID: "lead1"}, {ID: "followed", Title: "Ship it", Origin: "conv2", Supervision: &Supervision{Supervisor: "conv3"}}} {
 		todo.CreatedAt = now.Add(time.Duration(i-10) * time.Hour)
 		s.todos.todos[todo.ID] = &todo
 	}
 	s.todos.mu.Unlock()
-
 	ownerless, queued := unattendedOwnerless(s.unattendedHandedOut(), s.settings(ctx))
 	if len(ownerless) != 1 || ownerless[0].ID != "stray" || len(queued) != 3 {
 		t.Fatalf("ownerless = %+v, queued = %+v", ownerless, queued)
 	}
 	report := unattendedReport(ownerless, queued)
-	for _, want := range []string{"Handed-out tasks nothing works on: 4.", "\nOwnerless, nothing will pick these up (1):\n- stray \"Rename the module\" (from conv2)", "\nQueued in a direction or with a supervisor (3):\n- opened \"Fix the flaky test\" (from lead1)\n- filed "} {
+	for _, want := range []string{
+		"Handed-out tasks nothing works on: 4.", "\nOwnerless, nothing will pick these up (1):\n- stray \"Rename the module\" (from conv2)", "\nQueued in a direction or with a supervisor (3):\n- opened \"Fix the flaky test\" (from lead1)\n- filed "} {
 		if !strings.Contains(report, want) {
 			t.Errorf("the report lacks %q:\n%s", want, report)
 		}
@@ -115,16 +106,5 @@ func TestUnattendedReportSplitsOwnerlessFromQueued(t *testing.T) {
 	}
 	if r := unattendedReport(many, queued); !strings.Contains(r, "\n- o9 ") || !strings.HasSuffix(r, "(3):\n- and 3 more") {
 		t.Errorf("report past the listed bound:\n%s", r)
-	}
-}
-
-// Sources none of the six are named platform defects for the platform's supervisor; a day with none says nothing of it.
-func TestCardLedgerReportHandsDefectsToThePlatform(t *testing.T) {
-	bug := cardLedgerReport("2026-11-22", []cardCount{{Source: cardTaskFailed, N: 1}})
-	if !strings.Contains(bug, "platform defect") || !strings.Contains(bug, "platform's supervisor") {
-		t.Fatalf("report:\n%s", bug)
-	}
-	if ok := cardLedgerReport("2026-11-22", []cardCount{{Source: cardDecision, N: 1}}); strings.Contains(ok, "platform defect") {
-		t.Fatalf("a day with no defect names one:\n%s", ok)
 	}
 }

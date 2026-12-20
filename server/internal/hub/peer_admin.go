@@ -204,6 +204,7 @@ func (h *Hub) inGroup(hub string) bool {
 func (h *Hub) peerCLIRoutes(open *http.ServeMux) {
 	peers := http.NewServeMux()
 	h.registerPeerAdmin(peers)
+	h.adminDRRoutes(peers)
 	open.Handle("/api/v1/admin/cli/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !remoteIP(r).IsLoopback() || tok == "" || subtle.ConstantTimeCompare([]byte(tok), []byte(h.cfg.Token)) != 1 {
@@ -234,10 +235,10 @@ func (h *Hub) peerItems() []peerItem {
 		if v != nil && v.hubs[id] != nil && v.hubs[id].rec.Name != "" {
 			it.Name = v.hubs[id].rec.Name
 		}
-		if l := ms.links[id]; l != nil && l.ctx.Err() == nil {
-			since := l.since
-			it.State, it.Address, it.Since = "connected", l.address, &since
-			if rtt := l.rttMS(); rtt > 0 {
+		if l := ms.links[id]; l != nil && l.Ctx.Err() == nil {
+			since := l.Since
+			it.State, it.Address, it.Since = "connected", l.Address, &since
+			if rtt := l.RTTMS(); rtt > 0 {
 				it.RTTMS = &rtt
 			}
 		} else if st, ok := ms.dialErr[id]; ok && st.Error != "" {

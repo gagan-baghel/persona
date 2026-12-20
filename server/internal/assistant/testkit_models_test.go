@@ -176,7 +176,7 @@ func managedBusinessSnapshot(t *testing.T, s *Service, st *downStore) map[string
 	}
 	return out
 }
-func runManagedProfileTool(t *testing.T, s *Service, name string, args any, allow bool, check func(proto.Interaction), beforeAnswer func()) proto.ToolResult {
+func runManagedProfileTool(t *testing.T, s *Service, name string, args any, allow bool, check func(proto.Interaction), beforeAnswer func(), expectNotPending ...bool) proto.ToolResult {
 	t.Helper()
 	done := make(chan proto.ToolResult, 1)
 	go func() {
@@ -193,7 +193,7 @@ func runManagedProfileTool(t *testing.T, s *Service, name string, args any, allo
 		beforeAnswer()
 	}
 	raw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-	if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
+	if _, err := s.Action(context.Background(), Action{Op: "answer", InteractionID: card.ID, Answer: raw}); slices.Contains(expectNotPending, true) != errors.Is(err, errNotPending) || (!slices.Contains(expectNotPending, true) && err != nil) {
 		t.Fatal(err)
 	}
 	select {
@@ -312,15 +312,7 @@ func (st *profileTaskStore) FeedItem(_ context.Context, id string) (*db.FeedRow,
 
 func profileMCPCall(t *testing.T, s *Service, session, name string, args any, assistant, guest bool) proto.ToolResult {
 	t.Helper()
-	raw, err := json.Marshal(map[string]any{"session_id": session, "name": name, "args": args, "assistant": assistant, "guest": guest})
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, handled, err := s.NodeRequest(context.Background(), "server", "mcp.call", raw)
-	if err != nil || !handled {
-		t.Fatalf("%s: handled=%v err=%v", name, handled, err)
-	}
-	return out.(proto.ToolResult)
+	return privacyRequest(t, s, "server", "mcp.call", map[string]any{"session_id": session, "name": name, "args": args, "assistant": assistant, "guest": guest}).(proto.ToolResult)
 }
 func requireProfileMCP(t *testing.T, s *Service, name string, args any, out any) {
 	t.Helper()
@@ -1094,6 +1086,7 @@ type viaDevs struct {
 	runs  []proto.ModelRunParams // under viaMu
 	usage ai.Usage               // each run's usage
 	text  string                 // each run's answer, "": "answer to <prompt>"
+	onRun func()                 // optional hook invoked after recording a run
 }
 
 func (d *viaDevs) getErr() error                { d.viaMu.Lock(); defer d.viaMu.Unlock(); return d.err }
@@ -1143,7 +1136,11 @@ func (d *viaDevs) answerRun(id, method string, params json.RawMessage) (json.Raw
 	}
 	d.viaMu.Lock()
 	d.runs = append(d.runs, p)
+	onRun := d.onRun
 	d.viaMu.Unlock()
+	if onRun != nil {
+		defer onRun()
+	}
 	if d.err != nil {
 		return nil, d.err
 	}

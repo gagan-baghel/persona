@@ -5,6 +5,12 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
+import persona.core.contracts.BuiltinDrivers
+import persona.core.contracts.DriverDescriptorWire
+import persona.core.contracts.DriverDispatchWire
+import persona.core.contracts.DriverEffortLevel
+import persona.core.contracts.DriverFamily
+import persona.core.contracts.DriverPermissionMode
 import persona.core.contracts.Session
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -229,5 +235,44 @@ class SessionModesTest {
         assertNull(chatModeHint(codex.copy(serviceTier = "default"), res))
         assertEquals("Fast", chatModeHint(codex.copy(serviceTier = "priority"), res))
         assertEquals("超快", chatModeHint(codex.copy(serviceTier = "ultrafast"), res))
+    }
+
+    @Test fun driverDescriptorControlsEffortsModesAndCompanionConfirmation() {
+        val futureDriver = DriverDescriptorWire(
+            family = DriverFamily.Unknown("future-driver"),
+            displayName = "Future Agent",
+            permissionModes = listOf(
+                DriverPermissionMode.Default,
+                DriverPermissionMode.Plan,
+                DriverPermissionMode.Unknown("future-mode"),
+            ),
+            effortLevels = listOf(
+                DriverEffortLevel.Low,
+                DriverEffortLevel.High,
+                DriverEffortLevel.Unknown("quantum"),
+            ),
+            dispatch = DriverDispatchWire(companion = true),
+        )
+        val futureSession = Session(
+            sessionId = "s-future",
+            agent = "future-driver",
+            status = "idle",
+            permissionMode = "default",
+            driver = futureDriver,
+            capabilities = persona.core.contracts.SessionCapabilities(read = true, send = true, modes = true),
+        )
+        // Unknown permission and effort tokens are filtered safely.
+        assertEquals(listOf("default", "plan"), SessionModes.switchable(futureSession).map { it.id })
+        assertEquals(listOf("low", "high"), SessionModes.effortOptions(futureSession).map { it.id })
+        // Companion descriptor suppresses bypass confirmation just like AGY.
+        assertNull(SessionModes.confirmation(futureSession, SessionModes.BYPASS))
+
+        // Unknown driver without advertised effort levels degrades to empty instead of Claude defaults.
+        val sparseUnknown = futureSession.copy(driver = DriverDescriptorWire(family = DriverFamily.Unknown("empty-driver")))
+        assertTrue(SessionModes.effortOptions(sparseUnknown).isEmpty())
+
+        // Built-in TraeX descriptor exposes Codex's 7 effort levels when session.efforts is empty.
+        val traexSession = Session(sessionId = "s-traex", agent = "traex", driver = BuiltinDrivers.Traex)
+        assertEquals(DriverEffortLevel.CODEX_DEFAULTS.map { it.raw }, SessionModes.effortOptions(traexSession).map { it.id })
     }
 }

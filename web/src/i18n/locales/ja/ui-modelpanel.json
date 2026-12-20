@@ -17,6 +17,7 @@
   "effort": "思考の強さ",
   "faster": "速さ重視",
   "smarter": "賢さ重視",
+  "model_source": "提供元：{owner}",
   "context": "コンテキスト {value}",
   "engine": "エージェント",
   "typed_before": "以前入力したもの",

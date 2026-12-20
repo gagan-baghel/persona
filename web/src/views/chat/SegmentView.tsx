@@ -16,22 +16,22 @@ import type { Item } from "../../lib/types";
 import { ENGINE_SWITCH_KIND, legacyEngineSwitch } from "../../lib/engine-switch";
 import { isApprovalResult } from "../../lib/injected";
 import { parseInternalCardReview } from "../../lib/internal-card-review";
-import { planCardStep, spawnedChild, turnWorkId, workBlocks, type ToolStep } from "../../lib/work-groups";
+import { spawnedChild, turnWorkId, workBlocks, type ToolStep } from "../../lib/work-groups";
 import { NO_WORKFLOW_CALLS } from "../../lib/workflow-reads";
 import { channelOf, useChannels } from "../../lib/channel-source";
 import { splitQuotes } from "../../lib/drafts";
 import { cx, EASE } from "../../ui/atoms";
 import { ChannelMark, OriginMark } from "../../ui/ChannelMark";
-import { openerFrom, type ExternalOrigin } from "../../lib/conversation-origins";
+import { openerFrom, type ExternalOrigin } from "../../lib/conversation-origin-reads";
 import { MessageBody } from "../../ui/MessageBody";
-import { messageStream } from "./MessageStream";
-import { useMessageProcessBlocks } from "./message-display-mode";
+import { messageStream } from "../shell/chat/MessageStream";
+import { useMessageProcessBlocks } from "../shell/chat/message-display-mode";
 import { BlockShareContext, type BlockShareHandler } from "../../ui/block-share";
 import { CardConversation, CardItem } from "../../ui/AssistantCard";
 import { cardReply } from "../../lib/assistant-card-actions";
 import { CardReplyPlaces } from "../../lib/card-reply-place";
 import { CardReplyNote } from "./CardReplyNote";
-import { InjectedHint, LoopTick, MergedBubble, PeerMessage } from "./Messages";
+import { InjectedHint, LoopTick, MergedBubble, PeerMessage } from "../shell/chat/Messages";
 import { ModelChangeDivider } from "./ModelChangeDivider";
 import { ReplyModelLabel } from "./ReplyModel";
 import type { ReplyModel } from "../../lib/model-change";
@@ -39,12 +39,13 @@ import { EngineSwitchDivider } from "./EngineSwitchDivider";
 import { SideRequestFrame } from "./SideRequestLabel";
 import { ContextGroup } from "./ContextGroup";
 import type { InlineBubbleContent } from "./InlineUserBubble";
+import type { LatestPlan } from "./latest-plan";
 import { ForwardBlock, ForwardCards } from "./ForwardCard";
 import { AttachedPhotos } from "./LazyPhotos";
 import { useFullText } from "./FullText";
 import { LazyFileCards, LazyReplyFiles } from "./LazyFileCards";
 import { LazyReplyPorts, LazyTurnChanges, LazyTurnImages } from "./LazyTurnExtras";
-import { MessageActions } from "./MessageActions";
+import { MessageActions } from "../shell/chat/MessageActions";
 import { replyTranslationId } from "../../lib/reply-translation-memory";
 import { useChatActions, type ChatActions } from "./chat-actions";
 import { skillEditText } from "../../lib/skill-mentions";
@@ -62,7 +63,7 @@ import { DisclosureButton } from "../../ui/Disclosure";
 import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import { WorkGroup, WorkNodes, type WorkProps } from "./WorkGroup";
 import { turnChanges, turnChangesHeight } from "../../lib/turn-changes";
-import { useTurnChangesShown } from "../../lib/turn-changes-shown";
+import { useTurnChangesShown } from "../../lib/turn-changes-read";
 import type { Step } from "../../lib/turns";
 import { useCallSeeker } from "./jump";
 import { t } from "../../i18n";
@@ -517,7 +518,7 @@ export const SegmentView = memo(function SegmentView({
   live,
   mid,
   sid,
-  streaming,
+  streaming: incomingStreaming,
   batchedWords,
   expandFold,
   beforeWords,
@@ -526,6 +527,7 @@ export const SegmentView = memo(function SegmentView({
   busy,
   dockTurnClock,
   liveLabel,
+  plan,
   launcher,
 }: {
   seg: Segment;
@@ -551,6 +553,9 @@ export const SegmentView = memo(function SegmentView({
   dockTurnClock?: boolean;
   /** Semantic stage label for a live foreground turn summary, forwarded into WorkGroup. */
   liveLabel?: string;
+  /** The chat's newest plan (latest-plan.ts, the pill's), passed to its last exchange only: its outermost header shows
+   *  it as a chip while the exchange runs, or once it was cut short (PlanCard.tsx PlanHead). */
+  plan?: LatestPlan;
 }) {
   const { preparingWindow, subagents, tasks, scope, workflowCalls = NO_WORKFLOW_CALLS, lineStyle, collaborationRoles: rolesOn, manager, closeoutSegment, children } = useChatContext();
   const processBlocks = useMessageProcessBlocks();
@@ -575,14 +580,11 @@ export const SegmentView = memo(function SegmentView({
     [own, nesting, placed, collaborationRoles, mid],
   );
   const turnStart = seg.user?.ts ?? seg.start;
-  // one plan card per exchange, where its latest list was written (cindy); the other updates are rows. A call's card
-  // draws the plan the hub sent with it (work-groups.ts stepPlan)
-  const plan = useMemo(() => planCardStep(steps), [steps]);
   const p = useMemo<WorkProps>(() => {
     const agent = (s: ToolStep) =>
       isNestedSubagentStep(s) ? nestedSubagentStatus(subagentFor(subagents, s.use)) : agentStatus(s.result, subagentFor(subagents, s.use), !turnDone, s.use.tool_use_id ? tasks.notes.get(s.use.tool_use_id) : undefined);
-    return { mid, sid, scope, expandFold, agentStatus: agent, segment: seg.id, workflowCalls, trace, lineStyle, collaborationRoles: rolesOn, manager, turnLive: live, plan, liveLabel: live ? liveLabel : undefined };
-  }, [mid, sid, scope, expandFold, subagents, tasks, live, turnDone, seg.id, workflowCalls, trace, lineStyle, rolesOn, manager, plan, liveLabel]);
+    return { mid, sid, scope, expandFold, agentStatus: agent, segment: seg.id, workflowCalls, trace, lineStyle, collaborationRoles: rolesOn, manager, turnLive: live, plan: live || seg.cut ? plan : undefined, cut: seg.cut, liveLabel: live ? liveLabel : undefined };
+  }, [mid, sid, scope, expandFold, subagents, tasks, live, turnDone, seg.id, workflowCalls, trace, lineStyle, rolesOn, manager, plan, seg.cut, liveLabel]);
   const identity = segmentIdentity(seg);
   const resolvedLineId = lineId ?? identity;
   const workOpen = useWorkGroupExpansion(live || seg.cut ? `${scope}${turnWorkId(identity)}` : undefined, live);
@@ -590,7 +592,10 @@ export const SegmentView = memo(function SegmentView({
   if (live) wasLive.current = true;
   const workAnswer = useRef<HTMLDivElement>(null);
   const replyAnswer = useRef<HTMLDivElement>(null);
-  const last = steps.at(-1);
+  const last = steps.findLast((s) => s.kind !== "thinking" || Boolean(s.item.text?.trim()));
+  // A finished segment that already holds its persisted non-narration final reply must never let a
+  // stale streaming/ended preview retire that final answer into the collapsed work group.
+  const streaming = !live && last?.kind === "text" && !last.item.narration ? undefined : incomingStreaming;
   const newWords = streaming !== undefined && (last?.kind !== "text" || last.item.text?.trimEnd() !== streaming.trimEnd());
   const nodes = useMemo(
     () => workBlocks(steps, { live, turnStart, streaming: newWords, identity, interrupted: seg.cut, collaborationRoles, isOpen: (g) => workOpen ?? inOpenedFold(scope, g.seq) }),

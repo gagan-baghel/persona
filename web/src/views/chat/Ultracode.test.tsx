@@ -21,7 +21,7 @@ vi.mock("../../ui/model-panel/ModelPanel", () => ({ ModelPanel: ({ currentExtra 
 const { AgentModelPill } = await import("./ModelPill");
 const { UltracodeLostNote } = await import("./UltracodeLostNote");
 const { UltracodeStartRow, UltracodeSwitchRow } = await import("./UltracodeControls");
-const { SessionRow } = await import("../Sidebar");
+const { SessionRow } = await import("../shell/navigation/Sidebar");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

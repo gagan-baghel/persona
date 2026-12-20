@@ -1,0 +1,26 @@
+{
+  "title": "累计注册用户增长",
+  "fallback": "累计注册用户从 1 月的 1.2 万增长到 6 月的 4.8 万，半年净增 3.6 万，增长斜率在 4 月后明显抬升。",
+  "sections": [
+    {
+      "items": [
+        {
+          "type": "chart",
+          "kind": "area",
+          "title": "累计注册用户（万人）",
+          "unit": "万人",
+          "series": [
+            {"name": "累计注册", "points": [
+              {"label": "1月", "value": 1.2},
+              {"label": "2月", "value": 1.7},
+              {"label": "3月", "value": 2.3},
+              {"label": "4月", "value": 3.0},
+              {"label": "5月", "value": 3.9},
+              {"label": "6月", "value": 4.8}
+            ]}
+          ]
+        }
+      ]
+    }
+  ]
+}

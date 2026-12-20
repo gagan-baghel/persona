@@ -1,4 +1,4 @@
-// The header every side panel draws (views/SidePanel.tsx). Kept out of SidePanel, which loads the panels, so a panel
+// The header every side panel draws (views/shell/overlays/SidePanel.tsx). Kept out of SidePanel, which loads the panels, so a panel
 // never imports the module that imports it.
 import { t } from "../i18n";
 import { useSidePanelHeader } from "../lib/panel";

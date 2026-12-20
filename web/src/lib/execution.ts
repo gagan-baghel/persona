@@ -44,6 +44,8 @@ export interface ChannelEdge {
 }
 
 export interface ChannelModel {
+  /** Owner reported by the gateway, for display only. */
+  owned_by?: string;
   canonical: string;
   name?: string;
   efforts?: string[];
@@ -604,6 +606,7 @@ export function passthroughModelProviders(catalog: ExecutionCatalog | null | und
         return [{
           id: m.canonical,
           name: modelLabel(catalog, m.canonical),
+          ...(m.owned_by ? { owner: m.owned_by } : {}),
           efforts: m.efforts ?? [],
           ...(m.default_effort ? { defaultEffort: m.default_effort } : {}),
           ...(bridged ? { edgeTier: bridged } : {}),

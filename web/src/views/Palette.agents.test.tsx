@@ -20,7 +20,7 @@ const { getState, reset } = await import("../lib/store");
 const { closePalette, getPalette, openPalette, setPaletteQuery } = await import("../lib/palette");
 const { t } = await import("../i18n");
 const { getAgentListFilters, resetAgentListFilters } = await import("../lib/agent-list-filters");
-const { Palette } = await import("./Palette");
+const { Palette } = await import("./shell/overlays/Palette");
 // the palette imports lib/agent-search.ts with the first query typed, and the Filter's menu with its first click: loaded
 // here first, so those imports are answered from the module cache however busy the test run is
 await import("../lib/agent-search");

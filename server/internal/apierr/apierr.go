@@ -64,6 +64,16 @@ func WriteCode(w http.ResponseWriter, status int, code string, err error) {
 	WriteBody(w, status, CodeBody(w, status, code, err))
 }
 
+// WriteProtocolConflict writes a compatibility boundary rejection (app_too_old/hub_too_old) with
+// the stable code/error contract plus the two protocol floors a client or operator needs to act:
+// the minimum client protocol this hub accepts and the protocol this hub speaks.
+func WriteProtocolConflict(w http.ResponseWriter, code string, err error) {
+	body := CodeBody(w, http.StatusConflict, code, err)
+	body["min_client_protocol"] = proto.MinClientProtocol
+	body["hub_protocol"] = proto.Protocol
+	WriteBody(w, http.StatusConflict, body)
+}
+
 // CodeBody is the body WriteCode writes, for a caller that adds to it (a to-do's write says delivered on every
 // refusal).
 func CodeBody(w http.ResponseWriter, status int, code string, err error) map[string]any {
@@ -215,13 +225,17 @@ func Body(status int, code string, err error) map[string]any {
 		body["retryable"], body["delivered"] = false, "none"
 	case "invalid_token", "forbidden", "bad_request", "not_found", "method_not_allowed", "gone":
 		body["retryable"] = false
+	case "approval_stale", "approval_not_applied", "approval_cancelled":
+		body["retryable"], body["delivered"] = false, "none"
 	case "input_draft", "dialog_open", "prompt_changed":
 		body["retryable"], body["delivered"] = false, "none"
-	case "node_reconnecting":
+	case "node_reconnecting", proto.CodeNodeUpdating:
 		body["retryable"], body["delivered"] = true, "none"
 	case proto.CodeCodexNotLoggedIn, proto.CodeCodexInvalidConfigModel: // refused before anything was typed; fixing Codex auth or config.toml clears it
 		body["retryable"], body["delivered"] = false, "none"
 	case proto.CodeClaudeNotLoggedIn: // the pre-start `claude auth status` gate refused before a tab or first message (#22966)
+		body["retryable"], body["delivered"] = false, "none"
+	case proto.CodeAgyNotLoggedIn: // Antigravity refused start or session/resume before execution because sign-in is required (#33481)
 		body["retryable"], body["delivered"] = false, "none"
 	case proto.CodeModelNotOffered: // refused before starting because the fixed channel does not offer the requested model
 		body["retryable"], body["delivered"] = false, "none"
@@ -315,7 +329,7 @@ func callStatus(err error) int {
 				status = http.StatusBadRequest
 			case "internal", "node_unreachable", "timeout", "delivery_unknown":
 				status = http.StatusBadGateway
-			case "node_reconnecting", proto.CodeTerminalNotReady: // the connection is reconnecting or the new tab would not take the start command; nothing ran
+			case "node_reconnecting", proto.CodeTerminalNotReady, proto.CodeNodeUpdating: // reconnecting, the new tab would not take the start command, or a read while the computer updates: nothing ran
 				status = http.StatusServiceUnavailable
 			case "deadline":
 				status = http.StatusGatewayTimeout
@@ -499,6 +513,27 @@ func CallStatusBody(w http.ResponseWriter, status int, err error) map[string]any
 	if errors.As(err, &re) && re.Code != "" {
 		code = re.Code
 	}
+	// Older nodes can include provider diagnostics in both the message and data.
+	// Keep the original wire code and delivery evidence, but forward only safe sign-in fields.
+	if re != nil && proto.IsAgySignInRefusal(code) {
+		var data struct {
+			Launcher  string `json:"launcher"`
+			Delivered string `json:"delivered"`
+		}
+		_ = json.Unmarshal(re.Data, &data)
+		body := map[string]any{"code": code, "retryable": false, "delivered": "none"}
+		if data.Delivered == "unknown" || data.Delivered == "yes" {
+			body["delivered"] = data.Delivered
+		}
+		if launcher := proto.SignInLauncher(data.Launcher); launcher != "" {
+			body["launcher"] = launcher
+		}
+		if machine := machineOfWriter(w); machine != "" {
+			body["machine_name"] = machine
+		}
+		body["error"] = Sentence(i18n.OfWriter(w), proto.CodeAgyNotLoggedIn, body)
+		return body
+	}
 	body := Body(status, code, err)
 	// delivered stays what the node said (sendsafe.go): the iOS app treats "unknown" as "maybe typed" and stops
 	// retrying by itself, so a bare timeout must not claim it. Newer clients read code (timeout, node_unreachable).
@@ -600,6 +635,8 @@ func callUserMessage(l i18n.Lang, status int, code string, err error, body map[s
 		base = "apierr-apierr.computer_partial_failed"
 	case code == "node_reconnecting" || errors.Is(err, ErrReconnecting) || errors.Is(err, rpc.ErrSuspended):
 		base = "apierr-apierr.computer_reconnecting"
+	case code == proto.CodeNodeUpdating:
+		base = "apierr-apierr.computer_updating"
 	case errors.Is(err, ErrOffline) || (code == "node_unreachable" && body["delivered"] == "none"):
 		base = "apierr-apierr.computer_offline"
 	case code == "node_unreachable":
@@ -676,6 +713,8 @@ func LocalizeErrorJSON(l i18n.Lang, body []byte) []byte {
 			}
 		case "node_reconnecting":
 			key = "rpc-errors.reconnecting"
+		case proto.CodeNodeUpdating:
+			key = "rpc-errors.updating"
 		case "delivery_unknown":
 			key = "rpc-errors.in_doubt"
 			if reason, _ := m["reason"].(string); reason == "guide_retry_refused" {
@@ -739,6 +778,7 @@ var rpcFailureKeys = map[string]string{
 	"skill_unavailable":            "rpc-errors.skill_unavailable",
 	"timeout":                      "rpc-errors.timeout",
 	"node_reconnecting":            "rpc-errors.reconnecting",
+	proto.CodeNodeUpdating:         "rpc-errors.updating", // a read while Persona updates the computer (devices deploy_reads.go, #35788)
 	"node_unreachable":             "rpc-errors.unreachable",
 	"data_dir_too_long":            "rpc-errors.data_dir_too_long", // no directory holds the runner's socket names (node/assistant_runner.go)
 	"internal":                     "rpc-errors.failed",
@@ -766,6 +806,7 @@ var rpcFailureKeys = map[string]string{
 	proto.CodeCodexNotLoggedIn:        "rpc-errors.codex_not_logged_in",        // a start that met Codex's sign-in screen (node/codex_start.go)
 	proto.CodeCodexInvalidConfigModel: "rpc-errors.codex_invalid_config_model", // invalid model in ~/.codex/config.toml (node/codex_models_cache.go)
 	proto.CodeClaudeNotLoggedIn:       "rpc-errors.claude_not_logged_in",       // a terminal Claude start whose probe authoritatively reported signed-out (node/claude_start_signin.go, #22966)
+	proto.CodeAgyNotLoggedIn:          "rpc-errors.agy_not_logged_in",          // Antigravity start or session/resume refused before execution as signed out (#33481)
 	// a start that named the Antigravity companion while it is not connected (node/starthost.go, #13447)
 	proto.CodeAgyCompanionOffline: "rpc-errors.agy_companion_offline",
 	// Antigravity startup refusals (#21106): pool at capacity, upgrade drain, cold-start gate timeout, compat mismatch
@@ -956,8 +997,6 @@ var reasonKeys = map[string]map[string]string{
 		"agy_companion_launcher_unsupported":  "rpc-errors.agy_companion_launcher_unsupported",
 		"inbox_launcher_unsupported":          "rpc-errors.inbox_launcher_unsupported",
 		"runtime_launcher_switch_unsupported": "rpc-errors.runtime_launcher_switch_unsupported",
-		"traex_inbox_only":                    "rpc-errors.traex_inbox_only",
-		"traex_assistant_origin":              "rpc-errors.traex_assistant_origin",
 	},
 }
 
@@ -1320,6 +1359,7 @@ var wordedWithoutAction = map[string]bool{
 	proto.CodeCodexNotLoggedIn:        true,
 	proto.CodeCodexInvalidConfigModel: true,
 	proto.CodeClaudeNotLoggedIn:       true,
+	proto.CodeAgyNotLoggedIn:          true,
 	// Post-dispatch agy registration timeout (#24107): the hub words the accurate sentence (with last_error when the
 	// bridge has a reason); the recovery is the task's retry / launcher switch, not a structured HTTP action.
 	proto.CodeAgyStartTimeout: true,
@@ -1478,10 +1518,13 @@ func Sentence(l i18n.Lang, code string, data map[string]any) string {
 	// a start's new tab (node/shellsettle.go, #2570), the Codex in it on its sign-in screen (node/codex_start.go),
 	// or a terminal Claude start refused by the pre-start auth probe (node/claude_start_signin.go, #22966)
 	if code == proto.CodeShellWaiting || code == proto.CodeStartLineRejected ||
-		code == proto.CodeCodexNotLoggedIn || code == proto.CodeClaudeNotLoggedIn {
+		code == proto.CodeCodexNotLoggedIn || code == proto.CodeClaudeNotLoggedIn || code == proto.CodeAgyNotLoggedIn {
 		machine, _ := data["machine_name"].(string)
 		line, _ := data["line"].(string)
 		launcher, _ := data["launcher"].(string)
+		if code == proto.CodeAgyNotLoggedIn && strings.TrimSpace(launcher) == "" {
+			launcher = "Antigravity"
+		}
 		key := "apierr-apierr." + code
 		if machine == "" {
 			key += "_here"

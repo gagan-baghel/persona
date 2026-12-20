@@ -3,6 +3,7 @@ package projection
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -231,7 +232,7 @@ func TestSummaryProjectsAdditiveFields(t *testing.T) {
 	facts := todoview.Facts{
 		ID: "todo_x", Title: "Ship it", CreatedAt: created, DoneAt: &done, CancelledAt: &cancelled, DueAt: &due,
 		Project: "proj-backend", EffectiveDirectionID: "dir_growth", EffectiveDirectionName: "Growth",
-		Ask: &todoview.Ask{Question: "Approve?"},
+		Ask: &todoview.Ask{Question: "Approve?"}, Quiet: true, Priority: "high",
 	}
 	got := Summary("assistant", &facts, assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseNeedsYou}, nil, false)
 	if !got.CreatedAt.Equal(created.UTC()) {
@@ -246,6 +247,12 @@ func TestSummaryProjectsAdditiveFields(t *testing.T) {
 	if !got.AskPending {
 		t.Error("ask_pending = false, want true when facts carry an open ask")
 	}
+	if !got.Quiet {
+		t.Error("quiet = false, want true from facts")
+	}
+	if got.Priority != assistantwire.CoreTaskPriorityHigh {
+		t.Errorf("priority = %q, want %q", got.Priority, assistantwire.CoreTaskPriorityHigh)
+	}
 
 	raw, err := json.Marshal(got)
 	if err != nil {
@@ -259,7 +266,7 @@ func TestSummaryProjectsAdditiveFields(t *testing.T) {
 		"created_at": "2026-12-01T08:00:00Z", "done_at": done.Format(time.RFC3339),
 		"cancelled_at": cancelled.Format(time.RFC3339), "due_at": due.Format(time.RFC3339),
 		"project": "proj-backend", "effective_direction_id": "dir_growth",
-		"effective_direction_name": "Growth", "ask_pending": true,
+		"effective_direction_name": "Growth", "ask_pending": true, "quiet": true, "priority": "high",
 	} {
 		if wire[key] != want {
 			t.Errorf("wire[%q] = %v, want %v", key, wire[key], want)
@@ -274,7 +281,7 @@ func TestSummaryOmitsEmptyAdditiveFields(t *testing.T) {
 	if !got.CreatedAt.IsZero() || !got.DoneAt.IsZero() || !got.CancelledAt.IsZero() || !got.DueAt.IsZero() {
 		t.Fatalf("optional times should be zero: %+v", got)
 	}
-	if got.Project != "" || got.EffectiveDirectionID != "" || got.EffectiveDirectionName != "" || got.AskPending {
+	if got.Project != "" || got.EffectiveDirectionID != "" || got.EffectiveDirectionName != "" || got.AskPending || got.Quiet || got.Priority != "" {
 		t.Fatalf("optional scalars should be empty: %+v", got)
 	}
 	raw, err := json.Marshal(got)
@@ -285,10 +292,120 @@ func TestSummaryOmitsEmptyAdditiveFields(t *testing.T) {
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"created_at", "done_at", "cancelled_at", "due_at", "project", "effective_direction_id", "effective_direction_name", "ask_pending"} {
+	for _, key := range []string{"created_at", "done_at", "cancelled_at", "due_at", "project", "effective_direction_id", "effective_direction_name", "ask_pending", "quiet", "priority"} {
 		if _, ok := wire[key]; ok {
 			t.Errorf("wire should omit %q, got %v", key, wire[key])
 		}
+	}
+}
+
+// TestPriorityOfMapsStorageToClosedSet pins the P2 strong-type contract: the stored todos.priority vocabulary maps to
+// the generated CoreTaskPriority closed enum, the empty normal default and unexpected dirty values become the zero
+// value (so omitempty drops them rather than forging a legal priority), and the explicit historical "normal" alias is
+// still represented.
+func TestPriorityOfMapsStorageToClosedSet(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want assistantwire.CoreTaskPriority
+	}{
+		{"", ""},
+		{"high", assistantwire.CoreTaskPriorityHigh},
+		{"normal", assistantwire.CoreTaskPriorityNormal},
+		{"low", assistantwire.CoreTaskPriorityLow},
+		// Values outside todos_priority_known are not legal storage for this column; they must not become a member.
+		{"urgent", ""},
+		{"p0", ""},
+		{"HIGH", ""}, // the adapter is exact; tododir.Priority normalizes case/space on the write path
+		{" high ", ""},
+	}
+	for _, tc := range cases {
+		if got := priorityOf(tc.raw); got != tc.want {
+			t.Errorf("priorityOf(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
+
+// TestPriorityWireSerialization verifies the typed field emits the enum's raw string for a known level and is absent
+// for the zero value, including a dirty storage value the adapter reduced to zero.
+func TestPriorityWireSerialization(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		p    assistantwire.CoreTaskPriority
+		want string // the raw JSON fragment for the priority key; "" means the key must be absent
+	}{
+		{"high", assistantwire.CoreTaskPriorityHigh, `"priority":"high"`},
+		{"normal", assistantwire.CoreTaskPriorityNormal, `"priority":"normal"`},
+		{"low", assistantwire.CoreTaskPriorityLow, `"priority":"low"`},
+		{"zero omitted", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := json.Marshal(assistantwire.TaskSummary{ID: "todo_p", Title: "P", Phase: assistantwire.CoreTaskPhaseIdle, Priority: tc.p})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "" {
+				if strings.Contains(string(raw), `"priority"`) {
+					t.Fatalf("zero priority must be omitted, got %s", raw)
+				}
+				return
+			}
+			if !strings.Contains(string(raw), tc.want) {
+				t.Fatalf("marshal %s missing %s: %s", raw, tc.want, raw)
+			}
+		})
+	}
+}
+
+// A cancellation without its own cancelled_at marker (the legacy done_by=cancelled/review-verdict rows formatTodo
+// normalizes) must still carry cancelled_at equal to the closed done_at, so /tasks summaries and the wide to-do/detail
+// reads agree on the cancellation time (#34745).
+func TestSummaryNormalizesLegacyCancelledAt(t *testing.T) {
+	done := time.Date(2026, 12, 10, 15, 4, 5, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		fact todoview.Facts
+	}{
+		{name: "done_by cancelled without marker", fact: todoview.Facts{DoneAt: &done, DoneBy: "cancelled"}},
+		{name: "review verdict cancelled without marker", fact: todoview.Facts{
+			DoneAt: &done, DoneBy: "review",
+			Supervision: &todoview.Supervision{State: "cancelled", Reviews: []todoview.Review{{At: done, Verdict: "cancelled"}}},
+		}},
+		{name: "failed start its supervisor cancelled", fact: todoview.Facts{
+			DoneAt: &done, StartError: "Worker did not start",
+			Supervision: &todoview.Supervision{State: "cancelled", Reviews: []todoview.Review{{At: done.Add(time.Minute), Verdict: "cancelled"}}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := todoview.View(tc.fact, done.Add(30*24*time.Hour))
+			got := Summary("assistant", &tc.fact, view, nil, false)
+			if got.Phase != assistantwire.CoreTaskPhaseCancelled {
+				t.Fatalf("phase = %q, want cancelled", got.Phase)
+			}
+			if !got.CancelledAt.Equal(done) {
+				t.Fatalf("cancelled_at = %v, want done_at %v", got.CancelledAt, done)
+			}
+			raw, err := json.Marshal(got)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire map[string]any
+			if err := json.Unmarshal(raw, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if wire["cancelled_at"] != done.Format(time.RFC3339) {
+				t.Fatalf("wire cancelled_at = %v, want %s", wire["cancelled_at"], done.Format(time.RFC3339))
+			}
+		})
+	}
+}
+
+// An open task's done_at must not be borrowed as cancelled_at even when a stale review reason is present.
+func TestSummaryDoesNotDeriveCancelledAtForOpenTask(t *testing.T) {
+	done := time.Date(2026, 12, 10, 15, 4, 5, 0, time.UTC)
+	facts := todoview.Facts{DoneAt: &done, StartError: "Worker did not start"}
+	got := Summary("assistant", &facts, assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseNeedsYou}, nil, false)
+	if got.Phase != assistantwire.CoreTaskPhaseNeedsYou || !got.CancelledAt.IsZero() {
+		t.Fatalf("open failed start phase %q cancelled_at %v", got.Phase, got.CancelledAt)
 	}
 }
 
@@ -334,11 +451,21 @@ func TestFingerprintCoversAdditiveFields(t *testing.T) {
 	withProject.Project = "proj"
 	withAsk := base
 	withAsk.AskPending = true
+	withQuiet := base
+	withQuiet.Quiet = true
+	withPriority := base
+	withPriority.Priority = "high"
 	if Fingerprint(base) == Fingerprint(withProject) {
 		t.Error("fingerprint unchanged when project changes")
 	}
 	if Fingerprint(base) == Fingerprint(withAsk) {
 		t.Error("fingerprint unchanged when ask_pending changes")
+	}
+	if Fingerprint(base) == Fingerprint(withQuiet) {
+		t.Error("fingerprint unchanged when quiet changes")
+	}
+	if Fingerprint(base) == Fingerprint(withPriority) {
+		t.Error("fingerprint unchanged when priority changes")
 	}
 	if Fingerprint(base) != Fingerprint(base) {
 		t.Error("fingerprint is not deterministic")

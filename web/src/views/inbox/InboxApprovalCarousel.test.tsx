@@ -28,7 +28,7 @@ vi.mock("../../lib/api", async (orig) => ({
 }));
 
 const { InboxList } = await import("./InboxList");
-const { ChatView } = await import("../chat/ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { AssistantActionBar } = await import("../assistant/Tasks");
 const { InteractionCard } = await import("../chat/Interactions");
 const { t } = await import("../../i18n");

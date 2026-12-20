@@ -135,10 +135,10 @@ func TestAssistantModelComesFromTheHub(t *testing.T) {
 	n := codexTestNode(t)
 	fh := withFakeHub(t, n)
 	fh.mu.Lock()
-	fh.model = map[string]any{"launcher": "conv", "effort": "high", "model_fingerprint": "fp", "origin_known": true}
+	fh.model = map[string]any{"launcher": "conv", "effort": "high", "model_fingerprint": "fp", "origin_known": true, "follows_setting": true}
 	fh.mu.Unlock()
 	l, m, answered := n.assistantModelDecision(context.Background(), testThread)
-	if l != "conv" || !answered || m != (modelExecution{Effort: "high", UseEffort: true, Fingerprint: "fp", OriginKnown: true}) {
+	if l != "conv" || !answered || m != (modelExecution{Effort: "high", UseEffort: true, Fingerprint: "fp", OriginKnown: true, FollowsSetting: true}) {
 		t.Fatalf("assistantModel = %q %+v answered=%v", l, m, answered)
 	}
 	fh.mu.Lock()

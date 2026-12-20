@@ -95,7 +95,7 @@ export function discardFeedCache(scope: string | null, mid?: string, sid?: strin
   if (!scope || scope !== feedCacheScope()) return;
   let raw: string | null = null;
   try { raw = localStorage.getItem(storageKey(scope)); localStorage.removeItem(storageKey(scope)); } catch { /* Best effort. */ }
-  if (mid && sid) memoryPages.delete(memoryKey(scope, mid, sid));
+  if (mid && sid) forgetMemoryPage(memoryKey(scope, mid, sid));
   syncRun(1, scope, raw, mid, sid);
 }
 
@@ -129,7 +129,8 @@ export function validItem(value: unknown): value is Item {
   if (!sub("task", (v) => typeof v.kind === "string" && typeof v.status === "string"
     && strings(v, ["title", "task_id", "tool_use_id", "output_file", "detail"]) && numbers(v, ["exit_code"]))) return false;
   if (!sub("fold", (v) => {
-    if (![v.items, v.tools, v.thoughts, v.through_seq].every(Number.isFinite) || !strings(v, ["until", "through_id"])) return false;
+    if (![v.items, v.tools, v.thoughts, v.through_seq].every(Number.isFinite) || !strings(v, ["until", "through_id", "scope"]) || !numbers(v, ["rounds"])) return false;
+    if (!list(v, "categories", (x) => typeof x.kind === "string" && typeof x.count === "number" && Number.isFinite(x.count))) return false;
     if (!list(v, "images", (x) => strings(x, ["item_id", "tool_use_id", "tool", "source", "path", "machine", "mime"])
       && numbers(x, ["size", "width", "height"]))) return false;
     if (!list(v, "tasks", (x) => strings(x, ["replace", "source_item_id", "source_tool_use_id"]) && numbers(x, ["source_seq"])
@@ -324,6 +325,17 @@ function cleanCacheItems(items: Item[]): Item[] | null {
   }
 }
 
+function buildCachePage(value: FeedCache, start: number, clean: FeedItemCleaner, fits: (page: FeedCache) => boolean): FeedCache | null {
+  const cleaned = clean(start ? value.items.slice(start) : value.items);
+  if (!cleaned) return null;
+  const page: FeedCache = {
+    machineID: value.machineID, sessionID: value.sessionID, manager: value.manager,
+    items: cleaned, hasMore: value.hasMore || start > 0, history: value.history,
+    clearFloorSeq: value.clearFloorSeq, coveredSeq: value.coveredSeq, rev: value.rev, updatedAt: value.updatedAt,
+  };
+  return fits(page) ? page : null;
+}
+
 /** Build the first cache page whose slice fits `fits`, degrading from two turns to one turn to a bounded item tail. */
 export function selectFeedCachePage(
   value: FeedCache,
@@ -332,19 +344,44 @@ export function selectFeedCachePage(
   clean: FeedItemCleaner = (items) => items.map(publicRefusalItem),
 ): FeedCache | null {
   if (conversationDeleted(value.machineID, value.sessionID)) return null;
-  const items = value.items;
-  const starts = items.length ? feedCacheStarts(items, maxItems) : [0];
+  const starts = value.items.length ? feedCacheStarts(value.items, maxItems) : [0];
   for (const start of starts) {
-    const cleaned = clean(start ? items.slice(start) : items);
-    if (!cleaned) continue;
-    const page: FeedCache = {
-      machineID: value.machineID, sessionID: value.sessionID, manager: value.manager,
-      items: cleaned, hasMore: value.hasMore || start > 0, history: value.history,
-      clearFloorSeq: value.clearFloorSeq, coveredSeq: value.coveredSeq, rev: value.rev, updatedAt: value.updatedAt,
-    };
-    if (fits(page)) return page;
+    const page = buildCachePage(value, start, clean, fits);
+    if (page) return page;
   }
   return null;
+}
+
+function alignedTailStart(items: Item[], count: number): number {
+  let start = Math.max(0, items.length - count);
+  while (start < items.length && start > 0 && items[start].seq === items[start - 1].seq) start++;
+  return start >= items.length ? -1 : start;
+}
+
+/** Select the largest contiguous newest suffix of `value.items` within `maxItems` and `fits` (for continuous Memory
+ *  and IndexedDB history windows). Trims only from the oldest end and forces `hasMore: true` whenever older items
+ *  are dropped. */
+export function selectContinuousFeedCachePage(
+  value: FeedCache,
+  maxItems: number,
+  fits: (page: FeedCache) => boolean,
+  clean: FeedItemCleaner = (items) => items.map(publicRefusalItem),
+): FeedCache | null {
+  if (conversationDeleted(value.machineID, value.sessionID)) return null;
+  const items = value.items;
+  if (!items.length) return buildCachePage(value, 0, clean, fits);
+  const maxCount = Math.min(maxItems, items.length);
+  const directStart = maxCount === items.length ? 0 : (tailStart(items, maxCount, maxItems) >= 0 ? tailStart(items, maxCount, maxItems) : alignedTailStart(items, maxCount));
+  const direct = directStart >= 0 ? buildCachePage(value, directStart, clean, fits) : null;
+  if (direct) return direct;
+  let low = 1, high = maxCount - 1, best: FeedCache | null = null;
+  while (low <= high) {
+    const mid = (low + high) >>> 1;
+    const start = alignedTailStart(items, mid);
+    const candidate = start >= 0 ? buildCachePage(value, start, clean, fits) : null;
+    if (candidate) { best = candidate; low = mid + 1; } else high = mid - 1;
+  }
+  return best ?? selectFeedCachePage(value, maxItems, fits, clean);
 }
 
 export function writeFeedCache(scope: string | null, value: FeedCache): boolean {
@@ -379,11 +416,23 @@ function syncRun(op: 0 | 1 | 2 | 3, ...args: unknown[]): void {
 // Every other chat's newest page, for reopening it at once while the hub refreshes it. Memory only, unlike the main
 // conversation's above. The key starts with the scope, so another hub or login never matches an entry.
 export const MEMORY_PAGES = 20;
+/** Aggregate byte cap of the in-memory mirror, so heavy sessions cannot hold the whole per-session cap each. */
+export const MEMORY_PAGES_MAX_BYTES = 16 << 20;
 export const memoryPages = new Map<string, FeedCache>();
+const memorySizes = new Map<string, number>();
+let memoryBytes = 0;
 const memoryKey = (scope: string, mid: string, sid: string) => JSON.stringify([scope, mid, sid]);
+
+function forgetMemoryPage(key: string): void {
+  memoryBytes -= memorySizes.get(key) ?? 0;
+  memorySizes.delete(key);
+  memoryPages.delete(key);
+}
 
 export function clearMemoryPages(): void {
   memoryPages.clear();
+  memorySizes.clear();
+  memoryBytes = 0;
 }
 
 export function readMemoryPage(scope: string | null, mid: string, sid: string): FeedCache | null {
@@ -400,25 +449,50 @@ export function readMemoryPage(scope: string | null, mid: string, sid: string): 
 
 export function discardMemoryPage(scope: string | null, mid: string, sid: string): void {
   if (scope) {
-    memoryPages.delete(memoryKey(scope, mid, sid));
+    forgetMemoryPage(memoryKey(scope, mid, sid));
     syncRun(2, scope, mid, sid);
   }
 }
 
-function fitsMemoryBudget(page: FeedCache): boolean {
+/** Estimated UTF-16 bytes of a page, or -1 once it passes the per-session budget. */
+function memoryBytesOf(page: FeedCache): number {
   let remaining = FEED_CACHE_MAX_SESSION_BYTES;
-  function fits(value: unknown, depth: number): boolean {
+  function walk(value: unknown, depth: number): boolean {
     remaining -= 16 + (typeof value === "string" ? value.length * 2 : 0);
     if (remaining < 0 || depth > 32) return false;
     if (value && typeof value === "object") {
       for (const name in value) {
         remaining -= 2 * name.length;
-        if (!fits((value as Record<string, unknown>)[name], depth + 1)) return false;
+        if (!walk((value as Record<string, unknown>)[name], depth + 1)) return false;
       }
     }
     return true;
   }
-  return fits(page, 0);
+  return walk(page, 0) ? FEED_CACHE_MAX_SESSION_BYTES - remaining : -1;
+}
+
+/** LRU by page count and by aggregate bytes; the newest page always stays. */
+function evictMemoryPages(): void {
+  while (memoryPages.size > MEMORY_PAGES || (memoryPages.size > 1 && memoryBytes > MEMORY_PAGES_MAX_BYTES)) {
+    forgetMemoryPage(memoryPages.keys().next().value!);
+  }
+}
+
+function keepMemoryPage(scope: string, page: FeedCache, bytes: number): void {
+  const key = memoryKey(scope, page.machineID, page.sessionID);
+  forgetMemoryPage(key);
+  memoryPages.set(key, page);
+  memorySizes.set(key, bytes);
+  memoryBytes += bytes;
+  evictMemoryPages();
+}
+
+/** Stores a page hydrated or prepared by the lazy IndexedDB cache without cleaning it again. */
+export function rememberMemoryPage(scope: string | null, page: FeedCache): void {
+  if (!scope || scope !== feedCacheScope() || conversationDeleted(page.machineID, page.sessionID)) return;
+  if (!page.items.length) return forgetMemoryPage(memoryKey(scope, page.machineID, page.sessionID));
+  const bytes = memoryBytesOf(page);
+  if (bytes >= 0) keepMemoryPage(scope, page, bytes);
 }
 
 /** An empty page is not kept: it would stand in for the loading state with nothing to show. A replacement that
@@ -426,16 +500,13 @@ function fitsMemoryBudget(page: FeedCache): boolean {
 export function writeMemoryPage(scope: string | null, value: FeedCache): void {
   if (conversationDeleted(value.machineID, value.sessionID)) return;
   if (!scope || scope !== feedCacheScope()) return;
-  const key = memoryKey(scope, value.machineID, value.sessionID);
   if (!value.items.length) {
-    memoryPages.delete(key);
+    forgetMemoryPage(memoryKey(scope, value.machineID, value.sessionID));
     return;
   }
-  const page = selectFeedCachePage(value, FEED_CACHE_MAX_SESSION_ITEMS, fitsMemoryBudget, cleanCacheItems);
-  if (!page) return;
-  memoryPages.delete(key);
-  memoryPages.set(key, page);
-  if (memoryPages.size > MEMORY_PAGES) memoryPages.delete(memoryPages.keys().next().value!);
+  let bytes = -1;
+  const page = selectContinuousFeedCachePage(value, FEED_CACHE_MAX_SESSION_ITEMS, (candidate) => (bytes = memoryBytesOf(candidate)) >= 0, cleanCacheItems);
+  if (page) keepMemoryPage(scope, page, bytes);
 }
 
 /** A confirmed main stays on its routing node when the new-chat default changes. */
@@ -448,7 +519,7 @@ export function mainConversationMachine(assistant: AssistantInfo | null | undefi
 
 // Do not retain a deleted transcript, including writes from an unmounting chat.
 onConversationDeleted((mid, sid) => {
-  for (const [key, page] of memoryPages) if (page.machineID === mid && page.sessionID === sid) memoryPages.delete(key);
+  for (const [key, page] of memoryPages) if (page.machineID === mid && page.sessionID === sid) forgetMemoryPage(key);
   syncRun(3, mid, sid);
   const scope = feedCacheScope();
   if (!scope) return;

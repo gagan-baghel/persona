@@ -4,6 +4,7 @@ import type { UniqueLocalKey } from '../platform/LocalStore';
 import { isHubStateKey } from '../core/StorageOwnership';
 import { HttpFailure } from '../platform/HubTransport';
 import { Wire } from './Wire';
+import { canonicalMutationPath } from './TaskRouteCompat';
 
 export class MutationRecord {
   id: string = '';
@@ -45,7 +46,22 @@ export class MutationStore {
   }
   private key: string;
   private local: LocalStore;
-  constructor(local: LocalStore, scope: string) { this.local = local; this.key = 'mutations:' + scope; }
+  private readonly scopeManager: string;
+  constructor(local: LocalStore, scope: string) {
+    this.local = local; this.key = 'mutations:' + scope;
+    // HubRepository scopes the journal by JSON [hubId, managerId]; extracting the manager lets
+    // canonicalization collapse a redundant ?manager=<own scope> onto legacy no-query records.
+    this.scopeManager = MutationStore.scopeManagerOf(scope);
+  }
+
+  /** Extract the manager id from a `JSON.stringify([hubId, managerId])` scope key. */
+  static scopeManagerOf(scope: string): string {
+    try {
+      const parsed = JSON.parse(scope) as Object[];
+      if (Array.isArray(parsed) && parsed.length >= 2 && typeof parsed[1] === 'string') return parsed[1] as string;
+    } catch (_) { /* non-JSON test scopes: no manager to normalize against */ }
+    return '';
+  }
   async load(): Promise<void> {
     this.assertActive();
     if (this.loaded) return;
@@ -54,7 +70,10 @@ export class MutationStore {
     try { await this.loading; } finally { this.loading = undefined; }
   }
   private decode(value: Record<string, Object>): MutationRecord {
-    const record = new MutationRecord(); record.id = Wire.text(value, 'id'); record.path = Wire.text(value, 'path');
+    const record = new MutationRecord(); record.id = Wire.text(value, 'id');
+    // Normalize an upgrade-era /todos journal path to its canonical /tasks twin so unresolved
+    // writes keep blocking the equivalent post-upgrade action (cross-prefix dedup, #34278 W1b).
+    record.path = canonicalMutationPath(Wire.text(value, 'path'), Wire.text(value, 'method'), this.scopeManager);
     record.manager = Wire.text(value, 'manager');
     record.method = Wire.text(value, 'method'); record.payload = Wire.text(value, 'payload'); record.createdAt = Wire.text(value, 'createdAt');
     record.state = Wire.text(value, 'state', 'unknown'); record.confirmedPending = Wire.bool(value, 'confirmedPending');
@@ -98,9 +117,10 @@ export class MutationStore {
     return this.transaction(() => this.admit(path, method, payload, id, manager));
   }
   private async admit(path: string, method: string, payload: string, id: string, manager: string): Promise<MutationRecord> {
-    if (this.blocked().length >= 128 || this.blocked().some((item: MutationRecord) => item.path === path && item.method === method))
+    const canonicalPath = canonicalMutationPath(path, method, this.scopeManager);
+    if (this.blocked().length >= 128 || this.blocked().some((item: MutationRecord) => item.path === canonicalPath && item.method === method))
       throw new HttpFailure(0, 'pending_action', true);
-    const record = new MutationRecord(); record.id = id || util.generateRandomUUID(); record.path = path; record.method = method; record.manager = manager;
+    const record = new MutationRecord(); record.id = id || util.generateRandomUUID(); record.path = canonicalPath; record.method = method; record.manager = manager;
     // This journal never replays a body. Draft stores own user content; photo Base64 cannot fit a readable RDB row.
     record.payload = '';
     record.createdAt = new Date().toISOString(); this.records.push(record);

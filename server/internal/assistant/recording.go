@@ -3,17 +3,17 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/meetingsession/meetingsessionapp"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordinghost"
 )
@@ -32,18 +32,10 @@ type recordingLayer = recordinghost.Layer
 // (the port asks the switch, moduleswitch, as every provider seam does), before the kernel loads, since the module's
 // routes are registered with the knowledge base's (kbRoutes).
 func (s *Service) loadRecording() {
-	if rec, ok := recordinghost.New(s.moduleSwitch, recordingHost{s}); ok {
+	host := recordingHost{s: s, Port: meetingbook.NewPort(s.meetingSession, s.defaultRoomTools)}
+	if rec, ok := recordinghost.New(s.moduleSwitch, host, s.recOpts); ok {
 		s.rec = rec
 	}
-}
-
-// recordingOptions are Options' knobs of the recording module (Options.RecordingTimings).
-type recordingOptions struct {
-	mu      sync.Mutex // tests change them while the module runs
-	timings map[string]time.Duration
-	lists   map[string][]time.Duration
-	now     func() time.Time
-	after   func(time.Duration, func()) func() bool
 }
 
 // recordingWait waits, at most d, for the module's background work to end (the service stops).
@@ -129,7 +121,7 @@ func (s *Service) RecordingCapture() recordinghost.Capture {
 	if s == nil {
 		return nil
 	}
-	return recordinghost.CaptureOf(s.rec)
+	return meetingbook.ProjectCapture(recordinghost.CaptureOf(s.rec), s.meetingSession)
 }
 
 func (s *Service) finalPasses(ctx context.Context) {
@@ -138,57 +130,52 @@ func (s *Service) finalPasses(ctx context.Context) {
 	}
 }
 
+// meetingSession is the one resident book, built on first use so a literal Service test works; the module reaches it via SessionPort.
+func (s *Service) meetingSession() *meetingsessionapp.Service {
+	return meetingbook.LazyService(&s.backgroundComponents.meetingSession, meetingbook.NewDeps(
+		recordingHost{s: s}, meetingbook.NowFunc(s.recOpts),
+		meetingbook.CanonicalMachine(s.devs), s.sameMachine,
+		meetingbook.SaveError(s.logf)))
+}
+
+func (s *Service) meetingHooks() meetingbook.Hooks {
+	return meetingbook.NewHooks(s.recordingOn, s.meetingSession)
+}
+
+// The wrappers keep the pre-domain answer while the module is absent; the guard and no-module error live in Hooks.
 func (s *Service) justMeNow(machine, session string) bool {
-	return s.rec != nil && s.rec.JustMeNow(machine, session)
+	return s.meetingHooks().JustMeNow(machine, session)
 }
-func (s *Service) justMeSent(machine, session string) {
-	if s.rec != nil {
-		s.rec.JustMeSent(machine, session)
-	}
-}
+func (s *Service) justMeSent(machine, session string) { s.meetingHooks().JustMeSent(machine, session) }
 func (s *Service) justMeStarted(machine, session string, newTurn, woken bool) {
-	if s.rec != nil {
-		s.rec.JustMeStarted(machine, session, newTurn, woken)
-	}
+	s.meetingHooks().JustMeStarted(machine, session, newTurn, woken)
 }
 func (s *Service) justMeEnded(machine, session string, held bool) {
-	if s.rec != nil {
-		s.rec.JustMeEnded(machine, session, held)
-	}
+	s.meetingHooks().JustMeEnded(machine, session, held)
 }
 func (s *Service) meetingTurnNow(machine, session string) bool {
-	return s.rec != nil && s.rec.MeetingTurnNow(machine, session)
+	return s.meetingHooks().TurnNow(machine, session)
 }
 func (s *Service) meetingTurnStarted(machine, session string, newTurn bool) bool {
-	return s.rec != nil && s.rec.MeetingTurnStarted(machine, session, newTurn)
+	return s.meetingHooks().TurnStarted(machine, session, newTurn)
 }
 func (s *Service) meetingTurnEnded(machine, session string) bool {
-	return s.rec != nil && s.rec.MeetingTurnEnded(machine, session)
+	return s.meetingHooks().TurnEnded(machine, session)
 }
 func (s *Service) meetingTurnStopped(machine, session string, row proto.Session, restarted bool) bool {
-	return s.rec != nil && s.rec.MeetingTurnStopped(machine, session, row, restarted)
+	return s.meetingHooks().TurnStopped(machine, session, row, restarted)
 }
 func (s *Service) meetingTurnPrompt(machine, session string, p map[string]any) {
-	if s.rec != nil {
-		s.rec.MeetingTurnPrompt(machine, session, p)
-	}
+	s.meetingHooks().Prompt(machine, session, p)
 }
 func (s *Service) meetingTurnRunning(ctx context.Context, machine, session string) (bool, error) {
-	if s.rec == nil {
-		return false, nil
-	}
-	return s.rec.MeetingTurnRunning(ctx, machine, session)
+	return s.meetingHooks().TurnRunning(ctx, machine, session)
 }
 func (s *Service) meetingTurnAgentRunning(ctx context.Context, machine string) (bool, error) {
-	if s.rec == nil {
-		return false, nil
-	}
-	return s.rec.MeetingTurnAgentRunning(ctx, machine)
+	return s.meetingHooks().TurnAgentRunning(ctx, machine)
 }
 func (s *Service) meetingTurnUserSpoke(machine, session string) {
-	if s.rec != nil {
-		s.rec.MeetingTurnUserSpoke(machine, session)
-	}
+	s.meetingHooks().TurnUserSpoke(machine, session)
 }
 
 func (s *Service) meetingRefuses(ctx context.Context, machine, session, name string, assistant bool) (proto.ToolResult, bool) {
@@ -228,11 +215,7 @@ func (s *Service) meetingRoomToolNames() []string {
 	return s.rec.RoomToolNames()
 }
 
-// meetingTurnSent marks that a meeting's batch went to machine's session (the module's meeting turns); an error
-// without the module.
+// meetingTurnSent marks a meeting batch sent to the session book; without the module it answers the old error.
 func (s *Service) meetingTurnSent(machine, session, recording string, persona bool) (time.Time, error) {
-	if s.rec == nil {
-		return time.Time{}, errors.New("no recording module")
-	}
-	return s.rec.MeetingTurnSent(machine, session, recording, persona)
+	return s.meetingHooks().TurnSent(context.Background(), machine, session, recording, persona)
 }

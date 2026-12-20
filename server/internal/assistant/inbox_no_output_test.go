@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -32,6 +33,7 @@ func inboxRetryService(t *testing.T, st Store) (*Service, *fakeHub, Todo) {
 	turnInboxSignalsOn(t, s)
 	s.superviseTimes.gather = time.Hour
 	todo := startedTask(t, s, f)
+	s.setTaskStage(context.Background(), todo.ID, "review", linkedPRURL)
 	f.setSessions("box", turnRow(proto.StatusIdle, 1, ""))
 	return s, f, todo
 }
@@ -327,6 +329,17 @@ func TestInboxNoOutputDuplicateDispatchDoesNotResend(t *testing.T) {
 	s.inboxToAgent(context.Background(), g)
 	if got := len(sentToAgent(f)); got != before {
 		t.Fatalf("duplicate source was delivered again: sends=%d, want %d", got, before)
+	}
+}
+
+func TestInboxNoOutputRetryLeavesAPRTheTaskMadeAReference(t *testing.T) {
+	store := repositorystore.New(todoTestDB(t))
+	s, f, todo := inboxRetryService(t, store)
+	s.inboxToAgent(context.Background(), inboxRetryEvent(todo.ID, "review-1"))
+	sent := sentToAgent(f)
+	linkPRs(t, store, todo.ID, repository.LinkRoleReference, linkedPRURL)
+	if inboxRetryTurn(s, f, "empty-1", sent[len(sent)-1], "", 10); len(sentToAgent(f)) != len(sent) {
+		t.Fatalf("an empty turn was redelivered after the task made its PR a reference: sends=%d, want %d", len(sentToAgent(f)), len(sent))
 	}
 }
 

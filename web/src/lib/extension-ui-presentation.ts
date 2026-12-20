@@ -1,16 +1,12 @@
-// Pure helpers shared by extension views and the sidebar's extension entries.
+// Pure helpers shared by extension views, loaded with them. The tones the first screen reads are in extension-tone.ts.
 import { t } from "../i18n";
 import { colorOf, hue } from "./extension-ui-colors";
 import { isHttps } from "./extension-ui-read";
+import { TONES, toneOf } from "./extension-tone";
 import type { UITone } from "./extension-ui-slots";
 import type { ChartPoint, ChartSeries, UIItem } from "./extension-ui";
 
-export { isHttps };
-
-export const TONES: readonly string[] = ["neutral", "positive", "caution", "danger"];
-
-/** A tone the web knows, else neutral. */
-export const toneOf = (t?: string): UITone => (t && TONES.includes(t) ? (t as UITone) : "neutral");
+export { isHttps, TONES, toneOf };
 
 /** A ratio as a percentage the bar can draw: 0…100, whatever the extension sent. */
 export function percent(ratio?: number): number {

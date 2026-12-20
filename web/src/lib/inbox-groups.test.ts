@@ -210,7 +210,7 @@ describe("Done's groups from the hub's day counts (#2969)", () => {
 
 describe("lark-cli is Lark in the list", () => {
   it("groups lark-cli's items with Lark's and keeps them out of the connector chips", async () => {
-    const { matches } = await import("./inbox");
+    const { matches } = await import("./inbox-list");
     const { connectorSources } = await import("./inbox-page");
     const cli = { id: "larkcli:1", source: "larkcli", account: "larkcli", account_name: "飞书 · 我的消息", connector: { thread: "t" }, kind: "dm", title: "示例" } as unknown as InboxItem;
     const gh = { id: "github:1", source: "github", account: "github", account_name: "GitHub", connector: { thread: "g" }, kind: "author", title: "PR" } as unknown as InboxItem;

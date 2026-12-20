@@ -48,11 +48,8 @@ func TestCrossMachinePlanContinuationExecuteApproval(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(database.Close)
+			database := managerDB(t)
+			var err error
 			e, todo, _ := setupHandoffFixture(t, database, "codex", "codex", "plan", proto.Session{
 				SessionID: "agent01", Status: proto.StatusIdle, State: proto.StateIdle,
 			})

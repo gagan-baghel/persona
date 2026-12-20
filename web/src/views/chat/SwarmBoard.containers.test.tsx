@@ -32,7 +32,7 @@ vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" })
 import { openFirstScreenGate } from "../../lib/first-screen-gate";
 import { closePanel, SidePanelHeaderContext } from "../../lib/panel";
 import { applyCompleteSessions, getState, refreshTodos, reset } from "../../lib/store";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
 import { TaskPanel } from "../assistant/TaskPanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

@@ -267,11 +267,14 @@ struct TurnUsageTests {
     @Test func aModelIsPricedPerMillionAndOnlyWhenEveryKindHasAPrice() {
         let price = ModelPrice(input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5, cacheWrite1h: 8)
         let row = tokens(input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheWrite: 3_000_000, cacheWrite1h: 1_000_000)
-        let full: Double = 4.0 + 20 + 0.2 + 2 * 5 + 8
+        // The products typed first: Xcode 26.0's Swift spends seconds on literal chains that mix * into + (#34374). Same operations in the same order.
+        let fiveMinuteWrites: Double = 2 * 5
+        let full: Double = 4.0 + 20 + 0.2 + fiveMinuteWrites + 8
         #expect(modelCost(row, price) == full)
         var without = price
         without.cacheWrite1h = nil
-        let fallback: Double = 4.0 + 20 + 0.2 + 3 * 5
+        let allFiveMinuteWrites: Double = 3 * 5
+        let fallback: Double = 4.0 + 20 + 0.2 + allFiveMinuteWrites
         #expect(modelCost(row, without) == fallback)
         #expect(modelCost(tokens(input: 10, cacheWrite: 5), ModelPrice(input: 4, output: 20, cacheRead: 0.2)) == nil)
         #expect(modelCost(tokens(input: 10), ModelPrice(input: 4, output: 20)) == 4 * 10 / 1e6)

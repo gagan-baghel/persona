@@ -11,8 +11,17 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
+
+// workspaceProblem reads a task-workspace diagnostic's code through its structural ProblemCode method, so this leaf
+// classifies it without importing the taskworkspace package.
+func workspaceProblem(err error) (string, bool) {
+	var p interface{ ProblemCode() string }
+	if errors.As(err, &p) {
+		return p.ProblemCode(), true
+	}
+	return "", false
+}
 
 // Classify takes the strongest evidence for one start. A code from a newer
 // peer is authoritative even when this version cannot interpret it. Prefer
@@ -51,9 +60,9 @@ func Classify(o Observation) Fact {
 			sessionText = s.TurnError
 		}
 	}
-	if p, ok := errors.AsType[*taskworkspace.Problem](o.err); ok && p.Code != "" {
+	if p, ok := workspaceProblem(o.err); ok && p != "" {
 		// A workspace diagnostic can quote any underlying launcher error.
-		if p.Code == "operation_unknown" {
+		if p == "operation_unknown" {
 			return Fact{kind: KindWorkspaceUnknown(), evidence: EvidenceStructured()}
 		}
 		return Fact{evidence: EvidenceStructured()}
@@ -161,12 +170,15 @@ func codedFact(code, where, problem string) Fact {
 				f.problem = ProblemPermissionDenied()
 			}
 		}
-	case proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.TurnErrorNotLoggedIn:
+	case proto.CodeClaudeNotLoggedIn, proto.CodeCodexNotLoggedIn, proto.CodeAgyNotLoggedIn, proto.TurnErrorNotLoggedIn:
 		f.kind = KindSignedOut()
-		if code == proto.CodeClaudeNotLoggedIn {
+		switch code {
+		case proto.CodeClaudeNotLoggedIn:
 			f.command = CommandClaude()
-		} else if code == proto.CodeCodexNotLoggedIn {
+		case proto.CodeCodexNotLoggedIn:
 			f.command = CommandCodex()
+		case proto.CodeAgyNotLoggedIn:
+			f.command = CommandAgy()
 		}
 	case proto.TurnErrorAuthFailed:
 		f.kind = KindAuth()

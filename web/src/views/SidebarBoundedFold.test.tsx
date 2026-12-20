@@ -12,7 +12,7 @@ import { seedAgentsDisplay } from "../lib/agents-display";
 import { SESSIONS_AGENTS_ONLY_FEATURE } from "../lib/runtime-list";
 import { connect, getState, reset } from "../lib/store";
 import type { Session } from "../lib/types";
-import { AgentsList, Sidebar } from "./Sidebar";
+import { AgentsList, Sidebar } from "./shell/navigation/Sidebar";
 import { checkedGrouping } from "./sidebar-grouping.testkit";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

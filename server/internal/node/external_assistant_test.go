@@ -190,7 +190,7 @@ func TestExternalAdapterResidentHandoverLoadsColdInventory(t *testing.T) {
 	pid := p.cmd.Process.Pid
 	state, _ := f.n.state.get(id)
 	keeper := newAssistantKeeper()
-	f.n.keeper = keeper
+	f.n.keeperState = keeper
 	f.n.handOverAssistants()
 	f.n.external.Close()
 	t.Cleanup(keeper.stopAll)
@@ -201,7 +201,7 @@ func TestExternalAdapterResidentHandoverLoadsColdInventory(t *testing.T) {
 
 	next := codexTestNode(t)
 	next.home, next.dir, next.bin = f.n.home, f.n.dir, f.n.bin
-	next.keeper = keeper
+	next.keeperState = keeper
 	next.state.put(id, state)
 	withFakeHub(t, next)
 	var err error

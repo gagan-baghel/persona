@@ -117,7 +117,7 @@ than requiring per-conversation claims:
 | `DELETE /api/v1/admin/managers/{id}/owner` | `{expected_revision,reason}` unbinds the manager and writes `manager_owner_binding_audit` |
 
 The primary hub checks the current manager-owner binding for assistant management
-and public reads (`server/internal/hub/sharing_admin_assistant.go`).
+and public reads (`server/internal/hub/publicshare/sharing_admin_assistant.go`).
 
 - An unbound manager returns `manager_owner_unbound` for creation, `/link`, and widening
   (pointing to **Hub Admin › Sharing › Sharing owners › Assistants**). The recorded owner
@@ -205,7 +205,7 @@ and Agent-session shares—via `DELETE /api/v1/admin/shares/{share_id}`:
 
 ## Client surfaces
 
-- **Web chat** (`web/src/views/chat/ChatView.tsx`, `web/src/sharing/SharingDialog.tsx`):
+- **Web chat** (`web/src/views/shell/chat/ChatView.tsx`, `web/src/sharing/SharingDialog.tsx`):
   every assistant conversation exposes **Share…** in its header menu (`⋯`, or the main
   chat title menu), routes to `/api/v1/assistant-shares`, offers the same work-details
   toggle as Agent shares (off by default), shows hidden-category breakdowns and

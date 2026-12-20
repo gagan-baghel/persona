@@ -26,7 +26,7 @@ func (n *Node) noteCursorLaunch(pane, cwd string, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.launches == nil {
-		c.launches = map[string]cursorLaunch{}
+		c.launches = map[string]cursor.ECursorLaunch{}
 	}
 	c.launches[pane] = cursor.NewLaunch(cwd, at)
 	delete(c.reports, pane)
@@ -41,11 +41,11 @@ func (n *Node) cursorHookKind(req sockRequest) map[string]any {
 		TranscriptPath string `json:"transcript_path"`
 		Command        string `json:"command"`
 	}
-	if len(req.Input) > cursorReportBytes || json.Unmarshal(req.Input, &rep) != nil || req.Pane == "" ||
-		!cursorUUID.MatchString(rep.Conversation) || !slices.Contains(nodeclient.CursorEvents, rep.Event) {
+	if len(req.Input) > cursor.ECursorReportBytes || json.Unmarshal(req.Input, &rep) != nil || req.Pane == "" ||
+		!cursor.ECursorUUID.MatchString(rep.Conversation) || !slices.Contains(nodeclient.CursorEvents, rep.Event) {
 		return map[string]any{"ok": false}
 	}
-	if rep.TranscriptPath != "" && (!filepath.IsAbs(rep.TranscriptPath) || !pathUnder(cursorRoot(n.home), rep.TranscriptPath) ||
+	if rep.TranscriptPath != "" && (!filepath.IsAbs(rep.TranscriptPath) || !pathUnder(cursor.ECursorRoot(n.home), rep.TranscriptPath) ||
 		!strings.HasSuffix(rep.TranscriptPath, rep.Conversation+".jsonl")) {
 		rep.TranscriptPath = ""
 	}
@@ -55,7 +55,7 @@ func (n *Node) cursorHookKind(req sockRequest) map[string]any {
 	c := &n.cursorPanes
 	c.mu.Lock()
 	if c.reports == nil {
-		c.reports = map[string]cursorPaneReport{}
+		c.reports = map[string]cursor.ECursorPaneReport{}
 	}
 	prev, had := c.reports[pane]
 	next := prev
@@ -103,7 +103,7 @@ func (n *Node) cursorHookKind(req sockRequest) map[string]any {
 	c.mu.Unlock()
 	if prev.Conversation() != next.Conversation() || prev.TurnAt().IsZero() != next.TurnAt().IsZero() || prev.Command() != next.Command() {
 		if sig, ok := n.watcherSignal(host.ParsePane(pane).Kind); ok {
-			sig.poke(false)
+			sig.Poke(false)
 		}
 		n.notifySessionsSoon()
 	}
@@ -121,17 +121,17 @@ func (n *Node) cursorTranscriptOf(native string) string {
 		c.mu.Lock()
 		delete(c.paths, native)
 	}
-	if at, ok := c.missing[native]; ok && time.Since(at) < cursorGuessEvery {
+	if at, ok := c.missing[native]; ok && time.Since(at) < cursor.ECursorGuessEvery {
 		c.mu.Unlock()
 		return ""
 	}
 	c.mu.Unlock()
 	found := ""
-	projects := filepath.Join(cursorRoot(n.home), "projects")
-	for _, project := range cursorDirs(projects) {
+	projects := filepath.Join(cursor.ECursorRoot(n.home), "projects")
+	for _, project := range cursor.ECursorDirs(projects) {
 		folder := filepath.Join(projects, project, "agent-transcripts")
 		for _, p := range []string{filepath.Join(folder, native, native+".jsonl"), filepath.Join(folder, native+".jsonl")} {
-			if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() && st.Size() <= cursorTranscriptMax {
+			if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() && st.Size() <= cursor.ECursorTranscriptMax {
 				found = p
 				break
 			}
@@ -165,19 +165,19 @@ func (n *Node) cursorProcessConversation(a host.Agent) string {
 	c.mu.Lock()
 	p, ok := c.procs[a.PaneID]
 	c.mu.Unlock()
-	if ok && p.PID() == a.ForegroundPID && time.Since(p.Checked()) < cursorGuessEvery {
+	if ok && p.PID() == a.ForegroundPID && time.Since(p.Checked()) < cursor.ECursorGuessEvery {
 		return p.Native()
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cursorOpenFilesTimeout)
-	files, readable := cursorOpenFiles(ctx, a.ForegroundPID)
+	ctx, cancel := context.WithTimeout(context.Background(), cursor.ECursorOpenFilesTimeout)
+	files, readable := cursor.ECursorOpenFiles(ctx, a.ForegroundPID)
 	cancel()
 	native := ""
 	if readable {
-		native = cursorOpenConversation(cursorRoot(n.home), files)
+		native = cursor.ECursorOpenConversation(cursor.ECursorRoot(n.home), files)
 	}
 	c.mu.Lock()
 	if c.procs == nil {
-		c.procs = map[string]cursorProcProbe{}
+		c.procs = map[string]cursor.ECursorProcProbe{}
 	}
 	c.procs[a.PaneID] = cursor.NewProcProbe(a.ForegroundPID, native, time.Now())
 	c.mu.Unlock()
@@ -186,17 +186,17 @@ func (n *Node) cursorProcessConversation(a host.Agent) string {
 
 func (n *Node) cursorPaneSessionID(a host.Agent, bound string) string {
 	if r, ok := n.cursorPanes.report(a.PaneID); ok {
-		return cursorIDPrefix + r.Conversation()
+		return cursor.ECursorIDPrefix + r.Conversation()
 	}
 	taken := n.cursorClaimedElsewhere(a.PaneID)
 	if native := n.cursorProcessConversation(a); native != "" && !taken[native] {
-		return cursorIDPrefix + native
+		return cursor.ECursorIDPrefix + native
 	}
-	if native, ok := cursorNativeID(bound); ok && !n.cursorPanes.hasLaunch(a.PaneID) && !taken[native] {
-		return cursorIDPrefix + native
+	if native, ok := cursor.ECursorNativeID(bound); ok && !n.cursorPanes.hasLaunch(a.PaneID) && !taken[native] {
+		return cursor.ECursorIDPrefix + native
 	}
 	if native := n.cursorGuess(otherSession(a), a); native != "" {
-		return cursorIDPrefix + native
+		return cursor.ECursorIDPrefix + native
 	}
 	return ""
 }
@@ -209,7 +209,7 @@ func (n *Node) cursorPaneLink(id string, a host.Agent) (native, path string, ok 
 		}
 		return r.Conversation(), path, true
 	}
-	if native, ok := cursorNativeID(id); ok {
+	if native, ok := cursor.ECursorNativeID(id); ok {
 		return native, n.cursorTranscriptOf(native), true
 	}
 	if native := n.cursorProcessConversation(a); native != "" && !n.cursorClaimedElsewhere(a.PaneID)[native] {
@@ -222,7 +222,7 @@ func (n *Node) cursorPaneLink(id string, a host.Agent) (native, path string, ok 
 	return native, n.cursorTranscriptOf(native), true
 }
 
-func (n *Node) cursorStartOf(id string, a host.Agent) (cursorLaunch, bool) {
+func (n *Node) cursorStartOf(id string, a host.Agent) (cursor.ECursorLaunch, bool) {
 	c := &n.cursorPanes
 	c.mu.Lock()
 	l, ok := c.launches[a.PaneID]
@@ -231,7 +231,7 @@ func (n *Node) cursorStartOf(id string, a host.Agent) (cursorLaunch, bool) {
 		return l, true
 	}
 	if n.state == nil {
-		return cursorLaunch{}, false
+		return cursor.ECursorLaunch{}, false
 	}
 	for _, key := range []string{id, otherSession(a)} {
 		if key == "" {
@@ -239,10 +239,10 @@ func (n *Node) cursorStartOf(id string, a host.Agent) (cursorLaunch, bool) {
 		}
 		st, ok := n.state.get(key)
 		if ok && !st.StartedAt.IsZero() && (st.Pane == "" || st.Pane == a.PaneID) {
-			return cursor.NewLaunch(st.Cwd, st.StartedAt.Add(-cursorLaunchSlack)), true
+			return cursor.NewLaunch(st.Cwd, st.StartedAt.Add(-cursor.ECursorLaunchSlack)), true
 		}
 	}
-	return cursorLaunch{}, false
+	return cursor.ECursorLaunch{}, false
 }
 
 func (n *Node) cursorGuess(id string, a host.Agent) string {
@@ -250,7 +250,7 @@ func (n *Node) cursorGuess(id string, a host.Agent) string {
 	c.mu.Lock()
 	g, tried := c.guesses[a.PaneID]
 	c.mu.Unlock()
-	if tried && time.Since(g.Checked()) < cursorGuessEvery {
+	if tried && time.Since(g.Checked()) < cursor.ECursorGuessEvery {
 		return g.Native()
 	}
 	launch, ok := n.cursorStartOf(id, a)
@@ -278,20 +278,20 @@ func (n *Node) cursorGuess(id string, a host.Agent) string {
 		taken := n.cursorClaimedElsewhere(a.PaneID)
 		var hits []string
 		for _, cwd := range cwds {
-			dir := cursorWorkspaceDir(cursorRoot(n.home), cwd)
-			for _, native := range cursorDirs(dir) {
+			dir := cursor.ECursorWorkspaceDir(cursor.ECursorRoot(n.home), cwd)
+			for _, native := range cursor.ECursorDirs(dir) {
 				lower := strings.ToLower(native)
-				if !cursorUUID.MatchString(native) || slices.Contains(hits, lower) {
+				if !cursor.ECursorUUID.MatchString(native) || slices.Contains(hits, lower) {
 					continue
 				}
-				m, ok := readCursorChatMeta(filepath.Join(dir, native, "meta.json"))
+				m, ok := cursor.EReadCursorChatMeta(filepath.Join(dir, native, "meta.json"))
 				if !ok || m.CreatedAtMs < launch.At().UnixMilli() {
 					continue
 				}
 				chatTitle := strings.TrimSpace(m.Title)
 				if chatTitle == "" {
 					if tp := n.cursorTranscriptOf(lower); tp != "" {
-						chatTitle = strings.TrimSpace(cursorTranscriptTitle(tp))
+						chatTitle = strings.TrimSpace(cursor.ECursorTranscriptTitle(tp))
 					}
 				}
 				if chatTitle != title {
@@ -306,7 +306,7 @@ func (n *Node) cursorGuess(id string, a host.Agent) string {
 	}
 	c.mu.Lock()
 	if c.guesses == nil {
-		c.guesses = map[string]cursorGuess{}
+		c.guesses = map[string]cursor.ECursorGuess{}
 	}
 	c.guesses[a.PaneID] = cursor.NewGuess(guess, time.Now())
 	c.mu.Unlock()
@@ -336,16 +336,16 @@ func (n *Node) cursorClaimedElsewhere(pane string) map[string]bool {
 	return out
 }
 
-func (n *Node) cursorPaneSnapshot(id string, a host.Agent) (*cursorSnapshot, error) {
+func (n *Node) cursorPaneSnapshot(id string, a host.Agent) (*cursor.ECursorSnapshot, error) {
 	native, path, ok := n.cursorPaneLink(id, a)
 	if !ok || path == "" {
 		return nil, &rpc.Error{Code: codeNotFound, Message: "Cursor CLI conversation not linked yet"}
 	}
-	return n.cursorSnapshotAt(id, cursorIDPrefix+native, path)
+	return n.cursorSnapshotAt(id, cursor.ECursorIDPrefix+native, path)
 }
 
 func (n *Node) cursorPaneCall(ctx context.Context, method, id string, a host.Agent, params json.RawMessage) (any, error, bool) {
-	snap := func() (*cursorSnapshot, error) {
+	snap := func() (*cursor.ECursorSnapshot, error) {
 		cur, ok := n.agent(id)
 		if !ok {
 			cur = a
@@ -363,7 +363,7 @@ func (n *Node) cursorPaneCall(ctx context.Context, method, id string, a host.Age
 		return res
 	}
 	if _, err := snap(); err != nil && method == "session.items" {
-		var p cursorItemsParams
+		var p cursor.ECursorItemsParams
 		_ = json.Unmarshal(params, &p)
 		notice := i18n.T(i18n.From(ctx), "node-cursor.pane_unlinked")
 		items := []proto.Item{{ID: cursorAgent + "#0", Seq: 1, Role: "system", Kind: "notice", Text: notice, TS: time.Now().UTC()}}
@@ -380,12 +380,12 @@ func (n *Node) decorateCursorPane(s *proto.Session, id string, a host.Agent, see
 	if !ok {
 		return
 	}
-	seen[cursorIDPrefix+native] = true
-	linked[cursorIDPrefix+native] = id
+	seen[cursor.ECursorIDPrefix+native] = true
+	linked[cursor.ECursorIDPrefix+native] = id
 	if path == "" {
 		return
 	}
-	snap, err := n.cursorSnapshotAt(id, cursorIDPrefix+native, path)
+	snap, err := n.cursorSnapshotAt(id, cursor.ECursorIDPrefix+native, path)
 	if err != nil {
 		return
 	}
@@ -438,7 +438,7 @@ func (n *Node) cursorTranscriptEnded(path string) (ended bool, mtime time.Time, 
 	ended = json.Unmarshal(buf, &rec) == nil && rec.Type == "turn_ended"
 	c.mu.Lock()
 	if c.tails == nil {
-		c.tails = map[string]cursorTail{}
+		c.tails = map[string]cursor.ECursorTail{}
 	}
 	if len(c.tails) > 64 {
 		clear(c.tails)
@@ -461,7 +461,7 @@ func (n *Node) cursorStatus(id string, a host.Agent, now time.Time) string {
 		return st
 	}
 	if hooked {
-		if r.TurnAt().IsZero() || now.Sub(r.At()) > cursorTurnStale {
+		if r.TurnAt().IsZero() || now.Sub(r.At()) > cursor.ECursorTurnStale {
 			return st
 		}
 		path := r.Path()
@@ -476,7 +476,7 @@ func (n *Node) cursorStatus(id string, a host.Agent, now time.Time) string {
 		return proto.StatusWorking
 	}
 	if _, path, ok := n.cursorPaneLink(id, a); ok && path != "" {
-		if ended, mtime, ok := n.cursorTranscriptEnded(path); ok && !ended && now.Sub(mtime) < cursorWriteFresh {
+		if ended, mtime, ok := n.cursorTranscriptEnded(path); ok && !ended && now.Sub(mtime) < cursor.ECursorWriteFresh {
 			return proto.StatusWorking
 		}
 	}
@@ -485,7 +485,7 @@ func (n *Node) cursorStatus(id string, a host.Agent, now time.Time) string {
 
 func (n *Node) cursorPaneCommand(pane string, now time.Time) string {
 	r, ok := n.cursorPanes.report(pane)
-	if !ok || r.Command() == "" || now.Sub(r.CommandAt()) > cursorCommandFresh {
+	if !ok || r.Command() == "" || now.Sub(r.CommandAt()) > cursor.ECursorCommandFresh {
 		return ""
 	}
 	return r.Command()

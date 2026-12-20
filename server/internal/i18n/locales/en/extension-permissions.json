@@ -18,6 +18,8 @@
   "node_files_detail": "Not limited to its own data directory.",
   "node_macos_privacy_title": "Request Mac system permissions",
   "node_macos_privacy_detail": "Permissions such as Full Disk Access and Accessibility require your approval on that Mac.",
+  "node_agent_runtimes_title": "Register agents through this computer's runtime socket",
+  "node_agent_runtimes_detail": "The program gets a private socket in its run directory (PERSONA_RUNTIME_SOCKET) that leads only to Persona's runtime.sock, so it can register its own agents. A short-lived ticket binds the socket to this program run; without it the runtime is confined to an extension-namespaced id and cannot claim a built-in agent name.",
   "list_separator": ", ",
   "sentence_separator": "; ",
   "label_separator": ": ",

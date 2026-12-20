@@ -771,10 +771,11 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
     case setIndent(UIPlacementSetIndent)
     case clearOverride(UIPlacementClearOverride)
     case adoptRecommendation(UIPlacementAdoptRecommendation)
+    case undoGroupedAdoption(UIPlacementUndoGroupedAdoption)
     /// A op this app does not know, or a variant it could not read: skipped when drawn.
     case unknown(op: String)
 
-    public static let ops = ["set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation"]
+    public static let ops = ["set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "undo_grouped_adoption"]
 
     private enum TagKey: String, CodingKey {
         case tag = "op"
@@ -791,6 +792,7 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
         case .setIndent: "set_indent"
         case .clearOverride: "clear_override"
         case .adoptRecommendation: "adopt_recommendation"
+        case .undoGroupedAdoption: "undo_grouped_adoption"
         case .unknown(let t): t
         }
     }
@@ -808,6 +810,7 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
         case "set_indent": decode = Self.decodeSetIndent
         case "clear_override": decode = Self.decodeClearOverride
         case "adopt_recommendation": decode = Self.decodeAdoptRecommendation
+        case "undo_grouped_adoption": decode = Self.decodeUndoGroupedAdoption
         default: self = .unknown(op: t); return
         }
         self = decode(decoder, t)
@@ -858,6 +861,11 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
         (try? UIPlacementAdoptRecommendation(from: decoder)).map { .adoptRecommendation($0) } ?? .unknown(op: tag)
     }
 
+    @inline(never)
+    private static func decodeUndoGroupedAdoption(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? UIPlacementUndoGroupedAdoption(from: decoder)).map { .undoGroupedAdoption($0) } ?? .unknown(op: tag)
+    }
+
     public func encode(to encoder: Encoder) throws {
         switch self {
         case .setVisibility(let v): try v.encode(to: encoder)
@@ -869,6 +877,7 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
         case .setIndent(let v): try v.encode(to: encoder)
         case .clearOverride(let v): try v.encode(to: encoder)
         case .adoptRecommendation(let v): try v.encode(to: encoder)
+        case .undoGroupedAdoption(let v): try v.encode(to: encoder)
         case .unknown: break
         }
         var c = encoder.container(keyedBy: TagKey.self)
@@ -1075,6 +1084,26 @@ public nonisolated struct UIPlacementAdoptRecommendation: Codable, Hashable, Sen
     }
 }
 
+/// Restore the exact pre-image of the latest explicit grouped adoption. The server accepts it only while the supplied
+/// revision equals both the current layout revision and the adoption commit revision; any concurrent edit fails with
+/// revision_conflict and reread.
+public nonisolated struct UIPlacementUndoGroupedAdoption: Codable, Hashable, Sendable {
+    public var revision: UIPlacementRevision
+
+    public init(revision: UIPlacementRevision = UIPlacementRevision("")) {
+        self.revision = revision
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case revision
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.revision = (try? c.decodeIfPresent(UIPlacementRevision.self, forKey: .revision)) ?? UIPlacementRevision("")
+    }
+}
+
 public nonisolated struct UIPlacementPatch: Codable, Hashable, Sendable {
     public var owner: UIPlacementOwnerRef
     public var revision: UIPlacementRevision
@@ -1100,21 +1129,52 @@ public nonisolated struct UIPlacementPatch: Codable, Hashable, Sendable {
     }
 }
 
+/// The one protected undo currently available for this owner's latest grouped recommendation adoption. It is emitted
+/// only while the layout revision still equals the adoption commit revision, so it doubles as the availability flag.
+/// The large previous image stays server-side and is never projected. Older clients ignore the member.
+public nonisolated struct UIPlacementProtectedUndo: Codable, Hashable, Sendable {
+    /// The committed revision of the grouped adoption the undo restores; the undo operation must carry this same
+    /// revision.
+    public var revision: UIPlacementRevision
+    /// Scopes the grouped batch changed; the undo broadcast invalidates them.
+    public var scopes: [UIPlacementScope]?
+
+    public init(revision: UIPlacementRevision = UIPlacementRevision(""), scopes: [UIPlacementScope]? = nil) {
+        self.revision = revision
+        self.scopes = scopes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case revision
+        case scopes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.revision = (try? c.decodeIfPresent(UIPlacementRevision.self, forKey: .revision)) ?? UIPlacementRevision("")
+        self.scopes = try? c.decodeIfPresent([UIPlacementScope].self, forKey: .scopes)
+    }
+}
+
 /// The owner's canonical layout and new revision after the whole batch commits.
 public nonisolated struct UIPlacementReceipt: Codable, Hashable, Sendable {
     public var layout: UIPlacementLayout
+    public var protectedUndo: UIPlacementProtectedUndo?
 
-    public init(layout: UIPlacementLayout = UIPlacementLayout()) {
+    public init(layout: UIPlacementLayout = UIPlacementLayout(), protectedUndo: UIPlacementProtectedUndo? = nil) {
         self.layout = layout
+        self.protectedUndo = protectedUndo
     }
 
     enum CodingKeys: String, CodingKey {
         case layout
+        case protectedUndo = "protected_undo"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.layout = (try? c.decodeIfPresent(UIPlacementLayout.self, forKey: .layout)) ?? UIPlacementLayout()
+        self.protectedUndo = try? c.decodeIfPresent(UIPlacementProtectedUndo.self, forKey: .protectedUndo)
     }
 }
 

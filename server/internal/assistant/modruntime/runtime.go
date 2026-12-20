@@ -105,8 +105,14 @@ func (s *Snapshot) Features() []string {
 // SwitchedOff reports whether the module choice applied in this snapshot is off.
 func (s *Snapshot) SwitchedOff(id string) bool { return slices.Contains(s.off, id) }
 
-// Switch is the effective choice read by provider seams. Cold choices still reflect startup.
-func (s *Snapshot) Switch() moduleswitch.Set { return moduleswitch.Off(s.off...) }
+// Switch is the effective choice read by provider seams. Cold choices still reflect startup. A nil snapshot (before
+// Load) yields the zero Set, which has every module on.
+func (s *Snapshot) Switch() moduleswitch.Set {
+	if s == nil {
+		return moduleswitch.Set{}
+	}
+	return moduleswitch.Off(s.off...)
+}
 
 // SwitchView reports the saved choices and the contributions loaded in this generation.
 func (s *Snapshot) SwitchView(sw settings.ModuleSwitch) assistantwire.ModuleSwitchView {

@@ -7,7 +7,7 @@ import GameController
 #endif
 
 // The composer's @ list (#2319, workspaces #2599), the web's (web/src/lib/mentions.ts,
-// web/src/views/chat/ComposerPanel.tsx): files this chat's tools read or wrote and the session's folder (picking one
+// web/src/views/shell/chat/ComposerPanel.tsx): files this chat's tools read or wrote and the session's folder (picking one
 // types `@path `, which Claude Code and Codex read as that file; a query with a slash browses that folder on the
 // session's computer, and picking a folder keeps browsing), then the hub's workspaces in Persona's conversations and
 // its new conversation, then other agents' sessions. A direction, workspace or session goes as a <persona-context> before the

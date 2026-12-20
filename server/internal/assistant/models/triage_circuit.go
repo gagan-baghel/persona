@@ -64,7 +64,7 @@ func (s *Component) acquireSorting(ctx context.Context, id string, b assistantwi
 	case PurposeRouteProbe:
 		// As for Sorting's own probe: a held connection or an offline computer cannot probe, so the probe waits for
 		// the hold to end (or a fresh open time) and the call goes to the fallbacks.
-		if pause := ai.Held(c); pause != nil {
+		if pause := ai.HeldActive(c); pause != nil {
 			s.purposeHealth.deferProbeUntil(sortingKey, token, pause.Until)
 			return sh, false, true
 		}

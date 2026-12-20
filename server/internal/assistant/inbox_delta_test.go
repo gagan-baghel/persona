@@ -10,6 +10,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 )
 
 // inboxSince is what GET /api/v1/inbox?since answers.
@@ -134,47 +136,12 @@ func TestInboxSinceUnknownCursorGetsTheWholeList(t *testing.T) {
 		t.Fatal("a cursor of the list with connectors followed for the list without")
 	}
 	old := all.Cursor
-	for i := range inboxSnapshotsMax + 1 { // as many other lists as are kept
+	for i := range inboxview.SnapshotsMax + 1 { // as many other lists as are kept
 		change(h, "mail-1", func(it *InboxItem) { it.Title = "v" + string(rune('a'+i)) })
 		getSince(t, h, "", true)
 	}
 	if a := getSince(t, h, old, true); a.Delta {
 		t.Fatal("a cursor past the kept lists was followed")
-	}
-}
-
-// A list unused for inboxSnapshotTTL is dropped.
-func TestInboxSnapshotsExpire(t *testing.T) {
-	var k inboxSnapshots
-	now := time.Now()
-	all := inboxShape{all: true}
-	sn := k.note(all, []string{"a"}, [][]byte{[]byte(`{"id":"a"}`)}, now)
-	if k.find(k.cursor(sn), all, now.Add(inboxSnapshotTTL-time.Second)) == nil {
-		t.Fatal("a list used within the TTL was dropped")
-	}
-	if k.find(k.cursor(sn), all, now.Add(inboxSnapshotTTL+time.Second)) != nil {
-		t.Fatal("a list unused for the TTL was kept")
-	}
-}
-
-func TestInboxSnapshotsExpireFromLatestResponse(t *testing.T) {
-	var k inboxSnapshots
-	base := time.Unix(1000, 0)
-	all := inboxShape{all: true}
-	note := func(at time.Time) string {
-		return k.cursor(k.note(all, []string{"a"}, [][]byte{[]byte(`{"id":"a"}`)}, at))
-	}
-	cursor := note(base)
-	later := base.Add(inboxSnapshotTTL / 2)
-	// An older concurrent request finishes hashing after a more recent one.
-	if note(later) != cursor || note(base) != cursor {
-		t.Fatal("identical responses changed the cursor")
-	}
-	if k.find(cursor, all, base.Add(inboxSnapshotTTL)) == nil {
-		t.Fatal("a late request shortened the lifetime of a returned cursor")
-	}
-	if k.find(cursor, all, later.Add(inboxSnapshotTTL)) != nil {
-		t.Fatal("looking up a delta base extended its lifetime")
 	}
 }
 

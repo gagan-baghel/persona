@@ -3,9 +3,13 @@
 // recorded while one is, and the meetings so far. A web recording transcribes on the hub only (the owner's decision):
 // the page says so before the first one, and says why when the hub can't. Above it, a meeting this browser did not finish
 // (a tab closed, the hub out of reach at the end) is being finished, or how that went (recorder.ts finishKeptMeetings).
-// On a hub that lists lark_meeting_join, Sound also offers a Feishu meeting: the hub's meeting bot joins the one meeting
-// the owner picks and this browser records nothing (LarkJoin.tsx); its card takes the quick start's place meanwhile.
-import { useEffect, useState, useSyncExternalStore } from "react";
+// On a hub that lists meetings_join, and once the owner turns the card on in Settings › Labs › Integrations (it is an
+// optional placement, `module/recording/online-meetings`, hidden until then), Online meetings follows the quick start:
+// the owner's upcoming online meetings at every provider the hub has, to join now or book ahead, and the bookings
+// (OnlineMeetings.tsx); the assistant joins and this browser records nothing. Otherwise, on a hub that lists
+// lark_meeting_join, Sound offers a Feishu meeting as before (LarkJoin.tsx), whose card takes the quick start's place
+// meanwhile.
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { formatDate, t } from "../../../i18n";
 import { api } from "../../../lib/api";
 import { readSpeechSetup, setUpMeetingsSpeech, type SpeechSetup, type SpeechSetupOffer as Offer } from "../../../lib/speech-setup";
@@ -13,9 +17,12 @@ import { SpeechSetupOffer } from "../../../components/SpeechSetupOffer";
 import type { KBEntry, KBList } from "../../../lib/kb";
 import { navigate } from "../../../lib/router";
 import { integrationHref } from "../../../lib/settings-href";
+import { usePublicUIPlacements } from "../../../lib/ui-placements-client";
+import { PHONE, useMedia } from "../../../lib/viewport";
 import { Button, cx, Dialog, Menu, Spinner, useMenu, useNow, type MenuItem } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { DictationWave } from "../../../views/chat/DictationWave";
+import { ONLINE_MEETINGS, projectOnlineMeetings } from "../../../views/meetings/online-meetings-placements";
 import { durationLabel } from "../recording-view";
 import {
   bookmark, cancelStartingRecording, clearRecording, desktopMeetingTranscriptionSupported, dismissFinishing, finishingMeetings, finishKeptMeetings, meterLevel, pauseRecording, recording, startRecording, stopRecording, subscribeRecording,
@@ -27,6 +34,7 @@ import { LiveAsk, useJustMeOn } from "./LiveAsk";
 import { LarkJoinCard, LarkPicker, larkPickReady, useLark, useLarkJoinOn } from "./LarkJoin";
 import { joinLark, leaveLark, meetingDigits } from "./lark-join";
 import { MeetingReminder } from "./MeetingReminder";
+import { OnlineMeetings, useOnlineMeetingsShown } from "./OnlineMeetings";
 import { PhotoButton, PhotoStrip, usePhotosOn } from "./LivePhotos";
 
 const SOURCE_KEY = "persona.meetings.source";
@@ -69,6 +77,10 @@ export function MeetingsPage() {
   useEffect(() => void finishKeptMeetings(), []);
   const others = useRecordingsElsewhere(rec?.id);
   const live = rec && (rec.phase === "starting" || rec.phase === "recording" || rec.phase === "paused");
+  // Online meetings is an optional card: hidden until the owner turns it on in Settings › Labs › Integrations
+  const placements = usePublicUIPlacements();
+  const phone = useMedia(PHONE);
+  const placed = useMemo(() => projectOnlineMeetings(placements, phone ? "compact" : "regular"), [placements, phone]);
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="flex h-14 shrink-0 items-center border-b border-line px-3 sm:px-4">
@@ -79,6 +91,7 @@ export function MeetingsPage() {
           <FinishingNotices />
           <ElsewhereRows list={others} />
           {live ? <LiveMeeting rec={rec} /> : rec && rec.phase !== "failed" ? <EndedMeeting rec={rec} /> : <QuickStart failed={rec?.phase === "failed" ? rec.error : null} others={others} />}
+          {placed.shown && <OnlineMeetings data-ui-placement={ONLINE_MEETINGS} />}
           <MeetingList />
         </div>
       </div>
@@ -129,7 +142,10 @@ function QuickStart({ failed, others }: { failed: string | null; others: Recordi
   const [offer, setOffer] = useState<Offer | null>(null);
   const menu = useMenu();
   const transcribeMenu = useMenu();
-  const larkOn = useLarkJoinOn();
+  // while the owner has Online meetings on, a hub that joins meetings at any provider lists them there; otherwise the
+  // Feishu source stays here as before
+  const meetingsOn = useOnlineMeetingsShown();
+  const larkOn = useLarkJoinOn() && !meetingsOn;
   const { pick, join } = useLark();
   // the Feishu meeting only while the hub's bot can join one: before the hello lists it, or once the hub said it can't,
   // this computer's sound

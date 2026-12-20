@@ -116,3 +116,57 @@ func TestSettingsListBoundedCatalog(t *testing.T) {
 	}
 	t.Logf("100 matching entries with long UTF-8 metadata: %d rows, %d bytes (cap %d)", strings.Count(result, "\n- "), len(result), maxListBytes)
 }
+
+func TestCheckSettingLocation(t *testing.T) {
+	activeLead := func(targetID string) bool { return targetID == "lead-a" }
+	aliasSame := func(a, b string) bool {
+		if a == "server-alias" {
+			a = "server"
+		}
+		if b == "server-alias" {
+			b = "server"
+		}
+		return a == b
+	}
+	alwaysSame := func(string, string) bool { return true }
+	for _, tc := range []struct {
+		name      string
+		action    string
+		key       string
+		machine   string
+		session   string
+		same      func(string, string) bool
+		leadCheck func(string) bool
+		wantErr   string
+	}{
+		{name: "read allowed anywhere", action: "get", key: "direction.lead-a.prompt", machine: "box", session: "side", leadCheck: activeLead},
+		{name: "main edits any direction prompt", action: "set", key: "direction.lead-b.prompt", machine: "server", session: "main", leadCheck: activeLead},
+		{name: "main wrong machine refused on direction prompt", action: "set", key: "direction.lead-b.prompt", machine: "box", session: "main", leadCheck: activeLead, wantErr: "own active lead"},
+		{name: "main alias allowed on direction prompt", action: "set", key: "direction.lead-b.prompt", machine: "server-alias", session: "main", same: aliasSame, leadCheck: activeLead},
+		{name: "empty machine refused even if sameMachine returns true", action: "set", key: "direction.lead-b.prompt", machine: "", session: "main", same: alwaysSame, leadCheck: activeLead, wantErr: "own active lead"},
+		{name: "active lead edits own prompt", action: "set", key: "direction.lead-a.prompt", machine: "server", session: "lead-a", leadCheck: activeLead},
+		{name: "active lead refused on other direction prompt", action: "set", key: "direction.lead-b.prompt", machine: "server", session: "lead-a", leadCheck: activeLead, wantErr: "own active lead"},
+		{name: "inactive lead refused on own prompt", action: "set", key: "direction.lead-b.prompt", machine: "server", session: "lead-b", leadCheck: activeLead, wantErr: "own active lead"},
+		{name: "side chat refused on direction prompt", action: "set", key: "direction.lead-a.prompt", machine: "server", session: "side", leadCheck: activeLead, wantErr: "own active lead"},
+		{name: "empty session refused on direction prompt", action: "set", key: "direction.lead-a.prompt", machine: "server", session: "", leadCheck: activeLead, wantErr: "own active lead"},
+		{name: "lead refused on standing authorizations", action: "set", key: "assistant.standing_authorizations", machine: "server", session: "lead-a", leadCheck: activeLead, wantErr: "only the main conversation"},
+		{name: "main wrong machine refused on standing authorizations", action: "set", key: "assistant.standing_authorizations", machine: "box", session: "main", leadCheck: activeLead, wantErr: "only the main conversation"},
+		{name: "main alias allowed on standing authorizations", action: "set", key: "assistant.standing_authorizations", machine: "server-alias", session: "main", same: aliasSame, leadCheck: activeLead},
+		{name: "main allowed on standing authorizations", action: "set", key: "assistant.standing_authorizations", machine: "server", session: "main", leadCheck: activeLead},
+		{name: "lead refused on agent communication", action: "set", key: "assistant.agent_communication", machine: "server", session: "lead-a", leadCheck: activeLead, wantErr: "only the main conversation"},
+		{name: "lead refused on own auto review policy", action: "set", key: "direction.lead-a.auto_review_policy", machine: "server", session: "lead-a", leadCheck: activeLead, wantErr: "only the main conversation"},
+		{name: "main wrong machine refused on auto review policy", action: "set", key: "direction.lead-a.auto_review_policy", machine: "box", session: "main", leadCheck: activeLead, wantErr: "only the main conversation"},
+		{name: "main alias allowed on auto review policy", action: "set", key: "direction.lead-a.auto_review_policy", machine: "server-alias", session: "main", same: aliasSame, leadCheck: activeLead},
+		{name: "main allowed on auto review policy", action: "set", key: "direction.lead-a.auto_review_policy", machine: "server", session: "main", leadCheck: activeLead},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := CheckSettingLocation(tc.action, tc.key, tc.machine, tc.session, "main", "server", tc.same, tc.leadCheck)
+			if tc.wantErr == "" && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
+			}
+		})
+	}
+}

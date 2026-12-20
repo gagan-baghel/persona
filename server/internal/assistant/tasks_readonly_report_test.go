@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/db"
 	"testing"
 	"testing/synctest"
 
@@ -212,11 +211,7 @@ func TestReadonlyWorkerReportReachesLeader(t *testing.T) {
 
 func TestReadonlyTaskReportAfterRestart(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	for _, reuse := range []bool{false, true} {
 		t.Run(fmt.Sprintf("reuse=%v", reuse), func(t *testing.T) {
 			s, _ := newQuietServiceOn(t, database)
@@ -288,11 +283,7 @@ func TestReadonlyTaskReportAfterRestart(t *testing.T) {
 
 func TestReadonlyLeaderReportAfterRestart(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	s, f := newQuietServiceOn(t, database)
 	startTaskLeader(t, s, f)
 	worker := planWorker(t, s, f, map[string]any{"readonly": true})

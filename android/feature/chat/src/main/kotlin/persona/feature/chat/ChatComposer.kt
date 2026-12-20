@@ -129,8 +129,7 @@ fun ChatComposer(
     val context = LocalContext.current
     val currentImageLimits by rememberUpdatedState(imageLimits)
     val performUpload: ComposerAttachmentUpload = upload ?: { uploadService, uploadSession, attachment, onStaged ->
-        uploadAttachment(context, uploadService, uploadSession, attachment, destination = uploadDestination,
-            limits = currentImageLimits, onStaged = onStaged)
+        state.uploadDraftAttachment(context, uploadService, uploadSession, attachment, uploadDestination, currentImageLimits, onStaged)
     }
     val compactShell = useShellSurface && PersonaTheme.style == AppStyle.Glass
     val adaptiveProbePage = "chat:${session.path}"
@@ -140,6 +139,7 @@ fun ChatComposer(
     val filesOnly = stringResource(R.string.chat_composer_files_only)
     val contextOnly = stringResource(R.string.chat_links_context_default)
     SideEffect {
+        state.longImageNote = longImageNote(resources)
         state.photosOnlyText = photosOnly
         state.videosOnlyText = videosOnly
         state.filesOnlyText = filesOnly
@@ -229,8 +229,7 @@ fun ChatComposer(
                                 state.attachments += attachment
                                 attachment.error?.let(onNotice)
                             } else {
-                                val scaled = withContext(Dispatchers.IO) { measurePhotoBytes(context, uri, limits) }
-                                photoCandidates += PhotoCandidate(attachment, scaled)
+                                photoCandidates += withContext(Dispatchers.IO) { pickedPhotoCandidate(context, attachment, uri, limits) }
                             }
                         }
                     } catch (e: CancellationException) { throw e }
@@ -243,7 +242,7 @@ fun ChatComposer(
                     val existing = refreshHeldPhotoSizes(context, state.attachments, limits) { id, bytes ->
                         state.updateAttachment(id) { if (it.scaledBytes == null) it.copy(scaledBytes = bytes) else it }
                     }
-                    val plan = planComposerPhotos(existing, photoCandidates, limits, canSpill = service != null)
+                    val plan = withContext(Dispatchers.IO) { planComposerPhotos(existing, photoCandidates, limits, canSpill = service != null) }
                     if (plan.added.isNotEmpty()) {
                         state.beginEdit()
                         state.attachments += plan.added

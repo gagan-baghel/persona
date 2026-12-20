@@ -8,18 +8,18 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 var (
-	agyConfigDirRe = regexp.MustCompile(`(?:^|\x00| )ANTIGRAVITY_CLI_CONFIG_DIR=([^\x00\n ]+)`)
-	agyHomeRe      = regexp.MustCompile(`(?:^|\x00| )HOME=([^\x00\n ]+)`)
+	agyConfigDirRe = lazyre.New(`(?:^|\x00| )ANTIGRAVITY_CLI_CONFIG_DIR=([^\x00\n ]+)`)
+	agyHomeRe      = lazyre.New(`(?:^|\x00| )HOME=([^\x00\n ]+)`)
 )
 
 // RootFromEnvBytes extracts ANTIGRAVITY_CLI_CONFIG_DIR or HOME/.gemini/antigravity-cli from

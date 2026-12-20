@@ -21,7 +21,7 @@ import { chooseManager, onManagerChoice, resetManagerChoice, shownManager } from
 import { currentRoster, managerOf, onRoster, resetRoster, setRoster } from "../lib/managers";
 import { href } from "../lib/router";
 import { connect, getState, reset, subscribe } from "../lib/store";
-import { type NavPage, useNavPages } from "./Sidebar";
+import { type NavPage, useNavPages } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 class FakeSocket {

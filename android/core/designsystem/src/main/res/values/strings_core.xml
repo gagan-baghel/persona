@@ -493,7 +493,13 @@
     <string name="designsystem_core_hub_too_old">The hub is too old; some features won’t work</string>
     <string name="designsystem_core_hub_updating">Hub updating: %1$s</string>
     <string name="designsystem_core_hub_auto_on">The hub updates itself when idle</string>
+    <string name="designsystem_core_hub_upgrade_blocked">Hub %1$s update is blocked: review details before updating</string>
     <string name="designsystem_core_hub_auto_paused">Auto-update paused for hub %1$s: some apps need an update</string>
+    <string name="designsystem_core_hub_client_compat_warning">Hub %1$s requires updating some apps first</string>
+    <plurals name="designsystem_core_hub_client_compat_warning_count">
+        <item quantity="one">Hub %2$s requires updating %1$d app first</item>
+        <item quantity="other">Hub %2$s requires updating %1$d apps first</item>
+    </plurals>
     <string name="designsystem_core_hub_available">Hub version %1$s is available</string>
     <string name="designsystem_core_hub_new_image">A new hub image %1$s is available</string>
     <string name="designsystem_core_not_measured">Not measured</string>

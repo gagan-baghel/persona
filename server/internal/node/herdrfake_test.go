@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
+	"github.com/nwverse/persona/server/internal/node/workspace/gitops"
 	"github.com/nwverse/persona/server/internal/osproc/osproctest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -529,7 +530,7 @@ func pollRepo(t *testing.T) string {
 	t.Helper()
 	cwd := physicalTempDir(t)
 	writeGitFile(t, filepath.Join(cwd, ".git", "HEAD"), "ref: refs/heads/main\n")
-	if got := awaitGitPlace(t, gitPlaces, cwd); got != (gitPlace{cwd, cwd, "main"}) {
+	if got := awaitGitPlace(t, gitops.GitPlaces, cwd); !got.EqualPlace(gitops.NewPlace(cwd, cwd, "main")) {
 		t.Fatalf("poll repository: %+v", got)
 	}
 	return cwd

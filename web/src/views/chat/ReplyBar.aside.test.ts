@@ -5,7 +5,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { initI18n, t } from "../../i18n";
 import { getQuotes } from "../../lib/drafts";
 import type { ChatActions } from "./chat-actions";
-import { sendToParentActions } from "./ReplyBar";
+import { sendToParentActions } from "../shell/chat/ReplyBar";
 
 const chat: ChatActions = { draftKey: "m/aside", canCompose: true, speaker: "Persona", title: "Side question", images: () => [] };
 

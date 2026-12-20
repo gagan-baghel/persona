@@ -4,6 +4,7 @@
 import { Suspense, lazy } from "react";
 import { t } from "../../i18n";
 import { resumeInTerminal, useResume } from "../../lib/agent-resume";
+import { lookupActiveDescriptor } from "../../lib/driver-store";
 import { sourceSubtitle } from "../../lib/format";
 import type { Session } from "../../lib/types";
 import { Button } from "../../ui/atoms";
@@ -61,7 +62,10 @@ export function CodexReadOnlyLine({
   onContinueConsumed?: () => void;
   onPendingChange?: (pending: boolean) => void;
 }) {
-  const claude = session.agent === "claude";
+  const live = lookupActiveDescriptor(session);
+  const claude = Boolean(session.capabilities?.claude_takeover)
+    || (session.capabilities?.takeover_kind ? session.capabilities.takeover_kind === "claude"
+      : live ? Boolean(live.takeover?.supported && live.takeover.kind === "claude") : session.agent === "claude");
   const takeover = session.capabilities?.claude_takeover;
   const reason = !visible ? "" : takeover && !takeover.can_resume ? claudeForkReason(takeover.reason)
     : stopped ? session.read_only_reason || t("chat-chatview.stopped_line") : sourceSubtitle(session) || t("chat-chatview.view_only");

@@ -2,9 +2,11 @@ package node
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/agentexec"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -100,23 +102,25 @@ func TestStoppedAgyPaneRowSaysNoCapabilities(t *testing.T) {
 	}
 }
 
-func TestAgyModeFlags(t *testing.T) {
-	for mode, want := range map[string]string{
-		"":               "",
-		"default":        "",
-		"acceptEdits":    " --mode accept-edits",
-		"auto":           " --mode auto",
-		proto.ModePlan:   " --mode plan",
-		proto.ModeBypass: " --dangerously-skip-permissions",
-	} {
-		if got := agyModeFlags(mode); got != want {
-			t.Errorf("agyModeFlags(%q) = %q, want %q", mode, got, want)
-		}
+// An undeclared kind the start gate cannot run keeps its historical wording but
+// is marked with the typed agentexec miss so callers reject it strongly. A known
+// family without a work-agent path keeps the exact plain error.
+func TestUnsupportedAgentTypeTyped(t *testing.T) {
+	err := unsupportedAgentTypeError("grok")
+	if !errors.Is(err, agentexec.ErrUnknownLauncher) {
+		t.Fatalf("error %v does not wrap ErrUnknownLauncher", err)
 	}
-	if got := agyStartMode(""); got != proto.ModeBypass {
-		t.Errorf("default start mode %q", got)
+	var unknown *agentexec.UnknownFamilyError
+	if !errors.As(err, &unknown) || unknown.Agent != "grok" {
+		t.Fatalf("error %v is not the typed UnknownFamilyError", err)
 	}
-	if got := agyStartMode("acceptEdits"); got != "acceptEdits" {
-		t.Errorf("named start mode %q", got)
+	if plain := unsupportedAgentTypeError("claude"); plain.Error() != `unsupported agent type "claude"` ||
+		errors.Is(plain, agentexec.ErrUnknownLauncher) {
+		t.Fatalf("known family must keep the exact plain error: %v", plain)
+	}
+	n := &Node{}
+	if _, err := n.startWorkAgentWithConfig(context.Background(), nil, "", "grok-launcher", "grok",
+		"", "", "", "", "", "", "", nil); !errors.Is(err, agentexec.ErrUnknownLauncher) {
+		t.Fatalf("start rejection %v is not typed", err)
 	}
 }

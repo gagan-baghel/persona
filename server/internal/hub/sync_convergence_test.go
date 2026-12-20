@@ -198,8 +198,8 @@ func TestSessionDeltasConvergeToTheList(t *testing.T) {
 		have := map[string][]byte{}
 		app := map[string]string{}
 		for _, s := range shown {
-			have[s.id] = s.raw
-			app[s.id] = string(s.raw)
+			have[s.ID] = s.Raw
+			app[s.ID] = string(s.Raw)
 		}
 		for step := range 200 {
 			mutate()
@@ -232,8 +232,8 @@ func TestSessionDeltasConvergeToTheList(t *testing.T) {
 				}
 			}
 			for _, s := range encodeSessions(list) {
-				if got, ok := app[s.id]; (ok || !s.history) && got != string(s.raw) {
-					t.Fatalf("seed %d step %d: session %s is %q on the app, %q on the machine", seed, step, s.id, got, s.raw)
+				if got, ok := app[s.ID]; (ok || !s.History) && got != string(s.Raw) {
+					t.Fatalf("seed %d step %d: session %s is %q on the app, %q on the machine", seed, step, s.ID, got, s.Raw)
 				}
 			}
 		}

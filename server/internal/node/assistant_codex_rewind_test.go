@@ -227,7 +227,6 @@ func TestCodexAssistantRewindRevertAndRollbackFallback(t *testing.T) {
 			n.ctxSent[sid] = map[string]string{"k": "v"}
 			n.mu.Unlock()
 			n.state.put(sid, sessionState{Cwd: asstDir, Launcher: "codex"})
-
 			f, err := n.file(sid)
 			if err != nil {
 				t.Fatal(err)
@@ -244,7 +243,6 @@ func TestCodexAssistantRewindRevertAndRollbackFallback(t *testing.T) {
 			if targetID == "" {
 				t.Fatalf("missing second ask item in rollout: %+v", itemsBefore)
 			}
-
 			// Rewind by target_item_id + expected_history.
 			res, err := n.rewind(context.Background(), sid, rewindOpts{
 				TargetItemID:    targetID,
@@ -268,7 +266,6 @@ func TestCodexAssistantRewindRevertAndRollbackFallback(t *testing.T) {
 			if publicPath != rollout || rawPath != "" {
 				t.Fatalf("rewind cached public path %q, raw path %q", publicPath, rawPath)
 			}
-
 			// Rewind first message too -> first_message=true.
 			itemsMid, _, _ := f.Page(0, 100)
 			if len(itemsMid) == 0 || strings.Contains(historyText(itemsMid), "second ask") {
@@ -284,7 +281,6 @@ func TestCodexAssistantRewindRevertAndRollbackFallback(t *testing.T) {
 			if resFirst["first_message"] != true {
 				t.Fatalf("expected first_message=true, got %+v", resFirst)
 			}
-
 			mu.Lock()
 			defer mu.Unlock()
 			wantRollback, wantFullReads := 0, 0
@@ -400,7 +396,6 @@ func TestRuntimeAssistantRewindRoutingAndUnsupportedRuntimeCaps(t *testing.T) {
 	}
 	n.ctxSent[agySID] = map[string]string{"k": "v"}
 	n.mu.Unlock()
-
 	rawReq, _ := json.Marshal(map[string]any{
 		"session_id":       agySID,
 		"target_item_id":   "2#0",
@@ -448,7 +443,6 @@ func TestRuntimeAssistantRewindRoutingAndUnsupportedRuntimeCaps(t *testing.T) {
 	if row, _, ok := n.runtimes.rowOf(otherSID); !ok || row.Capabilities == nil || row.Capabilities.Rewind == nil || *row.Capabilities.Rewind || row.Capabilities.EditInPlace {
 		t.Fatalf("expected unsupported runtime assistant rewind=false edit_in_place=false, got %+v", row.Capabilities)
 	}
-
 	badReq, _ := json.Marshal(map[string]any{
 		"session_id": otherSID,
 		"prompt":     "hi",
@@ -752,8 +746,7 @@ func TestCodexRewindAfterNonAuthoredInputs(t *testing.T) {
 	})
 }
 
-// TestFakeCodexRewindAppServer is a helper process invoked via PATH=bin/codex for
-// TestCodexAssistantRewindResumesIdleWithPersistedExecution.
+// TestFakeCodexRewindAppServer is a helper process invoked via PATH=bin/codex for TestCodexAssistantRewindResumesIdleWithPersistedExecution.
 func TestFakeCodexRewindAppServer(t *testing.T) {
 	thread := os.Getenv("PERSONA_FAKE_CODEX_REWIND_THREAD")
 	if thread == "" {

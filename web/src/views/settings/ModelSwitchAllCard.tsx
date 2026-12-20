@@ -120,6 +120,8 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
   const [acrossBusy, setAcrossBusy] = useState(false);
   const legacyBackgroundConfirmed = options.legacyBackgroundConfirmed;
   const requestGeneration = useRef(0);
+  // Bumped only when the page's Manager changes: an Undo receipt belongs to the Manager that wrote the switch.
+  const managerGeneration = useRef(0);
   const invalidateRequests = useCallback(() => { requestGeneration.current += 1; }, []);
 
   useEffect(() => {
@@ -155,6 +157,7 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
 
   useLayoutEffect(() => {
     // Switching Assistant Managers invalidates cached sources, advertised capabilities, options, and results.
+    managerGeneration.current += 1;
     invalidateRequests();
     setSources(null);
     setBalancedSupported(false);
@@ -199,7 +202,11 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
 
   const source = sources?.find((s) => s.provider === provider);
   const efforts = useMemo(() => source?.models.find((m) => m.id === model)?.efforts ?? [], [source, model]);
+  // The choice is locked while Apply is in flight: the write already carries it, and changing it would only make the
+  // panel disagree with what the hub is writing.
+  const choiceLocked = busy === "apply";
   const choose = (next: () => void) => {
+    if (choiceLocked) return;
     invalidateRequests();
     next();
     setPreview(null);
@@ -305,11 +312,17 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
   async function runApply() {
     if (!canApply || !preview || (needsLegacyBackgroundConfirmation && !legacyBackgroundConfirmed)) return;
     const generation = ++requestGeneration.current;
+    const managerScope = managerGeneration.current;
     setBusy("apply"); setError(""); setUndoError("");
     try {
       const result = await switchAllModels(request(false, revision), manager);
+      // The hub has written the switch: keep its Undo receipt and reload the catalog even when the panel was closed
+      // (or closed and reopened) meanwhile. Only a change of Manager drops it, as its receipt belongs to the old one.
+      if (managerGeneration.current !== managerScope) return;
+      setApplied(result);
+      void onChanged();
       if (requestGeneration.current !== generation) return;
-      setApplied(result); setPreview(null); setPreviewReplacesBalanced(false); setBusy(""); setOpen(false); void onChanged();
+      setPreview(null); setPreviewReplacesBalanced(false); setBusy(""); setOpen(false);
     } catch (e) {
       if (requestGeneration.current === generation) await fail(e, generation);
     } finally {
@@ -387,7 +400,7 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
 
   const check = (key: keyof Options, label: string, hint?: string, testId: string = key) => (
     <label className="flex items-start gap-2 py-1 text-meta text-ink">
-      <input type="checkbox" className="mt-1" checked={options[key]} data-testid={`switch-all-${testId}`}
+      <input type="checkbox" className="mt-1" checked={options[key]} disabled={choiceLocked} data-testid={`switch-all-${testId}`}
         onChange={(e) => choose(() => setOptions((o) => ({ ...o, [key]: e.target.checked })))} />
       <span className="min-w-0">
         {label}
@@ -411,7 +424,7 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
           {(["single", "balanced"] as const).map((nextMode) => {
             const active = mode === nextMode;
             return (
-              <button key={nextMode} type="button" role="radio" aria-checked={active} data-testid={`switch-all-mode-${nextMode}`}
+              <button key={nextMode} type="button" role="radio" aria-checked={active} data-testid={`switch-all-mode-${nextMode}`} disabled={choiceLocked}
                 className={`rounded-control px-2.5 py-1 text-submeta font-medium transition-colors ${active ? "bg-surface text-ink shadow-sm" : "text-ink-3 hover:text-ink"}`}
                 onClick={() => choose(() => setMode(nextMode))}>
                 {t(`settings-modelconfiguration.switch_all_mode_${nextMode}`)}
@@ -423,7 +436,7 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
       {sources && !isBalanced && (
         <div className="grid gap-2 sm:grid-cols-3">
           <select aria-label={t("settings-modelconfiguration.switch_all_source")} data-testid="switch-all-source" className={pickerInputClass}
-            value={provider} onChange={(e) => choose(() => { setProvider(e.target.value); setModel(""); setEffort(""); })}>
+            value={provider} disabled={choiceLocked} onChange={(e) => choose(() => { setProvider(e.target.value); setModel(""); setEffort(""); })}>
             <option value="">{t("settings-modelconfiguration.switch_all_pick_source")}</option>
             {(["launcher", "managed", "api"] as const).map((group) => {
               const list = sources.filter((s) => s.group === group);
@@ -439,12 +452,12 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
             })}
           </select>
           <select aria-label={t("settings-modelconfiguration.switch_all_model")} data-testid="switch-all-model" className={pickerInputClass}
-            value={model} disabled={!source} onChange={(e) => choose(() => { setModel(e.target.value); setEffort(""); })}>
+            value={model} disabled={!source || choiceLocked} onChange={(e) => choose(() => { setModel(e.target.value); setEffort(""); })}>
             <option value="">{t("settings-modelconfiguration.switch_all_source_default")}</option>
             {source?.models.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
           </select>
           <select aria-label={t("settings-modelconfiguration.switch_all_effort")} data-testid="switch-all-effort" className={pickerInputClass}
-            value={effort} disabled={!source} onChange={(e) => choose(() => setEffort(e.target.value))}>
+            value={effort} disabled={!source || choiceLocked} onChange={(e) => choose(() => setEffort(e.target.value))}>
             <option value="">{t("settings-modelconfiguration.switch_all_keep_effort")}</option>
             {efforts.map((level) => <option key={level} value={level}>{level}</option>)}
           </select>
@@ -463,7 +476,7 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
                   {list.map((s) => {
                     const picked = balancedPicks.find((p) => p.provider === s.provider);
                     const checked = Boolean(picked);
-                    const disabled = s.health === "down" || (!checked && balancedPicks.length >= 3);
+                    const disabled = choiceLocked || s.health === "down" || (!checked && balancedPicks.length >= 3);
                     const status = sourceStatus(s);
                     return (
                       <li key={s.provider} className="py-1.5">
@@ -481,7 +494,7 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
                           <div className="mt-1.5 pl-6">
                             <select aria-label={`${s.name} ${t("settings-modelconfiguration.switch_all_model")}`}
                               data-testid={`switch-all-balanced-model-${s.provider}`} className={pickerInputClass}
-                              value={picked?.model ?? ""} onChange={(e) => setBalancedModel(s.provider, e.target.value)}>
+                              value={picked?.model ?? ""} disabled={choiceLocked} onChange={(e) => setBalancedModel(s.provider, e.target.value)}>
                               <option value="">{t("settings-modelconfiguration.switch_all_source_default")}</option>
                               {s.models.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
                             </select>
@@ -528,7 +541,7 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
         ) : (
           <>
             <label className="flex items-start gap-2 py-1 text-meta text-ink">
-              <input type="checkbox" className="mt-1" checked={options.includeTiers} data-testid="switch-all-includeTiers"
+              <input type="checkbox" className="mt-1" checked={options.includeTiers} disabled={choiceLocked} data-testid="switch-all-includeTiers"
                 onChange={(e) => choose(() => setOptions((o) => ({
                   ...o,
                   includeTiers: e.target.checked,
@@ -539,7 +552,7 @@ export function ModelSwitchAllCard({ manager, revision, onChanged }: { manager?:
             <label className={`ml-6 flex items-start gap-2 py-1 text-meta ${options.includeTiers ? "text-ink" : "text-ink-3 opacity-60"}`}>
               <input type="checkbox" className="mt-1 shrink-0"
                 checked={options.includeTiers && options.replaceBalancedTiers}
-                disabled={!options.includeTiers}
+                disabled={!options.includeTiers || choiceLocked}
                 data-testid="switch-all-replaceBalancedTiers"
                 onChange={(e) => choose(() => setOptions((o) => ({ ...o, replaceBalancedTiers: e.target.checked })))} />
               <span className="min-w-0">

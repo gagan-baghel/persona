@@ -9,12 +9,11 @@ import (
 	"net/http"
 	"path"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/hub/artifactcsp"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/pageruntime"
 	"github.com/nwverse/persona/server/internal/publicpage"
@@ -34,120 +33,6 @@ func newArtifactToken() (raw string, tokenHash string, err error) {
 	}
 	raw = base64.RawURLEncoding.EncodeToString(b[:])
 	return raw, hashToken(raw), nil
-}
-
-func isWellFormedArtifactToken(tok string) bool {
-	if len(tok) != 43 {
-		return false
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(tok)
-	return err == nil && len(raw) == 32 && base64.RawURLEncoding.EncodeToString(raw) == tok
-}
-
-type artifactBucket struct {
-	credit       float64
-	at, timeSeen time.Time
-}
-
-// artifactIngress rate-limits public artifact opens without tripping on normal
-// multi-file subresource bursts (JS/CSS/images/fonts).
-type artifactIngress struct {
-	mu      sync.Mutex
-	buckets map[string]artifactBucket
-	active  int
-}
-
-func (a *artifactIngress) enter(remoteAddr, tokenHash string, isHTML bool, limits ArtifactsLimitsConfig, now time.Time) (func(), bool) {
-	limits = limits.effective()
-	ipKey := shareSourceKey(remoteAddr)
-
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.buckets == nil {
-		a.buckets = map[string]artifactBucket{}
-	}
-	for k, b := range a.buckets {
-		if now.Sub(b.timeSeen) > 5*time.Minute {
-			delete(a.buckets, k)
-		}
-	}
-	if a.active >= 64 {
-		return nil, false
-	}
-	prepare := func(key string, ratePerSec, burst float64) (artifactBucket, bool) {
-		b, ok := a.buckets[key]
-		if !ok {
-			b = artifactBucket{credit: burst, at: now}
-		}
-		if elapsed := now.Sub(b.at); elapsed > 0 {
-			b.credit = min(burst, b.credit+elapsed.Seconds()*ratePerSec)
-		}
-		b.at, b.timeSeen = now, now
-		return b, ok
-	}
-	store := func(key string, b artifactBucket, existed bool, keepKey string) {
-		if !existed && len(a.buckets) >= 8192 {
-			var oldest string
-			var at time.Time
-			for k, v := range a.buckets {
-				if k == keepKey {
-					continue
-				}
-				if oldest == "" || v.timeSeen.Before(at) {
-					oldest, at = k, v.timeSeen
-				}
-			}
-			if oldest != "" {
-				delete(a.buckets, oldest)
-			}
-		}
-		a.buckets[key] = b
-	}
-
-	if isHTML {
-		ipKeyFull := "html:ip:" + ipKey
-		ipRate := float64(limits.RateLimitIPPerMin) / 60.0
-		ipBurst := max(10.0, float64(limits.RateLimitIPPerMin)/4.0)
-		ipB, ipExisted := prepare(ipKeyFull, ipRate, ipBurst)
-		if ipB.credit < 1 {
-			store(ipKeyFull, ipB, ipExisted, "")
-			return nil, false
-		}
-		if tokenHash != "" {
-			tokKeyFull := "html:tok:" + tokenHash
-			tokRate := float64(limits.RateLimitTokenPerMin) / 60.0
-			tokBurst := max(15.0, float64(limits.RateLimitTokenPerMin)/4.0)
-			tokB, tokExisted := prepare(tokKeyFull, tokRate, tokBurst)
-			if tokB.credit < 1 {
-				store(tokKeyFull, tokB, tokExisted, "")
-				return nil, false
-			}
-			ipB.credit--
-			tokB.credit--
-			store(ipKeyFull, ipB, ipExisted, "")
-			store(tokKeyFull, tokB, tokExisted, ipKeyFull)
-		} else {
-			ipB.credit--
-			store(ipKeyFull, ipB, ipExisted, "")
-		}
-	} else {
-		// Subresources do not consume the HTML page-open bucket; guard with a generous safety ceiling.
-		assetKeyFull := "asset:ip:" + ipKey
-		b, existed := prepare(assetKeyFull, 20.0, 200.0)
-		if b.credit < 1 {
-			store(assetKeyFull, b, existed, "")
-			return nil, false
-		}
-		b.credit--
-		store(assetKeyFull, b, existed, "")
-	}
-
-	a.active++
-	return func() {
-		a.mu.Lock()
-		a.active--
-		a.mu.Unlock()
-	}, true
 }
 
 func artifactUnavailableHeaders(w http.ResponseWriter) {
@@ -202,7 +87,7 @@ func (h *Hub) artifactsDispatcher(next http.Handler) http.Handler {
 				artifactNotFound(w, r)
 				return
 			}
-			if r.Method != http.MethodGet && r.Method != http.MethodHead && !artifactPublishingWriteRoute(r) {
+			if r.Method != http.MethodGet && r.Method != http.MethodHead && !artifactrules.PublishingWriteRoute(r) {
 				artifactNotFound(w, r)
 				return
 			}
@@ -227,7 +112,7 @@ func (h *Hub) artifactsDispatcher(next http.Handler) http.Handler {
 			var internalPrefix, rest string
 			if tail, ok := strings.CutPrefix(r.URL.Path, "/s/"); ok && r.URL.RawPath == "" {
 				if !strings.Contains(tail, "/") {
-					if isWellFormedArtifactToken(tail) {
+					if artifactrules.WellFormedToken(tail) {
 						w.Header().Set("Cache-Control", "no-store")
 						w.Header().Set("Referrer-Policy", "no-referrer")
 						w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -241,7 +126,7 @@ func (h *Hub) artifactsDispatcher(next http.Handler) http.Handler {
 				rest = tail
 			} else if tail, ok := strings.CutPrefix(r.URL.Path, "/p/"); ok && r.URL.RawPath == "" {
 				if !strings.Contains(tail, "/") {
-					if isWellFormedArtifactToken(tail) {
+					if artifactrules.WellFormedToken(tail) {
 						w.Header().Set("Cache-Control", "no-store")
 						w.Header().Set("Referrer-Policy", "no-referrer")
 						w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -260,7 +145,7 @@ func (h *Hub) artifactsDispatcher(next http.Handler) http.Handler {
 
 			isPreview := internalPrefix == publicArtifactPreviewPrefix
 			_, rel, _ := strings.Cut(rest, "/")
-			if !artifactPublishingMethodAllowed(r.Method, rel, isPreview) {
+			if !artifactrules.PublishingMethodAllowed(r.Method, rel, isPreview) {
 				artifactNotFound(w, r)
 				return
 			}
@@ -269,9 +154,9 @@ func (h *Hub) artifactsDispatcher(next http.Handler) http.Handler {
 			r2.URL.Path = internalPrefix + rest
 			r2.URL.RawPath = ""
 			r2.Header.Del("Authorization")
-			if !isPreview && isArtifactPlatformPath(rel) {
+			if !isPreview && artifactrules.PlatformPath(rel) {
 				// Only the owner's sign-in cookie, and only on the platform routes; files never see a cookie.
-				onlyArtifactOwnerCookie(r2.Header, canonOrigin)
+				artifactrules.OnlyOwnerCookie(r2.Header, canonOrigin)
 			} else {
 				r2.Header.Del("Cookie")
 			}
@@ -337,7 +222,7 @@ func (h *Hub) serveCenterArtifact(w http.ResponseWriter, r *http.Request, isPrev
 		return
 	}
 	token, rel, hasSlash := strings.Cut(rest, "/")
-	if !hasSlash || !isWellFormedArtifactToken(token) {
+	if !hasSlash || !artifactrules.WellFormedToken(token) {
 		artifactNotFound(w, r)
 		return
 	}
@@ -345,7 +230,7 @@ func (h *Hub) serveCenterArtifact(w http.ResponseWriter, r *http.Request, isPrev
 		artifactNotFound(w, r)
 		return
 	}
-	if isArtifactPlatformPath(rel) {
+	if artifactrules.PlatformPath(rel) {
 		h.serveArtifactPlatform(w, r, isPreview, token, rel)
 		return
 	}
@@ -357,7 +242,9 @@ func (h *Hub) serveCenterArtifact(w http.ResponseWriter, r *http.Request, isPrev
 	now := time.Now().UTC()
 	tokenHash := hashToken(token)
 	isHTML := isArtifactHTMLRequestPath(rel)
-	release, allowed := h.artifacts.ingress.enter(r.RemoteAddr, tokenHash, isHTML, h.artifactLimits(), now)
+	limits := h.artifactLimits()
+	release, allowed := h.artifacts.ingress.Enter(r.RemoteAddr, tokenHash, isHTML,
+		artifactrules.NewIngressLimits(limits.RateLimitIPPerMin, limits.RateLimitTokenPerMin), now)
 	if !allowed {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Retry-After", "15")
@@ -425,7 +312,7 @@ func (h *Hub) serveCenterArtifact(w http.ResponseWriter, r *http.Request, isPrev
 	} else if strings.HasSuffix(targetRel, "/") {
 		targetRel += "index.html"
 	}
-	cleaned, err := cleanArtifactRelPath(targetRel)
+	cleaned, err := artifactrules.CleanRelPath(targetRel)
 	if err != nil {
 		artifactNotFound(w, r)
 		return
@@ -454,7 +341,7 @@ func (h *Hub) serveCenterArtifact(w http.ResponseWriter, r *http.Request, isPrev
 	if isPreview {
 		frameAncestors = h.artifactPreviewFrameAncestors()
 	}
-	csp := artifactcsp.Build(sitePrefix, networkLevel, allowDownloads, h.artifactCDNHosts(), frameAncestors, isPreview)
+	csp := artifactrules.BuildCSP(sitePrefix, networkLevel, allowDownloads, h.artifactCDNHosts(), frameAncestors, isPreview)
 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -475,9 +362,9 @@ func (h *Hub) serveCenterArtifact(w http.ResponseWriter, r *http.Request, isPrev
 
 	if strings.HasPrefix(string(matched.ContentType), "text/html") {
 		if isPreview {
-			body = injectArtifactRuntime(body, pageruntime.PreviewNamespace(token), publicMount+token+"/", true)
+			body = artifactrules.InjectRuntime(body, pageruntime.PreviewNamespace(token), publicMount+token+"/", true)
 		} else {
-			body = injectArtifactRuntime(body, pageruntime.Namespace(artifactID), publicMount+token+"/", false)
+			body = artifactrules.InjectRuntime(body, pageruntime.Namespace(artifactID), publicMount+token+"/", false)
 		}
 	}
 	if !isPreview && h.cfg != nil && h.cfg.Artifacts != nil && h.cfg.Artifacts.Banner &&

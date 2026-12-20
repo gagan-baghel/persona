@@ -1,3 +1,5 @@
+//go:build !node_shard || node_cursoracp
+
 package node
 
 import (
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -146,12 +149,12 @@ func TestCursorACPImageOnlyAndTextImagePersistenceAndReplay(t *testing.T) {
 	// Verify persisted image files exist on disk under .persona-acp-images.
 	// runOnePrompt appends the user item under s.mu before persisting the image
 	// file synchronously, so poll for the file rather than racing on os.Stat.
-	firstImgFile := filepath.Join(cursorACPSessionsRoot(home), uuid, ".persona-acp-images", imageItem.Image.Version+".json")
+	firstImgFile := filepath.Join(cursor.ECursorACPSessionsRoot(home), uuid, ".persona-acp-images", imageItem.Image.Version+".json")
 	waitCursorACPCondition(t, 5*time.Second, func() bool {
 		_, err := os.Stat(firstImgFile)
 		return err == nil
 	})
-	imgFile := filepath.Join(cursorACPSessionsRoot(home), uuid, ".persona-acp-images", secondImgItem.Image.Version+".json")
+	imgFile := filepath.Join(cursor.ECursorACPSessionsRoot(home), uuid, ".persona-acp-images", secondImgItem.Image.Version+".json")
 	waitCursorACPCondition(t, 5*time.Second, func() bool {
 		_, err := os.Stat(imgFile)
 		return err == nil
@@ -209,7 +212,7 @@ func TestCursorACPImageOnlyAndTextImagePersistenceAndReplay(t *testing.T) {
 
 func TestCursorACPNilProcGuardNoPanic(t *testing.T) {
 	// 1. Nil receiver guards on cursorACPProc must return errors / false without panicking.
-	var nilProc *cursorACPProc
+	var nilProc *cursor.ECursorACPProc
 	if err := nilProc.Call(context.Background(), "session/prompt", nil, nil); err == nil {
 		t.Fatal("expected error from (*cursorACPProc)(nil).Call, got nil")
 	}
@@ -234,7 +237,7 @@ func TestCursorACPNilProcGuardNoPanic(t *testing.T) {
 			}
 		}
 	}()
-	b := newCursorACPBridge(t.TempDir(), c2, func(string, ...any) {})
+	b := cursor.ENewCursorACPBridge(t.TempDir(), c2, func(string, ...any) {})
 
 	closedSession := newCursorSessionForTest("cursor-cli-closed-test", "closed-test", proto.StatusWorking, true, nil)
 	b.RunOnePromptForTest(context.Background(), closedSession, newCursorQueuedPromptForTest("hello"), false)
@@ -286,7 +289,7 @@ func TestCursorACPNilProcGuardNoPanic(t *testing.T) {
 	// 4. runOnePrompt end-to-end when the subprocess has already closed (not explicitly
 	//    closed/canceled): proc.Call returns the process-closed error and records one
 	//    visible assistant error item with non-empty stopCause and turnErrorKind.
-	deadProc := newCursorProcForTest(true, errCursorACPProcUnavailable, make(chan struct{})) // simulates process dying right after ensureLoaded check
+	deadProc := newCursorProcForTest(true, cursor.EErrCursorACPProcUnavailable, make(chan struct{})) // simulates process dying right after ensureLoaded check
 	deadSession := newCursorSessionForTest("cursor-cli-dead-proc-test", "dead-proc-test", proto.StatusIdle, false, deadProc)
 	cursorSessionSetLoaded(deadSession, true)
 	b.RunOnePromptForTest(context.Background(), deadSession, newCursorQueuedPromptForTest("ping"), true)

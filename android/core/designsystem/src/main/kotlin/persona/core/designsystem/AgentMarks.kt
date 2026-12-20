@@ -57,6 +57,7 @@ data class AgentMarkSpec(
     val surface: AgentSurface?,
     val hostingEngine: HostingEngine? = null,
     val directApi: Boolean = false,
+    val glyph: String? = null,
 )
 
 /** The agents whose own mark the design system draws. */
@@ -176,9 +177,12 @@ internal fun JAgentMarkGlyph(spec: AgentMarkSpec, size: Dp) {
         val tile = size * TileShare
         // The initial is the mark artwork, so it fits its tile even at maximum text size.
         val letterSize = with(LocalDensity.current) { (tile * LetterScale).toSp() }
+        val initial = spec.glyph?.trim()?.firstOrNull()?.uppercase()
+            ?: spec.name.firstOrNull { it.isLetterOrDigit() }?.uppercase()
+            ?: "?"
         Box(Modifier.size(tile).clip(RoundedCornerShape(BadgeCorner)).background(palette.surfaceStrong), contentAlignment = Alignment.Center) {
             Text(
-                spec.name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?", color = palette.ink2, maxLines = 1,
+                initial, color = palette.ink2, maxLines = 1,
                 style = PersonaTheme.type.label.copy(fontWeight = FontWeight.SemiBold,
                     fontSize = letterSize, lineHeight = letterSize),
             )

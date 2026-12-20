@@ -19,8 +19,8 @@ import { stateName } from "../../lib/state-labels";
 import { applyCompleteSessions, reset } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
 import type { Machine, Session } from "../../lib/types";
-import { Composer, type Outgoing } from "./Composer";
-import type { MentionSource } from "./ComposerPanel";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
+import type { MentionSource } from "../shell/chat/ComposerPanel";
 import { changeComposerField, composerField, composerFieldText } from "./composer-test-field";
 
 const MOCK_SKILLS = [

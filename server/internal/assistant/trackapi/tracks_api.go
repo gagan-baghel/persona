@@ -11,6 +11,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/infoaccess"
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor"
+	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistant/trackdispatch"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -53,6 +56,25 @@ func (c *Component) Routes() {
 	c.host.Handle("GET /api/v1/assistant/track-kinds", c.trackKindList)
 	c.host.Handle("POST /api/v1/assistant/track-kinds", c.trackKindCreate)
 	c.host.Handle("PUT /api/v1/assistant/track-kinds/{slug}", c.trackKindChange)
+	c.messageRoutes()
+
+	// Discussion anchors are user-only even for extensions holding the spaces scope: extwire/spaces_scopes.go
+	// deliberately does not name these routes.
+	anchors := spaceanchor.NewHTTP(
+		func() any { return c.host.Store() },
+		func(ctx context.Context, slug string) (spaceanchor.Space, bool) {
+			e, ok := c.host.Track(ctx, slug)
+			if !ok || e.Archived() || e.Builtin() {
+				return spaceanchor.Space{}, false
+			}
+			p := spaceprofileadapt.FromConfig(e.Slug(), "", e.Config(), "")
+			return spaceanchor.Space{Slug: e.Slug(), Title: cmp.Or(e.Title(), e.Slug()),
+				Projects: p.Projects, ContextMode: p.ContextMode}, true
+		},
+		infoaccess.UserOnly, c.host.Logf)
+	c.host.Handle("GET /api/v1/assistant/tracks/{slug}/anchors", anchors.ServeHTTP)
+	c.host.Handle("PUT /api/v1/assistant/tracks/{slug}/anchors/{id}", anchors.ServeHTTP)
+	c.host.Handle("DELETE /api/v1/assistant/tracks/{slug}/anchors/{id}", anchors.ServeHTTP)
 }
 
 // WireTrack is e as the apps see it.
@@ -170,7 +192,7 @@ func (c *Component) trackCreate(w http.ResponseWriter, r *http.Request) {
 	row := db.Track{Slug: in.Slug, Kind: kind.Slug(), Title: strings.TrimSpace(in.Title), Icon: in.Icon, Description: in.Description,
 		DefaultCategories: cats, Template: template, ConfigOverride: override, DirName: c.host.DefaultTrackDir(in.Slug)}
 	err = st.InsertTrack(ctx, row)
-	c.host.TracksChanged()
+	c.host.TracksChanged("", "")
 	if err != nil {
 		supervisionstore.WriteError(w, err)
 		return
@@ -189,24 +211,30 @@ func (c *Component) trackChange(w http.ResponseWriter, r *http.Request) {
 	if !c.host.SpacesWriter(w, r) {
 		return
 	}
-	slug := r.PathValue("slug")
+	requested := r.PathValue("slug")
 	var in assistantwire.TrackChange
 	if !decodeTrackBody(w, r, &in) {
 		return
 	}
 	ctx := r.Context()
-	e, ok := c.host.Track(ctx, slug)
-	if !ok {
+	e, ok := c.host.Track(ctx, requested)
+	if !ok || e == nil {
 		// A row left out (its kind not enabled, or not valid here) is not changed through this API either.
 		apierr.Write(w, http.StatusNotFound, db.ErrTrackNotFound)
 		return
 	}
+	// Use one registry identity for the write and its notification. Never accept a fallback or an alias.
+	slug := e.Slug()
+	if slug == "" || slug != requested || (!e.Builtin() && !identity.ValidTrackSlug(slug)) {
+		apierr.Write(w, http.StatusNotFound, db.ErrTrackNotFound)
+		return
+	}
 	if e.Builtin() {
-		if status, err := trackdispatch.UpdateBuiltin(ctx, c.host.Store(), e.Slug(), e.Revision(), in); err != nil {
+		if status, err := trackdispatch.UpdateBuiltin(ctx, c.host.Store(), slug, e.Revision(), in); err != nil {
 			apierr.Write(w, status, err)
 			return
 		}
-		c.host.TracksChanged()
+		c.host.TracksChanged("", "")
 		c.answerTrack(ctx, w, slug, http.StatusOK)
 		return
 	}
@@ -214,7 +242,7 @@ func (c *Component) trackChange(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusConflict, db.ErrTrackRevision)
 		return
 	}
-	row := db.Track{Slug: e.Slug(), Title: e.Title(), Icon: e.Icon(), Description: e.Description(), DefaultCategories: e.DefaultCategories(),
+	row := db.Track{Slug: slug, Title: e.Title(), Icon: e.Icon(), Description: e.Description(), DefaultCategories: e.DefaultCategories(),
 		Template: e.Template(), ConfigOverride: e.Override(), ArchivedAt: e.ArchivedAt()}
 	row = trackdispatch.ApplyEdit(row, in)
 	if err := c.checkTrackText(row.Title, row.Description, row.Icon); err != nil {
@@ -259,11 +287,12 @@ func (c *Component) trackChange(w http.ResponseWriter, r *http.Request) {
 	} else {
 		_, err = st.UpdateTrack(ctx, row, in.Revision)
 	}
-	c.host.TracksChanged()
 	if err != nil {
+		c.host.TracksChanged("", "")
 		supervisionstore.WriteError(w, err)
 		return
 	}
+	c.host.TracksChanged(e.Slug(), "")
 	c.answerTrack(ctx, w, slug, http.StatusOK)
 }
 
@@ -323,7 +352,7 @@ func (c *Component) trackKindCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	err = st.InsertTrackKind(ctx, db.TrackKind{Slug: in.Slug, Title: strings.TrimSpace(in.Title), Config: raw})
-	c.host.TracksChanged()
+	c.host.TracksChanged("", "")
 	if err != nil {
 		supervisionstore.WriteError(w, err)
 		return
@@ -387,11 +416,12 @@ func (c *Component) trackKindChange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, err = st.UpdateTrackKind(ctx, db.TrackKind{Slug: slug, Title: title, Config: raw}, in.Revision)
-	c.host.TracksChanged()
 	if err != nil {
+		c.host.TracksChanged("", "")
 		supervisionstore.WriteError(w, err)
 		return
 	}
+	c.host.TracksChanged("", slug)
 	c.answerKind(ctx, w, slug, http.StatusOK)
 }
 

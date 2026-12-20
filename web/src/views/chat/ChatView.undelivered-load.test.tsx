@@ -34,7 +34,7 @@ vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" })
 import { Suspense } from "react";
 import { initI18n, t } from "../../i18n";
 import { PageBoundary } from "../PageBoundary";
-import { ChatView as Chat } from "./ChatView";
+import { ChatView as Chat } from "../shell/chat/ChatView";
 const chunk = vi.hoisted(() => {
   let reject!: (error: Error) => void;
   const pending = new Promise<never>((_, no) => { reject = no; });

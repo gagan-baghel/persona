@@ -67,7 +67,7 @@ func (n *Node) ensureCodexHooks(homes []string) {
 		return nil
 	}
 	for _, home := range homes {
-		if n.codexDirBlocked(home) {
+		if n.codexDirBlocked(home) || n.codexTemporaryHome(home) {
 			continue
 		}
 		codexHookHomes.probe(home, time.Now().Add(codexHomeScanWait), func() []string { return install(home) })
@@ -78,10 +78,6 @@ func personaCodexHook(raw json.RawMessage) bool { return codexhooks.IsPersonaHoo
 
 func installCodexHooks(path, command string) (bool, error) {
 	return codexhooks.InstallHooks(path, command)
-}
-
-func replaceCodexHookGroups(groups []json.RawMessage, want json.RawMessage) []json.RawMessage {
-	return codexhooks.ReplaceHookGroups(groups, want)
 }
 
 type codexHookState struct {
@@ -177,7 +173,7 @@ func (n *Node) handleCodexHook(req sockRequest) bool {
 	n.mu.Unlock()
 	if !subagent && req.Pane != "" {
 		if sig, ok := n.watcherSignal(host.ParsePane(req.Pane).Kind); ok {
-			sig.poke(false)
+			sig.Poke(false)
 		}
 	}
 	n.notifyCodex()

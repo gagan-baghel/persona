@@ -296,14 +296,37 @@ func clipComposeRunes(s string, maxRunes int) string {
 func FormatAsyncPendingMessageSendJSON(cardID string) string {
 	raw, _ := json.Marshal(struct {
 		Pending         bool   `json:"pending"`
+		InteractionID   string `json:"interaction_id"`
 		PendingActionID string `json:"pending_action_id"`
 		Status          string `json:"status"`
 		Message         string `json:"message"`
 	}{
 		Pending:         true,
+		InteractionID:   cardID,
 		PendingActionID: cardID,
 		Status:          "pending_approval",
-		Message:         "Approval card is being prepared and will be posted for owner confirmation. Do not retry message_send; a later message will report the owner's decision.",
+		Message:         "Approval card is being prepared and will be posted for owner confirmation. Do not retry message_send; a later message will report the owner's decision, or withdraw it with ask_user_withdraw if obsolete.",
+	})
+	return string(raw)
+}
+
+// FormatCoalescedPendingMessageSendJSON builds the coalesced non-blocking JSON response when
+// a same-origin active message_send card with identical target and payload already exists.
+func FormatCoalescedPendingMessageSendJSON(cardID string) string {
+	raw, _ := json.Marshal(struct {
+		Pending         bool   `json:"pending"`
+		InteractionID   string `json:"interaction_id"`
+		PendingActionID string `json:"pending_action_id"`
+		Status          string `json:"status"`
+		Coalesced       bool   `json:"coalesced"`
+		Message         string `json:"message"`
+	}{
+		Pending:         true,
+		InteractionID:   cardID,
+		PendingActionID: cardID,
+		Status:          "pending_approval",
+		Coalesced:       true,
+		Message:         "An identical message_send approval card is already pending for owner confirmation. Do not retry message_send; wait for the owner's decision or withdraw it with ask_user_withdraw if obsolete.",
 	})
 	return string(raw)
 }
@@ -398,6 +421,64 @@ func ResolveMessageSendOptionForApproval(prepOptions []assistantwire.InboxOutbou
 		}
 	}
 	return chosen, nil
+}
+
+// ApplyFrozenMessageSendText applies a composed rewrite when frozen changed the baseline editable text,
+// returning the updated wire text, prepared message, and whether the compose rewrite applied.
+func ApplyFrozenMessageSendText(
+	prepared outboundtext.Message,
+	mentions []outboundtext.Mention,
+	origText string,
+	composed bool,
+	finalText string,
+) (string, outboundtext.Message, bool) {
+	if composed && finalText != prepared.EditableText {
+		if updatedPrep, wire, ok := ApplyComposedMessageSendText(prepared, mentions, finalText); ok {
+			return wire, updatedPrep, true
+		}
+	}
+	return origText, prepared, false
+}
+
+// PrepareMessageSendValidated validates message_send basics, brief fields, purpose, and text/mentions,
+// returning normalized brief values, lintSource, prepared text, and bot-group standing-grant flags.
+func PrepareMessageSendValidated(
+	channel, target, text, key, replyTo string,
+	replyInThread bool,
+	sourceAccount, msgType, singleAsk string,
+	sourceFacts []string,
+	priorThreadRef, purposeRaw string,
+	mentions []outboundtext.Mention,
+) (
+	normMsgType, normSingleAsk string,
+	normFacts []string,
+	normPriorRef string,
+	purpose visiblewrite.IntentPurpose,
+	lintSource string,
+	prepared outboundtext.Message,
+	plainBotGroup, standingBotGroup bool,
+	err error,
+) {
+	if err = ValidateMessageSendBasics(channel, target, text, key, replyTo, replyInThread, sourceAccount); err != nil {
+		return
+	}
+	if normMsgType, normSingleAsk, normFacts, normPriorRef, err = ValidateAndNormalizeBrief(msgType, singleAsk, sourceFacts, priorThreadRef); err != nil {
+		return
+	}
+	if purpose, err = ValidateMessageSendPurpose(purposeRaw); err != nil {
+		return
+	}
+	lintSource = BuildLintSource(normFacts)
+	if prepared, err = outboundtext.Prepare(text, mentions); err != nil {
+		return
+	}
+	if strings.TrimSpace(prepared.WireText) == "" || len(prepared.WireText) > outboundtext.MaxMessageBytes {
+		err = errors.New("a valid channel, target, text (1–16000 bytes), and stable idempotency_key are required")
+		return
+	}
+	plainBotGroup = channel == "larkcli" && ValidMessageChat(target) && replyTo == "" && !replyInThread && sourceAccount == ""
+	standingBotGroup = plainBotGroup || (channel == "larkcli" && ValidMessageChat(target) && replyTo != "" && ValidLarkReplyMessageID(replyTo) && sourceAccount == "")
+	return
 }
 
 // MessageSendExcludedNow reports whether the current visibility settings exclude a prepared send.

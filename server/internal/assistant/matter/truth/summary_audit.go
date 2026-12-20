@@ -9,7 +9,8 @@ import (
 
 var unsupported atomic.Uint64
 var ownerClaim = lazyre.New(`(?i)^(?:#{1,6}\s*|[-*0-9. )]+)?(?:\*\*)?(?:waiting (?:on|for) (?:the )?(?:user|owner)\b|等(?:待)?用户|用户待确认|ユーザー待ち)(?:\*\*)?[\s:：]*(.*)$`) // i18n-ignore: multilingual summary headings
-var empty = lazyre.New(`(?i)(?:^|[:：]\s*|[（(])(?:none\b|no\b|n/a|unknown|unverified|not waiting|nothing\b|无|暂无|没有|待核实|不确定|未确认|无需|无须|なし|ありません|未確認|0\b)`)             // i18n-ignore: negative or uncertain waits
+var empty = lazyre.New(`(?i)(?:^|[:：]\s*|[（(])(?:none\b|no\b|n/a|not waiting|nothing\b|无|暂无|没有|无需|无须|なし|ありません|0\b)`)                                                // i18n-ignore: negative waits
+var uncertain = lazyre.New(`(?i)\b(?:unknown|unverified|tbd|not\s+verified)\b|待核实|不确定|未确认|未確認|要確認`)                                                                 // i18n-ignore: uncertainty can follow the card ID
 
 // WaitClaim returns the first positive entry in the wait section. A bare
 // heading, a quotation, or an empty or uncertain section proves nothing.
@@ -41,8 +42,8 @@ func WaitClaim(summary string) string {
 			continue
 		}
 		heading = false
-		value := strings.Trim(line, " -*\t：:")                                             // i18n-ignore: punctuation
-		if value != "" && !empty.MatchString(value) && !strings.ContainsAny(value, "?？") { // i18n-ignore: punctuation
+		value := strings.Trim(line, " -*\t：:")                                                                              // i18n-ignore: punctuation
+		if value != "" && !empty.MatchString(value) && !uncertain.MatchString(value) && !strings.ContainsAny(value, "?？") { // i18n-ignore: punctuation
 			return strings.ToLower(strings.Join(strings.Fields(value), " "))
 		}
 	}

@@ -224,7 +224,9 @@ func TestExtensionCompleteRefusesBadParams(t *testing.T) {
 		`{"messages":[{"role":"user","content":"a"}],"json_schema":{"$ref":"#/$defs/missing"}}`,
 		`{"messages":[{"role":"user","content":"a"}],"json_schema":{"$ref":"https://example.com/s.json"}}`,
 		`{"messages":[{"role":"user","content":"a"}],"label":"` + strings.Repeat("x", 65) + `"}`,
-		`{"messages":[{"role":"user","content":"a"}],"temperature":0.2}`,
+		// temperature is now a known optional field (see
+		// TestModelCompleteTemperatureDecoding); another sampling knob stays strict.
+		`{"messages":[{"role":"user","content":"a"}],"top_p":0.9}`,
 		`{"messages":[{"role":"user","content":"a"}],"model":"anything"}`,
 	} {
 		if _, err := completeAs(s, "kb-curator", params); rpcCode(err) != bus.CodeInvalidParams {

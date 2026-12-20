@@ -2,7 +2,6 @@ package lark
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -38,7 +37,7 @@ func (s core) threadMessage(ctx context.Context, ev botcard.MessageEvent, st Fei
 	to := topic.target()
 	if err := s.h.EnsureTodosLoaded(ctx); err != nil {
 		s.logf("bots: topic message: todos not loaded: %v", err)
-		s.botNoteTo(ctx, to, msg.MessageID, i18n.T(l, "assistant-feishu.not_sent", i18n.Args{"error": clip(oneLine(err.Error()), 200)}))
+		s.notifyInboundFailure(ctx, to, msg.ChatID, msg.ThreadID, msg.MessageID, "", false, err)
 		return
 	}
 	t, bound := s.h.TodoOfThread(msg.ChatID, msg.ThreadID)
@@ -98,11 +97,7 @@ func (s core) threadMessage(ctx context.Context, ev botcard.MessageEvent, st Fei
 		}
 	}
 	notDelivered := func(err error) {
-		key := "assistant-feishu.not_sent"
-		if recorded {
-			key = "assistant-feishu.thread_recorded_not_sent"
-		}
-		s.botNoteTo(ctx, to, msg.MessageID, i18n.T(l, key, i18n.Args{"error": clip(oneLine(err.Error()), 200)}))
+		s.notifyInboundFailure(ctx, to, msg.ChatID, msg.ThreadID, msg.MessageID, "", recorded, err)
 	}
 	if text != "" {
 		label := msg.ThreadID
@@ -145,7 +140,7 @@ func (s core) threadMessage(ctx context.Context, ev botcard.MessageEvent, st Fei
 		s.h.SettleAskClaim(ctx, t.ID, false)
 	}
 	if pinned != nil {
-		err = errors.New(modelSendFailure(l, err, len(content.Media) > 0))
+		err = botcard.WrapUserError("model_send_failed", modelSendFailure(l, err, len(content.Media) > 0))
 	}
 	notDelivered(err)
 }
@@ -174,7 +169,7 @@ func (s core) unboundTopicMessage(ctx context.Context, ev botcard.MessageEvent, 
 		}
 		if err := s.botSendIn(ctx, &ev, content, boundTarget, topic); err != nil {
 			s.logf("bots: answer in bound topic session: %v", err)
-			note(i18n.T(l, "assistant-feishu.not_sent", i18n.Args{"error": clip(oneLine(err.Error()), 200)}))
+			s.notifyInboundFailure(ctx, topic.target(), ev.Message.ChatID, ev.Message.ThreadID, ev.Message.MessageID, boundTarget.Space, false, err)
 		}
 		return
 	}
@@ -205,7 +200,7 @@ func (s core) unboundTopicMessage(ctx context.Context, ev botcard.MessageEvent, 
 		}
 		if err := s.botSendIn(ctx, &ev, content, target, topic); err != nil {
 			s.logf("bots: answer in space topic: %v", err)
-			note(i18n.T(l, "assistant-feishu.not_sent", i18n.Args{"error": clip(oneLine(err.Error()), 200)}))
+			s.notifyInboundFailure(ctx, topic.target(), ev.Message.ChatID, ev.Message.ThreadID, ev.Message.MessageID, space, false, err)
 		}
 		return
 	}
@@ -221,30 +216,12 @@ func (s core) unboundTopicMessage(ctx context.Context, ev botcard.MessageEvent, 
 	}
 	if err := s.botSendIn(ctx, &ev, content, target, topic); err != nil {
 		s.logf("bots: answer in unbound topic: %v", err)
-		note(i18n.T(l, "assistant-feishu.not_sent", i18n.Args{"error": clip(oneLine(err.Error()), 200)}))
+		s.notifyInboundFailure(ctx, topic.target(), ev.Message.ChatID, ev.Message.ThreadID, ev.Message.MessageID, "", false, err)
 	}
 }
 
 // threadHintDue says whether the topic key is to be told it has no open to-do now: once in threadHintEvery.
 func (s core) threadHintDue(key string) bool {
 	b := s.fbot()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	now := b.clock()
-	if at, ok := b.hinted[key]; ok && now.Sub(at) < threadHintEvery {
-		return false
-	}
-	if b.hinted == nil {
-		b.hinted = map[string]time.Time{}
-	}
-	for k, at := range b.hinted {
-		if now.Sub(at) >= threadHintEvery {
-			delete(b.hinted, k)
-		}
-	}
-	if len(b.hinted) >= threadHintsKeep { // a flood of topics: the hints stop rather than the table grow
-		return false
-	}
-	b.hinted[key] = now
-	return true
+	return botcard.InboundHintDue(&b.mu, &b.hinted, b.clock(), key, threadHintEvery, threadHintsKeep)
 }

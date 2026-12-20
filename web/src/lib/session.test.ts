@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, ApiError, attachSession } from "./api";
-import { copyableSessionId, isStoppedAgent, resumeCommand, sessionCan, sessionCanRename, shellPath, sessionDeletable, sessionMenuActions, sourceSubtitle } from "./format";
+import { copyableSessionId, isStoppedAgent, resumeCommand, sessionCan, sessionCanRename, sessionHasRenameTitle, shellPath, sessionDeletable, sessionMenuActions, sourceSubtitle } from "./format";
 import type { Session, SessionCapabilities } from "./types";
 
 const legacy: Session = { machine_id: "m", session_id: "raw-thread", title: "", cwd: "/tmp/project", status: "working" };
@@ -82,10 +82,18 @@ describe("session capability contract", () => {
     expect(sessionCanRename(undefined)).toBe(false);
   });
 
-  it("offers rename for other terminal agents only when there is a tab", () => {
+  it("offers rename for other terminal agents only when there is a tab, unless capabilities.rename grants title rename", () => {
     const terminal: Session = { ...legacy, agent: "gemini" };
     expect(sessionCanRename({ ...terminal, slot_id: undefined, tab_id: undefined })).toBe(false);
     expect(sessionCanRename({ ...terminal, slot_id: "tab" })).toBe(true);
+    const agyPane: Session = { ...legacy, agent: "agy", capabilities: { read: true, send: true, terminal: true } };
+    expect(sessionHasRenameTitle(agyPane)).toBe(false);
+    expect(sessionCanRename({ ...agyPane, slot_id: undefined, tab_id: undefined })).toBe(false);
+    expect(sessionCanRename({ ...agyPane, slot_id: "tab" })).toBe(true);
+    const agyBound: Session = { ...agyPane, capabilities: { ...agyPane.capabilities, rename: true } };
+    expect(sessionHasRenameTitle(agyBound)).toBe(true);
+    expect(sessionCanRename({ ...agyBound, slot_id: undefined, tab_id: undefined })).toBe(true);
+    expect(sessionCanRename({ ...agyBound, slot_id: "tab" })).toBe(true);
   });
 
   it("copies AGY conversation UUIDs and resumes only bound terminal sessions", () => {

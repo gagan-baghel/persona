@@ -190,6 +190,8 @@ def todo_boards():
     """Current manager and hub responses. The future-enum input is tested by consumers."""
     for where, c in domain_cases("todo-board"):
         expected = c["expected"]
+        if att := expected.get("owner_attestation"):
+            yield "TodoOwnerAttestation", f"{where}.owner_attestation", att
         if "list" not in expected:
             continue
         replies = {"merged": expected["list"], **c["input"].get("managers", {})}

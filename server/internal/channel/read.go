@@ -256,6 +256,11 @@ func isSupervisionTurnStart(it proto.Item) bool {
 
 // isContinuationTurnStart reports whether it is a hub/manager continuation or wake for the current turn
 // (transient error auto-continue, usage-limit continue, external/CI wake, or work-card answer) rather than
+// AutoResumeClientIDPrefix marks the one ordinary "continue" message the restart
+// recovery sends. It mirrors transcript.AutoResumeClientIDPrefix; the channel
+// package cannot import transcript without a cycle.
+const AutoResumeClientIDPrefix = "turn-resume:"
+
 // a separate user or channel request.
 func isContinuationTurnStart(it proto.Item) bool {
 	if it.Role != "user" || it.Kind != proto.KindText || it.ToolUseID != "" {
@@ -272,7 +277,8 @@ func isContinuationTurnStart(it proto.Item) bool {
 	}
 	if strings.HasPrefix(it.ClientMsgID, "model-retry:") ||
 		strings.HasPrefix(it.ClientMsgID, "work-wake:") ||
-		strings.HasPrefix(it.ClientMsgID, "work-answer:") {
+		strings.HasPrefix(it.ClientMsgID, "work-answer:") ||
+		strings.HasPrefix(it.ClientMsgID, AutoResumeClientIDPrefix) {
 		return true
 	}
 	return isCIWakeItem(it)

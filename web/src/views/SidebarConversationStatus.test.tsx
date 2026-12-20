@@ -15,7 +15,7 @@ import { t } from "../i18n";
 import { resetDirectionNames } from "../lib/direction-names";
 import { refresh, reset, upsertSession, viewSession } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // the page is in front, so an opened chat is seen at once (lib/store.ts viewSession)

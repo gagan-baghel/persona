@@ -6,6 +6,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -54,11 +55,17 @@ internal fun HubNoticeRow(
     onUpdateApp: (() -> Unit)? = null,
 ) {
     val palette = PersonaTheme.palette
-    val cautionColor = palette.status(Status.NeedsYou).dot
+    val cautionColor = palette.cautionText
     val accentColor = palette.accent
 
     val (icon, tint) = when (notice) {
-        HubNotice.AppTooOld, HubNotice.HubTooOld, is HubNotice.RolledBack, is HubNotice.AutoPaused -> PhIcons.Warning to cautionColor
+        HubNotice.AppTooOld,
+        HubNotice.HubTooOld,
+        is HubNotice.RolledBack,
+        is HubNotice.UpgradeBlocked,
+        is HubNotice.AutoPaused,
+        is HubNotice.ClientCompatWarning,
+        -> PhIcons.Warning to cautionColor
         else -> PhIcons.ArrowsClockwise to accentColor
     }
     val rowClick = if (notice is HubNotice.AppTooOld && onUpdateApp != null) onUpdateApp else onClick
@@ -108,7 +115,7 @@ internal fun HubNoticeRow(
                     JButton(stringResource(R.string.agents_hub_notice_turn_off), onAutoOff, kind = JButtonKind.Quiet, size = JButtonSize.Small)
                     JButton(stringResource(R.string.agents_hub_notice_got_it), onNoticeSeen, kind = JButtonKind.Quiet, size = JButtonSize.Small)
                 }
-                is HubNotice.AutoPaused -> {
+                is HubNotice.UpgradeBlocked, is HubNotice.AutoPaused, is HubNotice.ClientCompatWarning -> {
                     JButton(stringResource(R.string.agents_hub_notice_review), onClick, kind = JButtonKind.Quiet, size = JButtonSize.Small)
                     JIconButton(PersonaIcons.close, stringResource(R.string.agents_hub_notice_dismiss), { onDismiss(notice) }, raised = false)
                 }
@@ -133,7 +140,13 @@ internal fun hubNoticeText(notice: HubNotice): String = when (notice) {
     is HubNotice.Updating -> stringResource(R.string.agents_hub_notice_updating, notice.what)
     is HubNotice.RolledBack -> notice.why
     HubNotice.AutoOn -> stringResource(R.string.agents_hub_notice_auto_on)
+    is HubNotice.UpgradeBlocked -> stringResource(R.string.agents_hub_notice_upgrade_blocked, notice.version)
     is HubNotice.AutoPaused -> stringResource(R.string.agents_hub_notice_auto_paused, notice.version)
+    is HubNotice.ClientCompatWarning -> if (notice.count > 0) {
+        pluralStringResource(R.plurals.agents_hub_notice_client_compat_warning_count, notice.count, notice.count, notice.version)
+    } else {
+        stringResource(R.string.agents_hub_notice_client_compat_warning, notice.version)
+    }
     is HubNotice.Available -> stringResource(R.string.agents_hub_notice_available, notice.version)
     is HubNotice.NewImage -> stringResource(R.string.agents_hub_notice_new_image, notice.version)
 }

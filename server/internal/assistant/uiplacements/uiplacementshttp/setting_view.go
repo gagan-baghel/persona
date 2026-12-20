@@ -52,6 +52,11 @@ func (s Setting) Get(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// The canonical fold bool wins on read, matching the HTTP placement resource, so persona_settings shows the
+	// same background-activity visibility every client sees after a change from either surface.
+	if s.backgroundActivity != nil {
+		_ = s.backgroundActivity.Reconcile(ctx, &state)
+	}
 	defaults, err := recommended(state)
 	if err != nil {
 		return "", err
@@ -77,11 +82,15 @@ func (s Setting) Get(ctx context.Context) (string, error) {
 		}
 		return result
 	}
+	indentTargets := make(map[w.UIPlacementTarget]bool, len(state.Recommendation.IndentChoices))
+	for _, choice := range state.Recommendation.IndentChoices {
+		indentTargets[w.UIPlacementTarget{Scope: choice.Scope, RegionID: choice.RegionID}] = true
+	}
 	surfaces := map[w.UIPlacementRegionID][]*surface{}
 	seen := map[string]*surface{}
 	for _, b := range defaults {
 		entries := hosted(b)
-		if len(entries) == 0 {
+		if len(entries) == 0 && !indentTargets[region(b)] {
 			continue
 		}
 		active := current[region(b)]
@@ -97,8 +106,9 @@ func (s Setting) Get(ctx context.Context) (string, error) {
 		surfaces[b.RegionID] = append(surfaces[b.RegionID], group)
 	}
 	out, err := json.Marshal(map[string]any{
-		"format":   "Entries in display order: [id, visibility, slot?, variant?]. Use a location as scope and the surface key as region_id. Recommended entries absent from effective are adopted on first edit.",
+		"format":   "Entries in display order: [id, visibility, slot?, variant?]. Use a location as scope and the surface key as region_id. Recommended entries absent from effective are adopted on first edit. Use set_indent with scope, region_id (no id) and indent for regions listed in indent_choices.",
 		"surfaces": surfaces, "entry_choices": state.Recommendation.EntryChoices,
+		"indent_choices":  state.Recommendation.IndentChoices,
 		"default_choices": map[string]any{"visibilities": w.UIPlacementVisibilities},
 	})
 	return string(out), err

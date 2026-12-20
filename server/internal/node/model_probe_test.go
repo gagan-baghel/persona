@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -46,13 +45,6 @@ fixed_both() { command claude --model requested-model --model fixed-model "$@" }
 	}
 }
 
-func TestManagedModelOverrideRemovesDuplicateFlags(t *testing.T) {
-	got := withoutModelArgs([]string{"--model=old", "--verbose", "--model", "old", "--permission-mode", "acceptEdits"})
-	if !slices.Equal(got, []string{"--verbose", "--permission-mode", "acceptEdits"}) {
-		t.Fatalf("%v", got)
-	}
-}
-
 // scriptLauncherHome is a home whose shells define scriptcc as the hub's `ca` is: a function that runs a script of its
 // own, which execs the agent by its absolute path (/usr/bin/true stands in for claude: nothing starts). The probe's
 // stubs never see it. fixedcc is seen and pins its own model.
@@ -87,7 +79,7 @@ func TestModelCheckOfALauncherThroughAScript(t *testing.T) {
 	if agent, err := n.launcherModelCheck(context.Background(), "scriptcc", "m-1"); err == nil || agent != "" || !strings.Contains(err.Error(), "probe did not answer") {
 		t.Fatalf("check: %q %v", agent, err)
 	}
-	if d := n.launcherProbeCached(context.Background(), "scriptcc"); d.Agent != "claude" || !strings.Contains(d.Error, "看不出") {
+	if d, _ := n.launcherProbeCached(context.Background(), "scriptcc"); d.Agent != "claude" || !strings.Contains(d.Error, "看不出") {
 		t.Fatalf("page %+v", d)
 	}
 	if _, err := n.launcherModelCheck(context.Background(), "fixedcc", "m-1"); err == nil || !strings.Contains(err.Error(), "固定了模型") {

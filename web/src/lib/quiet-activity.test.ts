@@ -165,6 +165,29 @@ describe("Background activity projection", () => {
     expect(split.timelineFeed.map((item) => item.id)).toEqual(["bad"]);
   });
 
+  it("never moves owner answer relays (relay=answer) into background activity even inside an open-ended round", () => {
+    const open = chatLines([input, finish, receipt, answer], { main: true });
+    const ownerRelay: FeedItem = {
+      id: "owner-answer",
+      kind: "routed",
+      conversation: "main",
+      at: at(3),
+      ref: "todo-1",
+      body: { relay: "answer", answer: "Approve rollout", text: "The user chose:\nApprove rollout" },
+    };
+    const personaRouted: FeedItem = {
+      id: "persona-routed",
+      kind: "routed",
+      conversation: "main",
+      at: at(4),
+      ref: "todo-1",
+      body: { from: "assistant", text: "Automated rework note" },
+    };
+    const split = splitBackgroundActivity(open, [ownerRelay, personaRouted]);
+    expect(split.activity[0].feed.map((entry) => entry.id)).toEqual(["persona-routed"]);
+    expect(split.timelineFeed.map((entry) => entry.id)).toEqual(["owner-answer"]);
+  });
+
   it("retires Antigravity timestamp-wrapped silent supervision rounds with fallback OK replies into Background activity", () => {
     const headers =
       "Created At: 2026-11-23T16:10:40+08:00\nCompleted At: 2026-11-23T16:10:44+08:00\n" +

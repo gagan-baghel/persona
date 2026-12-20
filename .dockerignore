@@ -36,6 +36,7 @@ web/dist/
 web/public/pake/client.wasm
 web/public/pake/wasm_exec.js
 web/public/pake/THIRD_PARTY_NOTICES.txt
+web/public/pake/.pake-build-stamp.json
 # A hub run from this folder: its secrets and data (docs/operations/docker.md).
 deploy/docker/.env
 deploy/docker/data/

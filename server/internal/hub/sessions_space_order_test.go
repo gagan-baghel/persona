@@ -196,10 +196,10 @@ func TestSpaceOrderHintWhenNoRowChanged(t *testing.T) {
 	}
 }
 
-// firstCursor is the cursor of a one-row first page of h's list.
+// firstCursor is the cursor of a one-row first page of h's space-ordered list.
 func firstCursor(t *testing.T, h *Hub) string {
 	t.Helper()
-	p := runtimePage(t, h, "summary=1&limit=1")
+	p := runtimePage(t, h, "summary=1&limit=1&with_space_order=1")
 	if p.Cursor == "" {
 		t.Fatalf("one-row page without a cursor: %+v", p)
 	}

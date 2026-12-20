@@ -355,7 +355,7 @@ var catalogCategoryRules = []struct {
 	icon   string
 	points []string
 }{
-	{"channels", "channels", []string{"channel", "messaging", "notification_categories"}},
+	{"channels", "channels", []string{"channel", "messaging", "outbound", "notification_categories"}},
 	{"data", "archive", []string{"connectors", "inbox_scopes", "memory_sources"}},
 	{"apps", "byApp", []string{"ui", "web_surfaces", "track_kinds"}},
 	{skillsToolsCategory, "skills", []string{

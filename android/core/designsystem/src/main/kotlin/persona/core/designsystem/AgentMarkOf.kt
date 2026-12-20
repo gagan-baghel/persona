@@ -1,13 +1,52 @@
 package persona.core.designsystem
 
+import persona.core.contracts.DriverDescriptorWire
+import persona.core.contracts.DriverIconKind
 import persona.core.contracts.Session
+import persona.core.contracts.isTraeCliId
+
+/**
+ * Resolves a built-in [AgentMarkKind] from a driver descriptor's icon/family, returning null when the driver
+ * uses an extension/unrecognized icon or unknown family so callers degrade cleanly to a letter-tile badge.
+ */
+fun driverMarkKind(driver: DriverDescriptorWire?): AgentMarkKind? {
+    if (driver == null) return null
+    val icon = driver.icon
+    if (icon != null) {
+        return when (icon.kind) {
+            DriverIconKind.Builtin -> knownAgentMark(icon.key)
+            DriverIconKind.Extension, DriverIconKind.Url, is DriverIconKind.Unknown -> null
+        }
+    }
+    return if (driver.family.known) knownAgentMark(driver.family.raw) else null
+}
+
+/**
+ * Builds an [AgentMarkSpec] from a [DriverDescriptorWire], consuming its icon, display name and optional brand
+ * glyph first and degrading unknown drivers to a letter-tile badge (`kind == null`).
+ */
+fun agentMarkForDriver(
+    driver: DriverDescriptorWire,
+    fallbackName: String = "",
+    surface: AgentSurface? = null,
+    hostingEngine: HostingEngine? = null,
+): AgentMarkSpec {
+    val kind = driverMarkKind(driver)
+    val name = driver.displayName?.trim()?.takeIf(String::isNotEmpty)
+        ?: fallbackName.trim().takeIf(String::isNotEmpty)
+        ?: driver.family.raw.ifBlank { "?" }
+    val glyph = driver.brand?.glyph?.trim()?.takeIf(String::isNotEmpty)
+    return AgentMarkSpec(kind, name, surface, hostingEngine, glyph = glyph)
+}
 
 /**
  * The mark of a session's agent (#6390), matching Web `resolveCodingAgentAvatar` and Apple `CodingAgentIdentity`:
- * known Agents (`claude`, `codex`, `trae`, `agy`, `gemini`, `opencode`, `cursor`, `pi`, `grok`, `kimi`, `dsh`, `copilot`,
- * and Paseo providers whose launcher/label names a known Agent) ALWAYS keep their own mark and name regardless of
- * `session.model` (Principle 5). Only unrecognized Agents (or bare Paseo without a branded launcher/label) fall back to
- * resolving a model vendor mark from [Session.model], and finally to an uppercase letter.
+ * a hub-supplied [Session.driver] descriptor wins (built-in icon key or letter-tile degradation for unknown
+ * drivers). When absent (older hub), known Agents (`claude`, `codex`, `trae`, `agy`, `gemini`, `opencode`,
+ * `cursor`, `pi`, `grok`, `kimi`, `dsh`, `copilot`, and Paseo providers whose launcher/label names a known Agent)
+ * ALWAYS keep their own mark and name regardless of `session.model` (Principle 5). Only unrecognized Agents (or
+ * bare Paseo without a branded launcher/label) fall back to resolving a model vendor mark from [Session.model],
+ * and finally to an uppercase letter.
  */
 val Session.agentMark: AgentMarkSpec?
     get() {
@@ -18,9 +57,12 @@ val Session.agentMark: AgentMarkSpec?
             else -> null
         }
         val engine = HostingEngine.of(this)
+        driver?.let { descriptor ->
+            return agentMarkForDriver(descriptor, fallbackName = agentLabel, surface = surface, hostingEngine = engine)
+        }
         return when {
             isCodex -> AgentMarkSpec(AgentMarkKind.Codex, "Codex", surface, engine)
-            agent == "traex" || agent == "traecli" || agent == "trae-cli" -> AgentMarkSpec(AgentMarkKind.Trae, agentLabel, surface, engine)
+            isTraeCliId(agent) -> AgentMarkSpec(AgentMarkKind.Trae, agentLabel, surface, engine)
             agent.equals("trae", ignoreCase = true) -> AgentMarkSpec(AgentMarkKind.Trae, "TRAE", surface, engine)
             isClaude -> AgentMarkSpec(AgentMarkKind.Claude, "Claude Code", surface, engine)
             else -> {

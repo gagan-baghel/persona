@@ -9,22 +9,41 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// IsAPILauncher reports whether launcher name is a Persona-managed metered API provider (Kind == "api").
+// IsAPILauncher reports whether launcher name is a Persona-managed metered API provider (Kind == "api")
+// or a composite fallback provider reaching any metered API target.
 func (c *Component) IsAPILauncher(ctx context.Context, name string) bool {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return false
 	}
-	for _, l := range c.StoredLaunchers(ctx) {
-		if l.Name == name && l.Kind == "api" {
+	stored := c.StoredLaunchers(ctx)
+	for _, l := range stored {
+		if l.Name != name {
+			continue
+		}
+		if l.Kind == "api" {
 			return true
 		}
+		if l.Kind == proto.KindFallback {
+			for _, t := range fallback.Expand(managedLaunchersOf(stored), name, "", "") {
+				if strings.HasPrefix(t.Provider, "legacy.") {
+					return true
+				}
+				if ln, ok := strings.CutPrefix(t.Provider, "launcher."); ok && slices.ContainsFunc(stored, func(s StoredLauncher) bool {
+					return s.Name == ln && (s.Kind == "api" || (MessagesAPI(s.API) && s.LaunchBaseURL() != ""))
+				}) {
+					return true
+				}
+			}
+		}
+		return false
 	}
 	return false
 }

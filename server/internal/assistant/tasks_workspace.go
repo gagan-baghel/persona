@@ -126,7 +126,7 @@ func (s *Service) normalizeDispatchWorkspace(ctx context.Context, hintMachine, s
 			return s.sameMachine(id, m.ID)
 		})
 		return spacework.RemoteHostAllowed(caller, s.trackPolicy(ctx, caller).DenyMainRead, caller == SpaceHealth,
-			m.Online, s.machinePending(ctx, m.ID), legacyWork)
+			m.Online, s.machinePending(ctx, m.ID), legacyWork, documentFleet{s}.Announced(m.ID))
 	}
 	bindSpace := func(w *TaskWorkspace) error {
 		if host == "" || spaceDir == "" {
@@ -630,10 +630,7 @@ func (s *Service) taskWorkspaceOccupant(ctx context.Context, machine, cwd, excep
 			return &t, ownerDir
 		}
 	}
-	for _, t := range s.todosOf(ctx, "*") {
-		if t.ID == except || t.DoneAt != nil || t.Cancelled() {
-			continue
-		}
+	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool { return t.ID != except && t.DoneAt == nil && !t.Cancelled() }) {
 		for _, a := range t.Agents {
 			if s.effectiveBoardMachine(a.MachineID) == machine && overlaps(a.Cwd) && s.taskAgentHoldsWorkspace(ctx, a) {
 				return &t, a.Cwd
@@ -922,7 +919,7 @@ func (s *Service) previewPlanWorkspaces(w http.ResponseWriter, r *http.Request) 
 		planErr(w, err)
 		return
 	}
-	if p.State != planOpen {
+	if p.State != planOpen && !hasDeferredPermissions(p) {
 		planErr(w, errPlanNotOpen)
 		return
 	}
@@ -934,6 +931,9 @@ func (s *Service) previewPlanWorkspaces(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	for i := range p.Tasks {
+		if p.State == planStarted && !p.Tasks[i].PermissionDeferred {
+			continue
+		}
 		if i < len(in.Tasks) {
 			if err := applyPlanEdit(&p.Tasks[i], in.Tasks[i]); err != nil {
 				apierr.Write(w, http.StatusBadRequest, err)

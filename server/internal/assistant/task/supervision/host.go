@@ -6,7 +6,7 @@
 // (docs/server/architecture.md "The assistant root package"; step 5 of the plan on #19908): it reads a supervision
 // signal only as a Notice, which the root's superviseSignal answers, and the to-do book and the model only through
 // its Host. The supervise book, the gate that holds and releases its notices, and the signal's own vocabulary stay in
-// the root.
+// the root. It also checks the transcript a supervised task's owner result is read from (OwnerResultItemsSafe).
 //
 //persona:layer application
 package supervision

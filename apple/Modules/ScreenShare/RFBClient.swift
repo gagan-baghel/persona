@@ -41,15 +41,23 @@ nonisolated final class RFBWebSocket: RFBTransport, @unchecked Sendable {
     ///   which the hub selected once the socket is open.
     /// - Parameter attach: rejoin the live screen session of `pair` (#6398) instead of opening a new stream.
     init(api: APIClient, path: String, pair: String?, protocols: [String] = [], attach: Bool = false) {
-        var req = URLRequest(url: Self.url(api.url(path), pair: pair, attach: attach))
-        if !protocols.isEmpty { req.setValue(protocols.joined(separator: ", "), forHTTPHeaderField: "Sec-WebSocket-Protocol") }
-        api.config.authorize(&req)
-        req.setValue(LanguageStore.shared.launched, forHTTPHeaderField: "Accept-Language")
-        req.timeoutInterval = 15
-        task = api.session.webSocketTask(with: req)
-        task.delegate = HubRedirects.shared
+        let req = Self.request(url: api.url(path), config: api.config, metadata: api.clientMetadata,
+                               language: LanguageStore.shared.launched, pair: pair, protocols: protocols, attach: attach)
+        task = api.webSocketTask(with: req)
         task.maximumMessageSize = 64 << 20
         task.resume()
+    }
+
+    /// The Hub admits this socket by the same compatibility rules as the Apple client's HTTP requests.
+    static func request(url http: URL, config: ServerConfig, metadata: RequestClientMetadata, language: String,
+                        pair: String?, protocols: [String], attach: Bool) -> URLRequest {
+        var req = URLRequest(url: url(http, pair: pair, attach: attach))
+        if !protocols.isEmpty { req.setValue(protocols.joined(separator: ", "), forHTTPHeaderField: "Sec-WebSocket-Protocol") }
+        config.authorize(&req)
+        metadata.apply(to: &req)
+        req.setValue(language, forHTTPHeaderField: "Accept-Language")
+        req.timeoutInterval = 15
+        return req
     }
 
     /// The WebSocket URL for the hub's `http(s)` one, with `pair` when there is one.
@@ -305,7 +313,7 @@ nonisolated final class RFBClient: @unchecked Sendable {
             } catch let Failure.refused(why) {
                 onState(.refused(why))
             } catch {
-                onState(Task.isCancelled ? .closed : .failed(Self.describe(error)))
+                onState(Task.isCancelled ? .closed : .failed(Self.describe(error, refusedStatus: transport.refusedStatus)))
             }
             transport.close()
         }
@@ -578,11 +586,16 @@ nonisolated final class RFBClient: @unchecked Sendable {
         return Cursor(width: width, height: height, hotX: hotX, hotY: hotY, pixels: out)
     }
 
-    private static func describe(_ error: Error) -> String {
+    static func describe(_ error: Error, refusedStatus: Int?) -> String {
+        switch refusedStatus {
+        case 403: return String(localized: "The hub won't connect to this screen (the extension is off, or this device can view but not control)")
+        case 409: return String(localized: "The screen connection was refused (409). Check that Persona and the hub are up to date.")
+        default: break
+        }
         switch error {
         case Failure.protocolError(let s): return s
         case Failure.noCredentials: return String(localized: "Not signed in to this Mac's Screen Sharing")
-        case let e as URLError where e.code == .badServerResponse: return String(localized: "The hub won't connect to this screen (the extension is off, or this device can view but not control)")
+        case let e as URLError where e.code == .badServerResponse: return String(localized: "Could not open the screen connection.")
         // What the network says in its own words ("Socket is not connected") when the Mac or the hub hangs up, or
         // nothing answers: said plainly (the page, the small window's card).
         case let e as URLError where e.code == .timedOut: return String(localized: "Connection timed out")

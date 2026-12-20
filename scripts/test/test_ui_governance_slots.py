@@ -223,15 +223,17 @@ class MigrationTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_shell_header_and_caller_move_once_and_keep_distinct_surfaces(self):
-        old, new = "web/src/views/PersonaAssistant.tsx", "web/src/views/AssistantShell.tsx"
-        source = '''import {ChatView} from "./chat/ChatView";
+        old, new = "web/src/views/shell/overlays/PersonaAssistant.tsx", "web/src/views/AssistantShell.tsx"
+        old_source = '''import {ChatView} from "../../chat/ChatView";
             function Starter() { return <header><ShellHeaderSlots end={<button onClick={share} />} /></header> }
             function Pane() { return <ChatView headerActions={<button onClick={publish} />} /> }'''
+        # The move returns the host to views/, so its ChatView import loses two directory levels.
+        new_source = old_source.replace("../../chat/ChatView", "./chat/ChatView")
         self.on_main(lambda: self.write(HEADER_PATH, HEADER))
-        self.seed(old, source)
-        self.move_host(old, new, source)
+        self.seed(old, old_source)
+        self.move_host(old, new, new_source)
         for action in ("share", "publish"):
-            self.write(new, source.replace(action, "other"))
+            self.write(new, new_source.replace(action, "other"))
             self.commit("Change a supplied action during the move")
             self.assertIn("migration loses", self.ui()[2])
 
@@ -239,11 +241,14 @@ class MigrationTests(CommandCase):
     def test_cross_directory_move_resolves_the_same_child_and_checks_its_actions(self):
         child = "web/src/views/chat/Tools.tsx"
         tools = "export default function Tools() { return <button onClick={share} /> }"
-        source = 'import Tools from "./Tools";' + CHAT_HOST.replace("</header>", "<Tools /></header>")
+        # ChatView now lives under views/shell/chat, so the same child in views/chat is two levels up.
+        source = ('import Tools from "../../chat/Tools";'
+                  + CHAT_HOST.replace("</header>", "<Tools /></header>"))
         new = "web/src/views/chat/shell/ChatView.tsx"
+        moved = source.replace("../../chat/Tools", "../Tools")
         self.on_main(lambda: self.write(child, tools))
         self.seed(HEADER_PATH, source)
-        self.move_host(HEADER_PATH, new, source.replace("./Tools", "../Tools"))
+        self.move_host(HEADER_PATH, new, moved)
         extra = "<><button onClick={share} /><button onClick={publish} /></>"
         for button, message in (("null", "migration loses"), (extra, "publish")):
             self.write(child, tools.replace("<button onClick={share} />", button))
@@ -253,11 +258,14 @@ class MigrationTests(CommandCase):
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_renamed_host_preserves_supplied_actions_and_checks_later_callers(self):
         caller = "web/src/views/tasks/TaskSessionPane.tsx"
-        source = ('import Panel, {Header as Bar} from "../chat/ChatView";'
+        # ChatView now lives under views/shell/chat; the rename destination stays in views/chat.
+        old_spec = "../shell/chat/ChatView"
+        new_spec = "../chat/AssistantShell"
+        source = ('import Panel, {Header as Bar} from "' + old_spec + '";'
                   'function TaskPane() { return <><Bar actions={<button onClick={share} />} />'
                   '<Panel headerActions={<button onClick={save} />} /></> }')
         new = "web/src/views/chat/AssistantShell.tsx"
-        updated = source.replace("chat/ChatView", "chat/AssistantShell")
+        updated = source.replace(old_spec, new_spec)
         self.on_main(lambda: self.write(caller, source))
         self.seed(HEADER_PATH, CHAT_HOST)
         self.write(caller, updated)
@@ -278,12 +286,14 @@ class MigrationTests(CommandCase):
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_callers_follow_a_moved_header_only_through_the_new_import(self):
         caller = "web/src/views/tasks/TaskSessionPane.tsx"
-        source = ('import {Header} from "../chat/ChatView";'
+        old_spec = "../shell/chat/ChatView"
+        new_spec = "../chat/shell/ChatView"
+        source = ('import {Header} from "' + old_spec + '";'
                   'function TaskPane() { return <Header actions={<button onClick={share} />} /> }')
         header = CHAT_HOST.replace("</header>", "<button onClick={publish} /></header>")
         self.on_main(lambda: self.write(caller, source))
         self.seed(HEADER_PATH, header)
-        self.write(caller, source.replace("chat/ChatView", "chat/shell/ChatView"))
+        self.write(caller, source.replace(old_spec, new_spec))
         self.move_host(HEADER_PATH, "web/src/views/chat/shell/ChatView.tsx", header)
         self.write(caller, source)
         self.commit("Leave a caller pointing to the retired path")
@@ -426,3 +436,241 @@ class MigrationTests(CommandCase):
         self.write(web, text.replace(surface, 'surface("core/composer.input-and-delivery")'))
         self.commit("Drop a host protection during the move")
         self.assertIn("loses a protected entry or its protection", self.ui()[2])
+
+
+# --- Managed-slot retirement ledger (issue #34278, step 1: mechanism only) ---
+
+RET_PATH = "android/feature/agents/src/main/kotlin/persona/feature/agents/TodoCalendar.kt"
+RET_OTHER = "android/feature/agents/src/main/kotlin/persona/feature/agents/TodosScreen.kt"
+RET_SOURCE = b"private fun CalendarOptionsButton() { JMenu() }"
+RET_SOURCE_TEXT = "private fun CalendarOptionsButton() { JMenu() }\n"
+
+
+def ret_row(path, roles, client="android", surface="task-toolbar", adapter="compose"):
+    return dict(client=client, surface=surface, adapter=adapter, binding={path: roles})
+
+
+def ret_key(symbol="CalendarOptionsButton", role="bindings", **over):
+    key = dict(client="android", surface="task-toolbar", adapter="compose", role=role, symbol=symbol)
+    key.update(over)
+    return key
+
+
+def ret_record(path=RET_PATH, slots=None, reason="The unreachable legacy calendar subtree was removed (#34278).",
+               issue="#34278"):
+    return dict(path=path, slots=[ret_key()] if slots is None else slots, reason=reason, issue=issue)
+
+
+def ret_catalog(rows, retirements=None):
+    data = {"slots": rows}
+    if retirements is not None:
+        data["retirements"] = retirements
+    return json.dumps(data)
+
+
+class RetirementContractTests(unittest.TestCase):
+    def setUp(self):
+        self.calendar = ret_row(RET_PATH, {"bindings": ["CalendarOptionsButton"]})
+        self.shell = ret_row(RET_OTHER, {"builders": ["TodosScreen"]})
+        self.base = slots.Catalog(ret_catalog([self.calendar, self.shell]))
+        self.record = ret_record()
+
+    def candidate(self, *, drop_calendar=True, retirements=None, keep_calendar_entry=False):
+        rows = [self.shell]
+        if not drop_calendar or keep_calendar_entry:
+            rows.append(self.calendar)
+        if retirements is None:
+            retirements = [self.record]
+        return slots.Catalog(ret_catalog(rows, retirements))
+
+    def test_the_shipped_catalog_locks_the_deleted_calendar_slot(self):
+        ledger = slots.local().retirements
+        self.assertIn(RET_PATH, ledger)
+        keys, reason, issue = ledger[RET_PATH]
+        self.assertEqual(issue, "#34278")
+        self.assertTrue(reason.strip())
+        self.assertEqual(keys, ((
+            "android", "task-toolbar", "compose", RET_PATH, "bindings", "CalendarOptionsButton"),))
+
+    def test_a_verified_deletion_accounts_for_exactly_the_locked_slot(self):
+        candidate = self.candidate()
+        errors = self.base.losses(
+            candidate, before={RET_PATH: RET_SOURCE}, after={RET_PATH: None})
+        self.assertEqual(errors, [])
+
+    def test_retirement_requires_the_file_gone_in_the_merge(self):
+        candidate = self.candidate()
+        live = self.base.losses(candidate, before={RET_PATH: RET_SOURCE}, after={RET_PATH: RET_SOURCE})
+        self.assertTrue(any("source still exists in the merge" in e for e in live), live)
+        # A missing snapshot must never be read as a deletion.
+        for after in (None, {}):
+            errors = self.base.losses(candidate, before={RET_PATH: RET_SOURCE}, after=after)
+            self.assertTrue(any("requires the merged source snapshot" in e for e in errors), errors)
+
+    def test_retirement_requires_a_nonempty_base_source(self):
+        candidate = self.candidate()
+        for prior in (None, b"", b"   \n"):
+            with self.subTest(prior=prior):
+                errors = self.base.losses(candidate, before={} if prior is None else {RET_PATH: prior},
+                                          after={RET_PATH: None})
+                self.assertTrue(any("non-empty source in the base tree" in e for e in errors), errors)
+
+    def test_a_live_file_cannot_be_ungoverned_by_a_ledger_record(self):
+        # The slot declaration is dropped but the source survives: the hard invariant refuses it,
+        # and the un-accounted removal is still reported too (fail closed, not double-passed).
+        candidate = self.candidate()
+        errors = self.base.losses(candidate, before={RET_PATH: RET_SOURCE}, after={RET_PATH: b"still live"})
+        self.assertTrue(any("cannot ungovern a live file" in e for e in errors), errors)
+        self.assertTrue(any("removed managed slot" in e and "CalendarOptionsButton" in e for e in errors), errors)
+
+    def test_declared_key_must_match_the_base_catalog(self):
+        for mutation in (
+                dict(symbol="CalendarOptions"), dict(role="builders"), dict(client="ios"),
+                dict(surface="menu"), dict(adapter="swiftui")):
+            with self.subTest(mutation=mutation):
+                bad = ret_record(slots=[ret_key(**mutation)])
+                candidate = self.candidate(retirements=[bad])
+                errors = self.base.losses(candidate, before={RET_PATH: RET_SOURCE}, after={RET_PATH: None})
+                self.assertTrue(any("absent from the base catalog" in e for e in errors), errors)
+                # The real removal is still reported, so a wrong key cannot launder the slot.
+                self.assertTrue(any("removed managed slot" in e and "CalendarOptionsButton" in e for e in errors), errors)
+
+    def test_an_under_claim_leaves_the_other_slot_as_a_loss(self):
+        # The file owns two bindings; the ledger locks only one.
+        two = ret_row(RET_PATH, {"bindings": ["CalendarOptionsButton", "CalendarZoomButton"]})
+        base = slots.Catalog(ret_catalog([two, self.shell]))
+        record = ret_record(slots=[ret_key()])
+        candidate = slots.Catalog(ret_catalog([self.shell], [record]))
+        errors = base.losses(candidate, before={RET_PATH: RET_SOURCE}, after={RET_PATH: None})
+        self.assertTrue(any("CalendarZoomButton" in e and "removed managed slot" in e for e in errors), errors)
+        self.assertFalse(any("CalendarOptionsButton" in e and "removed managed slot" in e for e in errors), errors)
+
+    def test_a_key_still_registered_in_the_merge_is_rejected(self):
+        candidate = self.candidate(keep_calendar_entry=True)
+        errors = self.base.losses(candidate, before={RET_PATH: RET_SOURCE}, after={RET_PATH: None})
+        self.assertTrue(any("still registered in the merge" in e for e in errors), errors)
+
+    def test_an_inherited_record_cannot_authorize_a_new_deletion(self):
+        base_with_record = slots.Catalog(ret_catalog([self.calendar, self.shell], [self.record]))
+        # The same record is carried into the candidate: it is not a new authorization.
+        candidate = self.candidate()
+        self.assertEqual(candidate.retirements_from(base_with_record), {})
+        errors = base_with_record.losses(
+            candidate, before={RET_PATH: RET_SOURCE}, after={RET_PATH: None})
+        self.assertTrue(any("removed managed slot" in e and "CalendarOptionsButton" in e for e in errors), errors)
+        # Editing the prose of a parent record does not make it a new retirement either.
+        edited = self.candidate(retirements=[ret_record(reason="A corrected justification.")])
+        self.assertEqual(edited.retirements_from(base_with_record), {})
+
+    def test_only_new_records_are_returned_by_retirements_from(self):
+        older = ret_record(issue="#1")
+        newer = ret_record(path=RET_OTHER, slots=[ret_key(symbol="TodosScreen", role="builders")], issue="#2")
+        base = slots.Catalog(ret_catalog([self.calendar, self.shell], [older]))
+        candidate = slots.Catalog(ret_catalog([self.shell], [older, newer]))
+        self.assertEqual(set(candidate.retirements_from(base)), {RET_OTHER})
+
+    def test_a_record_cannot_pay_for_an_unrelated_deletion(self):
+        # The ledger retires TodoCalendar; TodosScreen is removed in the same change without a record.
+        third = ret_row("android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsScreen.kt",
+                        {"builders": ["AgentsListSettingsMenu"]})
+        candidate = slots.Catalog(ret_catalog([third], [self.record]))
+        errors = self.base.losses(
+            candidate,
+            before={RET_PATH: RET_SOURCE, RET_OTHER: b"fun TodosScreen() {}"},
+            after={RET_PATH: None, RET_OTHER: None})
+        self.assertTrue(any("TodosScreen" in e and "removed managed slot" in e for e in errors), errors)
+        self.assertFalse(any("TodoCalendar.kt" in e and "removed managed slot" in e for e in errors), errors)
+
+    def test_malformed_records_are_rejected_at_parse_time(self):
+        bad_records = [
+            {},
+            [None],
+            "nope",
+            [{**self.record, "issue": "no-tracker"}],
+            [{**self.record, "issue": "12345"}],
+            [{**self.record, "reason": "   "}],
+            [{**self.record, "reason": ""}],
+            [{**self.record, "path": ""}],
+            [{**self.record, "path": "android/feature/agents/src/test/kotlin/persona/FooTest.kt"}],
+            [{**self.record, "path": "android/feature/agents/../TodoCalendar.kt"}],
+            [{**self.record, "slots": []}],
+            [{**self.record, "slots": "nope"}],
+            [{**self.record, "slots": [{"client": "android", "surface": "task-toolbar", "adapter": "compose",
+                                        "role": "bindings"}]}],  # missing symbol
+            [{**self.record, "slots": [{**ret_key(), "extra": 1}]}],
+            [{**self.record, "slots": [{**ret_key(), "role": "nope"}]}],
+            [{**self.record, "slots": [ret_key(), ret_key()]}],
+            [self.record, self.record],
+            [{**self.record, "unexpected": True}],
+        ]
+        for bad in bad_records:
+            with self.subTest(bad=bad), self.assertRaises(ValueError) as ctx:
+                slots.Catalog(ret_catalog([self.shell], bad if isinstance(bad, list) else [bad]))
+            self.assertIn("retirement", str(ctx.exception))
+
+    def test_valid_issue_forms_are_accepted(self):
+        for issue in ("#34278", "nwverse/persona#34278",
+                      "https://github.com/nwverse/persona/issues/34278"):
+            record = ret_record(issue=issue)
+            slots.Catalog(ret_catalog([self.shell], [record]))
+
+
+class RetirementCommandTests(CommandCase):
+    def ui(self):
+        return self.run_main("--head", "change", "--ui-only")
+
+    def seed_main(self, catalog_text, *paths):
+        def install():
+            self.write(slots.PATH, catalog_text)
+            for path in paths:
+                self.write(path, RET_SOURCE_TEXT)
+        self.on_main(install)
+        self.git("merge", "-q", "main")
+
+    def test_cli_accepts_a_verified_deletion_with_the_ledger(self):
+        base = ret_catalog([ret_row(RET_PATH, {"bindings": ["CalendarOptionsButton"]}),
+                            ret_row(RET_OTHER, {"builders": ["TodosScreen"]})])
+        self.seed_main(base, RET_PATH, RET_OTHER)
+        candidate = ret_catalog([ret_row(RET_OTHER, {"builders": ["TodosScreen"]})], [ret_record()])
+        self.write(slots.PATH, candidate)
+        (self.repo / RET_PATH).unlink()
+        self.commit("Delete the dead calendar host and record its slot retirement")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+
+    def test_cli_rejects_a_ledger_entry_for_a_still_live_file(self):
+        base = ret_catalog([ret_row(RET_PATH, {"bindings": ["CalendarOptionsButton"]}),
+                           ret_row(RET_OTHER, {"builders": ["TodosScreen"]})])
+        self.seed_main(base, RET_PATH, RET_OTHER)
+        candidate = ret_catalog([ret_row(RET_OTHER, {"builders": ["TodosScreen"]})], [ret_record()])
+        self.write(slots.PATH, candidate)
+        # Intentionally keep RET_PATH alive: the ledger must not ungovern it.
+        self.commit("Try to retire a live calendar host")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("source still exists in the merge", error)
+
+    def test_cli_rejects_reusing_an_inherited_ledger_record(self):
+        base = ret_catalog(
+            [ret_row(RET_PATH, {"bindings": ["CalendarOptionsButton"]}),
+             ret_row(RET_OTHER, {"builders": ["TodosScreen"]})], [ret_record()])
+        self.seed_main(base, RET_PATH, RET_OTHER)
+        candidate = ret_catalog([ret_row(RET_OTHER, {"builders": ["TodosScreen"]})], [ret_record()])
+        self.write(slots.PATH, candidate)
+        (self.repo / RET_PATH).unlink()
+        self.commit("Delete the host while carrying the parent's retirement record")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("removed managed slot", error)
+        self.assertIn("CalendarOptionsButton", error)
+
+    def test_cli_rejects_a_malformed_ledger_record(self):
+        base = ret_catalog([ret_row(RET_PATH, {"bindings": ["CalendarOptionsButton"]})])
+        self.seed_main(base, RET_PATH)
+        bad = ret_record(reason="")
+        self.write(slots.PATH, ret_catalog(
+            [ret_row(RET_OTHER, {"builders": ["TodosScreen"]})], [bad]))
+        self.commit("Add a retirement without a reason")
+        code, _, error = self.ui()
+        self.assertNotEqual(code, 0)
+        self.assertIn("retirement", error)

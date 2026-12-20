@@ -7,5 +7,6 @@
   "no_answer": "这一轮没产出回答，原因：{reason}",
   "reason_placeholder": "助手只回了占位的话「{text}」",
   "reason_silent": "助手这一轮结束时没有写文字，再问一次也没有",
-  "machine_gone": "这台电脑已经不在 Persona 里了（被移除），这条消息没人答；换个目标再发一次。"
+  "machine_gone": "这台电脑已经不在 Persona 里了（被移除），这条消息没人答；换个目标再发一次。",
+  "interrupted_notice": "上一轮在处理过程中被服务重启打断，自动续跑没能完成。请再发一次需求，或直接回复「继续」，我会接着处理。"
 }

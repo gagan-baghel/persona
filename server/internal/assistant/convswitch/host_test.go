@@ -29,7 +29,9 @@ func (fakeHost) ConfirmOutbound(context.Context, string, string, string, string,
 	return false, "", errNoFake
 }
 
-func (fakeHost) ConversationSwitchBlocked(string, string, proto.Session, bool) bool { return false }
+func (fakeHost) ConversationSwitchBlocked(string, string, proto.Session, bool) (bool, bool) {
+	return false, false
+}
 
 func (fakeHost) DirectionMachine(context.Context, string) string { return "" }
 

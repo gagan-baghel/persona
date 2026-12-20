@@ -1,0 +1,93 @@
+[
+  {
+    "name": "intermediate-sdk-page",
+    "sid": "sInter",
+    "event": {
+      "session_id": "sInter",
+      "items": [
+        { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "q" },
+        { "id": "a2#0", "seq": 2, "role": "assistant", "kind": "text", "text": "a" }
+      ],
+      "history": "h1",
+      "from_seq": 0,
+      "to_seq": 2,
+      "more_after": false,
+      "batch_more": true
+    },
+    "queries": [{ "query": "limit=50", "want": false }],
+    "want_forward_more": false
+  },
+  {
+    "name": "client-more-only-opposite-flags",
+    "sid": "sMore",
+    "event": {
+      "session_id": "sMore",
+      "items": [
+        { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "q" },
+        { "id": "a2#0", "seq": 2, "role": "assistant", "kind": "text", "text": "a" }
+      ],
+      "history": "h1",
+      "from_seq": 0,
+      "to_seq": 2,
+      "more_after": true,
+      "batch_more": false
+    },
+    "queries": [{ "query": "limit=50", "want": false }],
+    "want_forward_more": true
+  },
+  {
+    "name": "terminal",
+    "sid": "sTerm",
+    "event": {
+      "session_id": "sTerm",
+      "items": [
+        { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "q" },
+        { "id": "a2#0", "seq": 2, "role": "assistant", "kind": "text", "text": "a" }
+      ],
+      "history": "h1",
+      "from_seq": 0,
+      "to_seq": 2
+    },
+    "queries": [{ "query": "limit=50", "want": true }],
+    "want_forward_more": false
+  },
+  {
+    "name": "terminal-explicit-zero-commit",
+    "sid": "sZero",
+    "event": {
+      "session_id": "sZero",
+      "items": [
+        { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "q" },
+        { "id": "a2#0", "seq": 2, "role": "assistant", "kind": "text", "text": "a" }
+      ],
+      "history": "h1",
+      "from_seq": 0,
+      "to_seq": 2,
+      "committed_to_seq": 0
+    },
+    "queries": [
+      { "query": "limit=50", "want": true },
+      { "query": "after_seq=0", "want": false }
+    ],
+    "want_forward_more": false
+  },
+  {
+    "name": "terminal-missing-commit",
+    "sid": "sNil",
+    "event": {
+      "session_id": "sNil",
+      "items": [
+        { "id": "u1#0", "seq": 1, "role": "user", "kind": "text", "text": "q" },
+        { "id": "a2#0", "seq": 2, "role": "assistant", "kind": "text", "text": "a" }
+      ],
+      "history": "h1",
+      "from_seq": 0,
+      "to_seq": 2
+    },
+    "queries": [
+      { "query": "limit=50", "want": true },
+      { "query": "after_seq=0", "want": true }
+    ],
+    "want_forward_more": false
+  }
+]

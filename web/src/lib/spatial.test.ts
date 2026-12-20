@@ -444,9 +444,9 @@ describe("Spatial ergonomics tokens and SpatialCockpitDemo", () => {
 
   it("keeps signed-in stateful panels free of enable-xr double-mount wrappers", () => {
     const statefulPanels = [
-      "../views/Sidebar.tsx",
-      "../views/SidebarRail.tsx",
-      "../views/SidePanel.tsx",
+      "../views/shell/navigation/Sidebar.tsx",
+      "../views/shell/navigation/SidebarRail.tsx",
+      "../views/shell/overlays/SidePanel.tsx",
       "../views/assistant/Tasks.tsx",
     ];
     for (const rel of statefulPanels) {

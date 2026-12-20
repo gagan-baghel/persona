@@ -148,7 +148,9 @@ type bookModels struct{ convswitch.SwitchModels }
 func (bookModels) ExecDecl(context.Context) models.ExecDecl { return models.ExecDecl{} }
 func (*bookHost) Models() convswitch.SwitchModels           { return bookModels{} }
 
-func (h *bookHost) ConversationSwitchBlocked(string, string, proto.Session, bool) bool { return true }
+func (h *bookHost) ConversationSwitchBlocked(string, string, proto.Session, bool) (bool, bool) {
+	return true, false
+}
 
 func (*bookHost) ConversationSwitch() convswitch.ConversationSwitch { return busySwitch{} }
 

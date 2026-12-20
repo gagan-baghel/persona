@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"sort"
 	"time"
 )
 
@@ -35,25 +36,113 @@ func utcDay(t time.Time) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
-// AddModelCall adds c to at's UTC day and drops the days older than ModelUsageKeep, in one statement.
+// ModelUsageDelta is a batch of finished calls for one UTC day and usage key.
+type ModelUsageDelta struct {
+	At                              time.Time
+	Purpose, Route, Provider, Model string
+	Calls, Failures                 int64
+	InputTokens                     int64
+	OutputTokens                    int64
+	CacheReadInputTokens            int64
+	CacheCreationInputTokens        int64
+}
+
+// AddModelCall adds c to at's UTC day. Callers with many finished calls should aggregate them into
+// ModelUsageDelta values and use AddModelUsage once per batch.
 func (d *DB) AddModelCall(ctx context.Context, at time.Time, c ModelCall) error {
-	day := utcDay(at)
-	failed := 0
+	failed := int64(0)
 	if c.Failed {
 		failed = 1
+	}
+	return d.AddModelUsage(ctx, []ModelUsageDelta{{
+		At: at, Purpose: c.Purpose, Route: c.Route, Provider: c.Provider, Model: c.Model,
+		Calls: 1, Failures: failed, InputTokens: c.InputTokens, OutputTokens: c.OutputTokens,
+		CacheReadInputTokens: c.CacheReadInputTokens, CacheCreationInputTokens: c.CacheCreationInputTokens,
+	}})
+}
+
+// AddModelUsage adds pre-aggregated call counters and drops days older than ModelUsageKeep. Rows are merged by
+// usage key and sorted before one INSERT ... ON CONFLICT, so a burst of calls updates each hot day/key row once in a
+// consistent lock order instead of making every call contend for the same index tuple. Pruning follows the newest
+// day in the batch, matching AddModelCall for a single call.
+func (d *DB) AddModelUsage(ctx context.Context, rows []ModelUsageDelta) error {
+	type key struct {
+		day                             time.Time
+		purpose, route, provider, model string
+	}
+	merged := make(map[key]ModelUsageDelta, len(rows))
+	var newest time.Time
+	for _, r := range rows {
+		if r.Calls == 0 && r.Failures == 0 && r.InputTokens == 0 && r.OutputTokens == 0 &&
+			r.CacheReadInputTokens == 0 && r.CacheCreationInputTokens == 0 {
+			continue
+		}
+		r.At = utcDay(r.At)
+		k := key{day: r.At, purpose: r.Purpose, route: r.Route, provider: r.Provider, model: r.Model}
+		if old, ok := merged[k]; ok {
+			r.Calls += old.Calls
+			r.Failures += old.Failures
+			r.InputTokens += old.InputTokens
+			r.OutputTokens += old.OutputTokens
+			r.CacheReadInputTokens += old.CacheReadInputTokens
+			r.CacheCreationInputTokens += old.CacheCreationInputTokens
+		}
+		merged[k] = r
+		if r.At.After(newest) {
+			newest = r.At
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	ordered := make([]ModelUsageDelta, 0, len(merged))
+	for _, r := range merged {
+		ordered = append(ordered, r)
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		a, b := ordered[i], ordered[j]
+		if !a.At.Equal(b.At) {
+			return a.At.Before(b.At)
+		}
+		if a.Purpose != b.Purpose {
+			return a.Purpose < b.Purpose
+		}
+		if a.Route != b.Route {
+			return a.Route < b.Route
+		}
+		if a.Provider != b.Provider {
+			return a.Provider < b.Provider
+		}
+		return a.Model < b.Model
+	})
+	n := len(ordered)
+	days := make([]time.Time, n)
+	purposes, routes, providers, models := make([]string, n), make([]string, n), make([]string, n), make([]string, n)
+	calls, failures, input, output, cacheRead, cacheCreate := make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n), make([]int64, n)
+	for i, r := range ordered {
+		days[i], purposes[i], routes[i], providers[i], models[i] = r.At, r.Purpose, r.Route, r.Provider, r.Model
+		calls[i], failures[i] = r.Calls, r.Failures
+		input[i], output[i], cacheRead[i], cacheCreate[i] = r.InputTokens, r.OutputTokens, r.CacheReadInputTokens, r.CacheCreationInputTokens
 	}
 	return d.execNonReplayableWrite(ctx, `WITH gone AS (DELETE FROM model_usage WHERE day < $1)
 		INSERT INTO model_usage (day, purpose, route, provider, model, calls, failures, input_tokens, output_tokens,
 			cache_read_input_tokens, cache_creation_input_tokens)
-		VALUES ($2, $3, $4, $5, $6, 1, $7, $8, $9, $10, $11)
-		ON CONFLICT (day, purpose, route, provider, model) DO UPDATE SET calls = model_usage.calls + 1,
+		SELECT v.day, v.purpose, v.route, v.provider, v.model, v.calls, v.failures, v.input_tokens, v.output_tokens,
+			v.cache_read_input_tokens, v.cache_creation_input_tokens
+			FROM unnest($2::date[], $3::text[], $4::text[], $5::text[], $6::text[], $7::bigint[], $8::bigint[],
+			$9::bigint[], $10::bigint[], $11::bigint[], $12::bigint[])
+			AS v(day, purpose, route, provider, model, calls, failures, input_tokens, output_tokens,
+				cache_read_input_tokens, cache_creation_input_tokens)
+		WHERE v.day >= $1
+		ORDER BY v.day, v.purpose, v.route, v.provider, v.model
+		ON CONFLICT (day, purpose, route, provider, model) DO UPDATE SET calls = model_usage.calls + EXCLUDED.calls,
 			failures = model_usage.failures + EXCLUDED.failures,
 			input_tokens = model_usage.input_tokens + EXCLUDED.input_tokens,
 			output_tokens = model_usage.output_tokens + EXCLUDED.output_tokens,
 			cache_read_input_tokens = model_usage.cache_read_input_tokens + EXCLUDED.cache_read_input_tokens,
 			cache_creation_input_tokens = model_usage.cache_creation_input_tokens + EXCLUDED.cache_creation_input_tokens`,
-		day.AddDate(0, 0, -ModelUsageKeep), day, c.Purpose, c.Route, c.Provider, c.Model, failed,
-		c.InputTokens, c.OutputTokens, c.CacheReadInputTokens, c.CacheCreationInputTokens)
+		newest.AddDate(0, 0, -ModelUsageKeep), days, purposes, routes, providers, models, calls, failures,
+		input, output, cacheRead, cacheCreate)
 }
 
 // ModelUsageByPurpose adds up each purpose's calls over the last days UTC days up to now's (today included).

@@ -67,13 +67,25 @@ func TestConfigFailsClosedOnInvalidJSON(t *testing.T) {
 func TestConfigParsesReviewPromptAndHoldNotice(t *testing.T) {
 	c := parseConfig(json.RawMessage(`{
 		"guest_dm_review_prompt": "  Prefer allow for announced milestones.  ",
+		"guest_dm_prompt": "  Custom guest protocol.  ",
 		"guest_dm_hold_notice": "Custom wait line"
 	}`))
 	if c.reviewPrompt != "Prefer allow for announced milestones." {
 		t.Fatalf("reviewPrompt = %q", c.reviewPrompt)
 	}
+	if c.guestPrompt != "Custom guest protocol." {
+		t.Fatalf("guestPrompt = %q", c.guestPrompt)
+	}
 	if c.holdNotice != "Custom wait line" {
 		t.Fatalf("holdNotice = %q", c.holdNotice)
+	}
+}
+
+// An old extension manifest without guest_dm_prompt must decode as empty so the compressed built-in default applies.
+func TestConfigGuestPromptDefaultsEmptyForOldManifest(t *testing.T) {
+	c := parseConfig(json.RawMessage(`{"guest_dm_enabled":true}`))
+	if c.guestPrompt != "" {
+		t.Fatalf("guestPrompt = %q, want empty", c.guestPrompt)
 	}
 }
 

@@ -160,6 +160,7 @@ func TestTrimmedCommandsExcludeOptionalPackages(t *testing.T) {
 	mail := []string{"extensions/mail"}
 	imessage := []string{"extensions/imessage"}
 	history := []string{"extensions/knowledge-history", "internal/knowledgeuihost/historyadapt"}
+	computeruse := []string{"internal/modules/computer-use/nodebrowser"}
 	for tag, excluded := range map[string][]string{
 		"persona_without_github":            github,
 		"persona_without_engines_extra":     engines,
@@ -168,7 +169,8 @@ func TestTrimmedCommandsExcludeOptionalPackages(t *testing.T) {
 		"persona_without_imessage":          imessage,
 		"persona_without_knowledge_history": history,
 		"persona_without_knowledge_ui":      history,
-		"persona_core_only":                 slices.Concat(engines, github, lark, mail, imessage, history),
+		"persona_without_computer_use":      computeruse,
+		"persona_core_only":                 slices.Concat(engines, github, lark, mail, imessage, history, computeruse),
 	} {
 		t.Run(tag, func(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "go", "list", "-deps", "-tags", tag, "./cmd/...")

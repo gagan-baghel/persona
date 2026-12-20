@@ -200,7 +200,7 @@ func TestSearchUpgradeSwapPreservesUncoveredRows(t *testing.T) {
 	}
 	for _, k := range []SearchConversationKey{{"offline", "partial"}, {"online", "chat"}, {"online", "gone"}} {
 		row := SearchItemRow{Seq: 1, ItemID: "a", Role: "user", Body: "Published", Folded: "published", PrefixHash: "new"}
-		if err := d.PutSearchStagePage(ctx, k.MachineID, k.SessionID, "fresh", 1, "new", []SearchItemRow{row}); err != nil {
+		if err := d.PutSearchStagePage(ctx, "next", k.MachineID, k.SessionID, "fresh", 1, "new", []SearchItemRow{row}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -281,7 +281,7 @@ func TestLatePartialStageIsNotPublished(t *testing.T) {
 	if err := d.PutSearchPage(ctx, "m", "target", "old", 1, "", []SearchItemRow{{Seq: 1, ItemID: "x", Role: "user", Body: "old", Folded: "old"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.PutSearchStagePage(ctx, "m", "target", "new", 1, "", []SearchItemRow{{Seq: 1, ItemID: "y", Role: "user", Body: "new", Folded: "new"}}); err != nil {
+	if err := d.PutSearchStagePage(ctx, "test", "m", "target", "new", 1, "", []SearchItemRow{{Seq: 1, ItemID: "y", Role: "user", Body: "new", Folded: "new"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.pool.Exec(ctx, `CREATE FUNCTION insert_late_partial() RETURNS trigger LANGUAGE plpgsql AS $$

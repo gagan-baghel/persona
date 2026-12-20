@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -156,7 +158,7 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 					return s.qualifyDelivery(ctx, *current)
 				}
 			}
-			return nil, err
+			return nil, s.closedFollowupHint(ctx, t.ID, pr, err)
 		}
 	}
 	if gate != deliveryGateOff {
@@ -263,49 +265,15 @@ func (s *Service) verifyDeliveryPR(ctx context.Context, id, pr, gate string, mod
 // withUncheckedPRs records the acceptance-time observation even when the optional
 // closeout report is absent or describes a different result.
 func (p *reviewDelivery) withUncheckedPRs(report *assistantwire.DeliveryVerification, now time.Time) *assistantwire.DeliveryVerification {
-	if p == nil || len(p.uncheckedPRs) == 0 {
+	if p == nil {
 		return report
 	}
-	result := assistantwire.DeliveryVerification{SchemaVersion: assistantwire.DeliveryVerificationSchemaVersion, CheckedAt: now}
-	if report != nil {
-		result = *report
-		result.Checks = slices.Clone(report.Checks)
-	}
-	for _, pr := range p.uncheckedPRs {
-		check := assistantwire.DeliveryCheck{Kind: assistantwire.DeliveryCheckPR, Status: assistantwire.DeliveryUnverified,
-			Reason: repository.PRFollowupReasonHostNotConnected, URL: pr, Subject: pr, ObservedAt: now,
-			Summary: "This code platform was not verified."}
-		index := slices.IndexFunc(result.Checks, func(c assistantwire.DeliveryCheck) bool {
-			return c.Kind == assistantwire.DeliveryCheckPR && normalizePRKey(c.URL) == normalizePRKey(pr)
-		})
-		if index < 0 {
-			result.Checks = append(result.Checks, check)
-		} else {
-			result.Checks[index] = check
-		}
-	}
-	return &result
-}
-
-func uncheckedDeliveryNotice(lang i18n.Lang, report *assistantwire.DeliveryVerification) string {
-	if report == nil {
-		return ""
-	}
-	var notice strings.Builder
-	for _, check := range report.Checks {
-		if check.Kind == assistantwire.DeliveryCheckPR && check.Status == assistantwire.DeliveryUnverified &&
-			check.Reason == repository.PRFollowupReasonHostNotConnected {
-			if host, ok := repository.RemoteHost(check.URL); ok {
-				notice.WriteString(i18n.T(lang, "assistant-reports.delivery_host_not_connected", i18n.Args{"pr": check.URL, "host": host}))
-			}
-		}
-	}
-	return notice.String()
+	return deliveryverify.WithUncheckedPRs(report, p.uncheckedPRs, normalizePRKey, now)
 }
 
 func acceptedDeliveryNotice(lang i18n.Lang, t Todo) string {
 	if review := triageLatestReview(t.Supervision); review != nil && review.Verdict == reviewAccepted {
-		return uncheckedDeliveryNotice(lang, review.DeliveryVerification)
+		return deliveryverify.UncheckedNotice(lang, review.DeliveryVerification)
 	}
 	return ""
 }
@@ -391,14 +359,40 @@ func (s *Service) todoLinkedDeliveryRefs(ctx context.Context, id, pr string) (pr
 	return prs, issues, referencePRs, &set.Revision, nil
 }
 
-// otherReviewLink: link is a review request on a host other than GitHub.
-func otherReviewLink(link string) bool {
-	if link == "" || ciPRURL.MatchString(link) {
-		return false
+// supervisedLinkEditContext marks a supervised task's edit owner-checked and
+// attaches narrow release keys when live reads confirm a closed redundant link
+// beside a merged delivery sibling. Any read gap fails closed.
+func (s *Service) supervisedLinkEditContext(ctx context.Context, id string) context.Context {
+	ctx = repositorystore.WithSupervisedLinkEdit(ctx)
+	if keys := s.releaseKeys(ctx, id); len(keys) > 0 {
+		ctx = repositorystore.WithDeliveryReleaseKeys(ctx, keys)
 	}
-	if prLink.FindString(link) == link {
-		return true
+	return ctx
+}
+
+// deliveryReleaseKeyStore builds live-host release keys for a supervised edit.
+type deliveryReleaseKeyStore interface {
+	DeliveryReleaseKeys(context.Context, string, func(context.Context, string) (repository.ReviewStatus, error)) (map[string]bool, error)
+}
+
+func (s *Service) releaseKeys(ctx context.Context, id string) map[string]bool {
+	st, ok := s.store().(deliveryReleaseKeyStore)
+	if !ok {
+		return nil
 	}
-	_, parsed, err := repository.ParseTaskLink(link)
-	return err == nil && parsed.Kind == "pull_request"
+	keys, _ := st.DeliveryReleaseKeys(ctx, id, s.deliveryReleaseStatus)
+	return keys
+}
+
+// closedFollowupHint appends the self-service demotion hint only for a live-confirmed redundant PR.
+func (s *Service) closedFollowupHint(ctx context.Context, id, pr string, cause error) error {
+	if !s.releaseKeys(ctx, id)[repository.CanonicalPR(pr)] {
+		return cause
+	}
+	return fmt.Errorf("%v\n%s", cause, taskapp.SupersededClosedPRGuidance(id, pr))
+}
+
+// deliveryReleaseStatus reads one delivery link's state for the release rule.
+func (s *Service) deliveryReleaseStatus(ctx context.Context, url string) (repository.ReviewStatus, error) {
+	return deliveryverify.ReleaseStatus(ctx, url, s.deliveryIssueState, s.codeHostFor)
 }

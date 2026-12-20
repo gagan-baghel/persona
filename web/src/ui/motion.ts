@@ -9,14 +9,14 @@ import { prefersReducedMotion } from "./stream/motion";
 /** How long a number takes to count to its new value, and a chart's marks to move. */
 export const TWEEN_MS = 600;
 /** How long a row takes to come in or go (and a text that changed to fade in). */
-export const ENTER_MS = 240;
+export const ENTER_MS = 140;
 /** A fill, a highlight or a color going to its new place or value (a workflow's progress bar, its current phase, a
  *  status chip turning green). */
-export const MOVE_MS = 300;
+export const MOVE_MS = 160;
 /** The quicker settle/entrance duration the starting card and the shell's drag reorder use. */
-export const SETTLE_MS = 220;
+export const SETTLE_MS = 130;
 /** A chart's hover read-out (its card, crosshair and dots) gliding to the label under the pointer: short, so it keeps up. */
-export const GLIDE_MS = 140;
+export const GLIDE_MS = 90;
 /** The running bar's token count easing up to the new one (cindy's useAnimatedNumber). */
 export const COUNT_MS = 400;
 /** The running bar after its turn: how long it stays as it was, then how long it fades out. */

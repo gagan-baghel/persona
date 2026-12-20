@@ -266,8 +266,8 @@ func TestDetectColdStart(t *testing.T) {
 	}
 }
 
-func TestBuildContextPackDropsOutOfScopeBeforeDialectDetection(t *testing.T) {
-	privateDialect := NewContextSnippet(
+func TestBuildContextPackDropsOutOfScopeBeforePacking(t *testing.T) {
+	privateSnippet := NewContextSnippet(
 		SourceTodoNotes,
 		"钳零收：当配额为负数时强制把限额截断为0并提前结束循环",
 		visiblewrite.PrivacyOwnerPrivate,
@@ -285,16 +285,13 @@ func TestBuildContextPackDropsOutOfScopeBeforeDialectDetection(t *testing.T) {
 		"这里走了钳零收，BatchRunner 没报错",
 		visiblewrite.PrivacyInternalWorkspace,
 		"acct-work",
-		[]ContextSnippet{privateDialect, inScopeSnippet},
+		[]ContextSnippet{privateSnippet, inScopeSnippet},
 		nil,
 		nil,
 		WithRecipientCount(4),
 	)
 	if pack.FilteredSnippetCount() != 1 {
 		t.Fatalf("FilteredSnippetCount = %d, want 1", pack.FilteredSnippetCount())
-	}
-	if len(pack.DialectHits()) != 0 {
-		t.Fatalf("private snippet leaked into DialectHits: %+v", pack.DialectHits())
 	}
 	if !pack.IsGroup() {
 		t.Fatal("expected IsGroup=true when RecipientCount >= 3")
@@ -306,7 +303,7 @@ func TestBuildContextPackDropsOutOfScopeBeforeDialectDetection(t *testing.T) {
 	}
 }
 
-func TestBuildContextPackPrioritizesDialectSnippetsAndIncludesInAllowedTexts(t *testing.T) {
+func TestBuildContextPackPrioritizesASCIIMatchingSnippetsAndIncludesInAllowedTexts(t *testing.T) {
 	raw := make([]ContextSnippet, 0, 20)
 	for i := 0; i < 15; i++ {
 		raw = append(raw, NewContextSnippet(
@@ -317,14 +314,14 @@ func TestBuildContextPackPrioritizesDialectSnippetsAndIncludesInAllowedTexts(t *
 			visiblewrite.ProvenanceAgent,
 		))
 	}
-	dialectSnippet := NewContextSnippet(
+	otherSnippet := NewContextSnippet(
 		SourceTodoNotes,
 		"钳零收：当配额为负数时按0封顶，相关开关名为 quota_floor_zero",
 		visiblewrite.PrivacyInternalWorkspace,
 		"acct-work",
 		visiblewrite.ProvenanceAgent,
 	)
-	raw = append(raw, dialectSnippet)
+	raw = append(raw, otherSnippet)
 
 	pack := BuildContextPack(
 		"SyncWorker 这里命中了钳零收。",
@@ -337,12 +334,13 @@ func TestBuildContextPackPrioritizesDialectSnippetsAndIncludesInAllowedTexts(t *
 	if len(pack.Snippets()) != maxContextPackSnippets {
 		t.Fatalf("len(Snippets) = %d, want %d", len(pack.Snippets()), maxContextPackSnippets)
 	}
-	if !strings.Contains(pack.Snippets()[0].Text(), "钳零收") {
-		t.Fatalf("expected dialect snippet prioritized first, got %q", pack.Snippets()[0].Text())
+	// Snippets whose ASCII runs overlap the draft are prioritized over the rest bucket.
+	if !strings.Contains(pack.Snippets()[0].Text(), "SyncWorker") {
+		t.Fatalf("expected ASCII-matching snippet prioritized first, got %q", pack.Snippets()[0].Text())
 	}
 	allowedTexts := strings.Join(pack.AllowedSnippetTexts(), "\n")
-	if !strings.Contains(allowedTexts, "quota_floor_zero") {
-		t.Fatalf("expected dialect snippet text in AllowedSnippetTexts(), got %q", allowedTexts)
+	if !strings.Contains(allowedTexts, "SyncWorker") {
+		t.Fatalf("expected selected snippet text in AllowedSnippetTexts(), got %q", allowedTexts)
 	}
 }
 

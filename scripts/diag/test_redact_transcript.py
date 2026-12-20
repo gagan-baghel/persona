@@ -132,6 +132,18 @@ class KeptAsIsTests(unittest.TestCase):
 
 
 class RangeTests(unittest.TestCase):
+    def test_utf8_bom_keeps_the_first_selected_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, output = Path(directory) / "source.jsonl", Path(directory) / "output.jsonl"
+            original = '{"type":"user","line":1}\r\n{"type":"assistant","line":2}\r\n'.encode("utf-8-sig")
+            source.write_bytes(original)
+            output.write_bytes(b"previous\n")
+            run = subprocess.run([sys.executable, "-B", redact.__file__, "-o", str(output), f"{source}:1"],
+                                 capture_output=True, timeout=10)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {"type": "user", "line": 1})
+            self.assertEqual(source.read_bytes(), original)
+
     def test_parse_keeps_sorted_intervals(self):
         path, ranges = redact.parse_spec("fixture.jsonl:8000,1-5000,2-7")
         self.assertEqual(path, "fixture.jsonl")

@@ -4,7 +4,7 @@ Review whether the caller is authorized to delegate to the owned target Agent. T
 Target Agent machine="node" session_id="owned-agent"
 Open to-do todo_id="todo_example" caller_owns_or_supervises=false main_owns_or_supervises=true
 
-Call interaction_answer using the card origin's machine and session_id below, and give a brief reason. Set allow to true to approve or false to deny. A plain-text reply leaves the card pending. After handling it, call supervision_finish with visibility="silent" and do not write a user-facing reply.
+Call interaction_answer using the card origin's machine and session_id below, and give a brief reason. Set allow to true to approve or false to deny. A plain-text reply leaves the card pending. After handling it, call supervision_finish with visibility="silent"; once its result returns, still output one very short closing sentence restating the outcome, then stop. Never end on an empty final reply: Gemini/Antigravity discards it as a generation error and the retries fail. That sentence is folded with the silent record and is not pushed.
 {"interaction_id":"ix_outbound","machine":"server","session_id":"side-chat","allow":true,"reason":"<reason>"}
 
 ---
@@ -13,7 +13,7 @@ Non-owner card (extension_approval) routed to you for a decision.
 interaction_id=ix_permission kind=permission machine=server tool=enkeep_rerun
 Rerun extraction
 
-Call interaction_answer using the card origin's machine and session_id below, and give a brief reason. Set allow to true to approve or false to deny. A plain-text reply leaves the card pending. After handling it, call supervision_finish with visibility="silent" and do not write a user-facing reply.
+Call interaction_answer using the card origin's machine and session_id below, and give a brief reason. Set allow to true to approve or false to deny. A plain-text reply leaves the card pending. After handling it, call supervision_finish with visibility="silent"; once its result returns, still output one very short closing sentence restating the outcome, then stop. Never end on an empty final reply: Gemini/Antigravity discards it as a generation error and the retries fail. That sentence is folded with the silent record and is not pushed.
 {"interaction_id":"ix_permission","machine":"server","session_id":"","allow":true,"reason":"<reason>"}
 
 ---
@@ -22,7 +22,7 @@ Non-owner card (ask_user) routed to you for a decision.
 interaction_id=ix_question kind=question machine=server session_id=worker tool=ask_user
 - Which branch?（选项：main）
 
-Call interaction_answer using the card origin's machine and session_id below, and give a brief reason. Use answers for each chosen option, or free text when no options are offered. A plain-text reply leaves the card pending. After handling it, call supervision_finish with visibility="silent" and do not write a user-facing reply.
+Call interaction_answer using the card origin's machine and session_id below, and give a brief reason. Use answers for each chosen option, or free text when no options are offered. A plain-text reply leaves the card pending. After handling it, call supervision_finish with visibility="silent"; once its result returns, still output one very short closing sentence restating the outcome, then stop. Never end on an empty final reply: Gemini/Antigravity discards it as a generation error and the retries fail. That sentence is folded with the silent record and is not pushed.
 {"interaction_id":"ix_question","machine":"server","session_id":"worker","answers":{"<question>":"<option>"},"reason":"<reason>"}
 
 ---

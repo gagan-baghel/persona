@@ -9,11 +9,13 @@ import (
 	"os"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy/profile"
 	"github.com/nwverse/persona/server/internal/node"
 )
 
 const agyProfileUsage = `  personad node agy-profile add <id> [--name <name>] [--priority <priority>]
   personad node agy-profile login <id> [--no-browser]
+  personad node agy-profile import <id> --token-file <path> [--replace]
   personad node agy-profile status [<id>] [--json]
   personad node agy-profile remove <id> [--purge]`
 
@@ -29,15 +31,18 @@ func runAgyProfile(ctx context.Context, args []string, in io.Reader, out io.Writ
 
 	flags := flag.NewFlagSet("agy-profile "+args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var name string
+	var name, tokenFile string
 	var priority int
-	var noBrowser, asJSON, purge bool
+	var noBrowser, asJSON, purge, replace bool
 	switch args[0] {
 	case "add":
 		flags.StringVar(&name, "name", "", "")
 		flags.IntVar(&priority, "priority", 0, "")
 	case "login":
 		flags.BoolVar(&noBrowser, "no-browser", false, "")
+	case "import":
+		flags.StringVar(&tokenFile, "token-file", "", "")
+		flags.BoolVar(&replace, "replace", false, "")
 	case "status":
 		flags.BoolVar(&asJSON, "json", false, "")
 	case "remove":
@@ -51,7 +56,8 @@ func runAgyProfile(ctx context.Context, args []string, in io.Reader, out io.Writ
 		_, err = fmt.Fprintln(out, usage)
 		return err
 	}
-	if err != nil || len(ids) > 1 || len(ids) == 0 && args[0] != "status" || len(ids) == 1 && ids[0] == "" {
+	if err != nil || len(ids) > 1 || len(ids) == 0 && args[0] != "status" || len(ids) == 1 && ids[0] == "" ||
+		args[0] == "import" && tokenFile == "" {
 		return UsageError(usage)
 	}
 	var id string
@@ -68,6 +74,13 @@ func runAgyProfile(ctx context.Context, args []string, in io.Reader, out io.Writ
 		return node.AddAgyProfile(home, id, name, priority)
 	case "login":
 		return node.LoginAgyProfile(ctx, home, id, noBrowser, in, out)
+	case "import":
+		identity, err := profile.ImportToken(home, id, tokenFile, replace)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "agy@%s\tsigned_in=true\t%s\n", id, identity)
+		return err
 	case "status":
 		return node.WriteAgyProfileStatus(home, id, asJSON, out)
 	case "remove":

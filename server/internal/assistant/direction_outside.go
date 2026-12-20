@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
+	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -96,7 +97,7 @@ func (s *Service) createOutsideDirection(ctx context.Context, in directionCreate
 			if ref.MachineID != "" && ref.SessionID != "" {
 				if ch := s.idleCloseFenceFor(ref.MachineID, ref.SessionID); ch != nil {
 					fenceWait = ch
-					return errIdleCloseFenceActive
+					return idleclose.ErrCloseFenceActive
 				}
 			}
 			if !s.directionsLocked(ctx) {
@@ -124,7 +125,7 @@ func (s *Service) createOutsideDirection(ctx context.Context, in directionCreate
 			view.ID, view.Title, view.Name, view.Project = id, name, name, project
 			return nil
 		})
-		if errors.Is(err, errIdleCloseFenceActive) && fenceWait != nil {
+		if errors.Is(err, idleclose.ErrCloseFenceActive) && fenceWait != nil {
 			select {
 			case <-fenceWait:
 				continue

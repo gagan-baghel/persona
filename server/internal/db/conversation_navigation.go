@@ -17,6 +17,10 @@ const (
 	navigationReadColumns = `item_id,seq,position,role,kind,safe_plain,safe_highlight,highlight,meta`
 	// navigationBackfillMax bounds a caller's requested batch size.
 	navigationBackfillMax = 5000
+	// navigationBackfillMaxDecodeBytes bounds the JSON payload bytes decoded in one backfill call. A row-count-only
+	// cap can still decode thousands of large tool/body payloads at once; the byte budget keeps a batch's decode and
+	// memory work bounded and resumes at the last decoded row on the next call.
+	navigationBackfillMaxDecodeBytes int64 = 8 << 20 // 8 MiB
 )
 
 // NavigationIndexResult is a navigation read answered from the lightweight projection.
@@ -36,6 +40,7 @@ type NavigationPreviewResult struct {
 }
 
 type conversationNavigationState struct {
+	version      string
 	history      string
 	coverage     []logwire.Range
 	tailSeq      *int
@@ -64,12 +69,15 @@ func scanNavigationRows(rows pgx.Rows) ([]logwire.NavigationRow, error) {
 }
 
 func (d *DB) withNavigationSnapshot(ctx context.Context, machine, session, history string, read func(pgx.Tx, conversationNavigationState) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var st conversationNavigationState
 		var coverageRaw, navCoverageRaw []byte
-		err := tx.QueryRow(ctx, `SELECT history,coverage,tail_seq,nav_history,nav_coverage,nav_clear_floor,nav_backfill_done
+		err := tx.QueryRow(ctx, `SELECT xmin::text || ctid::text,history,coverage,tail_seq,nav_history,nav_coverage,nav_clear_floor,nav_backfill_done
 			FROM conversation_histories WHERE machine_id=$1 AND session_id=$2`, machine, session).
-			Scan(&st.history, &coverageRaw, &st.tailSeq, &st.navHistory, &navCoverageRaw, &st.clearFloor, &st.backfillDone)
+			Scan(&st.version, &st.history, &coverageRaw, &st.tailSeq, &st.navHistory, &navCoverageRaw, &st.clearFloor, &st.backfillDone)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrConversationHistoryChanged
 		}
@@ -104,46 +112,67 @@ func (d *DB) ConversationNavigationIndex(ctx context.Context, machine, session, 
 	if through < 0 {
 		return NavigationIndexResult{}, errors.New("invalid navigation sequence")
 	}
-	var result NavigationIndexResult
-	err := d.withNavigationSnapshot(ctx, machine, session, history, func(tx pgx.Tx, st conversationNavigationState) error {
-		floor := navigationFloor(st)
-		visibleFrom := floor + 1
-		covered := st.navHistory == history
-		if through >= visibleFrom {
-			covered = covered && logread.Covers(st.navCoverage, visibleFrom, through)
-		}
-		if !covered {
-			result.Backfill = true
-			return nil
-		}
-		rows, err := tx.Query(ctx, `SELECT `+navigationReadColumns+` FROM conversation_navigation_items
-			WHERE machine_id=$1 AND session_id=$2 AND history=$3 AND seq > $4 AND seq <= $5
-			ORDER BY seq,position,item_id`, machine, session, history, floor, through)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		navRows, err := scanNavigationRows(rows)
-		if err != nil {
-			return err
-		}
-		plainOnly := metaOnly && !highlights
-		for _, row := range navRows {
-			if plainOnly && !row.SafePlain || !plainOnly && !row.SafeHighlight {
+	const limit = 1024
+	var version string
+	var clearFloor *int
+	var all []logwire.NavigationRow
+	for {
+		var page []logwire.NavigationRow
+		var backfill bool
+		err := d.withNavigationSnapshot(ctx, machine, session, history, func(tx pgx.Tx, st conversationNavigationState) error {
+			if version != "" && st.version != version {
+				return ErrConversationHistoryChanged
+			}
+			version, clearFloor = st.version, st.clearFloor
+			floor := navigationFloor(st)
+			// Coverage ranges are (From, Through]: the From edge is excluded. Validate from the exclusive floor itself
+			// (not floor+1) so a range whose From is the first visible seq is not mistaken for covering that seq.
+			covered := st.navHistory == history
+			if through >= floor+1 {
+				covered = covered && logread.Covers(st.navCoverage, floor, through)
+			}
+			if !covered {
+				backfill = true
 				return nil
 			}
+			cursor := logwire.NavigationRow{Seq: floor}
+			if len(all) > 0 {
+				cursor = all[len(all)-1]
+			}
+			rows, err := tx.Query(ctx, `SELECT `+navigationReadColumns+` FROM conversation_navigation_items
+				WHERE machine_id=$1 AND session_id=$2 AND history=$3 AND seq>$4 AND seq<=$5
+				AND (seq,position,item_id)>($6,$7,$8)
+				ORDER BY seq,position,item_id LIMIT $9`, machine, session, history, floor, through, cursor.Seq, cursor.Position, string(cursor.ID), limit)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			page, err = scanNavigationRows(rows)
+			return err
+		})
+		if err != nil || backfill {
+			return NavigationIndexResult{Backfill: backfill}, err
 		}
-		index := transcript.NavigationUserInputs(navRows, history, metaOnly, highlights, pending, starred)
-		if st.clearFloor != nil {
-			floor := *st.clearFloor
-			index.ClearFloorSeq = &floor
+		plainOnly := metaOnly && !highlights
+		for _, row := range page {
+			if plainOnly && !row.SafePlain || !plainOnly && !row.SafeHighlight {
+				return NavigationIndexResult{}, ctx.Err()
+			}
 		}
-		result.Index = index
-		result.Covered = true
-		result.Backfill = false
-		return nil
-	})
-	return result, err
+		all = append(all, page...)
+		if len(page) < limit {
+			break
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return NavigationIndexResult{}, err
+	}
+	index := transcript.NavigationUserInputs(all, history, metaOnly, highlights, pending, starred)
+	index.ClearFloorSeq = clearFloor
+	if err := ctx.Err(); err != nil {
+		return NavigationIndexResult{}, err
+	}
+	return NavigationIndexResult{Index: index, Covered: true}, nil
 }
 
 // ConversationNavigationPreviews serves bounded input preview windows from the lightweight
@@ -153,6 +182,11 @@ func (d *DB) ConversationNavigationPreviews(ctx context.Context, machine, sessio
 	if !req.Valid() {
 		return NavigationPreviewResult{}, errors.New("invalid input preview request")
 	}
+	type window struct {
+		rows []logwire.NavigationRow
+		refs []proto.UserInputRef
+	}
+	var windows []window
 	var result NavigationPreviewResult
 	err := d.withNavigationSnapshot(ctx, machine, session, history, func(tx pgx.Tx, st conversationNavigationState) error {
 		floor := navigationFloor(st)
@@ -210,17 +244,20 @@ func (d *DB) ConversationNavigationPreviews(ctx context.Context, machine, sessio
 				}
 				through = knownEnd
 			}
-			visibleFrom := max(seq, floor+1)
+			// The query includes seq and applies seq > floor, so the first included seq is max(seq, floor+1). The
+			// coverage range is (From, Through], whose exclusive lower edge is one before that: max(seq-1, floor).
+			firstIncluded := max(seq, floor+1)
+			coverFrom := max(seq-1, floor)
 			if st.navHistory != history {
 				result = NavigationPreviewResult{Backfill: true}
 				return nil
 			}
-			if through >= visibleFrom && !logread.Covers(st.navCoverage, visibleFrom, through) {
+			if through >= firstIncluded && !logread.Covers(st.navCoverage, coverFrom, through) {
 				result = NavigationPreviewResult{Backfill: true}
 				return nil
 			}
 			var navRows []logwire.NavigationRow
-			if through >= visibleFrom {
+			if through >= firstIncluded {
 				rows, err := tx.Query(ctx, `SELECT `+navigationReadColumns+` FROM conversation_navigation_items
 					WHERE machine_id=$1 AND session_id=$2 AND history=$3 AND seq >= $4 AND seq <= $5 AND seq > $6
 					ORDER BY seq,position,item_id`, machine, session, history, seq, through, floor)
@@ -239,20 +276,38 @@ func (d *DB) ConversationNavigationPreviews(ctx context.Context, machine, sessio
 					}
 				}
 			}
-			out.Inputs = append(out.Inputs, transcript.NavigationInputPreviews(navRows, group, req.Highlights)...)
+			windows = append(windows, window{navRows, group})
 		}
 		result = NavigationPreviewResult{Previews: out, Covered: true}
 		return nil
 	})
-	return result, err
+	if err != nil || !result.Covered {
+		return result, err
+	}
+	for _, w := range windows {
+		if err := ctx.Err(); err != nil {
+			return NavigationPreviewResult{}, err
+		}
+		result.Previews.Inputs = append(result.Previews.Inputs, transcript.NavigationInputPreviews(w.rows, w.refs, req.Highlights)...)
+	}
+	return result, ctx.Err()
 }
 
 // BackfillConversationNavigation projects up to limit existing conversation_items rows of the
 // current generation into the navigation table, advancing a persisted keyset cursor so each call
-// is bounded and repeatable. It reports more=true while additional stored rows remain.
+// is bounded and repeatable. It reports more=true while additional stored rows remain. The batch
+// also stops decoding once navigationBackfillMaxDecodeBytes of payload is reached.
 func (d *DB) BackfillConversationNavigation(ctx context.Context, machine, session, history string, limit int) (bool, error) {
+	return d.backfillConversationNavigation(ctx, machine, session, history, limit, navigationBackfillMaxDecodeBytes)
+}
+
+// backfillConversationNavigation is the testable form with an explicit decode byte budget.
+func (d *DB) backfillConversationNavigation(ctx context.Context, machine, session, history string, limit int, maxDecodeBytes int64) (bool, error) {
 	if limit <= 0 || limit > navigationBackfillMax {
 		return false, errors.New("invalid navigation backfill limit")
+	}
+	if maxDecodeBytes <= 0 {
+		maxDecodeBytes = navigationBackfillMaxDecodeBytes
 	}
 	more := false
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
@@ -310,6 +365,8 @@ func (d *DB) BackfillConversationNavigation(ctx context.Context, machine, sessio
 			row      logwire.Item
 		}
 		var batch []storedRow
+		var decodedBytes int64
+		byteCapped := false
 		for rows.Next() {
 			var itemID string
 			var seq, position, sourceBytes int
@@ -319,11 +376,18 @@ func (d *DB) BackfillConversationNavigation(ctx context.Context, machine, sessio
 				rows.Close()
 				return err
 			}
+			// Bound decode work by bytes as well as row count: once the budget is spent, stop before decoding the
+			// overflow row and resume after the last decoded row on the next call.
+			if len(batch) > 0 && decodedBytes+int64(len(payload)) > maxDecodeBytes {
+				byteCapped = true
+				break
+			}
 			var it proto.Item
 			if err := json.Unmarshal(payload, &it); err != nil {
 				rows.Close()
 				return err
 			}
+			decodedBytes += int64(len(payload))
 			batch = append(batch, storedRow{id: itemID, seq: seq, position: position,
 				row: logwire.Item{Item: it, Complete: complete, SourceBytes: sourceBytes}})
 		}
@@ -349,7 +413,7 @@ func (d *DB) BackfillConversationNavigation(ctx context.Context, machine, sessio
 				return err
 			}
 		}
-		if len(batch) < limit {
+		if !byteCapped && len(batch) < limit {
 			done = true
 			if len(coverage) == 0 {
 				navCoverage = []logwire.Range{}

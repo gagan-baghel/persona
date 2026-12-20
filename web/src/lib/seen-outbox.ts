@@ -33,6 +33,8 @@ export interface SeenMark {
   /** The hub's `seen_at` and the agent's `updated_at` when it was marked (ms). */
   seenBefore: number;
   updatedBefore: number;
+  /** Server-issued `updated_at` timestamp observed by this client so stale receipts never clear newer turns. */
+  observedAt?: string;
   /** The `seen_at` this page wrote into its own copy when marking rows seen: not the hub's record. */
   localSeenAt?: string;
   /** On the page's clock. */
@@ -73,7 +75,7 @@ export function seenCopy(s: Session): Session {
 /** A mark for `s` as the page has it now; only an unseen one (Unread or Just finished) waits for the hub. */
 export function newMark(s: Session, now: number, localSeenAt?: string): SeenMark | undefined {
   if (!unseen(s)) return undefined;
-  return { seenBefore: timeMs(s.seen_at), updatedBefore: timeMs(s.updated_at), localSeenAt, markedAt: now, sentAt: now, route: "socket", answered: false };
+  return { seenBefore: timeMs(s.seen_at), updatedBefore: timeMs(s.updated_at), observedAt: s.updated_at || undefined, localSeenAt, markedAt: now, sentAt: now, route: "socket", answered: false };
 }
 
 /** The hub's row shows the mark taken: a `seen_at` later than the one it had (not the page's own). */
@@ -127,7 +129,7 @@ export function settleMarks(rows: Iterable<Session>, marks: SeenMarks, now: numb
  *  none of them is, before the hub's next read says so. */
 export function heldCounts(counts: ListCounts, rows: readonly Session[], marks: SeenMarks, now: number,
   sidesOf?: (s: Session) => readonly Session[] | undefined): ListCounts {
-  let unread = 0, agentIntroducedUnread = 0, finished = 0;
+  let unread = 0, agentIntroducedUnread = 0, backgroundUnread = 0, finished = 0;
   for (const s of rows) {
     const m = marks[runtimeIdentity(s)];
     const own = m ? heldSeen(s, m, now) : s;
@@ -137,7 +139,8 @@ export function heldCounts(counts: ListCounts, rows: readonly Session[], marks: 
     const counted = foldedStateWith(s);
     if (counted === "unread" && foldedStateWith(own, sides && countSides(sides)) !== "unread") {
       unread++;
-      if (s.agent_introduced || s.is_subagent) agentIntroducedUnread++;
+      if (s.background_unread ?? (s.agent_introduced || s.is_subagent)) agentIntroducedUnread++;
+      if (s.background_unread === true) backgroundUnread++;
     } else if (own !== s && counted !== "unread" && s.work?.just_finished) finished++;
   }
   if (!unread && !finished) return counts;
@@ -148,7 +151,7 @@ export function heldCounts(counts: ListCounts, rows: readonly Session[], marks: 
     state.unread = was - held;
     state.idle = (state.idle ?? 0) + held;
   }
-  return { ...counts, state, ...(agentIntroducedUnread && counts.agent_introduced_unread !== undefined ? { agent_introduced_unread: Math.max(0, counts.agent_introduced_unread - agentIntroducedUnread) } : {}), ...(finished && counts.just_finished !== undefined ? { just_finished: Math.max(0, counts.just_finished - finished) } : {}) };
+  return { ...counts, state, ...(agentIntroducedUnread && counts.agent_introduced_unread !== undefined ? { agent_introduced_unread: Math.max(0, counts.agent_introduced_unread - agentIntroducedUnread) } : {}), ...(backgroundUnread && counts.background_unread !== undefined ? { background_unread: Math.max(0, counts.background_unread - backgroundUnread) } : {}), ...(finished && counts.just_finished !== undefined ? { just_finished: Math.max(0, counts.just_finished - finished) } : {}) };
 }
 
 /** `rows` as the page shows them; the same array when no mark holds any of them. */
@@ -188,4 +191,10 @@ export function nextDue(marks: SeenMarks, now: number): number | undefined {
 /** Not answered yet: sent again once the socket is back (an HTTP request that failed waits for that). */
 export function unansweredMarks(marks: SeenMarks, now: number): string[] {
   return Object.keys(marks).filter((key) => !marks[key].answered && marks[key].recordedAt === undefined && !expired(marks[key], now));
+}
+
+/** A finished reply can be marked as seen. Muting suppresses Just finished for legacy rows;
+ *  with a manager view the phase and reason already account for the user's preferences. */
+export function canMarkAgentSeen(s: Session, muted: boolean): boolean {
+  return unseen(s) && (Boolean(s.view) || !muted || activityOf(s) === "unread");
 }

@@ -75,8 +75,8 @@ func checkHandoffImage(t *testing.T, params json.RawMessage, data string) {
 	}
 }
 
-// The manager's stored bytes cross the hub/node boundary for either explicit handoff. Nothing runs merely because the
-// to-do was created, and its media URL is not a public link.
+// The manager's stored bytes cross the hub/node boundary for either explicit handoff; only the existing Agent's link
+// reads its last turn (#34163). Nothing runs merely because the to-do was created; its media URL is not a public link.
 func TestTodoImageHandoffCarriesStoredBytes(t *testing.T) {
 	h := newTestHub(t)
 	data := hubTodoPNG(t)
@@ -108,8 +108,8 @@ func TestTodoImageHandoffCarriesStoredBytes(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("new-Agent handoff: %d %s", w.Code, w.Body)
 	}
-	if len(calls) != 2 || calls[0] != "session.send" || calls[1] != "session.start" {
-		t.Fatalf("handoff calls = %v", calls)
+	if want := []string{"session.send", "session.items", "session.start"}; !slices.Equal(calls, want) {
+		t.Fatalf("handoff calls = %v, want %v", calls, want)
 	}
 
 	anonymous := todoRequest(http.MethodGet, imageURL, nil)
@@ -129,20 +129,22 @@ func TestTodoImageHandoffCarriesStoredBytes(t *testing.T) {
 // Image creation is offered only while every manager whose to-dos the list merges can persist them. An older manager
 // must never receive a create whose additive images field it would drop (#11084).
 func TestTodoImagesFeatureWhileEveryManagerNamesIt(t *testing.T) {
-	h, _, a, b, _, _ := todoViewHub(t)
-	listed := func() bool { return slices.Contains(h.features(), "todo_images") }
-	todoViewCapabilities(t, a, "todo_images")
-	todoViewCapabilities(t, b, assistantwire.CapabilityTodoView)
-	if listed() {
-		t.Fatal("listed while an older manager cannot store images")
-	}
-	todoViewCapabilities(t, b, "todo_images")
-	if !listed() {
-		t.Fatal("not listed with every manager capable of storing images")
-	}
-	todoViewCapabilities(t, a)
-	if listed() {
-		t.Fatal("listed after the default manager became too old to store images")
+	for _, feat := range []string{"todo_images", assistantwire.CapabilityHandoffImages} {
+		h, _, a, b, _, _ := todoViewHub(t)
+		listed := func() bool { return slices.Contains(h.features(), feat) }
+		todoViewCapabilities(t, a, feat)
+		todoViewCapabilities(t, b, assistantwire.CapabilityTodoView)
+		if listed() {
+			t.Fatalf("%s listed while an older manager lacks it", feat)
+		}
+		todoViewCapabilities(t, b, feat)
+		if !listed() {
+			t.Fatalf("%s not listed with every manager capable", feat)
+		}
+		todoViewCapabilities(t, a)
+		if listed() {
+			t.Fatalf("%s listed after the default manager became too old", feat)
+		}
 	}
 }
 

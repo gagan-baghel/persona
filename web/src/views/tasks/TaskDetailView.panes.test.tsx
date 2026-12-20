@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PanelChrome } from "../chat/ChatView";
+import type { PanelChrome } from "../shell/chat/ChatView";
 
 vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({
@@ -22,8 +22,8 @@ vi.mock("../../features/tasks/lazy-task-dialog", () => ({
 }));
 // the session pane's chat: the real one is the session page's ChatView (its own tests cover what it draws and that it
 // counts as seen); here it shows what the pane hands it
-vi.mock("../chat/ChatView", async (original) => ({
-  ...(await original<typeof import("../chat/ChatView")>()),
+vi.mock("../shell/chat/ChatView", async (original) => ({
+  ...(await original<typeof import("../shell/chat/ChatView")>()),
   ChatView: ({ mid, sid, panel }: { mid: string; sid: string; panel: PanelChrome }) => (
     <div data-testid="pane-chat" data-session={`${mid}/${sid}`}>
       <div data-testid="pane-chat-lead">{panel.lead}</div>

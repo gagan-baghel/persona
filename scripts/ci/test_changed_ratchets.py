@@ -24,7 +24,8 @@ import sleep_ratchet  # noqa: E402
 import ui_placement_ratchet as placement
 import web_font_ratchet  # noqa: E402
 import wire_types_ratchet  # noqa: E402
-from ui_governance import discovery, native_host_guard as native, pages, registry, slots, web_host_guard as web
+from ui_governance import (budgets, discovery, gates, native_host_guard as native, pages, registry, slots,
+                           web_host_guard as web)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
 import host_bash  # noqa: E402
@@ -38,6 +39,53 @@ HEADER_PATH = slots.local().web["container"]["path"]
 WEB_TS = ROOT / "web/node_modules/typescript/lib/typescript.js"
 ANCHOR = '<ChatHeaderActions actions={toolbar} />'
 HEADER = 'function Header() { return <header>' + ANCHOR + '</header>; }'
+
+CHAT_DIR = "web/src/views/chat/"
+SHELL_CHAT_DIR = "web/src/views/shell/chat/"
+# 6C-2B1 and 6C-2B2 moved the composer/status and the remaining conversation/stream/export hosts under
+# views/shell/chat; only ordinary helpers and co-located tests stay in views/chat.
+SHELL_CHAT_HOSTS = frozenset({
+    "ForwardHost.tsx", "ReplyBar.tsx", "Composer.tsx", "ComposerPanel.tsx", "ComposerPinnedTool.tsx",
+    "CollapsibleComposer.tsx", "AgentStatusLine.tsx", "RefinedAgentStatusLine.tsx", "RunningStatusBar.tsx",
+    "StoppedAgentLine.tsx", "ReadOnlyAgentLine.tsx", "ContextRestartNotice.tsx", "QueueStrip.tsx", "QueuePanel.tsx",
+    "ChatView.tsx", "ConversationFrame.tsx", "ChatHeaderActions.tsx", "LeaderTimelineBar.tsx", "Messages.tsx",
+    "MessageStream.tsx", "message-action-model.ts", "message-display-mode.ts", "SelectionMenu.tsx", "Picking.tsx",
+    "share-image.ts", "ExportDialog.tsx", "ExportImage.tsx", "MessageActions.tsx",
+})
+
+
+def chat_host_path(file):
+    return (SHELL_CHAT_DIR if file in SHELL_CHAT_HOSTS else CHAT_DIR) + file
+
+
+# The LeaderTimelineBar was the last real hidden-default core/conversation.chrome entry and retired in
+# #35466. Banner governance is generic, so the banner tests inject this synthetic hidden leaf into copies
+# of the real chrome projection and Web registry instead of resurrecting the deleted production id.
+DEMO_BANNER_ID = "core/conversation.demo-banner"
+DEMO_BANNER_CONST = "CONVERSATION_DEMO_BANNER"
+DEMO_BANNER_SWITCH = "showDemoBanner"
+
+
+def inject_hidden_demo_banner(chrome_text, registry_text):
+    chrome_text = chrome_text.replace(
+        'export const CONVERSATION_QUEUE_STRIP = "core/conversation.queue-strip" satisfies Banner["id"];',
+        'export const CONVERSATION_QUEUE_STRIP = "core/conversation.queue-strip" satisfies Banner["id"];\n'
+        f'export const {DEMO_BANNER_CONST} = "{DEMO_BANNER_ID}" satisfies Banner["id"];')
+    chrome_text = chrome_text.replace(
+        '[CONVERSATION_QUEUE_STRIP]: { defaultVisibility: "pinned" as UIPlacementVisibility },',
+        '[CONVERSATION_QUEUE_STRIP]: { defaultVisibility: "pinned" as UIPlacementVisibility },\n'
+        f'    [{DEMO_BANNER_CONST}]: {{ defaultVisibility: "hidden" as UIPlacementVisibility }},')
+    chrome_text = chrome_text.replace("  showQueueStrip: boolean;",
+                                      f"  showQueueStrip: boolean;\n  {DEMO_BANNER_SWITCH}: boolean;")
+    chrome_text = chrome_text.replace("  showQueueStrip: true,\n}",
+                                      f"  showQueueStrip: true,\n  {DEMO_BANNER_SWITCH}: false,\n}}")
+    chrome_text = chrome_text.replace("    showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),",
+                                      "    showQueueStrip: shown(CONVERSATION_QUEUE_STRIP),\n"
+                                      f"    {DEMO_BANNER_SWITCH}: shown({DEMO_BANNER_CONST}),")
+    registry_text = registry_text.replace('      "core/conversation.queue-strip",\n    ),',
+                                          '      "core/conversation.queue-strip",\n'
+                                          f'      "{DEMO_BANNER_ID}",\n    ),')
+    return chrome_text, registry_text
 
 
 def go(first, second=0, note=False):
@@ -1111,7 +1159,7 @@ class CoreUIGovernanceTests(CommandCase):
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_global_entries_stay_in_the_shell_even_for_exempt_pages(self):
         app = "web/src/App.tsx"
-        host = "web/src/views/assistant/IncomingCallHost.tsx"
+        host = "web/src/views/shell/overlays/IncomingCallHost.tsx"
         page = "web/src/pages/mail/Report.tsx"
         exempt = "web/src/views/reports/Detail.tsx"
 
@@ -1145,7 +1193,6 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_composer_hosts_reject_unplaced_tools_and_lost_essential_paths(self):
-        chat = "web/src/views/chat/"
         edits = {
             "Composer.tsx": ("disabled={!canSend}", "disabled={hidden || !canSend}"),
             "ComposerPinnedTool.tsx": ("<Icon name={icon}", "<ExtraTool /><Icon name={icon}"),
@@ -1159,57 +1206,59 @@ class CoreUIGovernanceTests(CommandCase):
         def seed():
             self.seed_header()
             for file in edits:
-                self.write(chat + file, (ROOT / (chat + file)).read_text(encoding="utf-8"))
-
-        self.on_main(seed)
-        self.git("merge", "-q", "main")
-        self.edit(chat + "ComposerPinnedTool.tsx", "title={label}", 'title="Attach"')
-        self.edit(chat + "AgentStatusLine.tsx", "gap-1 whitespace-nowrap", "gap-2 whitespace-nowrap")
-        self.edit(chat + "RunningStatusBar.tsx", "<span>{stopLabel}</span>", "<strong>{stopLabel}</strong>")
-        self.edit(chat + "StoppedAgentLine.tsx", 'icon="terminal"', 'title="Open" icon="terminal"')
-        self.commit("Keep projected tools and change only copy and styling")
-        code, _, error = self.ui()
-        self.assertEqual(code, 0, error)
-        for file, (old, new) in edits.items():
-            self.edit(chat + file, old, new)
-        self.commit("Add bare tools and gate essential controls on optional visibility")
-        code, _, error = self.ui()
-        self.assertEqual(code, 1, error)
-        for file in edits:
-            self.assertIn(chat + file + ":", error)
-
-    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
-    def test_message_display_mode_requires_projected_switches_and_history(self):
-        chat = "web/src/views/chat/"
-        model, bar, reader = (chat + name for name in (
-            "message-display-mode.ts", "LeaderTimelineBar.tsx", "ReadOnlyChatView.tsx"))
-
-        def seed():
-            self.seed_header()
-            for path in (model, bar, reader):
+                path = chat_host_path(file)
                 self.write(path, (ROOT / path).read_text(encoding="utf-8"))
 
         self.on_main(seed)
         self.git("merge", "-q", "main")
-        self.edit(bar, "shrink-0 border-b", "shrink-0 border-t")
-        self.edit(bar, "title={status}", 'title="Activity summary"')
-        self.edit(model, "enabled: chrome", "enabled:  chrome")
-        self.commit("Keep the projected modes and adjust the bar style and copy")
+        self.edit(chat_host_path("ComposerPinnedTool.tsx"), "title={label}", 'title="Attach"')
+        self.edit(chat_host_path("AgentStatusLine.tsx"), "gap-1 whitespace-nowrap", "gap-2 whitespace-nowrap")
+        self.edit(chat_host_path("RunningStatusBar.tsx"), "<span>{stopLabel}</span>", "<strong>{stopLabel}</strong>")
+        self.edit(chat_host_path("StoppedAgentLine.tsx"), 'icon="terminal"', 'title="Open" icon="terminal"')
+        self.commit("Keep projected tools and change only copy and styling")
         code, _, error = self.ui()
         self.assertEqual(code, 0, error)
-        self.edit(bar, "</Button>", "</Button><button onClick={forceMode}>Compact</button>")
-        self.edit(reader, "chatLines(tr.items, { collaborationRoles }",
-                  'chatLines(tr.items, { collaborationRoles, leaderTimelineMode: "focused" }')
-        self.edit(model, "chrome.showLeaderTimeline", "true")
-        self.commit("Try an extra switch, forced archive folding and a bypassed opt-in")
+        for file, (old, new) in edits.items():
+            self.edit(chat_host_path(file), old, new)
+        self.commit("Add bare tools and gate essential controls on optional visibility")
         code, _, error = self.ui()
         self.assertEqual(code, 1, error)
-        for path in (model, bar, reader):
+        for file in edits:
+            self.assertIn(chat_host_path(file) + ":", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_message_display_mode_requires_projected_switches_and_history(self):
+        # Phase 3B (#35466) retired the top timeline bar and the dual leader/relay switches. The surviving
+        # invariants are: foldBackground stays a derived expression of the hub policy plus the session
+        # full-log override, and a retired option vocabulary cannot be smuggled into the read-only reader.
+        model = SHELL_CHAT_DIR + "message-display-mode.ts"
+        reader = CHAT_DIR + "ReadOnlyChatView.tsx"
+
+        def seed():
+            self.seed_header()
+            for path in (model, reader):
+                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # A comment-only clarification is still a free, non-semantic change.
+        self.edit(model, "is the single master switch.", "is the one master switch.")
+        self.commit("Clarify the unified fold comment")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+        self.edit(model,
+                  "const foldBackground = !fullLog && (assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain);",
+                  "const foldBackground = true;")
+        self.edit(reader, "chatLines(tr.items, { collaborationRoles }",
+                  'chatLines(tr.items, { collaborationRoles, leaderTimelineMode: "focused" }')
+        self.commit("Force folding and reintroduce a retired leader mode")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        for path in (model, reader):
             self.assertTrue(any(line.startswith(path + ":") for line in error.splitlines()), error)
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_message_actions_keep_projection_and_reject_bare_entries(self):
-        chat = "web/src/views/chat/"
         edits = {
             "MessageActions.tsx": ("placements={footerPlacements}", "placements={undefined}"),
             "ReplyBar.tsx": ("items.push(...pickActions);", 'items.push({key: "extra", onSelect: run});'),
@@ -1224,28 +1273,29 @@ class CoreUIGovernanceTests(CommandCase):
         def seed():
             self.seed_header()
             for file in edits:
-                self.write(chat + file, (ROOT / (chat + file)).read_text(encoding="utf-8"))
+                path = chat_host_path(file)
+                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
 
         self.on_main(seed)
         self.git("merge", "-q", "main")
-        self.edit(chat + "Picking.tsx", "gap-2 rounded", "gap-3 rounded")
-        self.edit(chat + "SelectionMenu.tsx", "label: row.label", "label: format(row.label)")
-        self.edit(chat + "ExportDialog.tsx", '{text("intro")}', '<span>{text("description")}</span>')
-        self.edit(chat + "ExportImage.tsx", 'data-testid="export-pick-in-chat"', 'title="Select messages"')
+        self.edit(chat_host_path("Picking.tsx"), "gap-2 rounded", "gap-3 rounded")
+        self.edit(chat_host_path("SelectionMenu.tsx"), "label: row.label", "label: format(row.label)")
+        self.edit(chat_host_path("ExportDialog.tsx"), '{text("intro")}', '<span>{text("description")}</span>')
+        self.edit(chat_host_path("ExportImage.tsx"), 'data-testid="export-pick-in-chat"', 'title="Select messages"')
         self.commit("Keep the managed actions and adjust spacing, copy and layout")
         code, _, error = self.ui()
         self.assertEqual(code, 0, error)
         for file, (old, new) in edits.items():
-            self.edit(chat + file, old, new)
+            self.edit(chat_host_path(file), old, new)
         self.commit("Try bare menu and export actions and unfiltered selection lists")
         code, _, error = self.ui()
         self.assertEqual(code, 1, error)
         for file in edits:
-            self.assertTrue(any(line.startswith(chat + file + ":") for line in error.splitlines()), error)
+            self.assertTrue(any(line.startswith(chat_host_path(file) + ":") for line in error.splitlines()), error)
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_message_stream_and_body_keep_features_out_of_markdown_edits(self):
-        stream = "web/src/views/chat/MessageStream.tsx"
+        stream = "web/src/views/shell/chat/MessageStream.tsx"
         body = "web/src/ui/MessageBody.tsx"
         markdown = "web/src/ui/Markdown.tsx"
         anchors = {
@@ -1277,15 +1327,18 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_conversation_banners_require_a_hidden_projected_entry(self):
-        frame = "web/src/views/chat/ConversationFrame.tsx"
+        frame = "web/src/views/shell/chat/ConversationFrame.tsx"
         host = 'export function ConversationFrame({chromePlacements}) { return <>%s</> }'
         page = HEADER + 'const page = <div><Header />%s<div data-chat-pane /></div>;'
-        banner = '<LeaderTimelineBar data-ui-placement="core/conversation.leader-timeline" />'
-        projected = '{chromePlacements.showLeaderTimeline && ' + banner + '}'
+        banner = f'<DemoBanner data-ui-placement="{DEMO_BANNER_ID}" />'
+        projected = "{chromePlacements." + DEMO_BANNER_SWITCH + " && " + banner + "}"
 
         def seed():
-            for path in (web.CHROME, placement.parity.WEB):
-                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+            chrome_text, registry_text = inject_hidden_demo_banner(
+                (ROOT / web.CHROME).read_text(encoding="utf-8"),
+                (ROOT / placement.parity.WEB).read_text(encoding="utf-8"))
+            self.write(web.CHROME, chrome_text)
+            self.write(placement.parity.WEB, registry_text)
             self.write(frame, host % "")
             self.seed_header(page % "")
 
@@ -1296,8 +1349,8 @@ class CoreUIGovernanceTests(CommandCase):
         code, _, error = self.ui()
         self.assertEqual(code, 0, error)
         for extra in ("<NewBanner />", "{ready && <Notice />}", '<div role="status">New</div>',
-                      banner, projected.replace("showLeaderTimeline", "showGoalBar"),
-                      projected.replace("leader-timeline", "unregistered"), projected):
+                      banner, projected.replace(DEMO_BANNER_SWITCH, "showGoalBar"),
+                      projected.replace(DEMO_BANNER_ID, "core/conversation.unregistered"), projected):
             with self.subTest(extra=extra):
                 self.write(frame, host % (projected + extra))
                 self.write(HEADER_PATH, page % "<UnregisteredBanner />")
@@ -1310,14 +1363,17 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_banner_id_import_must_match_the_projected_chrome_entry(self):
-        frame = "web/src/views/chat/ConversationFrame.tsx"
+        frame = "web/src/views/shell/chat/ConversationFrame.tsx"
         host = 'export function ConversationFrame({chromePlacements}) { return <>%s</> }'
-        banner = '{chromePlacements.showLeaderTimeline && <LeaderTimelineBar data-ui-placement={timeline} />}'
-        source = 'import { CONVERSATION_LEADER_TIMELINE as timeline } from "./conversation-chrome-placements";'
+        banner = "{chromePlacements." + DEMO_BANNER_SWITCH + " && <DemoBanner data-ui-placement={timeline} />}"
+        source = f'import {{ {DEMO_BANNER_CONST} as timeline }} from "../../chat/conversation-chrome-placements";'
 
         def seed():
-            for path in (web.CHROME, placement.parity.WEB):
-                self.write(path, (ROOT / path).read_text(encoding="utf-8"))
+            chrome_text, registry_text = inject_hidden_demo_banner(
+                (ROOT / web.CHROME).read_text(encoding="utf-8"),
+                (ROOT / placement.parity.WEB).read_text(encoding="utf-8"))
+            self.write(web.CHROME, chrome_text)
+            self.write(placement.parity.WEB, registry_text)
             self.write(frame, host % "")
             self.seed_header(HEADER)
 
@@ -1325,14 +1381,14 @@ class CoreUIGovernanceTests(CommandCase):
         self.git("merge", "-q", "main")
         for imports, mount, allowed in (
             (source, banner, True),
-            (source, banner.replace("showLeaderTimeline", "showLeaderTimeline && !dismissed"), True),
-            (source, banner.replace("showLeaderTimeline", "showRelationBar && chromePlacements.showLeaderTimeline"), True),
+            (source, banner.replace(DEMO_BANNER_SWITCH, DEMO_BANNER_SWITCH + " && !dismissed"), True),
+            (source, banner.replace(DEMO_BANNER_SWITCH, "showRelationBar && chromePlacements." + DEMO_BANNER_SWITCH), True),
             (source, banner.replace(" && ", " ? ").replace("/>}", "/> : null}"), True),
             (source, banner.replace(" && ", " ? null : "), False),
-            (source.replace("LEADER_TIMELINE", "GOAL_BAR"), banner, False),
+            (source.replace(DEMO_BANNER_CONST, "CONVERSATION_GOAL_BAR"), banner, False),
             (source.replace("conversation-chrome-placements", "other"), banner, False),
             (source, banner.replace("{timeline}", '"timeline"'), False),
-            (source, banner.replace("showLeaderTimeline", "showLeaderTimeline || ready"), False),
+            (source, banner.replace(DEMO_BANNER_SWITCH, DEMO_BANNER_SWITCH + " || ready"), False),
             (source, banner + banner, False),
         ):
             with self.subTest(imports=imports, mount=mount):
@@ -1366,7 +1422,7 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_shipped_conversation_banner_hosts_reject_bare_siblings_but_allow_copy_and_style(self):
-        frame = "web/src/views/chat/ConversationFrame.tsx"
+        frame = "web/src/views/shell/chat/ConversationFrame.tsx"
         anchors = {frame: "{relation}", HEADER_PATH: "{!embedded && banner}"}
 
         def seed():
@@ -1391,9 +1447,9 @@ class CoreUIGovernanceTests(CommandCase):
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_conversation_row_marks_in_the_merge_tree(self):
         hosts = {
-            "web/src/views/ConversationRowDecorations.tsx": 'function renderConversationRowDecorations() { return <>%s</> }',
-            "web/src/views/SidebarRows.tsx": 'function SessionRow() { const link = <RowTag>{title}%s</RowTag>; return link }',
-            "web/src/views/assistant/AllChatsPopover.tsx":
+            "web/src/views/shell/navigation/ConversationRowDecorations.tsx": 'function renderConversationRowDecorations() { return <>%s</> }',
+            "web/src/views/shell/navigation/SidebarRows.tsx": 'function SessionRow() { const link = <RowTag>{title}%s</RowTag>; return link }',
+            "web/src/views/shell/navigation/AllChatsPopover.tsx":
                 'function AllChatsPopover() { return <a role="option">{title}%s</a> }',
         }
         binding = "web/src/views/sidebar-placements.ts"
@@ -1403,8 +1459,8 @@ class CoreUIGovernanceTests(CommandCase):
 
         def render(content):
             for path, row in hosts.items():
-                prefix = ".." if "/assistant/" in path else "."
-                self.write(path, f'import {{ {placement_id} }} from "{prefix}/sidebar-placements";\n' + row % content)
+                # Every host now lives in views/shell/navigation; the shared binding is views/.
+                self.write(path, f'import {{ {placement_id} }} from "../../sidebar-placements";\n' + row % content)
 
         def seed():
             for path in (binding, placement.parity.WEB):
@@ -1430,7 +1486,7 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_registered_text_marks_keep_their_binding_and_visibility(self):
-        path = "web/src/views/SidebarRows.tsx"
+        path = "web/src/views/shell/navigation/SidebarRows.tsx"
         source = (ROOT / path).read_text(encoding="utf-8")
 
         def seed():
@@ -1456,9 +1512,9 @@ class CoreUIGovernanceTests(CommandCase):
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_moved_row_mark_must_still_import_the_sidebar_placement(self):
-        old = "web/src/views/assistant/AllChatsPopover.tsx"
-        new = "web/src/views/assistant/history/AllChatsPopover.tsx"
-        source = '''import { NAV_CONVERSATION_ROW_DIRECTION_BADGE as mark } from "../sidebar-placements";
+        old = "web/src/views/shell/navigation/AllChatsPopover.tsx"
+        new = "web/src/views/shell/navigation/history/AllChatsPopover.tsx"
+        source = '''import { NAV_CONVERSATION_ROW_DIRECTION_BADGE as mark } from "../../sidebar-placements";
             function AllChatsPopover() {
               return <a role="option">{visible && <span data-ui-placement={mark}><Icon /></span>}</a>
             }'''
@@ -1467,7 +1523,7 @@ class CoreUIGovernanceTests(CommandCase):
             self.write(old, source)
             for path in (web.SIDEBAR, placement.parity.WEB):
                 self.write(path, (ROOT / path).read_text(encoding="utf-8"))
-            self.write("web/src/views/assistant/sidebar-placements.ts",
+            self.write("web/src/views/shell/sidebar-placements.ts",
                        'export const NAV_CONVERSATION_ROW_DIRECTION_BADGE = "unrelated";')
 
         self.on_main(seed)
@@ -1476,7 +1532,7 @@ class CoreUIGovernanceTests(CommandCase):
         data["migrations"] = [{"from": old, "to": new}]
         self.write(slots.PATH, json.dumps(data))
         (self.repo / old).unlink()
-        self.write(new, source.replace("../sidebar-placements", "../../sidebar-placements"))
+        self.write(new, source.replace("../../sidebar-placements", "../../../sidebar-placements"))
         self.commit("Move the conversation renderer and update its relative import")
         code, _, error = self.ui()
         self.assertEqual(code, 0, error)
@@ -1487,13 +1543,137 @@ class CoreUIGovernanceTests(CommandCase):
         self.assertIn("row mark", error)
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_plain_git_mv_of_unregistered_shell_file_pairs_without_a_slots_move(self):
+        panel = "web/src/views/PlainShellPanel.tsx"
+        meta = "web/src/views/plain-shell-meta.ts"
+        moved = "web/src/views/shell/overlays/PlainShellPanel.tsx"
+        source = (
+            'import { PLAIN_LABEL } from "./plain-shell-meta";\n'
+            "export function PlainShellPanel() {\n"
+            "  return (\n"
+            "    <section className=\"plain-shell\">\n"
+            '      <button type="button" onClick={runPlainAction}>{PLAIN_LABEL}</button>\n'
+            "    </section>\n"
+            "  );\n"
+            "}\n"
+        )
+
+        def seed():
+            self.write(panel, source)
+            self.write(meta, 'export const PLAIN_LABEL = "Plain";\n')
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        (self.repo / "web/src/views/shell/overlays").mkdir(parents=True, exist_ok=True)
+        self.git("mv", panel, moved)
+        self.commit("Pure rename the plain shell panel")
+        self.write(moved, source.replace('"./plain-shell-meta"', '"../../plain-shell-meta"'))
+        self.commit("Rewrite the relative import after the move")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_a_button_smuggled_into_a_plain_move_is_still_rejected(self):
+        panel = "web/src/views/PlainShellPanel.tsx"
+        meta = "web/src/views/plain-shell-meta.ts"
+        moved = "web/src/views/shell/overlays/PlainShellPanel.tsx"
+        source = (
+            'import { PLAIN_LABEL } from "./plain-shell-meta";\n'
+            "export function PlainShellPanel() {\n"
+            "  return (\n"
+            "    <section className=\"plain-shell\">\n"
+            '      <button type="button" onClick={runPlainAction}>{PLAIN_LABEL}</button>\n'
+            "    </section>\n"
+            "  );\n"
+            "}\n"
+        )
+
+        def seed():
+            self.write(panel, source)
+            self.write(meta, 'export const PLAIN_LABEL = "Plain";\n')
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        (self.repo / "web/src/views/shell/overlays").mkdir(parents=True, exist_ok=True)
+        self.git("mv", panel, moved)
+        smuggled = source.replace(
+            "</section>",
+            '<button type="button" onClick={secretSmuggledAction}>Smuggled</button>\n    </section>')
+        self.write(moved, smuggled.replace('"./plain-shell-meta"', '"../../plain-shell-meta"'))
+        self.commit("Move the panel and quietly add a control")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("new permanent", error)
+        self.assertIn(moved, error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_deleting_an_action_visibility_filter_during_a_move_is_still_rejected(self):
+        app = "web/src/App.tsx"
+        peek = "web/src/views/SidebarPeek.tsx"
+        moved_peek = "web/src/views/shell/overlays/SidebarPeek.tsx"
+        app_before = (
+            'import React from "react";\n'
+            "const SidebarPeek = React.lazy(() => import(\"./views/SidebarPeek\"));\n"
+            "function Shell() { return <SidebarPeek />; }\n"
+            "export default function App() { return <Shell />; }\n"
+        )
+
+        def seed():
+            self.write(app, app_before)
+            self.write(peek, "export function SidebarPeek() { return <aside>Peek</aside>; }\n")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        (self.repo / "web/src/views/shell/overlays").mkdir(parents=True, exist_ok=True)
+        self.git("mv", peek, moved_peek)
+        self.write(app, app_before.replace("./views/SidebarPeek",
+                                           "./views/shell/overlays/SidebarPeek"))
+        self.commit("Move the lazy overlay and rewrite its import")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+
+        self.edit(app, 'const SidebarPeek = React.lazy(() => import("./views/shell/overlays/SidebarPeek"));\n', "")
+        self.commit("Delete the lazy loader visibility filter")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("lost action visibility filter", error)
+        self.assertIn("SidebarPeek:root loader", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_renaming_shell_source_into_a_trusted_page_root_is_still_smuggling(self):
+        panel = "web/src/views/PlainWidget.tsx"
+        destination = "web/src/views/smugglezone/PlainWidget.tsx"
+        root = "web/src/views/smugglezone/"
+        source = (
+            "export function PlainWidget() {\n"
+            '  return <section><button onClick={runPlainAction}>Open</button></section>;\n'
+            "}\n"
+        )
+        policy = json.dumps({"pages": [], "page_roots": [
+            {"client": "web", "root": root, "rationale": "Audited marketing pages"}]})
+
+        def seed():
+            self.write(panel, source)
+            self.write(pages.PATH, policy)
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        (self.repo / root).mkdir(parents=True, exist_ok=True)
+        self.git("mv", panel, destination)
+        self.commit("Move a managed shell source into the exempt page root")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("moved into trusted page_root", error)
+        self.assertIn(panel + " -> " + destination, error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_live_conversation_rows_accept_style_edits_but_reject_visibility_bypasses(self):
         swift = native.VIEWS + "Assistant/"
         call = "{renderConversationRowDecorations("
         cases = {
-            "web/src/views/ConversationRowDecorations.tsx": ("rowDisplay.directionBadge && ", ""),
-            "web/src/views/SidebarRows.tsx": (call, "<PrioritySignal />" + call),
-            "web/src/views/assistant/AllChatsPopover.tsx": (call, "<PrioritySignal />" + call),
+            "web/src/views/shell/navigation/ConversationRowDecorations.tsx": ("rowDisplay.directionBadge && ", ""),
+            "web/src/views/shell/navigation/SidebarRows.tsx": (call, "<PrioritySignal />" + call),
+            "web/src/views/shell/navigation/AllChatsPopover.tsx": (call, "<PrioritySignal />" + call),
             swift + "AssistantSidebar.swift": ("if directionMarkVisible {", "if isDirection {"),
             swift + "AutoConversationsView.swift":
                 ("DirectionRowIndicator.isVisible(in: model, isDirection: isDirection)", "isDirection"),
@@ -2087,6 +2267,432 @@ class CoreUIGovernanceTests(CommandCase):
         self.assertIn("web:compact core/conversation.header: core/conversation.chat-width is newly supported", error)
         self.assertNotIn("web:regular", error)
 
+    def test_the_retired_approved_defaults_paths_can_be_removed(self):
+        # #36134 retires the frozen whitelist: deleting either exact retired guard path is the sanctioned one-time
+        # removal, not a "merge removes UI placement configuration or a guard" failure, and the integrity scan must
+        # not decode a blob the merge deleted.
+        retired_table = '{"status": "retired", "approved": []}'
+        retired_module = '"""Retired by #36134; parent gates and region budgets own these decisions."""\n'
+
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.seed_budget_manifest()
+            self.write("spec/ui-governance/approved-defaults.json", retired_table)
+            self.write("scripts/ci/ui_governance/approvals.py", retired_module)
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.git("rm", "-q", "spec/ui-governance/approved-defaults.json",
+                 "scripts/ci/ui_governance/approvals.py")
+        self.commit("Retire the approved-defaults whitelist")
+        found, _ = self.placement_failures_direct()
+        self.assertEqual(found, "", found)
+
+    GATE_FEATURES_BETA = (
+        "features:\n"
+        "  - id: gate_lab\n"
+        "    summary: A default-off lab for parent-gate e2e coverage.\n"
+        "    stage: beta\n"
+    )
+
+    def placement_failures_direct(self):
+        change = changed_ratchets.Change(changed_ratchets.Repository(self.repo), "main", "change")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            found, _ = changed_ratchets.ui_placement_failures(change)
+        return "\n".join(found), out.getvalue()
+
+    def chat_width(self, visibility):
+        """Declare core/conversation.chat-width at one visibility on compact Web in all three contracts."""
+        catalog = placement.parity.CATALOG + "recommendation_chat.go"
+        header = "web/src/views/chat/conversation-header-placements.ts"
+        go_source = (self.repo / catalog).read_text(encoding="utf-8")
+        web_source = (self.repo / header).read_text(encoding="utf-8")
+        # Stop filtering chat-width out of the compact toolbar, and give its own case the target visibility while
+        # leaving the sibling direction-handoff/auto-rename cases hidden (a blanket return replacement would drift them).
+        web_source = web_source.replace(
+            'if (compact && item.id === CONVERSATION_CHAT_WIDTH) continue;', '')
+        shared = ('    case CONVERSATION_DIRECTION_HANDOFF:\n'
+                  '    case CONVERSATION_CHAT_WIDTH:\n'
+                  '    case CONVERSATION_AUTO_RENAME:\n'
+                  '      return "hidden";')
+        separate = ('    case CONVERSATION_DIRECTION_HANDOFF:\n'
+                    '    case CONVERSATION_AUTO_RENAME:\n'
+                    '      return "hidden";\n'
+                    '    case CONVERSATION_CHAT_WIDTH:\n'
+                    f'      return formFactor === "compact" ? "{visibility}" : "hidden";')
+        self.assertIn(shared, web_source)
+        web_source = web_source.replace(shared, separate, 1)
+        self.write(catalog, go_source.replace('web(ConversationTasks, pinned),',
+                   f'web(ConversationTasks, pinned), web("core/conversation.chat-width", {visibility}),'))
+        self.write(header, web_source)
+        self.project(["web:compact"], "core/conversation.chat-width", visibility)
+
+    def gate_manifest(self, region="core/conversation.header", gate="feature:gate_lab", entry=None):
+        row = {"region": region, "parent_gate": gate}
+        if entry is not None:
+            row["entry"] = entry
+        self.write(gates.PATH, json.dumps({"gates": [row]}))
+
+    def test_parent_gate_allows_a_new_non_hidden_entry_without_any_whitelist_row(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.chat_width("more")
+        self.gate_manifest()
+        self.commit("Add a more default under the default-off gate_lab feature")
+        found, _ = self.placement_failures_direct()
+        self.assertNotIn("core/conversation.chat-width", found, found)
+        self.assertNotIn("parent_gate", found, found)
+        self.assertNotIn("newly supported", found, found)
+
+    def test_parent_gate_fails_closed_for_a_feature_forged_only_in_the_head(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            # Trusted base knows gate_lab only as a stable, shipping feature.
+            self.write(gates.FEATURES_PATH,
+                       "features:\n"
+                       "  - id: gate_lab\n"
+                       "    stage: stable\n")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # The change tries to reclassify its own feature as default-off and bind the gate.
+        self.edit(gates.FEATURES_PATH, "stage: stable", "stage: beta")
+        self.chat_width("more")
+        self.gate_manifest()
+        self.commit("Reclassify gate_lab as beta in the same change")
+        found, _ = self.placement_failures_direct()
+        # The trusted base says stable, so the gate cannot justify exposure and the entry stays refused.
+        self.assertIn("ships on by default", found)
+        self.assertIn("core/conversation.chat-width", found)
+
+    def test_parent_gate_fails_closed_for_a_feature_absent_from_the_trusted_base(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, "features:\n  - id: known_lab\n    stage: beta\n")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # A brand-new feature id exists only in the change's own features.yaml.
+        self.write(gates.FEATURES_PATH,
+                   (self.repo / gates.FEATURES_PATH).read_text(encoding="utf-8")
+                   + "  - id: gate_lab\n    stage: beta\n")
+        self.chat_width("pinned")
+        self.gate_manifest()
+        self.commit("Invent a default-off feature and gate a pinned entry on it")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("absent from the trusted base", found)
+        self.assertIn("core/conversation.chat-width", found)
+
+    def test_parent_gate_graduation_enumerates_every_visible_entry(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest()
+            # A pinned sub-placement already live under the still-off gate.
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta", "stage: stable")
+        self.commit("Graduate gate_lab to stable without deciding the pinned default")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("graduation exposure gate", found)
+        self.assertIn("web:compact core/conversation.header: core/conversation.chat-width", found)
+
+    def test_parent_gate_binding_removal_is_a_graduation(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest()
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # Remove the binding row while keeping the manifest (deleting the file is blocked separately).
+        self.write(gates.PATH, json.dumps({"gates": []}))
+        self.commit("Remove the parent-gate binding while the feature stays beta")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("binding was removed while", found)
+        self.assertIn("core/conversation.chat-width", found)
+
+    def test_module_opt_in_removal_alone_still_runs_the_graduation_gate(self):
+        # A PR that only removes a module id from OptInModules() changes no placement file; the MODAPI_PATH trigger
+        # must still run ui_parity_failures() so the graduating module's visible entries are enumerated.
+        modapi = gates.MODAPI_PATH
+        modapi_source = (
+            "package modapi\n\n"
+            "func OptInModules() []string {\n"
+            '\treturn []string{"execution-pools", "personal-todos"}\n'
+            "}\n")
+
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(modapi, modapi_source)
+            self.gate_manifest(gate="module:execution-pools")
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.write(modapi, modapi_source.replace('"execution-pools", ', ""))
+        self.commit("Remove execution-pools from OptInModules without touching placements")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("graduation exposure gate", found)
+        self.assertIn("module:execution-pools", found)
+        self.assertIn("core/conversation.chat-width", found)
+
+    def test_removed_graduated_false_is_still_off_and_does_not_graduate(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest()
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta",
+                  "stage: removed\n    removed: {graduated: false}")
+        self.commit("Withdraw gate_lab as removed without graduating it")
+        found, _ = self.placement_failures_direct()
+        self.assertNotIn("graduation exposure gate", found, found)
+
+    def test_removed_graduated_true_graduates_like_a_shipped_stage(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest()
+            self.chat_width("pinned")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta",
+                  "stage: removed\n    removed: {graduated: true}")
+        self.commit("Mark gate_lab removed and graduated")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("graduation exposure gate", found)
+        self.assertIn("web:compact core/conversation.header: core/conversation.chat-width", found)
+
+    def seed_budget_manifest(self, mutate=None):
+        """Copy the authoritative real budget manifest into the synthetic repo, optionally mutating it."""
+        data = json.loads((ROOT / budgets.PATH).read_text(encoding="utf-8"))
+        if mutate is not None:
+            mutate(data)
+        self.write(budgets.PATH, json.dumps(data))
+        return data
+
+    def set_header_compact_budget(self, value):
+        def mutate(data):
+            for row in data["regions"]:
+                if row["region"] == "core/conversation.header":
+                    row["pinned_budget"]["web:compact"] = value
+        return mutate
+
+    def test_region_budget_manifest_passes_the_full_parity_gate_on_the_real_tree(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.seed_budget_manifest()
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        change = changed_ratchets.Change(changed_ratchets.Repository(self.repo), "main", "change")
+        failures = changed_ratchets.ui_parity_failures(change, False)
+        self.assertEqual(failures, [], failures)
+
+    def test_budget_admits_a_new_pinned_entry_within_the_trusted_base_capacity(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            # The trusted base already holds one compact header pinned slot of capacity.
+            self.seed_budget_manifest(self.set_header_compact_budget(1))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.chat_width("pinned")
+        self.commit("Pin chat-width within the trusted region budget")
+        found, _ = self.placement_failures_direct()
+        self.assertNotIn("exceed the trusted-base pinned_budget", found, found)
+        self.assertNotIn("core/conversation.chat-width is newly supported", found, found)
+
+    def test_high_density_net_pinned_increase_is_blocked_by_the_budget(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            # The real high-density header compact budget is the baseline count: zero server-pinned compact entries.
+            self.seed_budget_manifest()
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.chat_width("pinned")
+        self.commit("Net-add a compact pinned entry beyond the frozen high-density budget")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("core/conversation.header web:compact", found)
+        self.assertIn("exceed the trusted-base pinned_budget 0", found)
+        self.assertIn("core/conversation.chat-width", found)
+
+    def test_same_pr_budget_raise_cannot_self_approve_a_pinned_entry(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.seed_budget_manifest()  # trusted base keeps header web:compact at 0
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.chat_width("pinned")
+        # The same PR tries to enlarge the high-density budget and pin the new control.
+        self.seed_budget_manifest(self.set_header_compact_budget(1))
+        self.commit("Raise the header budget and pin chat-width together")
+        found, printed = self.placement_failures_direct()
+        # The allow decision still reads the trusted base (0), so the entry is blocked...
+        self.assertIn("exceed the trusted-base pinned_budget 0", found)
+        # ...and the high-density budget raise itself is rejected by the manifest diff rule.
+        self.assertIn("core/conversation.header web:compact: core-high-density pinned_budget cannot rise 0 -> 1", found)
+        self.assertIn("region budget changed", printed)
+
+    def test_new_high_density_row_must_declare_exactly_the_merged_count(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.seed_budget_manifest()
+
+        def add_lab_row(limit):
+            def mutate(data):
+                data["regions"].append({
+                    "region": "core/lab.zero-headroom",
+                    "tier": budgets.TIER_HIGH,
+                    "pinned_budget": {"web:compact": limit},
+                })
+            self.seed_budget_manifest(mutate)
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # A new high-density row with no merged pinned default and a zero budget is exactly at capacity.
+        add_lab_row(0)
+        self.commit("Declare a new high-density row at zero slots")
+        found, _ = self.placement_failures_direct()
+        self.assertEqual(found, "", found)
+        # Reserving one unearned slot for the same new row is blocked by the zero-free-slot rule.
+        add_lab_row(1)
+        self.commit("Reserve one headroom slot for the new high-density row")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("core/lab.zero-headroom web:compact", found)
+        self.assertIn("zero free slots", found)
+        self.assertIn("pinned_budget 1 but the merged tree has 0", found)
+
+    def test_new_high_density_scope_must_declare_exactly_the_merged_count(self):
+        region = "core/composer.input-and-delivery"
+
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.seed_budget_manifest()
+
+        def add_scope(limit):
+            def mutate(data):
+                for row in data["regions"]:
+                    if row["region"] == region:
+                        row["pinned_budget"]["ios:compact"] = limit
+            self.seed_budget_manifest(mutate)
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # The web-only row carries no iOS compact pinned default in the merged tree, so a zero scope is exact.
+        add_scope(0)
+        self.commit("Add an ios:compact scope to a high-density row at zero")
+        found, _ = self.placement_failures_direct()
+        self.assertEqual(found, "", found)
+        # A positive first declaration of the new scope reserves headroom the merged tree does not have.
+        add_scope(1)
+        self.commit("Reserve one headroom slot for the new ios:compact scope")
+        found, _ = self.placement_failures_direct()
+        self.assertIn(f"{region} ios:compact", found)
+        self.assertIn("zero free slots", found)
+        self.assertIn("pinned_budget 1 but the merged tree has 0", found)
+
+    def test_budget_manifest_high_density_change_is_validated_as_a_guard_edit(self):
+        def seed():
+            self.seed_parity()
+            self.seed_budget_manifest()
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # Re-tier a high region to low and raise its budget in the same edit.
+        data = json.loads((self.repo / budgets.PATH).read_text(encoding="utf-8"))
+        for row in data["regions"]:
+            if row["region"] == "core/navigation.mobile-tab-bar":
+                row["tier"] = budgets.TIER_LOW
+                row["pinned_budget"]["web:compact"] = 1
+        self.write(budgets.PATH, json.dumps(data))
+        self.commit("Downgrade a high-density region to low")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("cannot be re-tiered to standalone-low-density", found)
+
+    def test_budget_only_manifest_edit_runs_parity_coverage(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.seed_budget_manifest()
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        # A budget-only change that under-counts a real pinned scope must still run the parity coverage check.
+        data = json.loads((self.repo / budgets.PATH).read_text(encoding="utf-8"))
+        for row in data["regions"]:
+            if row["region"] == "core/composer.actions":
+                row["pinned_budget"]["web:compact"] = 0
+        self.write(budgets.PATH, json.dumps(data))
+        self.commit("Under-count composer actions in the budget manifest only")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("core/composer.actions web:compact", found)
+        self.assertIn("exceed the declared pinned_budget 0", found)
+
+    def test_graduation_is_covered_by_a_trusted_base_budget(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest(entry="core/conversation.chat-width")
+            self.chat_width("pinned")
+            self.seed_budget_manifest(self.set_header_compact_budget(1))
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta", "stage: stable")
+        self.commit("Graduate gate_lab while the base budget covers the pinned entry")
+        found, _ = self.placement_failures_direct()
+        self.assertNotIn("graduation exposure gate", found, found)
+        self.assertNotIn("core/conversation.chat-width", found, found)
+
+    def test_graduation_still_blocks_when_the_budget_is_exceeded(self):
+        def seed():
+            self.seed_parity()
+            self.seed_header()
+            self.write(gates.FEATURES_PATH, self.GATE_FEATURES_BETA)
+            self.gate_manifest(entry="core/conversation.chat-width")
+            self.chat_width("pinned")
+            self.seed_budget_manifest()  # header web:compact budget stays 0
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        self.edit(gates.FEATURES_PATH, "stage: beta", "stage: stable")
+        self.commit("Graduate gate_lab with an over-capacity pinned entry")
+        found, _ = self.placement_failures_direct()
+        self.assertIn("graduation exposure gate", found)
+        self.assertIn("web:compact core/conversation.header: core/conversation.chat-width", found)
+
     def test_existing_defaults_survive_formatting_and_can_be_lowered_but_not_raised(self):
         self.on_main(self.seed_parity)
         self.git("merge", "-q", "main")
@@ -2133,7 +2739,7 @@ class CoreUIGovernanceTests(CommandCase):
         self.commit("Keep an existing registration mismatch")
         self.assertEqual(self.ui()[0], 0)
         self.write(placement.parity.APPLE_PROCESS, (self.repo / placement.parity.APPLE_PROCESS).read_text(encoding="utf-8").replace(
-            "[.answer]", "[.answer, .workSteps]"))
+            "[.backgroundActivity, .answer]", "[.backgroundActivity, .answer, .workSteps]"))
         self.commit("Add an unsupported registration")
         code, _, error = self.ui()
         self.assertEqual(code, 1)
@@ -2366,6 +2972,63 @@ class CoreUIGovernanceTests(CommandCase):
             return result
 
 
+class SlotRetirementLedgerTests(CommandCase):
+    """End-to-end fail-closed behavior of the managed-slot retirement ledger (#34278)."""
+
+    RET_PATH = "android/feature/agents/src/main/kotlin/persona/feature/agents/TodoCalendar.kt"
+    RET_OTHER = "android/feature/agents/src/main/kotlin/persona/feature/agents/TodosScreen.kt"
+
+    def ui(self):
+        return self.run_main("--head", "change", "--ui-only")
+
+    def _catalog(self, rows, retirements=None):
+        data = {"slots": rows}
+        if retirements is not None:
+            data["retirements"] = retirements
+        return json.dumps(data)
+
+    def _row(self, path, roles):
+        return {"client": "android", "surface": "task-toolbar", "adapter": "compose",
+                "binding": {path: roles}}
+
+    def _record(self):
+        return {"path": self.RET_PATH,
+                "slots": [{"client": "android", "surface": "task-toolbar", "adapter": "compose",
+                           "role": "bindings", "symbol": "CalendarOptionsButton"}],
+                "reason": "Unreachable legacy calendar removed after the tasks kernel migration (#34278).",
+                "issue": "#34278"}
+
+    def _seed(self, retirements=None):
+        base = self._catalog([self._row(self.RET_PATH, {"bindings": ["CalendarOptionsButton"]}),
+                              self._row(self.RET_OTHER, {"builders": ["TodosScreen"]})], retirements)
+
+        def install():
+            self.write(slots.PATH, base)
+            self.write(self.RET_PATH, "private fun CalendarOptionsButton() {}\n")
+            self.write(self.RET_OTHER, "fun TodosScreen() {}\n")
+
+        self.on_main(install)
+        self.git("merge", "-q", "main")
+
+    def test_deleted_host_with_valid_ledger_passes_the_cli(self):
+        self._seed()
+        self.write(slots.PATH, self._catalog(
+            [self._row(self.RET_OTHER, {"builders": ["TodosScreen"]})], [self._record()]))
+        (self.repo / self.RET_PATH).unlink()
+        self.commit("Delete the dead calendar host with a retirement record")
+        code, _, error = self.ui()
+        self.assertEqual(code, 0, error)
+
+    def test_live_host_with_ledger_is_rejected_by_the_cli(self):
+        self._seed()
+        self.write(slots.PATH, self._catalog(
+            [self._row(self.RET_OTHER, {"builders": ["TodosScreen"]})], [self._record()]))
+        self.commit("Drop the slot but keep the calendar source")
+        code, _, error = self.ui()
+        self.assertEqual(code, 1, error)
+        self.assertIn("source still exists in the merge", error)
+
+
 class RenamesCommandTests(unittest.TestCase):
     def repo(self):
         return changed_ratchets.Repository(tempfile.mkdtemp(prefix="renames-"))
@@ -2413,6 +3076,100 @@ class MainTests(CommandCase):
         code, _, err = self.run_main("--head", "change")
         self.assertEqual(code, 2)
         self.assertIn("not valid JSON", err)
+
+
+class OwnershipClassificationTests(unittest.TestCase):
+    """Ownership must ignore unrelated Go classification drift but stay fail-closed on client lines (#34903)."""
+
+    FIXTURE = """
+module voice
+go server/internal/assistant/swarmboard core
+go server/internal/voice/... voice
+go server/internal/modules/*/... *
+apple apple/Persona/Views/Voice voice
+web web/src/views/chat core
+web web/src/views/voice voice
+gradle :app core
+gradle :module:voice voice
+harmony harmony/entry/src/main/ets/platform core
+"""
+
+    def test_duplicate_go_lines_are_ignored_while_client_paths_still_classify(self):
+        text = self.FIXTURE + "go server/internal/assistant/swarmboard core\n"
+        owners = discovery.Ownership(text)  # a duplicate Go line must not raise
+        self.assertTrue(owners.internal("web/src/views/voice/Chat.tsx"))
+        self.assertFalse(owners.internal("web/src/views/chat/Chat.tsx"))
+        self.assertTrue(owners.internal("apple/Persona/Views/Voice/VoiceView.swift"))
+        self.assertTrue(owners.internal("android/module/voice/src/main/kotlin/Voice.kt"))
+        self.assertFalse(owners.internal("harmony/entry/src/main/ets/platform/Index.ets"))
+
+    def test_duplicate_client_lines_still_fail_closed(self):
+        for line in ("web web/src/views/chat core", "gradle :app core",
+                     "apple apple/Persona/Views/Voice voice",
+                     "harmony harmony/entry/src/main/ets/platform core"):
+            with self.subTest(line=line):
+                with self.assertRaises(ValueError):
+                    discovery.Ownership(self.FIXTURE + line + "\n")
+
+    def test_malformed_client_line_still_fails_closed(self):
+        with self.assertRaises(ValueError):
+            discovery.Ownership(self.FIXTURE + "web web/src/views/broken\n")
+
+    def test_client_error_line_numbers_keep_pointing_at_the_original_file(self):
+        text = "module voice\n" + "go server/internal/ignored core\n" * 3 + "web web/src/views/x\n"
+        with self.assertRaisesRegex(ValueError, r"line 5"):
+            discovery.Ownership(text)
+
+
+class CatFileChunkTests(unittest.TestCase):
+    def setUp(self):
+        self.repo = changed_ratchets.Repository(tempfile.mkdtemp(prefix="cat-chunk-"))
+        self.addCleanup(shutil.rmtree, self.repo.root, ignore_errors=True)
+
+    def _batch_response(self, batch):
+        out = bytearray()
+        for oid in batch:
+            payload = b"blob-" + oid.encode("ascii")
+            out += f"{oid} blob {len(payload)}\n".encode("ascii") + payload + b"\n"
+        return bytes(out)
+
+    def test_more_than_one_chunk_is_read_in_batches_and_aggregated(self):
+        count = changed_ratchets.CAT_FILE_CHUNK + 3
+        oids = ["{:040x}".format(i + 1) for i in range(count)]
+        batches = []
+
+        def fake_run(args, data=None):
+            self.assertEqual(["cat-file", "--batch"], args)
+            batch = data.decode("ascii").split()
+            batches.append(batch)
+            return self._batch_response(batch)
+
+        with mock.patch.object(self.repo, "run", side_effect=fake_run):
+            contents = self.repo._cat(oids)
+
+        self.assertEqual([changed_ratchets.CAT_FILE_CHUNK, 3], [len(batch) for batch in batches])
+        self.assertEqual(count, len(contents))
+        for oid in oids:
+            self.assertEqual(b"blob-" + oid.encode("ascii"), contents[oid])
+
+    def test_empty_oids_makes_no_git_call(self):
+        with mock.patch.object(self.repo, "run") as run:
+            self.assertEqual({}, self.repo._cat([]))
+        run.assert_not_called()
+
+    def test_duplicate_oids_are_read_once(self):
+        oid = "{:040x}".format(1)
+        with mock.patch.object(self.repo, "run", return_value=self._batch_response([oid])) as run:
+            contents = self.repo._cat([oid, oid])
+        self.assertEqual({oid: b"blob-" + oid.encode("ascii")}, contents)
+        self.assertEqual(1, run.call_count)
+
+    def test_a_missing_blob_keeps_the_check_error(self):
+        oid = "{:040x}".format(2)
+        with mock.patch.object(self.repo, "run", return_value=f"{oid} missing\n".encode("ascii")):
+            with self.assertRaises(changed_ratchets.CheckError) as caught:
+                self.repo._cat([oid])
+        self.assertIn("git cat-file could not read blob " + oid, str(caught.exception))
 
 
 if __name__ == "__main__":

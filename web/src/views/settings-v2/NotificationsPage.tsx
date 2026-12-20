@@ -474,7 +474,7 @@ export function NotificationsPage() {
 
       <ExtensionAlertSettings />
 
-      <Group title={t("settings-v2.section_notify_messages")} anchor="messages-sources">
+      <Group title={t("settings-v2.section_notify_messages")} anchor="messages-sources" collapsible>
         <Suspense
           fallback={
             <div className="px-4 py-3">

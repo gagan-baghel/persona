@@ -3,13 +3,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { closePalette, openPalette, registerContextCommands, setPaletteQuery } from "../lib/palette";
 import { registerShortcut } from "../lib/shortcuts";
-import { Palette } from "./Palette";
+import { Palette } from "./shell/overlays/Palette";
 import { placeWords } from "./palette/PlaceWords";
 import { initI18n } from "../i18n";
 import { getState } from "../lib/store";
 import type { Session } from "../lib/types";
 import { placeHits } from "../lib/palette";
-import { ShortcutHelp } from "./ShortcutHelp";
+import { ShortcutHelp } from "./shell/overlays/ShortcutHelp";
 import { ShortcutSettings } from "./settings/ShortcutSettings";
 import { iconNodes } from "../ui/icon-library/Icon";
 

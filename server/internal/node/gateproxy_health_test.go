@@ -294,9 +294,9 @@ func TestGateProxyHealthTakesOnlyItsOwnConversationsCard(t *testing.T) {
 func TestKeptHealthConversationStillNeedsTheCardThroughTheNextConnection(t *testing.T) {
 	r := newSpaceRig(t, sendAllowed)
 	keeper := newAssistantKeeper()
-	r.n.keeper = keeper // before the first use of the proxy, which is the keeper's then
+	r.n.keeperState = keeper // before the first use of the proxy, which is the keeper's then
 	base := r.processIn(filepath.Join(r.state, identity.SpaceHealth), "h1")
-	next := &Node{dir: t.TempDir(), keeper: keeper, logger: log.New(io.Discard, "", 0)}
+	next := &Node{dir: t.TempDir(), keeperState: keeper, logger: log.New(io.Discard, "", 0)}
 	next.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(r.api.URL, sendAllowed)}}, time.Now())
 	next.gates() // the proxy goes by the next connection's config from now on
 	url := base + "/api/v1/conversations/7123/messages"

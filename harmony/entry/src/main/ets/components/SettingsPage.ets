@@ -1091,6 +1091,31 @@ export struct SettingsPage {
           }
         })
       }
+      if (this.management.modelSwitchAllSupported && this.management.modelInheritanceRevision) {
+        ListItem() {
+          Column({ space: 2 }) {
+            Text(tr('wave61_switch_all_title'))
+              .fontSize(Tokens.typeSize('cardTitle', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('cardTitle'))
+              .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(Colors.ink)
+            Text(tr('wave61_switch_all_models_page_hint'))
+              .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+          }
+          .alignItems(HorizontalAlign.Start)
+          .width('100%')
+          .padding({ left: 16, right: 14, top: 11, bottom: 11 })
+          .backgroundColor(Colors.card(false))
+          .borderRadius(PhoneStyle.cardRadius)
+          .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.env.dark), radius: PhoneStyle.cardRadius })
+          .shadow(PhoneStyle.cardElevation(this.env.dark))
+          .id('settings.model_switch_all.status_card')
+        }
+      }
       this.safetyApprovalSection()
       ListItem() { PhoneSectionTitle({text:tr('phone_settings_advanced')}) }
       if (this.manualAgentPurpose) {
@@ -4430,7 +4455,7 @@ export struct SettingsPage {
             this.agentsDisplayToggle('agents_use_herdr_tab_name', 'agents_use_herdr_tab_name_hint', this.model.useHerdrTabName, this.model.agentsDisplaySaving, true, (v: boolean) => { this.model.setUseHerdrTabName(v); })
           }
           if (this.model.hideAgentIntroducedUnreadSupported) {
-            this.agentsDisplayToggle('agents_hide_agent_introduced_unread', 'agents_hide_agent_introduced_unread_hint', this.model.hideAgentIntroducedUnread, this.model.hideAgentIntroducedUnreadSaving, false, (v: boolean) => { this.model.setHideAgentIntroducedUnread(v); })
+            this.agentsDisplayToggle('agents_hide_agent_introduced_unread', 'agents_hide_agent_introduced_unread_hint', this.model.broadHideAgentIntroducedUnread, this.model.hideAgentIntroducedUnreadSaving, false, (v: boolean) => { this.model.setHideAgentIntroducedUnread(v); })
           }
           if (this.model.keepSeenUnreadSupported) {
             Divider().strokeWidth(Tokens.divider).color(Colors.divider).margin({ left: Tokens.page })

@@ -386,7 +386,14 @@ func TestFutureNativeWakeFailOpenBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		setup func(*Todo, *proto.Session, *proto.Session, time.Time)
+		wake  bool // the future wakeup holds the idle: retry is the wake time, and a stopped-state conflict does not win
 	}{
+		{name: "turn error beside a future wakeup", wake: true, setup: func(_ *Todo, c, _ *proto.Session, now time.Time) {
+			c.TurnError, c.Loop = "synthetic turn failure", &proto.LoopInfo{Kind: "wakeup", NextAt: now.Add(time.Hour)}
+		}},
+		{name: "needs you beside a future wakeup", wake: true, setup: func(_ *Todo, c, _ *proto.Session, now time.Time) {
+			c.State, c.PendingInteractions, c.Loop = proto.StateNeedsYou, 1, &proto.LoopInfo{Kind: "wakeup", NextAt: now.Add(time.Hour)}
+		}},
 		{name: "another current agent has no wakeup", setup: func(todo *Todo, c, other *proto.Session, now time.Time) {
 			c.TurnError = "synthetic turn failure"
 			c.Loop = &proto.LoopInfo{Kind: "wakeup", NextAt: now.Add(time.Hour)}
@@ -433,8 +440,8 @@ func TestFutureNativeWakeFailOpenBoundaries(t *testing.T) {
 			s.todos.mu.Unlock()
 			g := superviseSignal{Todo: todo.ID, Kind: sigIdle, Machine: c.MachineID, Session: c.SessionID, Key: "turn-1"}
 			handled, retry := s.mechanicalSignal(context.Background(), g, now)
-			if handled || !retry.IsZero() {
-				t.Fatalf("a future wakeup suppressed a fail-open idle: handled=%v retry=%v", handled, retry)
+			if want := map[bool]time.Time{true: now.Add(time.Hour)}[tc.wake]; handled || !retry.Equal(want) {
+				t.Fatalf("handled=%v retry=%v, want retry %v", handled, retry, want)
 			}
 		})
 	}

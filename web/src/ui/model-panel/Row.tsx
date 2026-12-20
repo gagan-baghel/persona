@@ -8,7 +8,7 @@
 import { useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent, type MouseEvent } from "react";
 import { t } from "../../i18n";
 import { shownEffort, speedLabel, type PanelRow } from "../../lib/model-panel";
-import { localizeModelDescription, localizeModelName } from "../../lib/model-copy";
+import { localizeModelDescription, localizeModelName, withModelSource } from "../../lib/model-copy";
 import type { QuotaTone } from "../../lib/quota";
 import { effortTitle } from "../../lib/session-actions";
 import { agentName } from "../../lib/agent-kind";
@@ -87,7 +87,7 @@ export function Row({ row, stack, second, describes, asButton, dense, showPrice,
   const saved = row.kind === "favorite" || row.kind === "recent";
   const displayName = localizeModelName(model.name, model.id);
   const name = row.kind === "typed" ? t("ui-modelpanel.use_typed", { id: model.id }) : row.preset ? row.preset.name : row.kind === "favorite" || row.kind === "recent" ? `${provider.name} · ${displayName}` : displayName;
-  const shownSecond = describes ? (localizeModelDescription(second) ?? second) : second;
+  const shownSecond = withModelSource(model.owner, describes ? (localizeModelDescription(second) ?? second) : second);
   // a typed ID's "Use “…”" and a preset (a setup of the profile's, not a copy of one's own) have no star
   const stars = row.kind !== "typed" && row.kind !== "preset";
   const effort = shownEffort(row.setup, model);
@@ -258,7 +258,7 @@ export function Row({ row, stack, second, describes, asButton, dense, showPrice,
           </span>
         </div>
       )}
-      {!saved && shownSecond && (
+      {(!saved || model.owner) && shownSecond && (
         <div data-row-description title={shownSecond} className="min-w-0 truncate pt-px pl-[26px] text-[12px] leading-[1.4] text-ink-2">
           {shownSecond}
         </div>

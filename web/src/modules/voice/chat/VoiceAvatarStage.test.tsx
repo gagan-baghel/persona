@@ -233,7 +233,7 @@ describe("VoiceAvatarStage", () => {
     expect(q("voice-avatar-stage")!.getAttribute("data-avatar-compact")).toBe("true");
   });
 
-  it("finds the chat page's column and cover around its stage host", () => {
+  it("finds the chat page's column and cover around its stage host", async () => {
     // as ChatView draws them: [data-chat-call] > (conversation > stage host), column, cover
     const call = document.createElement("div");
     call.setAttribute("data-chat-call", "");
@@ -253,7 +253,11 @@ describe("VoiceAvatarStage", () => {
     snap.value = { ...LIVE, avatarMode: "full" };
     renderStage(c, { host: pageTop, visible: true, narrow: false });
     expect(pageCover.contains(q("voice-avatar-stage"))).toBe(true);
+    // the page hides the conversation under a full cover by this mark, set in a microtask before the paint (#35633)
+    await Promise.resolve();
+    expect(call.hasAttribute("data-chat-covered")).toBe(true);
     act(() => root.render(<></>));
+    expect(call.hasAttribute("data-chat-covered")).toBe(false);
     call.remove();
   });
 

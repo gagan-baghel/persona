@@ -4,6 +4,7 @@ import { tr } from '../design/Strings';
 import { Tokens } from '../design/Tokens';
 import { ButtonStyles } from '../design/Controls';
 import { NativeDictation, DictationListener } from '../platform/NativeDictation';
+import type { HubDictationSocket } from '../core/HubDictationSession';
 import { nativeEnvironment } from '../platform/NativeEnvironment';
 
 @ComponentV2
@@ -22,6 +23,7 @@ export struct PhoneDictationControl {
   @Event allowed: (owner: string) => boolean = (_owner: string) => false;
   @Event insert: (text: string, owner: string) => boolean = (_text: string, _owner: string) => false;
   @Event keyboard: () => void = () => {};
+  @Event prepareHubDictation: () => (() => HubDictationSocket | undefined) = () => (): HubDictationSocket | undefined => undefined;
   @Local shown: boolean = false;
   @Local phase: string = '';
   @Local transcript: string = '';
@@ -89,7 +91,8 @@ export struct PhoneDictationControl {
       },
       cancelled: (): void => { if (this.run === run) this.close(); }
     };
-    run = new NativeDictation(listener, owner);
+    const hubFactory = this.prepareHubDictation();
+    run = new NativeDictation(listener, owner, hubFactory);
     this.run = run;
     run.start(context, language);
   }

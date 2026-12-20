@@ -60,9 +60,9 @@ func ProgressEvent(p assistantwire.LeaderProgressSnapshot, l i18n.Lang, lead, sl
 	}
 	if slug != "" {
 		ev.Scope, ev.SpaceSlug = "space", slug
-		if private {
-			ev.Text, ev.Link, ev.Reached, ev.Doing, ev.NeedsYou, ev.Links = ev.Kind, "", "", "", "", nil
-		}
+	}
+	if private { // a direction seat has no slug and is private by its conversation's space (#35196)
+		ev.Text, ev.Link, ev.Reached, ev.Doing, ev.NeedsYou, ev.Links = ev.Kind, "", "", "", "", nil
 	}
 	return ev
 }

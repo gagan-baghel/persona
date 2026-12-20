@@ -94,7 +94,7 @@ func TestEngineSwitchClaudeToAgyOnNextMessage(t *testing.T) {
 	if err := pick(t, n, map[string]any{"launcher": "agy", "model": "gemini-4-neon-high"}); err != nil {
 		t.Fatal(err)
 	}
-	ps := rowOf(t, n, sidA).PendingSwitch
+	ps := rowOf(t, n, sidA).PendingSwitchValue()
 	if ps == nil || ps.Launcher != "agy" || ps.Agent != "agy" || ps.Model != "gemini-4-neon-high" {
 		t.Fatalf("pending switch = %+v", ps)
 	}

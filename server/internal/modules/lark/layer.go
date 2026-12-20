@@ -120,6 +120,7 @@ type Host interface {
 	TargetLabel(ctx context.Context, t assistantwire.ChatTarget) string
 	Allowed(l i18n.Lang, f assistantwire.FeishuFeatures, t assistantwire.ChatTarget) error
 	StartRun(ctx context.Context, rt assistantwire.ChatResolved, t assistantwire.ChatTarget, messageID, text string, images []proto.Image, probe, reaction string, ext map[string]string, start *proto.ExecutionSpec) error
+	PVactKey(ctx context.Context) []byte
 	Hello(ctx context.Context) assistantwire.Hello
 	// AnswerLanguage is the language a prompt asks the answer in, for the owner's locale ("" for the default).
 	AnswerLanguage(locale string) string
@@ -290,7 +291,7 @@ func (l *Layer) Reply(ctx context.Context, to assistantwire.ChannelTarget, reply
 
 // AnswerCards lays out an answer as the bot's cards, each with the text it goes as when the card is refused.
 func (l *Layer) AnswerCards(lang i18n.Lang, name func(*url.URL) string, answer string, quiet bool, steps []string, foot string) ([]*botcard.Card, []string) {
-	return answerCardParts(answerCards(lang, name, answer, quiet, steps, foot))
+	return answerCardParts(answerCards(context.Background(), lang, name, answer, quiet, steps, foot, nil, nil))
 }
 
 func answerCardParts(acs []botAnswerCard) ([]*botcard.Card, []string) {

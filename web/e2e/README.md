@@ -812,3 +812,18 @@ The same mock and Vite as "Extension side panel pages" above. The made-up reader
 and checks that it is refused before anything goes up. It then picks a 150 KB text and a small epub, with each chunk held
 for a moment, and checks that the progress shows, that the text goes in three 64 KB chunks in order, and that both books
 reach the shelf. The run covers light and dark.
+
+## Long pictures cut into slices (#35106)
+
+```sh
+PORT=18977 python3 scripts/mock/mock_hub.py &
+(cd web && PERSONA_HUB_URL=http://127.0.0.1:18977 npx vite --host 127.0.0.1 --port 5977 --strictPort &)
+node web/e2e/long-image-slices.mjs http://127.0.0.1:5977 --shots <directory> [--executable <chromium>]
+```
+
+Picks a made-up 1080 × 8400 capture, drawn in the page, into the main chat's composer. The script checks that it shows
+as one tile labelled **Split into 6**, that the tile keeps its slices across a reload, and that removing the tile
+removes them all. It then sends the capture and reads the request: six pictures 1080 wide and at most 1600 tall, top to
+bottom (told by a strip down the capture's left edge whose red grows with the row), and the slice note after the
+words. A made-up 4:3 photo still goes as one picture. Light and dark; the tile close-ups and `results.json` go to the
+directory.

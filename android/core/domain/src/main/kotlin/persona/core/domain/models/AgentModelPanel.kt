@@ -1,6 +1,8 @@
 package persona.core.domain.models
 
 import persona.core.contracts.AgentState
+import persona.core.contracts.DriverDescriptorWire
+import persona.core.contracts.DriverFamily
 import persona.core.contracts.ModelNames
 import persona.core.contracts.PaseoAgent
 import persona.core.contracts.Session
@@ -83,11 +85,40 @@ object AgentModelPanel {
     /** Whether [s] advertises live speed switching right now (#14495). */
     fun canSwitchSpeed(s: Session): Boolean = SessionSpeed.canSwitch(s)
 
-    /** The engine a session runs, as the marks name it: each of Paseo's other providers its own ([launcherEngine]). */
-    fun engine(s: Session): String = when {
-        s.isCodex -> "codex"
-        s.isClaude -> "claude"
-        else -> launcherEngine(s.launcher.orEmpty(), s.agent)
+    /** The engine a session runs, as the marks name it: Paseo keeps each provider its own, else descriptor wins, then built-in fallback. */
+    fun engine(s: Session): String {
+        // Paseo's catch-all agent is not an engine: every provider (grok, …) is its own engine by launcher id, even
+        // when the descriptor shares a runtime_id such as "paseo" (#8143); otherwise the panel merges providers.
+        if (engineId(s.agent) == PaseoAgent) return launcherEngine(s.launcher.orEmpty(), s.agent)
+        s.driver?.let { d ->
+            return when {
+                d.family.known -> d.family.raw
+                else -> d.runtimeId?.takeIf(String::isNotBlank)
+                    ?: d.family.raw.takeIf(String::isNotBlank)
+                    ?: launcherEngine(s.launcher.orEmpty(), s.agent)
+            }
+        }
+        return when {
+            s.isCodex -> "codex"
+            s.isClaude -> "claude"
+            else -> launcherEngine(s.launcher.orEmpty(), s.agent)
+        }
+    }
+
+    /** Resolves a launcher's engine from its descriptor when supplied, else [launcherEngine]. */
+    internal fun launcherEngine(name: String, agent: String?, driver: DriverDescriptorWire?): String {
+        // A Paseo launcher is one provider engine by its own name; the descriptor's shared runtime id must not fold
+        // distinct providers together (#8143).
+        if (engineId(agent) == PaseoAgent) return launcherEngine(name, agent)
+        driver?.let { d ->
+            return when {
+                d.family.known -> d.family.raw
+                else -> d.runtimeId?.takeIf(String::isNotBlank)
+                    ?: d.family.raw.takeIf(String::isNotBlank)
+                    ?: launcherEngine(name, agent)
+            }
+        }
+        return launcherEngine(name, agent)
     }
 
     /** Engine identifier used for direct API providers (`kind == "api"`) that have no Agent runtime. */
@@ -277,6 +308,7 @@ object AgentModelPanel {
         listed: Boolean = true,
         list: LauncherModels? = null,
         fixed: String? = null,
+        driver: DriverDescriptorWire? = null,
     ): PanelModel {
         val defaultEntry = m.id == LAUNCHER_DEFAULT_MODEL_ID && !m.custom
         val runs = if (defaultEntry) defaultRunsName(list, fixed = fixed).takeIf(String::isNotEmpty) else null
@@ -290,6 +322,8 @@ object AgentModelPanel {
                 engine == "agy" && ModelVariantGroups.effortVariantBase(m.id, m.defaultEffort) != null -> emptyList()
                 current && s.efforts.isNotEmpty() -> s.efforts
                 listed && !m.custom -> m.selectableEfforts
+                driver != null -> driver.knownEffortLevels.map { it.raw }
+                    .ifEmpty { if (driver.family == DriverFamily.Claude) CLAUDE_EFFORTS else emptyList() }
                 engine == "claude" -> CLAUDE_EFFORTS
                 else -> emptyList()
             },
@@ -303,8 +337,20 @@ object AgentModelPanel {
         )
     }
 
-    /** A typed id reaches the agent: Claude Code or Codex, and a launcher that doesn't pass its own `--model`. */
-    fun typedModelOffered(engine: String, list: LauncherModels?): Boolean = (engine == "claude" || engine == "codex") && list?.locked == null
+    /** A typed id reaches the agent: descriptor-aware when [driver] is supplied, else Claude Code or Codex. */
+    fun typedModelOffered(engine: String, list: LauncherModels?): Boolean = typedModelOffered(engine, list, driver = null)
+
+    fun typedModelOffered(engine: String, list: LauncherModels?, driver: DriverDescriptorWire?): Boolean {
+        if (list?.locked != null) return false
+        if (driver != null) {
+            return when (driver.family) {
+                DriverFamily.Claude, DriverFamily.Codex -> true
+                DriverFamily.Agy, DriverFamily.Traex -> false
+                is DriverFamily.Unknown -> driver.runtime?.managed == true && driver.behaviors?.modelCatalog == true
+            }
+        }
+        return engine == "claude" || engine == "codex"
+    }
 
     /**
      * The panel's providers and state for [s]: [launchers] the computer's (null before they are read), [listOf] what was
@@ -326,7 +372,8 @@ object AgentModelPanel {
             val mine = name == own
             val launcherEntry = all.firstOrNull { it.name == name }
             val fixed = launcherEntry?.let(::launcherExplicitModel)
-            val kind = if (mine) engine else launcherEngine(name, e.list?.agent?.takeIf(String::isNotEmpty) ?: launcherEntry?.agentType)
+            val entryDriver = launcherEntry?.driver ?: if (mine) s.driver else null
+            val kind = if (mine) engine else launcherEngine(name, e.list?.agent?.takeIf(String::isNotEmpty) ?: launcherEntry?.agentType, launcherEntry?.driver)
             val other = !mine && canPickProvider(s, kind, features)
             var models: List<PanelModel>? = null
             var loading = false
@@ -335,15 +382,15 @@ object AgentModelPanel {
                 if (e.error != null) error = e.error else loading = true
                 // the model it runs stays there while its list is read or couldn't be: its Customize still works
                 if (mine && fallbackModel != null) {
-                    models = listOf(panelModel(AgentModel(fallbackModel, modelLabel(fallbackModel)), kind, true, s, listed = false))
+                    models = listOf(panelModel(AgentModel(fallbackModel, modelLabel(fallbackModel)), kind, true, s, listed = false, driver = entryDriver))
                 }
             } else {
-                var list = e.list?.models.orEmpty().map { panelModel(it, kind, mine && it == row, s, list = e.list, fixed = fixed) }
+                var list = e.list?.models.orEmpty().map { panelModel(it, kind, mine && it == row, s, list = e.list, fixed = fixed, driver = entryDriver) }
                 // a launcher that fixes its own --model takes no model with a switch: its default entry, only
                 if (other && e.list?.locked != null) list = list.filter { it.id == defaultModel(e.list.models)?.id }
                 // the model it runs, when the list doesn't name it
                 if (mine && row == null && fallbackModel != null) {
-                    list = list + panelModel(AgentModel(fallbackModel, modelLabel(fallbackModel)), kind, true, s, listed = false)
+                    list = list + panelModel(AgentModel(fallbackModel, modelLabel(fallbackModel)), kind, true, s, listed = false, driver = entryDriver)
                 }
                 models = list
             }
@@ -355,7 +402,7 @@ object AgentModelPanel {
             }
             PanelProvider(id = name, name = launcherEntry?.title ?: name, engine = kind, models = models, loading = loading, error = error,
                 locked = mine && modelSwitch && e.list?.locked != null, unavailable = unavailable,
-                typable = (other || (mine && modelSwitch)) && typedModelOffered(kind, e.list),
+                typable = (other || (mine && modelSwitch)) && typedModelOffered(kind, e.list, entryDriver),
                 direct = isDirectApiEngine(kind))
         }
         val model = row?.id ?: fallbackModel
@@ -433,7 +480,9 @@ object AgentModelPanel {
         s: Session, config: PanelConfig, list: LauncherModels?, entry: AgentLauncher?, features: Set<String>,
     ): List<ModeStep>? {
         val declared = list?.agent?.takeIf(String::isNotEmpty) ?: entry?.agentType
-        val kind = declared?.let { launcherEngine(config.provider, it) } ?: return null
+        val entryDriver = entry?.driver
+        val kind = if (entryDriver != null) launcherEngine(config.provider, declared, entryDriver)
+            else declared?.let { launcherEngine(config.provider, it) } ?: return null
         if (!canPickProvider(s, kind, features) || busy(s) != null) return null
         val row = list?.models?.firstOrNull { it.id == config.model }
         if (row == null && ModelPanel.typedModelId(config.model) == null) return null

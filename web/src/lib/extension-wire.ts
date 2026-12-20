@@ -295,12 +295,19 @@ export interface NodeRuntime {
 
 /**
  * What the program on computers asks for there: hosts it reaches, files outside its data directory, macOS's privacy
- * permissions.
+ * permissions, or to register agents through the computer's runtime socket.
  */
 export interface NodePermissions {
   network?: string[];
   files?: boolean;
   macos_privacy?: boolean;
+  /**
+   * Its program is an agent runtime that connects to this computer's node: the node creates a private 0600 relay
+   * socket in the program's run directory and points PERSONA_RUNTIME_SOCKET at it, forwarding only to the node's
+   * runtime.sock. The program must have a legal node.command. Without a signed relay ticket it is confined to an
+   * extension-namespaced runtime id and cannot claim a built-in family.
+   */
+  agent_runtimes?: boolean;
 }
 
 export interface SecretSpec {
@@ -465,6 +472,7 @@ export interface Contributes {
   cloud_hosts?: CloudHostItem[];
   code_intelligence?: CodeIntelligenceItem[];
   terminal_sessions?: TerminalSessionItem[];
+  outbound?: OutboundItem[];
   messaging?: MessagingItem[];
   /** Extra keys are opaque JSON; declared properties keep their own types. */
   [key: string]: unknown;
@@ -1048,6 +1056,23 @@ export interface TerminalSessionItem {
   description?: string;
   /** Optional concurrent session cap (default and hard limit 4 per extension). */
   max_sessions?: number;
+}
+
+/**
+ * A domain-neutral outbound hook (outbound.prepare, outbound.observe; outbound.schema.json). The hub asks the program
+ * to prepare candidate outbound text for the surfaces this item declares and to observe delivery. The hook never
+ * sends or blocks: the hub keeps the visible-write airlock and fails open when the extension is absent, times out or
+ * returns invalid output. No permission scope is added; the owner installs and enables the extension as usual.
+ */
+export interface OutboundItem {
+  id: string;
+  /** Optional display name for the contribution; the extension id when absent. */
+  name?: string;
+  /**
+   * The outbound surfaces this hook handles: message and/or document. The authoritative wire enum is OutboundSurface
+   * in outbound.schema.json.
+   */
+  surfaces: string[];
 }
 
 /**
@@ -1893,10 +1918,11 @@ export interface AuthStatus {
 }
 
 /**
- * What an auth.step prompt shows: device_code, qr, or loopback_oauth. Absent (or empty in Go) means fields to fill.
+ * What an auth.step prompt shows: device_code, qr, loopback_oauth, or fixed-path oauth2. Absent (or empty in Go)
+ * means fields to fill.
  */
-export type AuthPromptKind = "device_code" | "qr" | "loopback_oauth";
-export const AUTH_PROMPT_KINDS: readonly AuthPromptKind[] = ["device_code", "qr", "loopback_oauth"];
+export type AuthPromptKind = "device_code" | "qr" | "loopback_oauth" | "oauth2";
+export const AUTH_PROMPT_KINDS: readonly AuthPromptKind[] = ["device_code", "qr", "loopback_oauth", "oauth2"];
 
 /** A AuthPromptKind this app does not know, kept as it came. */
 export interface UnknownAuthPromptKind {
@@ -1914,21 +1940,20 @@ export function parseAuthPromptKind(raw: string): AuthPromptKind | UnknownAuthPr
 }
 
 /**
- * Opaque CSRF state returned on a loopback_oauth prompt and echoed back on the loopback callback. Free text, not a
- * closed set.
+ * Opaque CSRF state returned on a browser OAuth prompt and echoed back on the callback. Free text, not a closed set.
  */
 export type AuthPromptState = string;
 
 /**
- * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional loopback HTTP
- * callback URL offered by a client that supports loopback_oauth.
+ * auth.step: step "" starts over; values are the fields of the step before; callback_url is an optional host-provided
+ * fixed OAuth redirect URI or an explicit client loopback callback.
  */
 export interface AuthStepParams {
   step: string;
   values?: Record<string, string>;
   /**
-   * Optional loopback HTTP callback URL (http://127.0.0.1:<port>/..., http://localhost:<port>/..., or
-   * http://[::1]:<port>/...) for loopback_oauth.
+   * Optional host-provided HTTPS or local loopback fixed OAuth redirect URI, or an explicit loopback HTTP callback
+   * for loopback_oauth.
    */
   callback_url?: string;
 }
@@ -1943,17 +1968,18 @@ export interface AuthField {
 /**
  * auth.step's answer, the connectors' Prompt: fields to fill, a device code (url to open, user_code to enter), a QR
  * code (url, scanned with another app), loopback_oauth (url to open in the browser and opaque state checked on
- * callback), or done. For device_code and qr the app asks the same step again (no values) every interval seconds.
+ * callback), or done. For device_code, qr and oauth2 the app asks the same step again (no values) every interval
+ * seconds.
  */
 export interface AuthPrompt {
   step?: string;
   fields?: AuthField[];
-  /** Absent or empty: fields to fill; device_code; qr; loopback_oauth. */
+  /** Absent or empty: fields to fill; device_code; qr; loopback_oauth; oauth2. */
   kind?: AuthPromptKind;
   url?: string;
   /**
-   * Opaque state for loopback_oauth, echoed on the loopback callback and verified before submitting the authorization
-   * code.
+   * Opaque state for loopback_oauth or oauth2, echoed on the callback and verified before submitting the
+   * authorization code.
    */
   state?: AuthPromptState;
   user_code?: string;
@@ -2444,8 +2470,8 @@ export interface NotifyActionInput {
 /**
  * Which part of Persona an error report comes from.
  */
-export type ErrorSource = "hub" | "manager" | "web" | "android" | "ios" | "mac" | "watch" | "vision" | (string & {});
-export const ERROR_SOURCES = ["hub", "manager", "web", "android", "ios", "mac", "watch", "vision"] as const;
+export type ErrorSource = "hub" | "manager" | "web" | "android" | "ios" | "mac" | "watch" | "vision" | "node" | (string & {});
+export const ERROR_SOURCES = ["hub", "manager", "web", "android", "ios", "mac", "watch", "vision", "node"] as const;
 
 /**
  * What an error report is: a caught exception, a crash (the app died), an ANR (it hung), a Go panic, an error line of
@@ -2468,6 +2494,28 @@ export interface ErrorFrame {
   column?: number;
   /** Persona's own code, not a library's or the system's. */
   in_app?: boolean;
+  /**
+   * A native frame's instruction address, lowercase hexadecimal: with the report's images, a backend that has the
+   * debug symbols symbolicates it.
+   */
+  address?: string;
+}
+
+/**
+ * A binary image a native stack ran through: which build of it (its UUID, by which debug symbols such as a dSYM are
+ * found) and where it was loaded.
+ */
+export interface ErrorImage {
+  /** The image's file name, never a path. */
+  name?: string;
+  /** The image's build UUID (Mach-O LC_UUID), lowercase. */
+  uuid: string;
+  /** Where the image was loaded, lowercase hexadecimal. */
+  address: string;
+  /** The image's size in bytes, when known. */
+  size?: number;
+  /** The CPU architecture, such as arm64e. */
+  arch?: string;
 }
 
 /**
@@ -2516,6 +2564,8 @@ export interface ErrorReport {
   tags?: Record<string, string>;
   /** It happened in an earlier run of the app and is sent now. */
   previous_launch?: boolean;
+  /** The binary images the frames' addresses fall in, for symbolication. */
+  images?: ErrorImage[];
   /** Set by the manager: reports with the same one are the same problem. */
   fingerprint?: string;
   /** Set by the manager: how many of this fingerprint it folded into this one (1 or more). */

@@ -1,9 +1,10 @@
+//go:build !node_shard || node_cursoracp
+
 package node
 
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestCursorACPAutoApproveReadOnlyAndCLIConfigRules(t *testing.T) {
@@ -126,7 +127,7 @@ func TestCursorACPAutoApproveReadOnlyAndCLIConfigRules(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := cursorACPAutoApprove(tc.mode, tc.toolName, tc.toolInput, workDir, home)
+			got := cursor.ECursorACPAutoApprove(tc.mode, tc.toolName, tc.toolInput, workDir, home)
 			if got != tc.want {
 				t.Fatalf("cursorACPAutoApprove(%q, %q, %s) = %v, want %v", tc.mode, tc.toolName, string(tc.toolInput), got, tc.want)
 			}
@@ -150,13 +151,13 @@ func TestCursorACPAlwaysKeysAndDeleteClassification(t *testing.T) {
 	wantPkgScope := "/" + filepath.ToSlash(pkgDir) + "/**"
 
 	// 1. Verify Delete is not misclassified as Edit when request_permission sends kind:"edit".
-	toolName, toolInput, _, alwaysLabel := cursorACPMapTool(
-		acpPermissionToolCall{
+	toolName, toolInput, _, alwaysLabel := cursor.ECursorACPMapTool(
+		cursor.EAcpPermissionToolCall{
 			ToolCallID: "del-1",
 			Kind:       "edit",
 			Title:      "Delete `" + filepath.Join(pkgDir, "note.txt") + "`",
 		},
-		&cursorACPToolCall{
+		&cursor.ECursorACPToolCall{
 			ToolCallID: "del-1",
 			Kind:       "delete",
 			RawInput:   json.RawMessage(`{"path":"` + filepath.ToSlash(filepath.Join(pkgDir, "note.txt")) + `"}`),
@@ -168,42 +169,42 @@ func TestCursorACPAlwaysKeysAndDeleteClassification(t *testing.T) {
 	if !strings.Contains(alwaysLabel, "directory") {
 		t.Fatalf("Delete alwaysLabel = %q, want directory-scoped label", alwaysLabel)
 	}
-	if got := cursorACPAlwaysKeys(toolName, toolInput, workDir, home, ""); !slices.Equal(got, []string{"tool:Delete(" + wantPkgScope + ")"}) {
+	if got := cursor.ECursorACPAlwaysKeys(toolName, toolInput, workDir, home, ""); !slices.Equal(got, []string{"tool:Delete(" + wantPkgScope + ")"}) {
 		t.Fatalf("Delete AlwaysKeys = %v, want [tool:Delete(%s)]", got, wantPkgScope)
 	}
 
 	// 2. Edit and Write in the same directory share directory-scoped tool:Edit(//dir/**), including relative paths.
-	editKeys := cursorACPAlwaysKeys("Edit", json.RawMessage(`{"file_path":"pkg/a.go"}`), workDir, home, "")
-	writeKeys := cursorACPAlwaysKeys("Write", json.RawMessage(`{"file_path":"`+filepath.ToSlash(filepath.Join(pkgDir, "b.go"))+`"}`), workDir, home, "")
+	editKeys := cursor.ECursorACPAlwaysKeys("Edit", json.RawMessage(`{"file_path":"pkg/a.go"}`), workDir, home, "")
+	writeKeys := cursor.ECursorACPAlwaysKeys("Write", json.RawMessage(`{"file_path":"`+filepath.ToSlash(filepath.Join(pkgDir, "b.go"))+`"}`), workDir, home, "")
 	wantEdit := []string{"tool:Edit(" + wantPkgScope + ")"}
 	if !slices.Equal(editKeys, wantEdit) || !slices.Equal(writeKeys, wantEdit) {
 		t.Fatalf("Edit/Write AlwaysKeys = %v / %v, want both %v", editKeys, writeKeys, wantEdit)
 	}
 
 	// 3. Read gets directory-scoped tool:Read(//dir/**).
-	readKeys := cursorACPAlwaysKeys("Read", json.RawMessage(`{"file_path":"pkg/a.go"}`), workDir, home, "")
+	readKeys := cursor.ECursorACPAlwaysKeys("Read", json.RawMessage(`{"file_path":"pkg/a.go"}`), workDir, home, "")
 	if !slices.Equal(readKeys, []string{"tool:Read(" + wantPkgScope + ")"}) {
 		t.Fatalf("Read AlwaysKeys = %v, want [tool:Read(%s)]", readKeys, wantPkgScope)
 	}
 
 	// 4. Bash gets tool:Bash outside Inbox, nil in Inbox.
-	if got := cursorACPAlwaysKeys("Bash", json.RawMessage(`{"command":"npm run build"}`), workDir, home, ""); !slices.Equal(got, []string{"tool:Bash"}) {
+	if got := cursor.ECursorACPAlwaysKeys("Bash", json.RawMessage(`{"command":"npm run build"}`), workDir, home, ""); !slices.Equal(got, []string{"tool:Bash"}) {
 		t.Fatalf("Bash AlwaysKeys = %v, want [tool:Bash]", got)
 	}
-	if got := cursorACPAlwaysKeys("Bash", json.RawMessage(`{"command":"npm run build"}`), workDir, home, originInbox); len(got) != 0 {
+	if got := cursor.ECursorACPAlwaysKeys("Bash", json.RawMessage(`{"command":"npm run build"}`), workDir, home, originInbox); len(got) != 0 {
 		t.Fatalf("Inbox Bash AlwaysKeys = %v, want nil", got)
 	}
 
 	// 5. Known unscoped tools (Search/Grep/Glob/WebFetch/WebSearch/mcp__*) keep tool:<Name> even with path input.
 	for _, tool := range []string{"Search", "Grep", "Glob", "WebFetch", "WebSearch", "mcp__docs_search"} {
-		got := cursorACPAlwaysKeys(tool, json.RawMessage(`{"path":"/tmp/work","pattern":"foo"}`), workDir, home, "")
+		got := cursor.ECursorACPAlwaysKeys(tool, json.RawMessage(`{"path":"/tmp/work","pattern":"foo"}`), workDir, home, "")
 		if !slices.Equal(got, []string{"tool:" + tool}) {
 			t.Fatalf("%s with path input: AlwaysKeys = %v, want [tool:%s]", tool, got, tool)
 		}
 	}
 
 	// 6. Unknown tools with path/command inputs still fail closed.
-	if got := cursorACPAlwaysKeys("CustomDangerousTool", json.RawMessage(`{"path":"/tmp/work"}`), workDir, home, ""); len(got) != 0 {
+	if got := cursor.ECursorACPAlwaysKeys("CustomDangerousTool", json.RawMessage(`{"path":"/tmp/work"}`), workDir, home, ""); len(got) != 0 {
 		t.Fatalf("unknown tool with path input: AlwaysKeys = %v, want nil", got)
 	}
 }
@@ -220,7 +221,7 @@ func TestCursorACPPermissionModePersistenceResumeAndLoad(t *testing.T) {
 	}
 	traceFile := filepath.Join(t.TempDir(), "trace.jsonl")
 	uuid := "eeee5555-5555-4555-8555-555555555555"
-	wantSID := cursorIDPrefix + uuid
+	wantSID := cursor.ECursorIDPrefix + uuid
 	useFakeCursorACP(t, cursorHome, "normal", uuid, traceFile)
 
 	// Short idle timeout so worker is reclaimed and reloaded via session/load.
@@ -250,7 +251,7 @@ func TestCursorACPPermissionModePersistenceResumeAndLoad(t *testing.T) {
 	}
 
 	// Verify state was persisted in session dir (never in cli-config.json).
-	st := readCursorACPState(filepath.Join(cursorHome, "acp-sessions", uuid))
+	st := cursor.EReadCursorACPState(filepath.Join(cursorHome, "acp-sessions", uuid))
 	if st.PermissionMode != proto.ModeBypass {
 		t.Fatalf("persisted PermissionMode = %q, want %q", st.PermissionMode, proto.ModeBypass)
 	}
@@ -300,7 +301,7 @@ func TestCursorACPPermissionModePersistenceResumeAndLoad(t *testing.T) {
 	if len(*asked2) != 1 {
 		t.Fatalf("acceptEdits mutating bash showed %d cards, want 1", len(*asked2))
 	}
-	st2 := readCursorACPState(filepath.Join(cursorHome, "acp-sessions", uuid))
+	st2 := cursor.EReadCursorACPState(filepath.Join(cursorHome, "acp-sessions", uuid))
 	if st2.PermissionMode != "acceptEdits" {
 		t.Fatalf("persisted PermissionMode after resume = %q, want acceptEdits", st2.PermissionMode)
 	}
@@ -318,7 +319,7 @@ func TestCursorACPRealLivePermissionsReadOnlyAndAlwaysAllow(t *testing.T) {
 	realHome := userHome()
 	t.Setenv("PERSONA_CURSOR_HOME", filepath.Join(realHome, ".cursor"))
 	home := t.TempDir()
-	if findCursorAgentExecutable() == "" {
+	if cursor.EFindCursorAgentExecutable() == "" {
 		t.Skip("cursor-agent not installed")
 	}
 	cliConfigPath := filepath.Join(realHome, ".cursor", "cli-config.json")
@@ -401,8 +402,8 @@ func TestCursorACPRealLivePermissionsReadOnlyAndAlwaysAllow(t *testing.T) {
 		t.Fatalf("bad start response: %s (%v)", string(rawStart), err)
 	}
 	sid := startRes.Session.SessionID
-	if uuid, ok := cursorACPUUIDFromID(sid); ok {
-		t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(cursorACPSessionsRoot(home), uuid)) })
+	if uuid, ok := cursor.ECursorACPUUIDFromID(sid); ok {
+		t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(cursor.ECursorACPSessionsRoot(home), uuid)) })
 	}
 
 	waitDoneFor := func(targetSID, marker string) {
@@ -530,8 +531,8 @@ func TestCursorACPRealLivePermissionsReadOnlyAndAlwaysAllow(t *testing.T) {
 		t.Fatalf("bad bypass start response: %s (%v)", string(rawBypassStart), err)
 	}
 	bypassSID := bypassStartRes.Session.SessionID
-	if uuid, ok := cursorACPUUIDFromID(bypassSID); ok {
-		t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(cursorACPSessionsRoot(home), uuid)) })
+	if uuid, ok := cursor.ECursorACPUUIDFromID(bypassSID); ok {
+		t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(cursor.ECursorACPSessionsRoot(home), uuid)) })
 	}
 	if bypassStartRes.Session.PermissionMode != proto.ModeBypass {
 		t.Fatalf("Phase 3 default permission_mode = %q, want %q", bypassStartRes.Session.PermissionMode, proto.ModeBypass)
@@ -578,24 +579,6 @@ func TestCursorACPRealLivePermissionsReadOnlyAndAlwaysAllow(t *testing.T) {
 	if string(beforeMap["permissions"]) != string(afterMap["permissions"]) {
 		t.Fatalf("cli-config.json permissions mutated! before=%s after=%s", string(beforeMap["permissions"]), string(afterMap["permissions"]))
 	}
-}
-
-func cursorACPTestPeerPair(t *testing.T, onReq func(context.Context, string, json.RawMessage) (any, error), onEvt func(string, json.RawMessage)) *rpc.Peer {
-	t.Helper()
-	serverConn, clientConn := net.Pipe()
-	ctx, cancel := context.WithCancel(context.Background())
-	srv := rpc.New("srv", serverConn)
-	srv.OnRequest = onReq
-	srv.OnEvent = onEvt
-	cli := rpc.New("cli", clientConn)
-	go func() { _ = srv.Serve(ctx, serverConn) }()
-	go func() { _ = cli.Serve(ctx, clientConn) }()
-	t.Cleanup(func() {
-		cancel()
-		_ = serverConn.Close()
-		_ = clientConn.Close()
-	})
-	return cli
 }
 
 func TestCursorACPStreamingToolCallUpdatesTranscriptAndPermissionCard(t *testing.T) {
@@ -645,7 +628,7 @@ func TestCursorACPStreamingToolCallUpdatesTranscriptAndPermissionCard(t *testing
 	s := newCursorSessionForTest("cursor-cli-stream-test", "stream-test", "", false, nil)
 	s.SetCwdForTest(workDir)
 	s.SetModeForTest(proto.ModeDefault)
-	s.SetToolCallsForTest(make(map[string]*cursorACPToolCall))
+	s.SetToolCallsForTest(make(map[string]*cursor.ECursorACPToolCall))
 
 	notify := func(update map[string]any) {
 		raw, err := json.Marshal(map[string]any{
@@ -752,7 +735,7 @@ func TestCursorACPStreamingToolCallUpdatesTranscriptAndPermissionCard(t *testing
 	if cards[0].Summary != fullCmd {
 		t.Fatalf("card summary = %q, want %q", cards[0].Summary, fullCmd)
 	}
-	if gotKeys := cursorACPAlwaysKeys(cards[0].ToolName, cards[0].ToolInput, workDir, home, ""); !slices.Equal(gotKeys, []string{"tool:Bash"}) {
+	if gotKeys := cursor.ECursorACPAlwaysKeys(cards[0].ToolName, cards[0].ToolInput, workDir, home, ""); !slices.Equal(gotKeys, []string{"tool:Bash"}) {
 		t.Fatalf("cursorACPAlwaysKeys = %v, want [tool:Bash]", gotKeys)
 	}
 
@@ -843,14 +826,14 @@ func TestCursorACPPermissionBeforeUpdateBackfillsTranscriptAndPrefersFullTitle(t
 	// including escaped backticks) must win over the partial prefix.
 	fullCmd := "echo `date` && mycli query --sql \"\nSELECT 1\n\""
 	escapedTitle := "`" + strings.ReplaceAll(fullCmd, "`", "\\`") + "`"
-	cached := &cursorACPToolCall{
+	cached := &cursor.ECursorACPToolCall{
 		ToolCallID: "call-race-1",
 		Title:      "`echo `date``",
 		Kind:       "execute",
 		RawInput:   json.RawMessage(`{"command":"echo ` + "`date`" + `"}`),
 		ItemIndex:  -1,
 	}
-	toolName, toolInput, summary, alwaysLabel := cursorACPMapTool(acpPermissionToolCall{
+	toolName, toolInput, summary, alwaysLabel := cursor.ECursorACPMapTool(cursor.EAcpPermissionToolCall{
 		ToolCallID: "call-race-1",
 		Title:      escapedTitle,
 		Kind:       "execute",
@@ -864,7 +847,7 @@ func TestCursorACPPermissionBeforeUpdateBackfillsTranscriptAndPrefersFullTitle(t
 	if err := json.Unmarshal(toolInput, &parsed); err != nil || parsed.Command != fullCmd {
 		t.Fatalf("toolInput = %s, want command=%q", string(toolInput), fullCmd)
 	}
-	if got := cursorACPAlwaysKeys(toolName, toolInput, workDir, home, ""); !slices.Equal(got, []string{"tool:Bash"}) {
+	if got := cursor.ECursorACPAlwaysKeys(toolName, toolInput, workDir, home, ""); !slices.Equal(got, []string{"tool:Bash"}) {
 		t.Fatalf("AlwaysKeys = %v, want [tool:Bash]", got)
 	}
 
@@ -881,7 +864,7 @@ func TestCursorACPPermissionBeforeUpdateBackfillsTranscriptAndPrefersFullTitle(t
 	s := newCursorSessionForTest("cursor-cli-race-test", "race-test", "", false, nil)
 	s.SetCwdForTest(workDir)
 	s.SetModeForTest(proto.ModeDefault)
-	s.SetToolCallsForTest(make(map[string]*cursorACPToolCall))
+	s.SetToolCallsForTest(make(map[string]*cursor.ECursorACPToolCall))
 	rawTC, _ := json.Marshal(map[string]any{
 		"sessionId": s.UUIDForTest(),
 		"update": map[string]any{
@@ -944,7 +927,7 @@ func TestCursorACPDefaultPermissionModeAndResumePreservation(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		meta, _ := json.Marshal(cursorACPMeta{SchemaVersion: 1, Cwd: workDir, Title: "existing-" + u[len(u)-1:]})
+		meta, _ := json.Marshal(cursor.ECursorACPMeta{SchemaVersion: 1, Cwd: workDir, Title: "existing-" + u[len(u)-1:]})
 		if err := os.WriteFile(filepath.Join(dir, "meta.json"), meta, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -952,7 +935,7 @@ func TestCursorACPDefaultPermissionModeAndResumePreservation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	writeCursorACPState(filepath.Join(cursorHome, "acp-sessions", savedUUID), cursorACPState{
+	cursor.EWriteCursorACPState(filepath.Join(cursorHome, "acp-sessions", savedUUID), cursor.ECursorACPState{
 		PermissionMode: proto.ModeDefault,
 	})
 
@@ -1061,7 +1044,7 @@ func TestCursorACPDefaultPermissionModeAndResumePreservation(t *testing.T) {
 	if err != nil || string(gotCLICfg) != string(origCLICfg) {
 		t.Fatalf("cli-config.json modified: got %q, want %q (err=%v)", string(gotCLICfg), string(origCLICfg), err)
 	}
-	st := readCursorACPState(filepath.Join(cursorHome, "acp-sessions", newUUID))
+	st := cursor.EReadCursorACPState(filepath.Join(cursorHome, "acp-sessions", newUUID))
 	if st.PermissionMode != proto.ModeBypass {
 		t.Fatalf("persisted new session state mode = %q, want %q", st.PermissionMode, proto.ModeBypass)
 	}

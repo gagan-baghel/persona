@@ -12,8 +12,8 @@ import { chatLines, segments } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 import { LatestMessageTime } from "./latest-message-time";
 import { ChatLineView } from "./Lines";
-import { MessageActions } from "./MessageActions";
-import { ReplyBar } from "./ReplyBar";
+import { MessageActions } from "../shell/chat/MessageActions";
+import { ReplyBar } from "../shell/chat/ReplyBar";
 import { SegmentView } from "./SegmentView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

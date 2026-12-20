@@ -42,7 +42,7 @@ vi.mock("../assistant/Tasks", () => ({
 const store = await import("../../lib/store");
 const { setToken } = await import("../../lib/api");
 const { t } = await import("../../i18n");
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { resetStalePullsForTests } = await import("./useTranscript");
 const { loadPages } = await import("../../lib/lazy-page");
 await loadPages();
@@ -396,5 +396,75 @@ describe("ChatView empty-response confirmation reread and partial protection", (
     expect(fullPageCalls).toBe(1);
     expect(noReply()).toBe(true);
     expect(retryButton()).toBeDefined();
+  });
+
+  it("keeps empty unconfirmed when the confirming reread fails with 502 or timeout instead of showing No response returned", async () => {
+    for (const mode of ["502", "timeout"] as const) {
+      await act(async () => root?.unmount());
+      store.disconnect();
+      store.reset();
+      resetStalePullsForTests();
+      localStorage.clear();
+      setToken("tok");
+
+      hub = new SyncHub(makeCase({ state: "working", status: "working" }), "a");
+      FakeSocket.hub = hub;
+      let fullPageCalls = 0;
+      let failRereads = true;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        if (url.includes("/items?") && url.includes("turns=")) {
+          fullPageCalls++;
+          if (fullPageCalls >= 2 && failRereads) {
+            if (mode === "502") {
+              return new Response(JSON.stringify({ code: "node_unreachable", error: "upstream 502" }), {
+                status: 502,
+                headers: { "Content-Type": "application/json" },
+              });
+            }
+            throw new TypeError("Failed to fetch");
+          }
+        }
+        return hub.fetch(input, init);
+      });
+
+      store.connect();
+      await settle();
+      root = createRoot(host);
+      await act(async () => root.render(<ChatView mid={MID} sid={SID} />));
+      await settle(100);
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(fullPageCalls).toBe(1);
+
+      const current = store.getSession(MID, SID)!;
+      await act(async () => {
+        hub.push({ type: "sessions", machine_id: MID, sessions: [{ ...current, state: "idle", status: "done", view: { phase: "done", reason: { kind: "seen" }, rank: 40 } }] });
+      });
+      await settle(1500);
+      await act(async () => { await vi.dynamicImportSettled(); });
+
+      expect(fullPageCalls).toBeGreaterThanOrEqual(2);
+      expect(noReply()).toBe(false);
+      expect(retryButton()).toBeUndefined();
+
+      // Advance further while reads still fail: empty fallback stays suppressed without storm-retrying.
+      const callsWhileFailing = fullPageCalls;
+      await settle(3000);
+      expect(noReply()).toBe(false);
+      expect(retryButton()).toBeUndefined();
+      expect(fullPageCalls).toBe(callsWhileFailing);
+
+      // Once reads recover and a fresh authoritative page lands (e.g. on reconnect), No response returned appears normally.
+      failRereads = false;
+      hub.truth.state = "idle";
+      await act(async () => {
+        hub.drop();
+        hub.accepting = true;
+      });
+      await settle(3000);
+      await act(async () => { await vi.dynamicImportSettled(); });
+      expect(noReply()).toBe(true);
+      expect(retryButton()).toBeDefined();
+    }
   });
 });

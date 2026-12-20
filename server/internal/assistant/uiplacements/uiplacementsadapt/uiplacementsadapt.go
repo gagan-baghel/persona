@@ -3,6 +3,7 @@ package uiplacementsadapt
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"github.com/nwverse/persona/server/internal/assistant/uiplacements"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -12,12 +13,14 @@ import (
 )
 
 // Record contains either a candidate setting and receipt, or a rejection. The caller publishes the receipt
-// only after committing the candidate setting.
+// only after committing the candidate setting. Scopes optionally overrides the caller's operation-derived invalidation
+// scopes (the protected undo restores scopes stored with the consumed marker).
 type Record struct {
 	EntryPresentation bool
 	Stored            json.RawMessage
 	Receipt           *assistantwire.UIPlacementReceipt
 	Rejection         *assistantwire.UIPlacementRejection
+	Scopes            []assistantwire.UIPlacementScope
 }
 
 // Initialize takes the initial baseline supplied by the owner when the row is absent. Call from the owner's
@@ -52,6 +55,10 @@ func Patch(current Record, recommendation assistantwire.UIPlacementRecommendatio
 	if failure != nil {
 		return Record{}, failureError("next revision", failure)
 	}
+	// A protected single-step undo restores a prior row image; it is not a domain layout command.
+	if op, ok := singletonUndo(request); ok {
+		return patchProtectedUndo(current, row, request, op, next)
+	}
 	d := decoder{}
 	batch := d.batch(request)
 	if d.err != nil {
@@ -63,6 +70,9 @@ func Patch(current Record, recommendation assistantwire.UIPlacementRecommendatio
 			return Record{}, err
 		}
 	}
+	// Snapshot the semantic sheets Decide starts from so marker creation only happens on a real layout change.
+	before := layoutWire{value: assistantwire.UIPlacementLayout{Owner: row.Value().Owner.Value()}}
+	layout.Accept(&before)
 	result, failure := outcome.Unpack(uiplacements.Decide(layout, rec, batch, fresh))
 	if failure != nil {
 		return Record{Rejection: rejection(failure)}, nil
@@ -75,12 +85,54 @@ func Patch(current Record, recommendation assistantwire.UIPlacementRecommendatio
 	} else {
 		stored = row.Value().merge(wire.value)
 	}
+	if err := maintainProtectedUndo(&stored, current.Stored, request.Operations, before.value, wire.value, next); err != nil {
+		return Record{}, err
+	}
 	encoded, err := json.Marshal(row.With(stored))
 	if err != nil {
 		return Record{}, err
 	}
-	return Record{EntryPresentation: current.EntryPresentation, Stored: encoded,
-		Receipt: &assistantwire.UIPlacementReceipt{Layout: stored.receipt(current.EntryPresentation)}}, nil
+	receipt := &assistantwire.UIPlacementReceipt{Layout: stored.receipt(current.EntryPresentation)}
+	receipt.ProtectedUndo = ProtectedUndoProjection(stored)
+	return Record{EntryPresentation: current.EntryPresentation, Stored: encoded, Receipt: receipt}, nil
+}
+
+// singletonUndo recognizes a batch containing exactly one protected-undo operation.
+func singletonUndo(request assistantwire.UIPlacementPatch) (assistantwire.UIPlacementOp, bool) {
+	if len(request.Operations) != 1 {
+		return assistantwire.UIPlacementOp{}, false
+	}
+	op := request.Operations[0]
+	if op.Op != assistantwire.UIPlacementOpUndoGroupedAdoption {
+		return assistantwire.UIPlacementOp{}, false
+	}
+	return op, true
+}
+
+// maintainProtectedUndo keeps at most the latest grouped-adoption record. An explicit adoption that actually changes
+// the layout binds the prior row image to the committed revision; every other successful write advances the revision
+// and invalidates the prior record, which is cleared to avoid residue. The captured image has its own top-level
+// protected-undo marker removed so repeated adoptions cannot nest older snapshots inside the new one.
+func maintainProtectedUndo(stored *storedLayout, previous json.RawMessage, operations []assistantwire.UIPlacementOp, before, after assistantwire.UIPlacementLayout, next assistantwire.UIPlacementRevision) error {
+	if hasGroupedAdoption(operations) && !sameLayoutSheets(before, after) {
+		image, err := stripProtectedUndo(previous)
+		if err != nil {
+			return err
+		}
+		stored.ProtectedUndo = &storedProtectedUndo{
+			CommittedRevision: next,
+			Scopes:            OperationScopes(operations),
+			Previous:          image,
+		}
+		return nil
+	}
+	stored.ProtectedUndo = nil
+	return nil
+}
+
+// sameLayoutSheets reports whether two encoded layouts differ only in revision. Owner is fixed by the caller.
+func sameLayoutSheets(before, after assistantwire.UIPlacementLayout) bool {
+	return reflect.DeepEqual(before.Baseline, after.Baseline) && reflect.DeepEqual(before.Overrides, after.Overrides)
 }
 
 // Project returns the effective view for the requested scope using the current recommendation.

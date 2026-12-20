@@ -64,14 +64,23 @@ func (program *Extension) sameProvider(other *Extension) bool {
 }
 
 func (registry *Registry) SetSpeechCredential(ctx context.Context, program *Extension, value, actor string) error {
+	if program.PendingSpeechPermission() {
+		return ErrPendingPermissions
+	}
 	if program == nil || program.SpeechProvider() == nil || !program.SpeechAllowed() {
 		return ErrSettingsMoved
 	}
 	return registry.setPlainSecret(ctx, program.Record.ID, program.SpeechProvider().Credential, value, actor, program)
 }
 
+// PendingSpeechPermission reports whether a built-in upgrade is waiting for the owner to approve speech.provide.
+func (program *Extension) PendingSpeechPermission() bool {
+	return program != nil && program.PendingBuiltin != nil &&
+		slices.Contains(program.PendingBuiltin.Permissions.Hub, ScopeSpeechProvide)
+}
+
 func (program *Extension) SpeechAllowed() bool {
-	if program.PendingBuiltin != nil && slices.Contains(program.PendingBuiltin.Permissions.Hub, ScopeSpeechProvide) {
+	if program.PendingSpeechPermission() {
 		return false
 	}
 	if program.SpeechProvider() == nil {

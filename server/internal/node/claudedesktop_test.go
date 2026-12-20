@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,25 +53,6 @@ func useDesktopDirs(t *testing.T) (first, third string) {
 	claudeDesktopOpens = true // the Mac's app, on any system the tests run on
 	t.Cleanup(func() { claudeDesktopDirs, claudeDesktopOpens = old, oldOpens })
 	return first, third
-}
-
-// The index is read from macOS's Application Support and Windows' local app data, both builds' directories; another
-// system has none.
-func TestDesktopDataDirs(t *testing.T) {
-	home := filepath.Join("h", "me")
-	for goos, base := range map[string]string{
-		"darwin":  filepath.Join(home, "Library", "Application Support"),
-		"windows": filepath.Join(home, "AppData", "Local"),
-	} {
-		got := desktopDataDirs(goos, home)
-		want := []string{filepath.Join(base, "Claude"), filepath.Join(base, "Claude-3p")}
-		if !slices.Equal(got, want) {
-			t.Errorf("%s: %v, want %v", goos, got, want)
-		}
-	}
-	if got := desktopDataDirs("linux", home); got != nil {
-		t.Errorf("linux: %v", got)
-	}
 }
 
 // The offline list shows the desktop app's sessions as its sidebar does (#3304): not archived sessions, not a session's
@@ -190,106 +169,6 @@ func TestDesktopRowsLeftOutDoNotTakeTheCap(t *testing.T) {
 	rows := n.scanOffline()
 	if len(rows) != 1 || rows[0].SessionID != older {
 		t.Fatalf("rows = %d, want only the older session", len(rows))
-	}
-}
-
-// An entry is read again when its file changes: archiving a session in the app takes it off the list, unarchiving
-// brings it back, and a removed entry hides nothing.
-func TestClaudeDesktopIndexFollowsChanges(t *testing.T) {
-	_, third := useDesktopDirs(t)
-	const id = "eeeeeeee-0000-4000-8000-000000000001"
-	present := map[string]bool{id: true}
-	hidden := func() bool { return readClaudeDesktopIndex("").Hidden(id, present) }
-	p := writeDesktopEntry(t, third, "s", id, false, nil, "")
-	if hidden() {
-		t.Fatal("an unarchived session is hidden")
-	}
-	writeDesktopEntry(t, third, "s", id, true, nil, "")
-	later := time.Now().Add(time.Minute)
-	_ = os.Chtimes(p, later, later)
-	if !hidden() {
-		t.Fatal("an archived session is listed")
-	}
-	os.Remove(p)
-	if hidden() {
-		t.Fatal("without an entry nothing is hidden")
-	}
-}
-
-func TestClaudeDesktopDataDirectories(t *testing.T) {
-	home := t.TempDir()
-	mac := claudeDesktopDataDirs(home, "darwin", "", "")
-	if len(mac) != 2 || mac[0] != filepath.Join(home, "Library", "Application Support", "Claude") ||
-		mac[1] != filepath.Join(home, "Library", "Application Support", "Claude-3p") {
-		t.Fatalf("macOS directories = %v", mac)
-	}
-	if got := claudeDesktopDataDirs(home, "linux", "", ""); len(got) != 0 {
-		t.Fatalf("unknown desktop layout = %v", got)
-	}
-	local, roaming := filepath.Join(t.TempDir(), "Local Data"), filepath.Join(t.TempDir(), "Roaming Data")
-	store := filepath.Join(home, "AppData", "Local", "Packages", "Claude_example", "LocalCache")
-	if err := os.MkdirAll(store, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	dirs := claudeDesktopDataDirs(home, "windows", local, roaming)
-	for _, base := range []string{filepath.Join(home, "AppData", "Local"), filepath.Join(home, "AppData", "Roaming"),
-		local, roaming, filepath.Join(store, "Local"), filepath.Join(store, "Roaming")} {
-		for _, name := range []string{"Claude", "Claude-3p", "Claude-Data"} {
-			if !slices.Contains(dirs, filepath.Join(base, name)) {
-				t.Errorf("missing %s under %s", name, base)
-			}
-		}
-	}
-	seen := map[string]bool{}
-	for _, p := range claudeDesktopDataDirs(home, "windows", filepath.Join(home, "AppData", "Local"), "relative") {
-		key := strings.ToLower(p)
-		if seen[key] || !filepath.IsAbs(p) {
-			t.Fatalf("duplicate or relative directory %q", p)
-		}
-		seen[key] = true
-	}
-}
-
-func TestClaudeDesktopDirectoriesDoNotUseAnotherHomesEnvironment(t *testing.T) {
-	home, other := t.TempDir(), t.TempDir()
-	t.Setenv("LOCALAPPDATA", filepath.Join(other, "Local"))
-	t.Setenv("APPDATA", filepath.Join(other, "Roaming"))
-	for _, p := range claudeDesktopDirs(home) {
-		if !strings.HasPrefix(p, home+string(filepath.Separator)) {
-			t.Fatalf("another home's desktop directory was included: %q", p)
-		}
-	}
-	if runtime.GOOS == "windows" && len(claudeDesktopDirs(home)) == 0 {
-		t.Fatal("Windows desktop directories are missing")
-	}
-}
-
-// Use the real Windows directory depth, including Store redirection. Read no app configuration or credentials.
-func TestClaudeDesktopWindowsIndexLocations(t *testing.T) {
-	home := t.TempDir()
-	store := filepath.Join(home, "AppData", "Local", "Packages", "Claude_example", "LocalCache", "Roaming", "Claude")
-	local := filepath.Join(home, "AppData", "Local", "Claude-3p")
-	roaming := filepath.Join(home, "AppData", "Roaming", "Claude")
-	const current = "eeeeeeee-0000-4000-8000-000000000021"
-	const prior = "eeeeeeee-0000-4000-8000-000000000022"
-	const archived = "eeeeeeee-0000-4000-8000-000000000023"
-	const packaged = "eeeeeeee-0000-4000-8000-000000000024"
-	cwd := filepath.Join(home, "work", "project")
-	extra, _ := json.Marshal(cwd)
-	origin, _ := json.Marshal(filepath.Join(home, "work"))
-	writeDesktopEntry(t, local, current, current, false, []string{prior}, `,"cwd":`+string(extra)+`,"originCwd":`+string(origin))
-	writeDesktopEntry(t, roaming, archived, archived, true, nil, "")
-	writeDesktopEntry(t, store, packaged, packaged, false, nil, "")
-	old := claudeDesktopDirs
-	claudeDesktopDirs = func(home string) []string { return claudeDesktopDataDirs(home, "windows", "", "") }
-	t.Cleanup(func() { claudeDesktopDirs = old })
-	x := readClaudeDesktopIndex(home)
-	if !x.Listed(current) || !x.Listed(packaged) || x.Listed(archived) || !x.Hidden(archived, nil) {
-		t.Fatalf("desktop visibility = %v", x.Visible)
-	}
-	if !x.Hidden(prior, map[string]bool{current: true}) || x.About[current].Cwd != cwd ||
-		x.About[current].OriginCwd != filepath.Join(home, "work") || x.About[current].Local != "local_"+current {
-		t.Fatalf("desktop entry = %+v, prior = %v", x.About[current], x.Earlier[prior])
 	}
 }
 

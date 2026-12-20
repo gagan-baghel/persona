@@ -340,6 +340,9 @@ export function ExecutionChannelsCard({ catalog }: { catalog?: ExecutionCatalog 
                   </div>
                 </div>
               )}
+              {!isLiveExt && c.model_policy?.discover?.refresh === "hourly" && (
+                <p className="text-submeta text-ink-3">{t("execution.discovery_hourly")}</p>
+              )}
               {discoveryOutcome(c.model_policy?.last_discovery) === "over" && (
                 <p data-testid={`channel-over-limit-${c.name}`} className="text-submeta text-ink-3">
                   {t("execution.discovery_over_limit_note", { kept: c.model_policy?.last_discovery?.kept ?? 0, listed: c.model_policy?.last_discovery?.listed ?? 0, limit: c.model_policy?.last_discovery?.limit ?? 0 })}
@@ -446,6 +449,7 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
   const [problem, setProblem] = useState("");
   const [conflict, setConflict] = useState(false);
   const discover0 = channel?.model_policy?.discover;
+  const refreshMode = draft.model_policy?.discover?.refresh || "manual";
   const [rulesOpen, setRulesOpen] = useState(false);
   const [includeText, setIncludeText] = useState(() => patternsText(discover0?.include));
   const [excludeText, setExcludeText] = useState(() => patternsText(discover0?.exclude));
@@ -474,7 +478,7 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
     if (!NAME_RE.test(draft.name.trim())) return t("execution.err_name");
     if (!draft.base_url.trim()) return t("execution.err_base_url");
     if (draft.endpoints.length === 0) return t("execution.err_endpoints");
-    if (policyOf(draft) === "fixed" && (draft.models?.length ?? 0) === 0) return t("execution.err_fixed_needs_models");
+    if (policyOf(draft) === "fixed" && !draft.models?.length && refreshMode !== "save" && refreshMode !== "hourly") return t("execution.err_fixed_needs_models");
     if (runtimeProblem === "window") return t("execution.err_runtime_window");
     if (runtimeProblem === "args") return t("execution.err_runtime_args");
     return "";
@@ -609,7 +613,21 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
           onClaudeDefault={claudeShown ? (id) => setRuntime({ ...claude!, text: { ...claude!.text, model: id } }) : undefined} />
         {claudeShown && <ClaudeCodeSection form={claude!} onChange={setRuntime} models={draft.models ?? []} busy={busy} problem={runtimeProblem} />}
         <Disclosure title={t("execution.discovery_rules")} open={rulesOpen} onToggle={() => setRulesOpen((o) => !o)}
-          badge={hasDiscoveryRules(discover0) ? t("execution.discovery_rules_set") : undefined}>
+          badge={refreshMode === "hourly" ? t("execution.discovery_hourly") : hasDiscoveryRules(discover0) ? t("execution.discovery_rules_set") : undefined}>
+          {draft.extension_source?.mode !== "live" && (
+            <label className="block">
+              {label("refresh", t("execution.discovery_refresh"))}
+              <select data-testid="channel-discovery-refresh" className={field} value={refreshMode} disabled={busy}
+                aria-labelledby={`${ids}-refresh`} aria-describedby={refreshMode === "hourly" ? `${ids}-refresh-note` : undefined}
+                onChange={(e) => set({ model_policy: { ...draft.model_policy, mode: policyOf(draft),
+                  discover: { path: "/v1/models", ...draft.model_policy?.discover, refresh: e.target.value } } })}>
+                <option value="manual">{t("execution.discovery_manual")}</option>
+                <option value="save">{t("execution.discovery_save")}</option>
+                <option value="hourly">{t("execution.discovery_hourly")}</option>
+              </select>
+              {refreshMode === "hourly" && <span id={`${ids}-refresh-note`} className="mt-1 block text-submeta text-ink-3">{t("execution.discovery_hourly_note")}</span>}
+            </label>
+          )}
           <p className="text-submeta text-ink-3">{t("execution.discovery_rules_note")}</p>
           <label className="block">
             {label("include", t("execution.discovery_include"))}

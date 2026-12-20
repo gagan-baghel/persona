@@ -508,6 +508,15 @@ describe.each(["bar", "dialog"])("Inbox %s", (surface) => {
     checkDraft();
   });
 
+  it("uses origin for handoff eligibility regardless of selective Unread visibility", async () => {
+    sessions.push({ ...agent(1), background_unread: true },
+      { ...agent(2), agent_introduced: true, background_unread: false },
+      { ...agent(3), is_subagent: true, background_unread: false });
+    await draw();
+    await open();
+    expect(ids("Agent")).toEqual([1]);
+  });
+
   it("only explains readable stopped, archived and read-only Agents, never selecting them", async () => {
     sessions.push({ ...agent(1), turn_error_kind: "stopped" }, { ...agent(2), archived: true },
       { ...agent(3), capabilities: { read: true, send: false } }, { ...agent(4), manager: "other" },

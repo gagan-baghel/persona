@@ -108,7 +108,7 @@ vi.mock("../../lib/feed", async (orig) => {
   };
 });
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { getState, reset, upsertSession } = await import("../../lib/store");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

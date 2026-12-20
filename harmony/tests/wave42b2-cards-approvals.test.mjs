@@ -735,3 +735,30 @@ test('wave42b2_cards_approvals.json has 4-locale parity, zero collisions, and UI
     assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(src), false, `${rel} must not contain raw #hex color literals`);
   }
 });
+
+test('#34278: decision visual images accept both /todos and /tasks prefixes', async () => {
+  const ask = { visual_evidence: { screenshots: [
+    { image_url: '/api/v1/tasks/td%2F1/images/decision-2026-12-18T01:00:00Z' },
+    { image_url: '/api/v1/todos/td%2F1/images/decision-2026-12-18T02:00:00Z' },
+    { image_url: '/api/v1/tasks/other/images/decision-1' }
+  ] } };
+  const shots = cardText.extractVisualEvidenceScreenshots(ask, 'td/1');
+  const valid = shots.filter((shot) => shot.hasFetchableImage);
+  assert.equal(valid.length, 2);
+  assert.equal(valid[0].imageUrl, '/api/v1/tasks/td%2F1/images/decision-2026-12-18T01:00:00Z');
+  assert.equal(valid[1].imageUrl, '/api/v1/todos/td%2F1/images/decision-2026-12-18T02:00:00Z');
+  assert.equal(shots.find((shot) => shot.imageUrl === '/api/v1/tasks/other/images/decision-1'), undefined);
+
+  const requestedRoutes = [];
+  const feed = await openTestFeed({
+    async call() { return { items: [], todos: [], task_cards: [], plans: {} }; },
+    transport: { async requestBytes(route) { requestedRoutes.push(route); return { data: new ArrayBuffer(4) }; } }
+  });
+  const url = '/api/v1/tasks/td-1/images/decision-2026-12-18T03:00:00Z';
+  const bytes = await feed.fetchDecisionVisualImageBytes('td-1', url);
+  assert.equal(bytes?.byteLength, 4);
+  assert.equal(requestedRoutes[0], url + '?manager=work');
+  // Traversal / foreign id still rejected on the tasks prefix.
+  assert.equal(await feed.fetchDecisionVisualImageBytes('td-1', '/api/v1/tasks/td-1/images/../secret'), undefined);
+  assert.equal(await feed.fetchDecisionVisualImageBytes('td-1', '/api/v1/tasks/other/images/decision-1'), undefined);
+});

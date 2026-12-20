@@ -3,7 +3,7 @@
 // - Estimated prefix-sum windowing for very large files (> WRAP_DIRECT_LIMIT lines) so wrapped mode never bloats the DOM.
 // - Accurate DOM-based first-visible-line detection and line-anchor scrolling for variable-height wrapped rows.
 import { useCallback, useLayoutEffect, useMemo, useState } from "react";
-import { columns } from "../../../lib/files";
+import { columns } from "../../../lib/file-panels";
 import { scrollBehavior } from "../../../ui/stream/motion";
 
 /** Browser-local preference key for soft word-wrap in FileView / ArchiveCodeBody. */

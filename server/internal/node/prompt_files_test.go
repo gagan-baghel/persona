@@ -227,9 +227,9 @@ func assertFileRefusalDelivery(t *testing.T, err error) *rpc.Error {
 
 func dialBuiltinAgyForPromptFiles(t *testing.T, n *Node, instance string, capOverrides map[string]any) (*fakeRuntime, *runtimeConn) {
 	t.Helper()
-	n.runtimeHost.agy.mu.Lock()
-	n.runtimeHost.agy.instance = instance
-	n.runtimeHost.agy.mu.Unlock()
+	n.runtimeHost.agy().mu.Lock()
+	n.runtimeHost.agy().instance = instance
+	n.runtimeHost.agy().mu.Unlock()
 	fr := dialRuntime(t, n, builtinAgyInboxHello(instance, capOverrides))
 	var conn *runtimeConn
 	waitFor(t, "built-in agy registered for prompt files", func() bool {
@@ -578,9 +578,9 @@ func TestPromptFilesUnsupportedRuntimesRemainRefused(t *testing.T) {
 		n, hub := runtimeNode(t)
 		n.machineID = "box"
 		assistantHub(hub)
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = "real-builtin-instance"
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = "real-builtin-instance"
+		n.runtimeHost.agy().mu.Unlock()
 		hello := builtinAgyInboxHello("external-agy-instance", nil)
 		hello["companion_hash"] = builtinAgyPackageHash()
 		fr := dialRuntime(t, n, hello)
@@ -607,9 +607,9 @@ func TestPromptFilesUnsupportedRuntimesRemainRefused(t *testing.T) {
 		assistantHub(hub)
 		dialBuiltinAgyForPromptFiles(t, n, "old-builtin-instance", nil)
 		// Simulate built-in bridge exit clearing the active instance.
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = ""
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = ""
+		n.runtimeHost.agy().mu.Unlock()
 		cwd := resolved(t, t.TempDir())
 		writeFile(t, filepath.Join(cwd, "notes.txt"), "data")
 		sel := makeSelection(n.machineID, cwd, "agy")
@@ -676,9 +676,9 @@ func TestPromptFilesUnsupportedRuntimesRemainRefused(t *testing.T) {
 		}
 
 		// Connect built-in agy WITHOUT caps.assistant.
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = "no-assistant-inst"
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = "no-assistant-inst"
+		n.runtimeHost.agy().mu.Unlock()
 		dialRuntime(t, n, builtinAgyInboxHello("no-assistant-inst", map[string]any{"assistant": false}))
 		sel := makeSelection(n.machineID, cwd, "agy")
 		_, err := nodeCall(t, n, "assistant.content", map[string]any{"cwd": cwd, "launcher": "agy", "text": sel})

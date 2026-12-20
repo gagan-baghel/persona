@@ -9,20 +9,72 @@ import Foundation
 /// When a day's audio and the day itself go, from its record alone (unit tested).
 nonisolated enum RecordingDayRetention {
     static let day = RecordingDayRecord.secondsPerDay
+    /// Bounded soft grace beyond `recapFinalAt + 3d` for unfinished opt-in audio uploads; never exceeds the 7-day or
+    /// `audio_days` hard limits.
+    static let audioUploadGrace: TimeInterval = 24 * 3600
 
     /// The seqs whose audio is due at `now`: every chunk still holding audio once the day's deadline passed, transcribed
     /// or not (an untranscribed one's time stays an `untranscribed` gap). `audioDays`: the hub's, nil while unknown;
-    /// 0 is forever and still keeps the 7-day maximum.
-    static func audioDue(_ record: RecordingDayRecord, now: Date, audioDays: Int?) -> [Int] {
+    /// 0 is forever and still keeps the 7-day maximum. When `audioUploadEnabled` is true and only the soft
+    /// `recapFinalAt + 3d` deadline has passed (strictly before the 7d / `audio_days` hard limit), unfinished audio
+    /// chunks may keep up to `audioUploadGrace` (24 hours) of extra time while already-uploaded, silent, closed, or
+    /// erased chunks are deleted immediately.
+    static func audioDue(_ record: RecordingDayRecord, now: Date, audioDays: Int?, audioUploadEnabled: Bool = false) -> [Int] {
         guard let deadline = record.audioDeadline(audioDays: audioDays), deadline <= now else { return [] }
-        return record.chunks.values.filter(\.hasAudio).map(\.seq).sorted()
+        let allWithAudio = record.chunks.values.filter(\.hasAudio).map(\.seq).sorted()
+        guard audioUploadEnabled, !allWithAudio.isEmpty else { return allWithAudio }
+
+        // Hard limit (7 days or `audio_days`) is never exceeded under any circumstances.
+        let hard = record.hardAudioDeadline(audioDays: audioDays)
+        if let hard, hard <= now { return allWithAudio }
+
+        guard let recap = record.recapFinalAt else { return allWithAudio }
+        let soft = recap.addingTimeInterval(RecordingDayContract.audioDaysAfterRecap * day)
+        let graceEnd = min(soft.addingTimeInterval(audioUploadGrace), hard ?? .distantFuture)
+        guard now < graceEnd else { return allWithAudio }
+
+        let protected = unfinishedUploadSeqs(record)
+        guard !protected.isEmpty else { return allWithAudio }
+        return allWithAudio.filter { seq in
+            guard let chunk = record.chunks[seq], !chunk.isErasedOrLost else { return true }
+            return !protected.contains(seq)
+        }
     }
 
     /// The day's audio deadline when it is still ahead and audio is left for it, to wake for.
-    static func nextDeadline(_ record: RecordingDayRecord, now: Date, audioDays: Int?) -> Date? {
+    static func nextDeadline(_ record: RecordingDayRecord, now: Date, audioDays: Int?, audioUploadEnabled: Bool = false) -> Date? {
         guard record.chunks.values.contains(where: \.hasAudio),
-              let deadline = record.audioDeadline(audioDays: audioDays), deadline > now else { return nil }
-        return deadline
+              let deadline = record.audioDeadline(audioDays: audioDays) else { return nil }
+        if deadline > now { return deadline }
+        guard audioUploadEnabled else { return nil }
+        let hard = record.hardAudioDeadline(audioDays: audioDays)
+        if let hard, hard <= now { return nil }
+        guard let recap = record.recapFinalAt else { return nil }
+        let soft = recap.addingTimeInterval(RecordingDayContract.audioDaysAfterRecap * day)
+        let graceEnd = min(soft.addingTimeInterval(audioUploadGrace), hard ?? .distantFuture)
+        guard graceEnd > now, !unfinishedUploadSeqs(record).isEmpty else { return nil }
+        return graceEnd
+    }
+
+    /// Non-erased chunks that still have pending audio upload work on an active (non-sealed, non-closed) part.
+    private static func unfinishedUploadSeqs(_ record: RecordingDayRecord) -> Set<Int> {
+        let activeParts = record.parts.filter { !$0.expired && !$0.deleted && $0.problem == nil && !$0.audioSealed && !$0.audioClosed }
+        guard !activeParts.isEmpty else { return [] }
+        var seqs = Set<Int>()
+        for plan in RecordingDayAudioPlan.partPlans(for: record) {
+            for slice in plan.pendingSlices {
+                seqs.insert(slice.seq)
+            }
+        }
+        let hasUncreated = activeParts.contains { !$0.created || $0.needsRepair || $0.pendingPut != nil }
+        for chunk in record.chunks.values where !chunk.isErasedOrLost && chunk.hasAudio {
+            if chunk.state == .waiting {
+                seqs.insert(chunk.seq)
+            } else if hasUncreated, RecordingDayAudioPlan.isEligible(chunk) {
+                seqs.insert(chunk.seq)
+            }
+        }
+        return seqs
     }
 
     /// Whether a day that began at `start` (`recording_started_at`, how the hub counts its window) is older than `days`
@@ -44,6 +96,8 @@ nonisolated enum RecordingDayRetention {
     private let audioDays: () -> Int?
     private let now: () -> Date
     private let forget: (UUID) -> Void
+    private let isUploadingAudio: (UUID) -> Bool
+    private let audioUploadActive: () -> Bool
     private let debounce: Duration
     private var running = false
     private var again = false
@@ -62,13 +116,18 @@ nonisolated enum RecordingDayRetention {
     ///   - audioDays: the hub's `audio_days` once it said it (`RecordingSync`), nil before: until then no day is purged
     ///     for its age (the hub may keep them longer than the default), and the audio's deadline is the other two.
     ///   - forget: a purged day's transcription and upload let go of it, and the watch is asked to delete its copy.
+    ///   - isUploadingAudio: whether a day's audio files are actively being read/uploaded right now.
+    ///   - audioUploadActive: whether opt-in all-day audio staging upload is enabled.
     ///   - debounce: how long triggers in a row gather into one run.
     init(store: RecordingDayStore = .shared, library: RecordingLibrary = .shared,
          audioDays: @escaping () -> Int? = { RecordingSync.shared.store.daysKnown ? RecordingSync.shared.audioRetentionDays : nil },
          now: @escaping () -> Date = { .now },
          forget: @escaping (UUID) -> Void = { RecordingDaySync.shared.removedHere($0) },
+         isUploadingAudio: @escaping (UUID) -> Bool = { RecordingDayAudioSync.shared.isInFlight($0) },
+         audioUploadActive: @escaping () -> Bool = { RecordingDayAudioSync.shared.isActiveForRetention },
          debounce: Duration = .seconds(2)) {
         self.store = store; self.library = library; self.audioDays = audioDays; self.now = now; self.forget = forget
+        self.isUploadingAudio = isUploadingAudio; self.audioUploadActive = audioUploadActive
         self.debounce = debounce
     }
 
@@ -114,6 +173,7 @@ nonisolated enum RecordingDayRetention {
         }
         lastRun = now()
         let window = audioDays()
+        let uploadGrace = audioUploadActive()
         var soonest: Date?
         let ids = await store.ids()
         for id in ids {
@@ -122,9 +182,12 @@ nonisolated enum RecordingDayRetention {
                 purge(id)
                 continue
             }
-            let due = RecordingDayRetention.audioDue(record, now: now(), audioDays: window)
+            if isUploadingAudio(id) {
+                continue
+            }
+            let due = RecordingDayRetention.audioDue(record, now: now(), audioDays: window, audioUploadEnabled: uploadGrace)
             if !due.isEmpty { await store.removeAudio(id, seqs: due) }
-            if let next = RecordingDayRetention.nextDeadline(record, now: now(), audioDays: window) {
+            if let next = RecordingDayRetention.nextDeadline(record, now: now(), audioDays: window, audioUploadEnabled: uploadGrace) {
                 soonest = min(soonest ?? next, next)
             }
         }

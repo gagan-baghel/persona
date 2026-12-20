@@ -5,13 +5,10 @@ import { t } from "../i18n";
 import { commandLabel, SHORTCUTS } from "./shortcut-labels";
 import {
   chordText,
-  conflictOf,
   currentPlatform,
   DIGITS,
   formatChord,
-  LOCAL_SHORTCUTS as STRUCTURAL_LOCAL_SHORTCUTS,
   modName,
-  parseChord,
   reservedWhy,
   type Bindings,
   type Check,
@@ -19,6 +16,7 @@ import {
   type LabeledLocalShortcut,
   type Platform,
 } from "./shortcuts";
+import { conflictOf, LOCAL_SHORTCUTS as STRUCTURAL_LOCAL_SHORTCUTS } from "./shortcuts-edit";
 
 export { SCOPE_LABEL, SHORTCUTS } from "./shortcut-labels";
 export const shortcutDef = (id: string) => SHORTCUTS.find((s) => s.id === id);
@@ -39,7 +37,8 @@ export function checkBinding(id: string, pressed: (Chord & { mod: boolean }) | n
   if (!pressed.mod) return { ok: false, reason: "mod", message: t("lib-shortcuts.check_mod", { mod: modName(platform) }) };
   const def = shortcutDef(id);
   let chord = chordText(pressed);
-  if (def && parseChord(def.chord)?.key === DIGITS) {
+  // by the command, not its default chord: in a browser tab the computers' command has none (shortcuts.ts machineChord)
+  if (def?.digits) {
     if (!/^[1-9]$/.test(pressed.key)) return { ok: false, reason: "digits", message: t("lib-shortcuts.check_digits") };
     chord = chordText({ ...pressed, key: DIGITS });
   }

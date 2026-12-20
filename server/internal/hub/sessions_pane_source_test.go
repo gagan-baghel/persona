@@ -162,7 +162,7 @@ func TestRuntimePaneSource8000(t *testing.T) {
 					t.Fatal("page contract changed")
 				}
 				for _, row := range p.Sessions {
-					key := runtimeListID(row.MachineID, row.SessionID)
+					key := sessionlist.ListID(row.MachineID, row.SessionID)
 					if seen[key] {
 						t.Fatalf("duplicate %s", key)
 					}
@@ -259,7 +259,7 @@ func TestRuntimePaneSourceFrozenAndDelta(t *testing.T) {
 	}
 	rows := append(delta.Sessions, next.Sessions...)
 	removes := append(delta.Remove, next.Remove...)
-	if len(rows) != 1 || rows[0].SessionID != "c" || rows[0].PaneSource != "terminal" || !reflect.DeepEqual(removes, []string{runtimeListID("demo", "b")}) {
+	if len(rows) != 1 || rows[0].SessionID != "c" || rows[0].PaneSource != "terminal" || !reflect.DeepEqual(removes, []string{sessionlist.ListID("demo", "b")}) {
 		t.Fatalf("enter/leave: %+v %v", rows, removes)
 	}
 	if c := getOriginCounts(t, h, deltaQ); !reflect.DeepEqual(c, current) {
@@ -374,9 +374,9 @@ func TestRuntimePaneSourceExtensionScope(t *testing.T) {
 }
 
 func TestRuntimeOriginSummaryCompatibility(t *testing.T) {
-	summary := runtimeSummary(proto.Session{StartedByPersona: true, Host: "paseo", Background: []proto.BackgroundTask{{ID: "bg"}}})
+	summary := sessionlist.RuntimeSummary(proto.Session{StartedByPersona: true, Host: "paseo", Background: []proto.BackgroundTask{{ID: "bg"}}})
 	// By value, by pointer and as a slice element: the last two would pick Session's promoted MarshalJSONTo.
-	for _, v := range []any{summary, &summary, []runtimeRowSummary{summary}} {
+	for _, v := range []any{summary, &summary, []sessionlist.RuntimeRowSummary{summary}} {
 		raw, err := json.Marshal(v)
 		if err != nil {
 			t.Fatal(err)

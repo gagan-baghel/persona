@@ -1,6 +1,6 @@
 Same-feature follow-ups use task_scope then agent_send on the original Agent, including user_check. distinct_from needs concrete separate scope or independent validation, not deployed/awaiting acceptance/new requirements.
 
-Hand part of your own task to workers. Only delegated leaders have this tool. Each subtask requests a new coding Agent immediately, without a user start card. Set role=worker and omit todo_id (refused). Workers cannot delegate. Run at most 8 workers per task at once. Writable tasks use the default mode unless specified. Set readonly true for read-only work to constrain the first message. The caller's ceiling and runtime support limit permissions. Presets only select launcher, model, effort and speed. They never raise permissions. Codex read-only tasks keep the plan-mode sandbox. Leave machine and cwd out to start the worker where you run. What a worker reports, and when it stops, stalls or waits for review, reaches you as a message that starts with "Persona · supervision"; your own reports still go to whoever handed your task to you. You supervise each worker: give it done_when, and review it with task_review when its supervision message comes. Returns at once, with each worker's to-do; it does not confirm the agent started.{{if .CollaborationRoles}} Choose a worker role handle in `tier`, or omit it to use the default role. Persona tries its ordered fallbacks on the selected computer. Set `model`, `effort` or `speed` only for an explicit user request. For a review or verify stage that needs independent checks, set stages[].parallel_roles to 2-4 unique @roles; every seat checks the same commit read-only, and one merged rework returns to the writer.{{end}}{{template "shared/mcp_language" .}}
+Hand part of your own task to workers. Only delegated leaders have this tool. Each subtask requests a new coding Agent immediately, without a user start card. Set role=worker and omit todo_id (refused). Workers cannot delegate. Run at most 8 workers per task at once. Writable tasks use the default mode unless specified. Set readonly true for read-only work to constrain the first message. The caller's ceiling and runtime support limit permissions. Presets only select launcher, model, effort and speed. They never raise permissions. Codex read-only tasks keep the plan-mode sandbox. Leave machine and cwd out to start the worker where you run. What a worker reports, and when it stops, stalls or waits for review, reaches you as a message that starts with "Persona · supervision"; your own reports still go to whoever handed your task to you. You supervise each worker: give it done_when, and review it with task_review when its supervision message comes. Returns at once, with each worker's to-do; it does not confirm the agent started.{{if .CollaborationRoles}} Choose a worker role handle in `tier`, or omit it to use the default role. Persona tries its ordered fallbacks on the selected computer. Set `model`, `effort` or `speed` only for an explicit user request.{{end}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -39,22 +39,6 @@ Hand part of your own task to workers. Only delegated leaders have this tool. Ea
             "enum": ["worker"],
             "description": "required: worker; a worker cannot hand work on"
           },
-          "role_pipeline": {
-            "type": "object",
-            "properties": {
-              "enabled": {"type": "boolean"},
-              "stages": {
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "role": {"type": "string"},
-                    "prompt": {"type": "string"}
-                  }
-                }
-              }
-            }
-          },
           "machine": {
             "type": "string",
             "description": "machine id; empty: the computer you run on"
@@ -68,11 +52,11 @@ Hand part of your own task to workers. Only delegated leaders have this tool. Ea
             "type": "string",
             "description": "the project directory: absolute path or ~/…; empty: your own directory when the worker runs on your computer"
           },
-{{if not .CollaborationRoles}}          "runtime": {
+          "runtime": {
             "type": "string",
             "description": "runtime (claude, codex, agy, etc.)"
           },
-{{end}}{{if not .CollaborationRoles}}          "channel": {
+{{if not .CollaborationRoles}}          "channel": {
             "type": "string",
             "description": "channel on that computer"
           },
@@ -95,7 +79,7 @@ Hand part of your own task to workers. Only delegated leaders have this tool. Ea
           },
           "tier": {
             "type": "string",
-            "description": "{{if .CollaborationRoles}}{{if eq .Lang "ja"}}派遣する協力ロールのハンドル。省略すると既定のロールを使う。{{else if eq .Lang "en"}}Worker collaboration role handle. Omit to use the default role.{{else}}派发角色的句柄，省略时使用默认角色。{{end}}{{else}}optional collaboration role handle; use the snapshot and honor explicit launcher/model/effort/speed{{end}}"
+            "description": "{{if .CollaborationRoles}}Worker collaboration role handle. Omit to use the default role.{{else}}optional collaboration role handle; use the snapshot and honor explicit launcher/model/effort/speed{{end}}"
           },
           "speed": {
             "type": "string",

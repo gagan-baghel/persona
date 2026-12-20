@@ -1,6 +1,6 @@
 // What picked messages carry as text and as a picture (#9469; iOS ChatExport.swift): which questions each reply brings
 // (Include questions), each message read whole as a forward reads it, the copied text, and where a long picture's
-// pages break. The picture itself is drawn by views/chat/ExportImage.tsx, a chunk of its own. No DOM here.
+// pages break. The picture itself is drawn by views/shell/chat/ExportImage.tsx, a chunk of its own. No DOM here.
 import { fullItem } from "./api";
 import { FORWARD_LIMIT, forwardBody } from "./forward-block";
 import type { ForwardChat, ForwardDraft, ForwardPick, ForwardRole } from "./forward";

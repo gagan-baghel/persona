@@ -854,7 +854,7 @@ func TestCIWatchRetiredWhileTranscriptReadIsBlocked(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("transcript read did not block")
 			}
-			s.retireTodoWork([2]string{"box", "ci"})
+			s.retireTodoWork(false, [2]string{"box", "ci"})
 			close(release)
 			select {
 			case <-done:
@@ -891,7 +891,7 @@ func TestCIWatchRetiredDuringSettleSurvivesRestartAndReopen(t *testing.T) {
 				s.putWork(ctx, db.SessionWork{MachineID: "box", SessionID: "ci", TurnAt: old, UpdatedAt: old, Work: proto.WorkState{Phase: proto.WorkDone}})
 			}
 			// The todo ends after the turn ended, before post-settle triage.
-			s.retireTodoWork([2]string{"box", "ci"})
+			s.retireTodoWork(false, [2]string{"box", "ci"})
 			retired := entryOf(t, s, "ci")
 			if retired.Work.RetiredAt.IsZero() {
 				t.Fatal("retirement not recorded")
@@ -937,7 +937,7 @@ func TestCIRetirementUsesNodeTurnIdentityAcrossClockSkew(t *testing.T) {
 			if err := s.putTriageSwitches(ctx, TriageSwitches{Enabled: true, Wake: true}); err != nil {
 				t.Fatal(err)
 			}
-			s.retireTodoWork([2]string{"box", "ci"})
+			s.retireTodoWork(false, [2]string{"box", "ci"})
 			e := entryOf(t, s, "ci")
 			if e.Work.RetiredTurnAt.IsZero() || !e.Work.RetiredTurnAt.Equal(c.UpdatedAt) {
 				t.Fatalf("node identity not recorded: %+v", e)
@@ -993,7 +993,7 @@ func TestCIRetirementWithoutNodeIdentityWaitsForNewStart(t *testing.T) {
 	// Node lookup is unavailable during retirement, and a future node timestamp
 	// cannot establish that this is a later turn.
 	f.answerNode(DeviceSessionGet, func(_ string, _ json.RawMessage) (any, error) { return nil, errors.New("offline") })
-	s.retireTodoWork([2]string{"box", "ci"})
+	s.retireTodoWork(false, [2]string{"box", "ci"})
 	e := entryOf(t, s, "ci")
 	if e.Work.RetiredAt.IsZero() || !e.Work.RetiredTurnAt.IsZero() {
 		t.Fatalf("unexpected retirement: %+v", e)
@@ -1054,7 +1054,7 @@ func TestCICompletedTodoGuardsAfterRetirementWriteFailure(t *testing.T) {
 	s.putWork(ctx, e)
 	// Simulate the todo row committing while the separate work-state writes fail.
 	st.fail = true
-	s.retireTodoWork([2]string{"box", "ci"})
+	s.retireTodoWork(false, [2]string{"box", "ci"})
 	st.fail = false
 	restarted := newServiceOn(t, f, st)
 	if !restarted.loadWork(ctx) {
@@ -1179,7 +1179,7 @@ func TestCIWatchReopenedTodoSurvivesTwoRestarts(t *testing.T) {
 			if err := s.putTriageSwitches(ctx, TriageSwitches{Enabled: true, Wake: true}); err != nil {
 				t.Fatal(err)
 			}
-			s.retireTodoWork([2]string{"box", "ci"})
+			s.retireTodoWork(false, [2]string{"box", "ci"})
 			old := entryOf(t, s, "ci")
 			if old.Work.RetiredTurnAt.IsZero() {
 				t.Fatal("node turn not recorded")

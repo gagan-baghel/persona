@@ -1,3 +1,4 @@
 {
-  "main_other_kind": "This main chat runs on {actual}. New main chats are set to use {configured}; start one to switch."
+  "main_other_kind": "This main chat runs on {actual}. New main chats are set to use {configured}; start one to switch.",
+  "direction_other_kind": "This direction uses {actual}. The default is {configured}."
 }

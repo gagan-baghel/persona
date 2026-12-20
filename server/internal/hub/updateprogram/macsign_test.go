@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -182,6 +183,87 @@ func TestSignReleaseDarwinPreservesOfficialSignature(t *testing.T) {
 	}
 	if called {
 		t.Fatal("official signed release was re-signed")
+	}
+}
+
+// A valid release signature alone does not establish continuity with an existing grant.
+func TestSignReleaseDarwinChecksSignedReplacements(t *testing.T) {
+	for _, tc := range []struct {
+		name, program    string
+		node, compatible bool
+	}{
+		{"compatible", "personad", false, true},
+		{"hub", "personad", false, false},
+		{"split hub", "persona-hub", false, false},
+		{"manager", "persona-manager", false, false},
+		{"node", "persona-node", true, false},
+		{"packaged link", "persona-link", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stubMacReleaseHooks(t)
+			dir := t.TempDir()
+			target := filepath.Join(dir, "personad")
+			installed := filepath.Join(dir, tc.program)
+			staged := filepath.Join(t.TempDir(), tc.program)
+			var bin, nodes string
+			programs := map[string]string{}
+			switch {
+			case tc.node:
+				nodes = t.TempDir()
+				name := update.PackageName(tc.program, "darwin-arm64")
+				staged = filepath.Join(nodes, name)
+				if tc.program == "persona-link" {
+					t.Setenv("PERSONA_NODE_BINARIES", dir)
+					installed = filepath.Join(dir, name)
+				}
+			case tc.program == "personad":
+				bin = staged
+			default:
+				programs[tc.program] = staged
+			}
+			for path, data := range map[string]string{installed: "installed", staged: "release"} {
+				if err := os.WriteFile(path, []byte(data), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			const requirement = `identifier "example.installed" and certificate leaf = H"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`
+			releaseOfficialSigned = func(context.Context, string) bool { return true }
+			newReleaseSigner = func(update.MacSignConfig, string) releaseDarwinSigner {
+				t.Fatal("must not replace an existing release signature")
+				return nil
+			}
+			checked := false
+			releaseCodesignRun = func(_ context.Context, args ...string) ([]byte, error) {
+				if args[0] == "-d" && args[len(args)-1] == installed {
+					return []byte("designated => " + requirement + "\n"), nil
+				}
+				want := []string{"--verify", "--strict", "-R", "=" + requirement, staged}
+				if !slices.Equal(args, want) {
+					t.Fatalf("unexpected codesign arguments %q, want %q", args, want)
+				}
+				checked = true
+				if !tc.compatible {
+					return nil, errors.New("requirement mismatch")
+				}
+				return nil, nil
+			}
+			err := SignReleaseDarwin(t.Context(), filepath.Join(dir, update.MacSignFile), target, bin, programs, nodes, &update.Manifest{})
+			if !checked {
+				t.Fatal("skipped the installed requirement for a signed replacement")
+			}
+			if tc.compatible && err != nil {
+				t.Fatal(err)
+			}
+			if !tc.compatible && (err == nil || !strings.Contains(err.Error(), "does not satisfy installed requirement")) {
+				t.Fatalf("want requirement mismatch, got %v", err)
+			}
+			for path, want := range map[string]string{installed: "installed", staged: "release"} {
+				if data, err := os.ReadFile(path); err != nil || string(data) != want {
+					t.Fatalf("changed %s: %q, %v", path, data, err)
+				}
+			}
+		})
 	}
 }
 

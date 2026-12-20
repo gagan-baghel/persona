@@ -32,5 +32,6 @@
   "file_failed": "失敗 · クリックして再試行",
   "file_cancel": "{name}のアップロードをキャンセル",
   "file_retry": "{name}を再試行",
-  "file_reselect": "ファイルデータを解放しました · もう一度選択してください"
+  "file_reselect": "ファイルデータを解放しました · もう一度選択してください",
+  "long_image_partial": "長い画像が 1 件のメッセージに収まりません。{total} 枚のうち最初の {count} 枚だけ送信します。"
 }

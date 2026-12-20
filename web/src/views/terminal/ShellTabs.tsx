@@ -218,7 +218,7 @@ export function useTabActions(input: TabActionsInput): TabActions {
 
 // ── the strip ────────────────────────────────────────────
 
-/** A finger held this long on a tab opens its menu (the app's long press, views/chat/MessageActions.tsx). */
+/** A finger held this long on a tab opens its menu (the app's long press, views/shell/chat/MessageActions.tsx). */
 const HOLD_MS = 450;
 /** A finger that moves this far scrolls the strip instead. */
 const SLOP_PX = 8;

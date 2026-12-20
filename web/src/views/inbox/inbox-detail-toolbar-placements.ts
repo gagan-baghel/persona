@@ -14,6 +14,7 @@ export const INBOX_OPEN_SOURCE = "core/inbox.open-source" satisfies WebUIPlaceme
 export const INBOX_HAND_OFF = "core/inbox.hand-off" satisfies WebUIPlacementEntryID;
 export const INBOX_DETAIL_STATUS = "core/inbox.detail-status" satisfies WebUIPlacementEntryID;
 export const INBOX_REPLY_QUOTE = "core/inbox.reply-quote" satisfies WebUIPlacementEntryID;
+export const INBOX_HANDOFF_IMAGES = "core/inbox.handoff-images" satisfies WebUIPlacementEntryID;
 
 export const INBOX_DETAIL_TOOLBAR_ENTRY_IDS = [
   INBOX_LINK_TASK,
@@ -22,6 +23,7 @@ export const INBOX_DETAIL_TOOLBAR_ENTRY_IDS = [
   INBOX_HAND_OFF,
   INBOX_DETAIL_STATUS,
   INBOX_REPLY_QUOTE,
+  INBOX_HANDOFF_IMAGES,
 ] as const satisfies readonly WebUIPlacementEntryID[];
 
 export type InboxDetailToolbarEntryID = (typeof INBOX_DETAIL_TOOLBAR_ENTRY_IDS)[number];
@@ -48,6 +50,7 @@ export const inboxDetailToolbarPlacementBinding = {
     [INBOX_HAND_OFF]: { defaultVisibility: "more" as UIPlacementVisibility },
     [INBOX_DETAIL_STATUS]: { defaultVisibility: "pinned" as UIPlacementVisibility },
     [INBOX_REPLY_QUOTE]: { defaultVisibility: "pinned" as UIPlacementVisibility },
+    [INBOX_HANDOFF_IMAGES]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -72,6 +75,8 @@ export interface ProjectedInboxDetailToolbar {
   showDetailStatus: boolean;
   /** Whether message quote-reply triggers (`onReply` / quote chip) are visible. */
   showReplyQuote: boolean;
+  /** Whether the hand-off composer's image attachment and image-only send buttons are visible. */
+  showHandoffImages: boolean;
   limit?: number;
 }
 
@@ -93,6 +98,7 @@ function bundledFallback(formFactor: UIPlacementFormFactor): ProjectedInboxDetai
     visibility,
     showDetailStatus: visibility[INBOX_DETAIL_STATUS] !== "hidden",
     showReplyQuote: visibility[INBOX_REPLY_QUOTE] !== "hidden",
+    showHandoffImages: visibility[INBOX_HANDOFF_IMAGES] !== "hidden",
   };
 }
 
@@ -145,8 +151,11 @@ export function projectInboxDetailToolbar(
   }
 
   const visibility = {} as Record<InboxDetailToolbarEntryID, UIPlacementVisibility>;
+  const visibilityById = new Map<InboxDetailToolbarEntryID, UIPlacementVisibility>();
   for (const id of INBOX_DETAIL_TOOLBAR_ENTRY_IDS) {
-    visibility[id] = liveById.get(id) ?? defaultVisibilityFor(id, formFactor);
+    const resolved = liveById.get(id) ?? defaultVisibilityFor(id, formFactor);
+    visibility[id] = resolved;
+    visibilityById.set(id, resolved);
   }
 
   const cap = bucket.limit !== undefined && bucket.limit >= 0 ? bucket.limit : undefined;
@@ -174,8 +183,9 @@ export function projectInboxDetailToolbar(
     pinnedHeader,
     moreHeader: [...spilledHeader, ...explicitMoreHeader],
     visibility,
-    showDetailStatus: visibility[INBOX_DETAIL_STATUS] !== "hidden",
-    showReplyQuote: visibility[INBOX_REPLY_QUOTE] !== "hidden",
+    showDetailStatus: visibilityById.get(INBOX_DETAIL_STATUS) !== "hidden",
+    showReplyQuote: visibilityById.get(INBOX_REPLY_QUOTE) !== "hidden",
+    showHandoffImages: visibilityById.get(INBOX_HANDOFF_IMAGES) !== "hidden",
     limit: bucket.limit,
   };
 }

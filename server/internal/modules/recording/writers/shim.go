@@ -14,6 +14,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/kbdoc"
+	"github.com/nwverse/persona/server/extensions/recording/kbport"
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
+	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
+	"github.com/nwverse/persona/server/extensions/recording/recapalgo"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -62,7 +67,11 @@ type engine struct {
 // store is the knowledge base's store as the writers see it: the port, the store's locks under their names, and the
 // audio writers' state, which is this module's and one per store.
 type store struct {
-	core     recordingwire.Core
+	core recordingwire.Core
+	// kb is the domain-neutral coarse document store (core.KBDoc()) the structured
+	// minutes, recap and book reads go through. It is the same eight-method port
+	// the standalone recording extension uses.
+	kb       kbport.Store
 	readOnly bool
 	// recMu guards a recording's read-compare-write, meetMu meeting.json's read-modify-write, recFilesMu its files
 	// and the commit recovery, metaMu every entry's meta.json: the store's own locks (recordingwire.Writer.Locks),
@@ -103,7 +112,7 @@ type audioState struct {
 
 func newStore(core recordingwire.Core, state *storeState) *store {
 	l := core.Locks()
-	return &store{core: core, readOnly: core.ReadOnly(), recMu: l.Recordings, meetMu: l.Meeting, metaMu: l.Meta,
+	return &store{core: core, kb: core.KBDoc(), readOnly: core.ReadOnly(), recMu: l.Recordings, meetMu: l.Meeting, metaMu: l.Meta,
 		recFilesMu: filesLock{Locker: l.Files, read: l.FilesRead}, storeState: state}
 }
 
@@ -134,8 +143,6 @@ type (
 	PhotoUpload                = recordingwire.PhotoUpload
 	Artifact                   = recordingwire.Artifact
 	ArtifactID                 = recordingwire.ArtifactID
-	ArtifactKind               = recordingwire.ArtifactKind
-	ArtifactSource             = recordingwire.ArtifactSource
 	ArtifactText               = recordingwire.ArtifactText
 	ArtifactUpsert             = recordingwire.ArtifactUpsert
 	MinutesReference           = recordingwire.MinutesReference
@@ -152,13 +159,9 @@ type (
 	MinutesDebateAlso          = recordingwire.MinutesDebateAlso
 	MinutesDebateOutcome       = recordingwire.MinutesDebateOutcome
 	SpeakerID                  = recordingwire.SpeakerID
-	SpeakerState               = recordingwire.SpeakerState
-	SpeakerFailReason          = recordingwire.SpeakerFailReason
-	SpeakerQuality             = recordingwire.SpeakerQuality
-	SpeakerQualityReason       = recordingwire.SpeakerQualityReason
-	SpeakerSource              = recordingwire.SpeakerSource
 	SpeakerRunID               = recordingwire.SpeakerRunID
 	SpeakerClusterID           = recordingwire.SpeakerClusterID
+	SpeakerRoleHint            = recordingwire.SpeakerRoleHint
 	TranscriptTiming           = recordingwire.TranscriptTiming
 	SpeakerSpan                = recordingwire.SpeakerSpan
 	SpeakerTurn                = recordingwire.SpeakerTurn
@@ -169,14 +172,12 @@ type (
 	MeetingSpeakers            = recordingwire.MeetingSpeakers
 	SpeakerSignal              = recordingwire.SpeakerSignal
 	SpeakerTurnsFile           = recordingwire.SpeakerTurnsFile
-	SpeakerEditOpKind          = recordingwire.SpeakerEditOpKind
 	SpeakerEditOp              = recordingwire.SpeakerEditOp
 	SpeakerEditRequest         = recordingwire.SpeakerEditRequest
 	SpeakerEditResponse        = recordingwire.SpeakerEditResponse
 	SpeakerTurnsImportRequest  = recordingwire.SpeakerTurnsImportRequest
 	SpeakerTurnsImportResponse = recordingwire.SpeakerTurnsImportResponse
 	DetailSpeakers             = recordingwire.DetailSpeakers
-	DetailSpeakerPerson        = recordingwire.DetailSpeakerPerson
 	photoBook                  = recordingwire.PhotoBook
 	storedPhoto                = recordingwire.StoredPhoto
 )
@@ -227,11 +228,8 @@ const (
 	SpeakerQualityLow   = recordingwire.SpeakerQualityLow
 	SpeakerSourceHub    = recordingwire.SpeakerSourceHub
 	TimingExact         = recordingwire.TimingExact
-	TimingTurn          = recordingwire.TimingTurn
 	TimingSpread        = recordingwire.TimingSpread
 	SpeakerOpName       = recordingwire.SpeakerOpName
-	SpeakerOpMerge      = recordingwire.SpeakerOpMerge
-	SpeakerOpUnmerge    = recordingwire.SpeakerOpUnmerge
 	SpeakerOpClear      = recordingwire.SpeakerOpClear
 	MaxSpeakerTurns     = recordingwire.MaxSpeakerTurns
 
@@ -255,6 +253,12 @@ const (
 	speakerTurnsFile = string(recordingwire.FileSpeakerTurns)
 	meetingFile      = string(recordingwire.FileMeeting)
 	liveFile         = string(recordingwire.FileLive)
+	// The two books the Core's PutPhotoBook/PutArtifactBook write. A read that
+	// must sit inside the files write lock reads them directly (the port's
+	// ReadBook takes the same RWMutex's read side and cannot be nested), the
+	// same way readMeeting reads meeting.json under its lock.
+	photosBookName    = "photos.json"
+	artifactsBookName = "artifacts.json"
 
 	MaxPhotos             = recordingwire.MaxPhotos
 	MaxPhotoText          = recordingwire.MaxPhotoText
@@ -344,7 +348,6 @@ var (
 	recordChars         = recordingwire.RecordChars
 	GapsIn              = recordingwire.GapsIn
 	sameSpans           = recordingwire.SameSpans
-	atSample            = recordingwire.AtSample
 	sampleAt            = recordingwire.SampleAt
 	taggingFieldLocked  = kbwire.TaggingFieldLocked
 	clip                = textfmt.Clip
@@ -391,17 +394,6 @@ func readJSON(p string, out any) (bool, error) {
 		return false, err
 	}
 	return true, json.Unmarshal(raw, out)
-}
-
-// uuidRe is the knowledge base's check of a lowercase UUID, here of a photo's id, as its pattern has it (recordingwire.RecordingID
-// normalizes before it checks; a text it leaves as it is matched the pattern).
-var uuidRe uuidCheck
-
-type uuidCheck struct{}
-
-func (uuidCheck) MatchString(s recordingwire.PhotoID) bool {
-	id, ok := recordingwire.RecordingID(string(s))
-	return ok && id == string(s)
 }
 
 func badRecording(f string, a ...any) error {
@@ -465,16 +457,185 @@ func (s *store) Items(kind string) []*Item {
 	return out
 }
 func (s *store) ReadMinutes(id string) (*Minutes, error) {
-	return s.core.ReadMinutes(recordingwire.ID(id))
+	return ReadMinutesDoc(s.kb, recordingwire.ID(id))
 }
 func (s *store) readRecap(id string) (*DayRecap, error) {
-	return s.core.ReadRecap(recordingwire.ID(id))
+	return ReadRecapDoc(s.kb, recordingwire.ID(id))
 }
 func (s *store) readPhotos(id string) (photoBook, error) {
-	return s.core.PhotoBook(recordingwire.ID(id))
+	return readPhotosDoc(s.kb, recordingwire.ID(id))
 }
 func (s *store) readArtifacts(id string) (artifactBook, error) {
-	return s.core.ArtifactBook(recordingwire.ID(id))
+	return readArtifactsDoc(s.kb, recordingwire.ID(id))
+}
+
+// ReadMinutesDoc reads one recording's minutes.json through the domain-neutral
+// KB document port's selective single-part read. It preserves the historical
+// Store.ReadMinutes contract: kbwire.ErrNotFound when the domain or the document
+// is absent or the id is not a usable segment, and the raw JSON decode error
+// for corrupt bytes. The recording package's request readers share this one
+// decoder.
+func ReadMinutesDoc(kb kbport.Store, id recordingwire.ID) (*Minutes, error) {
+	part, err := kb.ReadPart(context.Background(), kbdoc.DomainID(id), kbdoc.DocMinutes)
+	if err != nil {
+		if kbdoc.ErrorCodeOf(err) == kbdoc.CodeNotFound || kbdoc.ErrorCodeOf(err) == kbdoc.CodeInvalidParams {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var m Minutes
+	if err := json.Unmarshal(part.Content, &m); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+// ReadRecapDoc reads one recording's recap.json through the domain-neutral KB
+// document port's selective single-part read. It preserves the historical
+// Store.ReadDayRecap contract: kbwire.ErrNotFound when the domain or the
+// document is absent or the id is not usable, and the raw JSON decode error for
+// corrupt bytes. The recording package's day-recap todos share this decoder.
+func ReadRecapDoc(kb kbport.Store, id recordingwire.ID) (*DayRecap, error) {
+	part, err := kb.ReadPart(context.Background(), kbdoc.DomainID(id), kbdoc.DocRecap)
+	if err != nil {
+		if kbdoc.ErrorCodeOf(err) == kbdoc.CodeNotFound || kbdoc.ErrorCodeOf(err) == kbdoc.CodeInvalidParams {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	var rc DayRecap
+	if err := json.Unmarshal(part.Content, &rc); err != nil {
+		return nil, err
+	}
+	return &rc, nil
+}
+
+// ReadAssetDoc reads one whole bounded asset through the domain-neutral
+// GetAsset port, appending its chunks until HasMore is false. The first chunk's
+// reference carries the MIME type. A chunk that reports HasMore without
+// advancing Next is a broken store/stub and fails instead of looping forever.
+// The Core's reserved legacy media ids preserve the historical not-found and
+// deleted sentinels through the returned error (multi-unwrap).
+func ReadAssetDoc(ctx context.Context, kb kbport.Store, id recordingwire.ID, asset kbdoc.AssetID) (string, []byte, error) {
+	var (
+		mime   string
+		data   []byte
+		offset int64
+	)
+	for {
+		chunk, err := kb.GetAsset(ctx, kbdoc.DomainID(id), asset, offset, kbdoc.MaxAssetBytes)
+		if err != nil {
+			return "", nil, err
+		}
+		mime = chunk.Ref.MIME
+		data = append(data, chunk.Data...)
+		if !chunk.HasMore {
+			return mime, data, nil
+		}
+		if chunk.Next <= offset {
+			return "", nil, fmt.Errorf("recording writers: asset %s chunk did not advance offset %d", asset, offset)
+		}
+		offset = chunk.Next
+	}
+}
+
+func readPhotosDoc(kb kbport.Store, id recordingwire.ID) (photoBook, error) {
+	patch, err := kb.ReadBook(context.Background(), kbdoc.DomainID(id), kbdoc.BookPhotos)
+	if err != nil {
+		// A missing domain or book is the historical absent-book case: an empty
+		// Next=1 book, never an error. Any real read failure (permission,
+		// sharing violation, EISDIR, transient I/O) is wrapped and returned so
+		// the read-modify-write callers abort instead of overwriting the stored
+		// book with a fresh low-numbered one (#34719 PR-B2-5a.5, P1).
+		if kbdoc.ErrorCodeOf(err) == kbdoc.CodeNotFound {
+			return photoBook{Next: 1}, nil
+		}
+		return photoBook{}, fmt.Errorf("photos of %s: %w", id, err)
+	}
+	b := photoBook{Next: 1}
+	if err := json.Unmarshal(patch.Data, &b); err != nil {
+		return photoBook{}, fmt.Errorf("photos of %s: %w", id, err)
+	}
+	normalizeReadPhotoBook(&b)
+	return b, nil
+}
+
+func readArtifactsDoc(kb kbport.Store, id recordingwire.ID) (artifactBook, error) {
+	patch, err := kb.ReadBook(context.Background(), kbdoc.DomainID(id), kbdoc.BookArtifacts)
+	if err != nil {
+		if kbdoc.ErrorCodeOf(err) == kbdoc.CodeNotFound {
+			return artifactBook{Next: 1}, nil
+		}
+		return artifactBook{}, fmt.Errorf("artifacts of %s: %w", id, err)
+	}
+	b := artifactBook{Next: 1}
+	if err := json.Unmarshal(patch.Data, &b); err != nil {
+		return artifactBook{}, fmt.Errorf("artifacts of %s: %w", id, err)
+	}
+	b.Next = max(b.Next, 1)
+	for _, a := range b.Artifacts {
+		b.Next = max(b.Next, a.N+1)
+	}
+	return b, nil
+}
+
+// normalizeReadPhotoBook applies the read-side high-water mark the Core's
+// readPhotosLocked always did: a file written by hand or cut short must not
+// hand out a reused photo/deletion number.
+func normalizeReadPhotoBook(b *photoBook) {
+	b.Next = max(b.Next, 1)
+	for _, p := range b.Photos {
+		b.Next = max(b.Next, p.N+1)
+	}
+	for _, d := range b.Deleted {
+		b.Next = max(b.Next, d.N+1)
+	}
+}
+
+// readPhotosBookLocked reads photos.json without taking the files lock. The caller
+// holds recFilesMu (write), so this is the read half of an atomic
+// read-modify-write and shares the serialization boundary the Core's
+// KBDoc.UpdateBook CAS apply uses (it takes the same lock and reads under it):
+// a concurrent book commit can no longer land between the read and the write. It
+// mirrors the Core's readPhotosLocked: a missing book is an empty Next=1 book,
+// while a corrupt or unreadable book fails closed instead of being overwritten.
+// Callers that do not hold the files lock use readPhotos (the KBDoc port).
+func (s *store) readPhotosBookLocked(id string) (photoBook, error) {
+	raw, err := os.ReadFile(filepath.Join(s.path(KindRecording, id), photosBookName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return photoBook{Next: 1}, nil
+	}
+	if err != nil {
+		return photoBook{}, fmt.Errorf("photos of %s: %w", id, err)
+	}
+	b := photoBook{Next: 1}
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return photoBook{}, fmt.Errorf("photos of %s: %w", id, err)
+	}
+	normalizeReadPhotoBook(&b)
+	return b, nil
+}
+
+// readArtifactsBookLocked is the artifacts-book counterpart of
+// readPhotosBookLocked: lock-held, missing is an empty Next=1 book, corrupt or
+// unreadable fails closed.
+func (s *store) readArtifactsBookLocked(id string) (artifactBook, error) {
+	raw, err := os.ReadFile(filepath.Join(s.path(KindRecording, id), artifactsBookName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return artifactBook{Next: 1}, nil
+	}
+	if err != nil {
+		return artifactBook{}, fmt.Errorf("artifacts of %s: %w", id, err)
+	}
+	b := artifactBook{Next: 1}
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return artifactBook{}, fmt.Errorf("artifacts of %s: %w", id, err)
+	}
+	b.Next = max(b.Next, 1)
+	for _, a := range b.Artifacts {
+		b.Next = max(b.Next, a.N+1)
+	}
+	return b, nil
 }
 
 // citedPhotos are the photos recording id's current minutes cite; hasMinutes: it has minutes that can be read.
@@ -502,13 +663,31 @@ func (s *store) deleted() []string {
 	return out
 }
 
-// commitRecording is the knowledge base's commit of an upload under its undo journal; recordingRead one committed
-// file of a recording, read through a pending journal.
+// commitRecording is the knowledge base's commit of an upload under its undo journal.
 func (s *store) commitRecording(r *Recording, segs []RecordingSegment) error {
 	return s.core.CommitRecording(r, segs)
 }
-func (s *store) recordingRead(id, name string) ([]byte, error) {
-	return s.core.RecordingFile(recordingwire.ID(id), known(recordingwire.File(name)))
+
+// readSegments reads one recording's segments.json through the domain-neutral
+// selective part read (ReadPart(DocSegments)), which keeps the undo-journal
+// consistent read and acquires the store's files read lock inside the Core. A
+// missing domain/part or an invalid id is the historical absent-segments case:
+// nil bytes and no error, so daySegments' stored-count guard and
+// ActiveCaptures' empty-list semantics hold. Any other failure (an unreadable
+// existing file such as an EISDIR directory placeholder, permission or I/O
+// error) is fail-closed and propagated: callers must not treat a real read
+// failure as an empty segment list and overwrite the day recording.
+func (s *store) readSegments(id string) ([]byte, error) {
+	part, err := s.kb.ReadPart(context.Background(), kbdoc.DomainID(id), kbdoc.DocSegments)
+	if err != nil {
+		switch kbdoc.ErrorCodeOf(err) {
+		case kbdoc.CodeNotFound, kbdoc.CodeInvalidParams:
+			return nil, nil
+		default:
+			return nil, err
+		}
+	}
+	return part.Content, nil
 }
 
 // hubSegmentsOf is the hub's stored segments of recording id (none without them), as the knowledge base's reader of
@@ -544,9 +723,6 @@ func (s *store) Project(slug string) (EarlierProject, bool) {
 func (s *store) putPhotosLocked(id string, b *photoBook, start time.Time, zone *time.Location) error {
 	return s.core.PutPhotoBook(recordingwire.ID(id), b, start, zone)
 }
-func (s *store) putPhotosTextLocked(id string, b *photoBook, start time.Time, zone *time.Location) (bool, error) {
-	return s.core.PutPhotoText(recordingwire.ID(id), b, start, zone)
-}
 func (s *store) putArtifactsLocked(id string, b *artifactBook, start time.Time, zone *time.Location) error {
 	return s.core.PutArtifactBook(recordingwire.ID(id), b, start, zone)
 }
@@ -564,9 +740,6 @@ func (s *store) speakerTurns(id string) (*SpeakerTurnsFile, error) {
 	s.recFilesMu.RLock()
 	defer s.recFilesMu.RUnlock()
 	return s.readSpeakerTurnsLocked(id)
-}
-func (s *store) renderTranscript(r *Recording, segs []RecordingSegment) string {
-	return s.core.RenderTranscript(r, segs)
 }
 
 // recordLocked is the transcript of record of recording r (its Conv read) with device its upload's segments; the
@@ -592,25 +765,9 @@ func (s *store) recordingName(r *Recording) string { return s.core.RecordingName
 func (s *store) recoverRecordingLocked(id string) error {
 	return s.core.RecoverRecording(recordingwire.ID(id))
 }
-func (s *store) bumpPhotosRev(id string, start time.Time) error {
-	return s.core.BumpPhotosRev(recordingwire.ID(id), start)
-}
-func (s *store) bumpArtifactsRev(id string, start time.Time) error {
-	return s.core.BumpArtifactsRev(recordingwire.ID(id), start)
-}
 func (s *store) writeFile(p string, data []byte) error { return s.core.WriteFile(p, data) }
-func (s *store) photoWords(p recordingwire.PhotoText, clipped bool) string {
-	return s.core.PhotoWords(p, clipped)
-}
-func (s *store) artifactWords(a recordingwire.ArtifactText, clipped bool) string {
-	return s.core.ArtifactWords(a, clipped)
-}
 func (s *store) TranscriptOfRecord(hubMode bool, device, hub []RecordingSegment) []RecordingSegment {
 	return recordingwire.TranscriptOfRecord(hubMode, device, hub)
-}
-func (s *store) recordingSnapshot(id string) (map[string][]byte, error) {
-	files, err := s.core.RecordingSnapshot(recordingwire.ID(id))
-	return textFiles(files), err
 }
 func (s *store) recordSnapshot(id string) (map[string][]byte, *recordingwire.Meeting, recordingwire.HubTranscript, error) {
 	files, m, hub, err := s.core.RecordSnapshot(recordingwire.ID(id))
@@ -701,4 +858,486 @@ func (e *engine) modelFor(id string) Model {
 		return e.ModelFor(id)
 	}
 	return e.Model
+}
+
+// The day-recap pure algorithms live in the recording extension
+// recapalgo (Wave B2-3d, Tracking #34719). The writers keep the JSON decoding
+// models, the persisted recordingwire shapes, the i18n words and all IO; the
+// mappers below are the only adaptation between those shapes and the extension's
+// strong value contracts.
+
+func toRecapSegments(in []RecordingSegment) []recapalgo.Segment {
+	if in == nil {
+		return nil
+	}
+	out := make([]recapalgo.Segment, len(in))
+	for i, s := range in {
+		out[i] = recapalgo.Segment{N: s.N, Start: s.Start, End: s.End, Text: s.Text}
+	}
+	return out
+}
+
+func toRecapLines(in []minutesLine) []recapalgo.Line {
+	if in == nil {
+		return nil
+	}
+	out := make([]recapalgo.Line, len(in))
+	for i, l := range in {
+		out[i] = recapalgo.Line{N: l.N, At: l.At, End: l.End, Text: l.Text,
+			Speaker: recapalgo.SpeakerID(l.Speaker), Unsure: l.Unsure}
+	}
+	return out
+}
+
+func fromRecapLines(in []recapalgo.Line) []minutesLine {
+	if in == nil {
+		return nil
+	}
+	out := make([]minutesLine, len(in))
+	for i, l := range in {
+		out[i] = minutesLine{N: l.N, At: l.At, End: l.End, Text: l.Text,
+			Speaker: SpeakerID(l.Speaker), Unsure: l.Unsure}
+	}
+	return out
+}
+
+func toRecapGaps(in []CoverageGap) []recapalgo.Gap {
+	if in == nil {
+		return nil
+	}
+	out := make([]recapalgo.Gap, len(in))
+	for i, g := range in {
+		out[i] = recapalgo.Gap{From: g.From, To: g.To, Reason: recapalgo.GapReason(g.Reason)}
+	}
+	return out
+}
+
+func fromRecapGaps(in []recapalgo.Gap) []CoverageGap {
+	if in == nil {
+		return nil
+	}
+	out := make([]CoverageGap, len(in))
+	for i, g := range in {
+		out[i] = CoverageGap{From: g.From, To: g.To, Reason: string(g.Reason)}
+	}
+	return out
+}
+
+func toRecapChunk(c dayChunk) recapalgo.Chunk {
+	return recapalgo.Chunk{Lines: toRecapLines(c.lines), Hour: c.hour, End: c.end,
+		Finished: c.finished, Hash: c.hash}
+}
+
+func toRecapChunks(in []dayChunk) []recapalgo.Chunk {
+	if in == nil {
+		return nil
+	}
+	out := make([]recapalgo.Chunk, len(in))
+	for i, c := range in {
+		out[i] = toRecapChunk(c)
+	}
+	return out
+}
+
+func fromRecapChunk(c recapalgo.Chunk) dayChunk {
+	return dayChunk{lines: fromRecapLines(c.Lines), hour: c.Hour, end: c.End,
+		finished: c.Finished, hash: c.Hash}
+}
+
+func fromRecapChunks(in []recapalgo.Chunk) []dayChunk {
+	if in == nil {
+		return nil
+	}
+	out := make([]dayChunk, len(in))
+	for i, c := range in {
+		out[i] = fromRecapChunk(c)
+	}
+	return out
+}
+
+func toRecapMeetingRef(m *MeetingRef) *recapalgo.MeetingRef {
+	if m == nil {
+		return nil
+	}
+	return &recapalgo.MeetingRef{Kind: recapalgo.MeetingRefKind(m.Kind), ID: recapalgo.RefID(m.ID), Name: m.Name}
+}
+
+func fromRecapMeetingRef(m *recapalgo.MeetingRef) *MeetingRef {
+	if m == nil {
+		return nil
+	}
+	return &MeetingRef{Kind: recordingwire.MeetingRefKind(m.Kind), ID: recordingwire.ItemID(m.ID), Name: m.Name}
+}
+
+func toRecapMeeting(m dayMeeting) recapalgo.Meeting {
+	return recapalgo.Meeting{Ref: *toRecapMeetingRef(&m.Ref), From: m.From, To: m.To}
+}
+
+func toRecapMeetings(in []dayMeeting) []recapalgo.Meeting {
+	if in == nil {
+		return nil
+	}
+	out := make([]recapalgo.Meeting, len(in))
+	for i, m := range in {
+		out[i] = toRecapMeeting(m)
+	}
+	return out
+}
+
+func toRecapAnswer(a dayAnswer) recapalgo.Answer {
+	out := recapalgo.Answer{Summary: a.Summary}
+	mapEntry := func(x dayAnswerEntry) recapalgo.AnswerEntry {
+		e := recapalgo.AnswerEntry{FromLine: int(x.FromLine), ToLine: int(x.ToLine),
+			Kind: recapalgo.EntryKind(x.Kind), Title: x.Title, Meeting: int(x.Meeting)}
+		for _, p := range x.Points {
+			e.Points = append(e.Points, recapalgo.AnswerPoint{Text: p.Text, Line: int(p.Line), Who: p.Who})
+		}
+		return e
+	}
+	for _, x := range a.Entries {
+		out.Entries = append(out.Entries, mapEntry(x))
+	}
+	for _, x := range a.Timeline {
+		out.Timeline = append(out.Timeline, mapEntry(x))
+	}
+	for _, x := range a.Actions {
+		out.Actions = append(out.Actions, recapalgo.AnswerAction{
+			Who: x.Who, What: x.What, By: x.By, DueDate: x.DueDate, Line: int(x.Line)})
+	}
+	return out
+}
+
+func (c *recapChunkNote) toWire() *recapalgo.ChunkNote {
+	if c == nil {
+		return nil
+	}
+	w := &recapalgo.ChunkNote{Hash: c.Hash, FromN: c.FromN, ToN: c.ToN, Noted: c.Noted,
+		Summary: c.Summary, Base: c.Base, Fails: c.Fails, Timeouts: c.Timeouts, RetryAt: c.RetryAt}
+	for _, e := range c.Entries {
+		we := recapalgo.NoteEntry{FromLine: e.FromLine, ToLine: e.ToLine,
+			Kind: recapalgo.EntryKind(e.Kind), Title: e.Title}
+		for _, p := range e.Points {
+			we.Points = append(we.Points, recapalgo.NoteItem{Line: p.Line, Text: p.Text, Who: p.Who,
+				By: p.By, DueDate: p.DueDate, Speaker: p.Speaker})
+		}
+		w.Entries = append(w.Entries, we)
+	}
+	for _, a := range c.Actions {
+		w.Actions = append(w.Actions, recapalgo.NoteItem{Line: a.Line, Text: a.Text, Who: a.Who,
+			By: a.By, DueDate: a.DueDate, Speaker: a.Speaker})
+	}
+	return w
+}
+
+func fromRecapChunkNote(w recapalgo.ChunkNote) recapChunkNote {
+	n := recapChunkNote{Hash: w.Hash, FromN: w.FromN, ToN: w.ToN, Noted: w.Noted, Summary: w.Summary,
+		Base: w.Base, Fails: w.Fails, Timeouts: w.Timeouts, RetryAt: w.RetryAt}
+	for _, e := range w.Entries {
+		ne := recapNoteEntry{FromLine: e.FromLine, ToLine: e.ToLine, Kind: string(e.Kind), Title: e.Title}
+		for _, p := range e.Points {
+			ne.Points = append(ne.Points, recapNoteItem{Line: p.Line, Text: p.Text, Who: p.Who,
+				By: p.By, DueDate: p.DueDate, Speaker: p.Speaker})
+		}
+		n.Entries = append(n.Entries, ne)
+	}
+	for _, a := range w.Actions {
+		n.Actions = append(n.Actions, recapNoteItem{Line: a.Line, Text: a.Text, Who: a.Who,
+			By: a.By, DueDate: a.DueDate, Speaker: a.Speaker})
+	}
+	return n
+}
+
+func toRecapTodos(in []RecapTodo) []recapalgo.Todo {
+	if in == nil {
+		return nil
+	}
+	out := make([]recapalgo.Todo, len(in))
+	for i, t := range in {
+		out[i] = recapalgo.Todo{Task: t.Task, At: t.At, Todo: recapalgo.TodoID(t.Todo)}
+	}
+	return out
+}
+
+func toRecapActions(in []MinutesAction) []recapalgo.Action {
+	if in == nil {
+		return nil
+	}
+	out := make([]recapalgo.Action, len(in))
+	for i, a := range in {
+		out[i] = recapalgo.Action{ID: recapalgo.ActionID(a.ID), Who: a.Who, What: a.What, By: a.By,
+			DueDate: a.DueDate, At: a.At, TodoID: recapalgo.TodoID(a.TodoID)}
+	}
+	return out
+}
+
+func toRecap(rc *DayRecap) *recapalgo.Recap {
+	if rc == nil {
+		return nil
+	}
+	w := &recapalgo.Recap{Day: rc.Day, Covers: recapalgo.Span{From: rc.Covers.From, To: rc.Covers.To},
+		Summary: rc.Summary, Final: rc.Final, Partial: rc.Partial, Gaps: toRecapGaps(rc.Gaps)}
+	for _, e := range rc.Timeline {
+		we := recapalgo.Entry{From: e.From, To: e.To, Kind: recapalgo.EntryKind(e.Kind),
+			Title: e.Title, Meeting: toRecapMeetingRef(e.Meeting)}
+		for _, p := range e.Points {
+			we.Points = append(we.Points, recapalgo.Point{Text: p.Text, At: p.At, Who: p.Who})
+		}
+		w.Timeline = append(w.Timeline, we)
+	}
+	w.Actions = toRecapActions(rc.Actions)
+	return w
+}
+
+func fromRecapEntries(in []recapalgo.Entry) []DayRecapEntry {
+	if in == nil {
+		return nil
+	}
+	out := make([]DayRecapEntry, len(in))
+	for i, e := range in {
+		ne := DayRecapEntry{From: e.From, To: e.To, Kind: string(e.Kind), Title: e.Title,
+			Meeting: fromRecapMeetingRef(e.Meeting)}
+		for _, p := range e.Points {
+			ne.Points = append(ne.Points, MinutesPoint{Text: p.Text, At: p.At, Who: p.Who})
+		}
+		out[i] = ne
+	}
+	return out
+}
+
+func fromRecapActions(in []recapalgo.Action) []MinutesAction {
+	if in == nil {
+		return nil
+	}
+	out := make([]MinutesAction, len(in))
+	for i, a := range in {
+		out[i] = MinutesAction{ID: string(a.ID), Who: a.Who, What: a.What, By: a.By,
+			DueDate: a.DueDate, At: a.At, TodoID: string(a.TodoID)}
+	}
+	return out
+}
+
+func fromRecap(w *recapalgo.Recap) *DayRecap {
+	if w == nil {
+		return nil
+	}
+	return &DayRecap{Day: w.Day, Covers: RecapSpan{From: w.Covers.From, To: w.Covers.To},
+		Summary: w.Summary, Final: w.Final, Partial: w.Partial, Gaps: fromRecapGaps(w.Gaps),
+		Timeline: fromRecapEntries(w.Timeline), Actions: fromRecapActions(w.Actions)}
+}
+
+func toRecapSpeakerContext(m *Meeting, turns *SpeakerTurnsFile) *recapalgo.SpeakerContext {
+	if m == nil || m.Speakers == nil {
+		return nil
+	}
+	s := m.Speakers
+	c := &recapalgo.SpeakerContext{State: recapalgo.SpeakerState(s.State), Quality: recapalgo.SpeakerQuality(s.Quality)}
+	for _, p := range s.People {
+		c.People = append(c.People, recapalgo.SpeakerPerson{ID: recapalgo.SpeakerID(p.ID),
+			MergedInto: recapalgo.SpeakerID(p.MergedInto), Minor: p.Minor, Me: p.Me})
+	}
+	if turns != nil {
+		for _, t := range turns.Turns {
+			c.Turns = append(c.Turns, recapalgo.SpeakerTurn{Start: t.Start, End: t.End, Speaker: recapalgo.SpeakerID(t.Speaker)})
+		}
+		for _, cv := range turns.Covered {
+			c.Covered = append(c.Covered, [2]float64{cv[0], cv[1]})
+		}
+	}
+	return c
+}
+
+// The live-notes, meeting-material and title pure algorithms live in
+// livealgo. These mappers convert the recordingwire models the writers store
+// to and from the extension's strong wire shapes; the algorithms hold no
+// server/internal dependency.
+
+// bridgeAlgoError re-wraps a livealgo validation error onto the matching
+// recordingwire sentinel while keeping the exact message: the algorithm
+// sentinels carry the same text ("invalid topics" / "invalid highlights").
+func bridgeAlgoError(err, wireSentinel, algoSentinel error) error {
+	if err == nil || !errors.Is(err, algoSentinel) {
+		return err
+	}
+	return fmt.Errorf("%w%s", wireSentinel, strings.TrimPrefix(err.Error(), algoSentinel.Error()))
+}
+
+func toAlgoSegments(in []LiveSegment) []livealgo.Segment {
+	out := make([]livealgo.Segment, len(in))
+	for i, s := range in {
+		out[i] = livealgo.Segment{Start: s.Start, End: s.End, Text: s.Text, Source: s.Source}
+	}
+	return out
+}
+
+func fromAlgoSegments(in []livealgo.Segment) []LiveSegment {
+	if in == nil {
+		return nil
+	}
+	out := make([]LiveSegment, len(in))
+	for i, s := range in {
+		out[i] = LiveSegment{Start: s.Start, End: s.End, Text: s.Text, Source: s.Source}
+	}
+	return out
+}
+
+func toAlgoTopics(in []LiveTopic) []livealgo.Topic {
+	out := make([]livealgo.Topic, len(in))
+	for i, t := range in {
+		out[i] = livealgo.Topic{Title: t.Title, State: livealgo.TopicState(t.State), At: t.At, Note: t.Note}
+	}
+	return out
+}
+
+func fromAlgoTopics(in []livealgo.Topic) []LiveTopic {
+	if in == nil {
+		return nil
+	}
+	out := make([]LiveTopic, len(in))
+	for i, t := range in {
+		out[i] = LiveTopic{Title: t.Title, State: string(t.State), At: t.At, Note: t.Note}
+	}
+	return out
+}
+
+func toAlgoHighlightSaid(in []HighlightSaid) []livealgo.HighlightSaid {
+	out := make([]livealgo.HighlightSaid, len(in))
+	for i, h := range in {
+		out[i] = livealgo.HighlightSaid{Text: h.Text, SaidAt: h.SaidAt, Malformed: h.Malformed}
+	}
+	return out
+}
+
+func fromAlgoHighlightSaid(in []livealgo.HighlightSaid) []HighlightSaid {
+	if in == nil {
+		return nil
+	}
+	out := make([]HighlightSaid, len(in))
+	for i, h := range in {
+		out[i] = HighlightSaid{Text: h.Text, SaidAt: h.SaidAt, Malformed: h.Malformed}
+	}
+	return out
+}
+
+func fromAlgoHighlights(in []livealgo.Highlight) []LiveHighlight {
+	if in == nil {
+		return nil
+	}
+	out := make([]LiveHighlight, len(in))
+	for i, h := range in {
+		out[i] = LiveHighlight{Text: h.Text, At: h.At, End: h.End}
+	}
+	return out
+}
+
+func toAlgoPhotos(in []PhotoText) []livealgo.Photo {
+	out := make([]livealgo.Photo, len(in))
+	for i, p := range in {
+		out[i] = livealgo.Photo{N: p.N, At: p.At, Caption: p.Caption, Text: p.Text, Note: p.Note}
+	}
+	return out
+}
+
+func fromAlgoPhotos(in []livealgo.Photo) []PhotoText {
+	if in == nil {
+		return nil
+	}
+	out := make([]PhotoText, len(in))
+	for i, p := range in {
+		out[i] = PhotoText{N: p.N, At: p.At, Caption: p.Caption, Text: p.Text, Note: p.Note}
+	}
+	return out
+}
+
+// toMaterialArtifactText maps the recordingwire artifact words shape to the
+// materialalgo contract (the Kind/Source closed vocabularies are distinct
+// named types on each side, so the bridge converts them explicitly). The
+// pure formatter and its clip boundaries stay in materialalgo.
+func toMaterialArtifactText(a ArtifactText) materialalgo.ArtifactText {
+	return materialalgo.ArtifactText{
+		N: a.N, Kind: materialalgo.ArtifactKind(a.Kind), Source: materialalgo.ArtifactSource(a.Source),
+		At: a.At, Sharer: a.Sharer, Title: a.Title, URL: a.URL, Content: a.Content, Caption: a.Caption,
+		Note: a.Note, UnreadableReason: a.UnreadableReason, HasImage: a.HasImage,
+	}
+}
+
+func toAlgoCalendar(c *RecordingCalendar) *livealgo.Calendar {
+	if c == nil {
+		return nil
+	}
+	return &livealgo.Calendar{Title: c.Title, Attendees: slices.Clone(c.Attendees), Location: c.Location}
+}
+
+func toAlgoMinutes(m *Minutes) livealgo.Minutes {
+	if m == nil {
+		return livealgo.Minutes{}
+	}
+	out := livealgo.Minutes{Title: m.Title, When: m.When, Attendees: slices.Clone(m.Attendees)}
+	for _, p := range m.Points {
+		out.Points = append(out.Points, livealgo.MinutesPoint{Text: p.Text, Who: p.Who})
+	}
+	for _, d := range m.Decisions {
+		out.Decisions = append(out.Decisions, livealgo.MinutesItem{Text: d.Text})
+	}
+	for _, a := range m.Actions {
+		out.Actions = append(out.Actions, livealgo.MinutesAction{Who: a.Who, What: a.What, By: a.By,
+			DueDate: a.DueDate, TodoID: livealgo.TodoID(a.TodoID)})
+	}
+	for _, o := range m.Open {
+		out.Open = append(out.Open, livealgo.MinutesItem{Text: o.Text})
+	}
+	return out
+}
+
+func fromAlgoMinutes(m livealgo.Minutes) Minutes {
+	out := Minutes{Title: m.Title, When: m.When, Attendees: slices.Clone(m.Attendees)}
+	for _, p := range m.Points {
+		out.Points = append(out.Points, MinutesPoint{Text: p.Text, Who: p.Who})
+	}
+	for _, d := range m.Decisions {
+		out.Decisions = append(out.Decisions, MinutesPoint{Text: d.Text})
+	}
+	for _, a := range m.Actions {
+		out.Actions = append(out.Actions, MinutesAction{Who: a.Who, What: a.What, By: a.By,
+			DueDate: a.DueDate, TodoID: string(a.TodoID)})
+	}
+	for _, o := range m.Open {
+		out.Open = append(out.Open, MinutesItem{Text: o.Text})
+	}
+	return out
+}
+
+func toAlgoEarlierMeeting(m *EarlierMeeting) *livealgo.EarlierMeeting {
+	if m == nil {
+		return nil
+	}
+	out := &livealgo.EarlierMeeting{
+		ID:      livealgo.MeetingID(m.ID),
+		Name:    m.Name,
+		When:    m.When,
+		Start:   m.Start,
+		End:     m.End,
+		Minutes: toAlgoMinutes(&m.Minutes),
+	}
+	for _, p := range m.Projects {
+		out.Projects = append(out.Projects, livealgo.EarlierProject{Slug: livealgo.ProjectSlug(p.Slug),
+			Name: p.Name, Status: livealgo.ProjectStatus(p.Status)})
+	}
+	return out
+}
+
+func toAlgoTitleDue(r *Recording) livealgo.TitleDueInput {
+	return livealgo.TitleDueInput{
+		Complete:       r.Complete,
+		Trimmed:        r.Trimmed(),
+		Kind:           livealgo.RecordingKind(r.Kind),
+		Renamed:        r.Renamed,
+		Title:          r.Title,
+		CalendarTitle:  calendarTitle(r),
+		AITitleFrom:    livealgo.TitleSource(r.AITitleFrom),
+		Chars:          r.Chars,
+		LiveTitles:     r.LiveTitles,
+		LiveTitleChars: r.LiveTitleChars,
+		Updated:        r.Updated,
+		LiveTitleAt:    r.LiveTitleAt,
+	}
 }

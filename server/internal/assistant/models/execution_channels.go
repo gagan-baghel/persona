@@ -427,7 +427,7 @@ func (c StoredChannel) providerModelsFor(protocol proto.WireProtocol) []proto.Pr
 				continue
 			}
 		}
-		pm := proto.ProviderModel{ID: m.Canonical, Name: m.Name, ContextWindow: m.ContextWindow,
+		pm := proto.ProviderModel{ID: m.Canonical, Name: m.Name, OwnedBy: m.OwnedBy, ContextWindow: m.ContextWindow,
 			MaxOutputTokens: m.MaxOutputTokens}
 		if m.EffortWire != nil && m.EffortWire.Via == proto.EffortNone {
 			pm.NoEffort = true
@@ -441,7 +441,7 @@ func (c StoredChannel) providerModelsFor(protocol proto.WireProtocol) []proto.Pr
 		out = append(out, pm)
 		if w, ok := suffixWire(m, matched); ok {
 			for _, e := range m.Efforts {
-				out = append(out, proto.ProviderModel{ID: w.WireModel(m.Canonical, e), ContextWindow: m.ContextWindow,
+				out = append(out, proto.ProviderModel{ID: w.WireModel(m.Canonical, e), OwnedBy: m.OwnedBy, ContextWindow: m.ContextWindow,
 					MaxOutputTokens: m.MaxOutputTokens, NoEffort: true})
 			}
 		}
@@ -795,7 +795,7 @@ func checkChannel(in proto.ChannelConfig) error {
 	case len(in.Models) > maxChannelModels:
 		return bad("models")
 	case in.ModelPolicy != nil && (!in.ModelPolicy.Mode.Valid() ||
-		in.ModelPolicy.Mode == proto.ModelPolicyFixed && len(in.Models) == 0 && (in.ModelPolicy.Discover == nil || in.ModelPolicy.Discover.Refresh != "save") ||
+		in.ModelPolicy.Mode == proto.ModelPolicyFixed && len(in.Models) == 0 && !discoverOnSave(in.ModelPolicy) ||
 		!validModelDiscover(in.ModelPolicy.Discover, in.Endpoints)):
 		return bad("model_policy")
 	}
@@ -950,6 +950,15 @@ func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, rev
 	if i >= 0 {
 		storedModels = r.catalog[i].Models
 	}
+	// Reported ownership belongs to discovery, even when an older editor omits it.
+	owners := make(map[string]string, len(storedModels))
+	for _, m := range storedModels {
+		owners[m.Canonical] = m.OwnedBy
+	}
+	in.Models = slices.Clone(in.Models)
+	for i, m := range in.Models {
+		in.Models[i].OwnedBy = owners[m.Canonical]
+	}
 	if err := checkModelEdits(in.Name, in.Models, storedModels); err != nil {
 		return err
 	}
@@ -1051,7 +1060,10 @@ func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, rev
 		}
 	}
 	c.Share, c.Delivery = cmp.Or(c.Share, ShareAll), cmp.Or(c.Delivery, proto.DeliveryOnDemand)
-	if c.ModelPolicy != nil && c.ModelPolicy.Discover != nil && c.ModelPolicy.Discover.Refresh == "save" {
+	if c.hourlyDiscovery() && c.Extension != nil && c.Extension.Mode == proto.ChannelExtensionLive {
+		return i18n.Err("assistant-execution.err_channel_field", i18n.Args{"channel": c.Name, "field": "model_policy"})
+	}
+	if discoverOnSave(c.ModelPolicy) {
 		// Slow upstream IO must not hold up conversation picks or unrelated catalog readers. Recheck both
 		// channels and launchers after reacquiring the lock; a concurrent edit wins over this stale save.
 		s.models.Mu.Unlock()

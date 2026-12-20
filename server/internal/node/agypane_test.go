@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -915,34 +916,34 @@ func TestAgyPaneResumeRejectsAmbiguousReports(t *testing.T) {
 
 func TestAgyPaneKeepsCursorTerminalBehavior(t *testing.T) {
 	n, f, home := herdrNode(t)
-	cursor := agentOf(cursorAgent, agyTestID, proto.StatusIdle, agyTestPane, "w1:t1", "w1", home, "cursor")
-	seedAgents(t, n, f, cursor)
-	const cursorRow = "cursor-w1-p1"
-	items, _ := agyTestItems(t, n, cursorRow, nil)
+	cursorPaneAgent := agentOf(cursorAgent, agyTestID, proto.StatusIdle, agyTestPane, "w1:t1", "w1", home, "cursor")
+	seedAgents(t, n, f, cursorPaneAgent)
+	const cursorPaneRow = "cursor-w1-p1"
+	items, _ := agyTestItems(t, n, cursorPaneRow, nil)
 	if len(items) != 1 || items[0].ID != "cursor#0" || items[0].Kind != "notice" || strings.Contains(items[0].Text, "antigravity-cli") {
 		t.Fatalf("cursor notice: %+v", items)
 	}
-	if _, err := request(t, n, "session.item", map[string]any{"session_id": cursorRow, "item_id": items[0].ID}); err == nil {
+	if _, err := request(t, n, "session.item", map[string]any{"session_id": cursorPaneRow, "item_id": items[0].ID}); err == nil {
 		t.Fatal("Cursor unexpectedly expanded a transcript item")
 	}
-	agyTestCall(t, n, "session.watch", cursorRow, nil)
+	agyTestCall(t, n, "session.watch", cursorPaneRow, nil)
 	n.mu.Lock()
-	w := n.watches[cursorRow]
+	w := n.watches[cursorPaneRow]
 	n.mu.Unlock()
 	if w != nil {
 		t.Fatal("Cursor unexpectedly started a transcript watch")
 	}
-	agyTestCall(t, n, "session.unwatch", cursorRow, nil)
-	agyTestCall(t, n, "session.send", cursorRow, map[string]any{"text": "check the file"})
-	agyTestCall(t, n, "session.interrupt", cursorRow, nil)
+	agyTestCall(t, n, "session.unwatch", cursorPaneRow, nil)
+	agyTestCall(t, n, "session.send", cursorPaneRow, map[string]any{"text": "check the file"})
+	agyTestCall(t, n, "session.interrupt", cursorPaneRow, nil)
 	assertTrace(t, f.trace("agent.prompt", "pane.send_keys", "pane.send_input"), []string{
 		call("agent.prompt", map[string]any{"target": agyTestPane, "text": "check the file"}),
 		sendKeys(agyTestPane, "escape"),
 	})
-	if got := workAgentResume(cursorAgent, "cursor-agent", cursorRow); got != "cursor-agent" {
+	if got := workAgentResume(cursorAgent, "cursor-agent", cursorPaneRow); got != "cursor-agent" {
 		t.Fatalf("unlinked Cursor resume: %s", got)
 	}
-	if got := workAgentResume(cursorAgent, "cursor-agent", cursorIDPrefix+agyTestID); got != "cursor-agent --resume "+agyTestID {
+	if got := workAgentResume(cursorAgent, "cursor-agent", cursor.ECursorIDPrefix+agyTestID); got != "cursor-agent --resume "+agyTestID {
 		t.Fatalf("linked Cursor resume: %s", got)
 	}
 }
@@ -1825,7 +1826,7 @@ func TestAgyPerfOptimizationsPreserveSemantics(t *testing.T) {
 			t.Fatalf("%s warm-up: %v", sc.name, err)
 		}
 		snap, _ := sn.agySnapshots.peek(sKey)
-		if snap.files.sameSettledSidecars(snap.files, time.Now()) || !snap.files.sameSettledSidecars(snap.files, time.Now().Add(time.Minute)) {
+		if snap.files.SameSettledSidecars(snap.files, time.Now()) || !snap.files.SameSettledSidecars(snap.files, time.Now().Add(time.Minute)) {
 			t.Fatalf("%s sameSettledSidecars settle check failed", sc.name)
 		}
 		snap.history.SetToken("stale-sidecar-cache")

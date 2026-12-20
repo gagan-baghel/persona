@@ -40,7 +40,7 @@ func (n *Node) boundQuietAgyAssistantsIn(rows []proto.Session, now time.Time, pa
 	slices.SortStableFunc(quiet, func(a, b int) int { return rows[b].UpdatedAt.Compare(rows[a].UpdatedAt) })
 	drop := make(map[int]bool)
 	for rank, i := range quiet {
-		if rank >= maxAssistantOffline || now.Sub(rows[i].UpdatedAt) > offlineWindow {
+		if old := now.Sub(rows[i].UpdatedAt) > offlineWindow; old || rank >= maxAssistantOffline && !n.agySwarmWorks(rows[i].SessionID) {
 			drop[i] = true
 		}
 	}

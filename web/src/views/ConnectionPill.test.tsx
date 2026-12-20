@@ -4,16 +4,32 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { initI18n } from "../i18n";
+import type { ClientCompatRefusal } from "../lib/api";
 import { NO_LINK, type ConnLink } from "../lib/connection";
 import type { Conn } from "../lib/store";
 
-const fake = vi.hoisted(() => ({ conn: "offline" as string, link: null as unknown, reconnect: () => {} }));
+const fake = vi.hoisted(() => ({
+  conn: "offline" as string,
+  link: null as unknown,
+  compatIssue: null as ClientCompatRefusal | null,
+  reconnect: () => {},
+  reloadClearingShell: vi.fn(),
+  navigate: vi.fn(),
+}));
 vi.mock("../lib/store", () => ({
-  useStore: <T,>(sel: (s: { conn: string; link: unknown }) => T) => sel({ conn: fake.conn, link: fake.link }),
+  useStore: <T,>(sel: (s: { conn: string; link: unknown; compatIssue: ClientCompatRefusal | null }) => T) =>
+    sel({ conn: fake.conn, link: fake.link, compatIssue: fake.compatIssue }),
   reconnectNow: () => fake.reconnect(),
   onAppSocket: () => () => {},
   onHubEvent: () => () => {},
   onUIPlacementMessage: () => () => {},
+}));
+vi.mock("../lib/chunk-recovery", () => ({
+  reloadClearingShell: () => fake.reloadClearingShell(),
+}));
+vi.mock("../lib/router", () => ({
+  navigate: (to: string) => fake.navigate(to),
 }));
 
 import { ConnectionDetails, ConnectionPill } from "./ConnectionPill";
@@ -26,9 +42,13 @@ let root: Root;
 const pill = () => host.querySelector<HTMLButtonElement>("[data-connection-pill]")!;
 const details = () => host.querySelector("[data-connection-details]");
 
-beforeEach(() => {
+beforeEach(async () => {
+  await initI18n("zh-Hans");
   fake.conn = "offline";
   fake.link = { ...NO_LINK, nextTry: Date.now() + 4_200, lastOnline: Date.now() - 75_000 } satisfies ConnLink;
+  fake.compatIssue = null;
+  fake.reloadClearingShell.mockReset();
+  fake.navigate.mockReset();
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
@@ -73,6 +93,63 @@ describe("ConnectionPill", () => {
     const dot = pill().querySelector("span[aria-hidden]") as HTMLElement;
     expect(dot.className).toContain("bg-orange");
     expect(dot.style.animation).toContain("breathe");
+  });
+
+  it("renders a persistent clickable reload pill on app_too_old and invokes reloadClearingShell()", () => {
+    fake.compatIssue = { code: "app_too_old", message: "Client protocol is too old" };
+    act(() => root.render(<ConnectionPill />));
+    const el = pill();
+    expect(el).not.toBeNull();
+    expect(el.getAttribute("data-compat-issue")).toBe("app_too_old");
+    expect(el.textContent).toBe("需要刷新页面 · 点击重载");
+    expect(el.title).toBe("Client protocol is too old");
+    const dot = el.querySelector("span[aria-hidden]") as HTMLElement;
+    expect(dot.className).toContain("bg-orange");
+    act(() => el.click());
+    expect(fake.reloadClearingShell).toHaveBeenCalledTimes(1);
+    expect(fake.navigate).not.toHaveBeenCalled();
+  });
+
+  it("renders a persistent clickable update pill on hub_too_old and opens Hub update settings", () => {
+    fake.compatIssue = { code: "hub_too_old", message: "Server protocol is too old" };
+    act(() => root.render(<ConnectionPill />));
+    const el = pill();
+    expect(el).not.toBeNull();
+    expect(el.getAttribute("data-compat-issue")).toBe("hub_too_old");
+    expect(el.textContent).toBe("Persona 服务器版本过旧 · 去更新");
+    expect(el.title).toBe("Server protocol is too old");
+    const dot = el.querySelector("span[aria-hidden]") as HTMLElement;
+    expect(dot.className).toContain("bg-red");
+    act(() => el.click());
+    expect(fake.navigate).toHaveBeenCalledWith("/settings?tab=hub");
+    expect(fake.reloadClearingShell).not.toHaveBeenCalled();
+  });
+
+  it("localizes compatibility recovery pills cleanly in en, zh-Hans, and ja", async () => {
+    for (const [lang, appLabel, hubLabel] of [
+      ["en", "Refresh required · Reload", "Persona server is too old · Update"],
+      ["zh-Hans", "需要刷新页面 · 点击重载", "Persona 服务器版本过旧 · 去更新"],
+      ["ja", "ページが古くなっています · 再読み込み", "Persona サーバーが古すぎます · 更新"],
+    ] as const) {
+      await initI18n(lang);
+      const reload = vi.fn();
+      const openSettings = vi.fn();
+      act(() => root.render(
+        <ConnectionPill deps={{ compatIssue: { code: "app_too_old", message: "" }, reloadClearingShell: reload, openHubSettings: openSettings }} />,
+      ));
+      expect(pill().textContent).toBe(appLabel);
+      expect(pill().textContent).not.toContain("lib-connection.");
+      act(() => pill().click());
+      expect(reload).toHaveBeenCalledTimes(1);
+
+      act(() => root.render(
+        <ConnectionPill deps={{ compatIssue: { code: "hub_too_old", message: "" }, reloadClearingShell: reload, openHubSettings: openSettings }} />,
+      ));
+      expect(pill().textContent).toBe(hubLabel);
+      expect(pill().textContent).not.toContain("lib-connection.");
+      act(() => pill().click());
+      expect(openSettings).toHaveBeenCalledTimes(1);
+    }
   });
 });
 

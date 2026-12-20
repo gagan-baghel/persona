@@ -819,7 +819,7 @@ func (h *Manager) startExtensionNode(ctx context.Context, p *extension.Extension
 		keep = extension.KeepLease
 	}
 	start := proto.PluginNodeStart{ID: proto.PluginNodeExtensionID(id), StorageID: proto.PluginNodeStorageID(p.Record.StorageID), Revision: extensionNodeRevision(p), Name: p.Manifest.Name, Version: p.Record.Version, Command: cmd, Args: n.Args, Env: n.Env,
-		RPC: n.SpeaksRPC(), HTTP: n.HTTP, Keep: keep, LeaseSeconds: int(extensionLease / time.Second), Init: proto.PluginNodeInitPayload(init)}
+		RPC: n.SpeaksRPC(), HTTP: n.HTTP, AgentRuntimes: n.Permissions.AgentRuntimes, Keep: keep, LeaseSeconds: int(extensionLease / time.Second), Init: proto.PluginNodeInitPayload(init)}
 	granted := h.leaseNow().Add(extensionLease)
 	if err := m.call(ctx, "plugin.node.start", start, &st); err != nil {
 		st.Version = p.Record.Version

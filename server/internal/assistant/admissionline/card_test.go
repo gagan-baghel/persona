@@ -159,6 +159,61 @@ func TestAdmissionChangeCardLines(t *testing.T) {
 	}
 }
 
+func TestAdmissionChangeCardSessionMemory(t *testing.T) {
+	const sameLines = "No line changes its value; only the way the setting is written does"
+	for _, tc := range []struct {
+		name, before, after, want string
+	}{
+		{
+			name: "global only", before: `{}`, after: `{"session_memory_bytes":4294967296}`,
+			want: "Estimated memory reserved for one coding session, every computer: light 1.0 GiB, standard 2.5 GiB, heavy at least 6.0 GiB (default) → 4.0 GiB (heavy work still uses at least 6.0 GiB)",
+		},
+		{
+			name: "machine only", before: `{}`, after: `{"machines":{"worker":{"session_memory_bytes":5368709120}}}`,
+			want: "Estimated memory reserved for one coding session, worker: light 1.0 GiB, standard 2.5 GiB, heavy at least 6.0 GiB (default) → 5.0 GiB (heavy work still uses at least 6.0 GiB)",
+		},
+		{
+			name:   "remove machine override falls back to global",
+			before: `{"session_memory_bytes":3221225472,"machines":{"worker":{"session_memory_bytes":5368709120}}}`,
+			after:  `{"session_memory_bytes":3221225472}`,
+			want:   "Estimated memory reserved for one coding session, worker: 5.0 GiB (heavy work still uses at least 6.0 GiB) → 3.0 GiB (heavy work still uses at least 6.0 GiB) (the line for every computer)",
+		},
+		{
+			name: "at the heavy floor adds no caveat", before: `{}`, after: `{"session_memory_bytes":6442450944}`,
+			want: "→ 6.0 GiB",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines := admissionCardFor(t, i18n.En, tc.before, tc.after, "")
+			got := strings.Join(lines[1:], "\n")
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("card does not show %q:\n%s", tc.want, got)
+			}
+			if strings.Contains(got, sameLines) {
+				t.Fatalf("a real session-budget change was collapsed into same_lines:\n%s", got)
+			}
+		})
+	}
+
+	after := `{"session_memory_bytes":4294967296,"machines":{"worker":{"session_memory_bytes":5368709120}}}`
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		got := strings.Join(admissionCardFor(t, lang, `{}`, after, ""), "\n")
+		if strings.ContainsAny(got, "{}") || strings.Contains(got, "assistant-settings_tool.") {
+			t.Fatalf("locale %s has an unfinished session-memory row:\n%s", lang, got)
+		}
+		wantFloor := i18n.T(lang, "assistant-settings_tool.admission_session_memory_heavy_floor", i18n.Args{
+			"value": HumanBytes(4 * 1024 * 1024 * 1024), "floor": HumanBytes(SessionMemoryHeavyBytes),
+		})
+		if !strings.Contains(got, wantFloor) {
+			t.Fatalf("locale %s does not explain the heavy-work floor %q:\n%s", lang, wantFloor, got)
+		}
+	}
+	atFloor := strings.Join(admissionCardFor(t, i18n.En, `{}`, `{"session_memory_bytes":6442450944}`, "")[1:], "\n")
+	if strings.Contains(atFloor, "heavy work still uses") {
+		t.Fatalf("a value at the heavy floor must not add the lower-override caveat:\n%s", atFloor)
+	}
+}
+
 // A name is one row's label and nothing more: a line break inside a computer, direction, project, group or launcher
 // name cannot start a row of its own on the card the user approves.
 func TestAdmissionChangeCardKeepsNamesOnTheirRow(t *testing.T) {

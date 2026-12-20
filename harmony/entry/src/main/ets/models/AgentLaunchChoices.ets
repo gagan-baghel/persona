@@ -1,11 +1,20 @@
 import { catalogModelName } from '../core/ModelDisplay';
 import { normalizeDirectoryInput } from '../core/NewAgentStart';
 import { launcherModelLabel } from '../core/ModelLabel';
+import {
+  CLAUDE_EFFORT_LEVELS,
+  DRIVER_FAMILY_CODEX,
+  DRIVER_FAMILY_TRAEX,
+  extractDriverDescriptor,
+  resolveDriver,
+  resolveDriverDisplayTitle
+} from '../core/DriverDescriptor';
+import type { DriverDescriptorWire } from '../core/DriverDescriptor';
 import type { ClientModel } from './ClientModel';
 import type { HttpFailure } from '../platform/HubTransport';
 import { Wire } from './Wire';
 
-const START_EFFORTS: string[] = ['low','medium','high','xhigh','max'];
+const START_EFFORTS: string[] = CLAUDE_EFFORT_LEVELS.slice();
 
 export function typedAgentDirectory(input:string,current:string):string {
   const path = normalizeDirectoryInput(input);
@@ -40,30 +49,16 @@ export class LaunchChoice {
     this.id = id; this.title = title; this.detail = detail; this.disabled = disabled; this.description = description; this.isDefault = isDefault;
   }
 }
-export function builtinLauncherTitle(name: string, displayName: string = ''): string {
-  const custom = displayName.trim();
-  const key = name.trim().toLowerCase();
-  if (custom && custom.toLowerCase() !== key) {
-    if (!(key === 'traex' || key === 'traecli' || key === 'trae-cli') ||
-      !['traex', 'traecli', 'trae cli', 'trae-cli'].includes(custom.toLowerCase())) {
-      return custom;
-    }
-  }
-  switch (key) {
-    case 'claude': return 'Claude Code';
-    case 'codex': return 'Codex';
-    case 'claude-desktop': return 'Claude Desktop';
-    case 'codex-app': return 'Codex App';
-    case 'traex':
-    case 'traecli':
-    case 'trae-cli':
-      return 'TRAE CLI';
-    case 'agy': return 'Antigravity CLI';
-    case 'omp': return 'Oh My Pi';
-    case 'cursor': return 'Cursor';
-    case 'gemini': return 'Gemini CLI';
-    default: return custom || name;
-  }
+export function builtinLauncherTitle(
+  name: string,
+  displayName: string = '',
+  descriptor?: DriverDescriptorWire | Record<string, Object>
+): string {
+  return resolveDriverDisplayTitle({
+    launcher: name,
+    displayName,
+    driver: descriptor
+  }, 'launcher');
 }
 
 export function launchModelName(id: string, name: string): string {
@@ -303,7 +298,14 @@ export class AgentLaunchChoices {
         encodeURIComponent(launcher) + '/models?purpose=agent.new' + (refresh ? '&refresh=1' : ''));
       if (!valid()) return;
       this.locked = Wire.text(value,'locked');
-      this.acceptsTypedModel = !this.locked && ['claude','codex','pi','cursor','agy'].includes(Wire.text(value,'agent'));
+      const modelDriver = extractDriverDescriptor(value);
+      const modelPolicy = Wire.text(value, 'model_policy').trim().toLowerCase();
+      const agent = Wire.text(value, 'agent');
+      this.acceptsTypedModel = !this.locked && (
+        modelPolicy === 'passthrough' ||
+        (modelDriver ? (modelDriver.behaviors?.model_catalog === true || modelDriver.uses?.model_discovery === true) : false) ||
+        ['claude','codex','pi','cursor','agy'].includes(agent)
+      );
       this.modelData = Wire.rows(value,'models').filter((v:Record<string,Object>) => !!Wire.text(v,'id'));
       // Follow Default ("") stays first in the picker, while concrete default models (id !== "default")
       // remain individually pickable so users can pin a specific model across launcher default changes (#18912).
@@ -368,9 +370,17 @@ export class AgentLaunchChoices {
   }
   startEfforts(launcher: Record<string,Object>): string[] {
     const runtime = Wire.text(launcher,'agent_type') || Wire.text(launcher,'agent');
-    if (startsNativeOmp(launcher) || runtime === 'traex' && ['', 'zshrc'].includes(Wire.text(launcher,'source'))) return [];
-    if (Wire.text(launcher,'agent') === 'codex' && Wire.strings(launcher,'permission_modes').length === 0) return [];
+    const driver = extractDriverDescriptor(launcher);
+    const resolved = resolveDriver({ agent: runtime, launcher: Wire.text(launcher, 'name'), driver });
+    if (startsNativeOmp(launcher) || resolved.family === DRIVER_FAMILY_TRAEX && ['', 'zshrc'].includes(Wire.text(launcher,'source'))) return [];
+    if (resolved.family === DRIVER_FAMILY_CODEX && Wire.strings(launcher,'permission_modes').length === 0) return [];
     if (this.effortListKnown) return this.effortNames;
+    if (driver) {
+      if (resolved.effortLevels.length > 0) {
+        return START_EFFORTS.filter((level: string) => (resolved.effortLevels as readonly string[]).includes(level));
+      }
+      return [];
+    }
     return providerStartModes(launcher) ? [] : START_EFFORTS;
   }
 }

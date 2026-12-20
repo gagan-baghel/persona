@@ -15,7 +15,6 @@ import (
 	"unicode"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -862,7 +861,7 @@ func (e *Executor) prepare(ctx context.Context) taskworkspace.Record {
 		if stage, code := e.prepareRepository(ctx, r); code != "" {
 			rec := e.fail(code, stage, r.RepoID, r.Path)
 			if code == "local_objects_missing" {
-				rec.Error.Reason = i18n.T(i18n.From(ctx), "task-workspaces.local_objects_missing")
+				rec.Error.Reason = e.localObjectsMissingReason(ctx, r)
 			}
 			return rec
 		}

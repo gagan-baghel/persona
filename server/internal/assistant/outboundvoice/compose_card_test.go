@@ -289,8 +289,20 @@ func TestFormatAsyncPendingMessageSendJSONAndOptionHelpers(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &parsed); err != nil {
 		t.Fatalf("invalid pending JSON %q: %v", raw, err)
 	}
-	if parsed["pending"] != true || parsed["pending_action_id"] != "ix_abc123" || parsed["status"] != "pending_approval" {
+	if parsed["pending"] != true || parsed["interaction_id"] != "ix_abc123" || parsed["pending_action_id"] != "ix_abc123" || parsed["status"] != "pending_approval" {
 		t.Fatalf("unexpected async pending payload: %+v", parsed)
+	}
+	if msg, _ := parsed["message"].(string); !strings.Contains(msg, "ask_user_withdraw") {
+		t.Fatalf("async pending message missing ask_user_withdraw: %q", msg)
+	}
+
+	rawCoal := FormatCoalescedPendingMessageSendJSON("ix_coal99")
+	var parsedCoal map[string]any
+	if err := json.Unmarshal([]byte(rawCoal), &parsedCoal); err != nil {
+		t.Fatalf("invalid coalesced JSON %q: %v", rawCoal, err)
+	}
+	if parsedCoal["pending"] != true || parsedCoal["coalesced"] != true || parsedCoal["interaction_id"] != "ix_coal99" || parsedCoal["pending_action_id"] != "ix_coal99" || parsedCoal["status"] != "pending_approval" {
+		t.Fatalf("unexpected coalesced pending payload: %+v", parsedCoal)
 	}
 
 	errInvalid := errors.New("invalid sender")

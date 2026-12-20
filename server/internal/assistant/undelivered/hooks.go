@@ -40,7 +40,8 @@ func (c *Component) DropKeptOf(sid, id string) bool { return c.undeliveredDrop(s
 
 // DeliverKeptNow makes one try of kept message k, as a pass does, and says whether its outcome is in doubt.
 func (c *Component) DeliverKeptNow(ctx context.Context, k KeptMessage) (doubt bool, err error) {
-	return c.deliverKept(ctx, k)
+	doubt, _, err = c.deliverKept(ctx, k)
+	return doubt, err
 }
 
 // KeptSignedOutErr is the error a try of a message from a signed-out device ends with.

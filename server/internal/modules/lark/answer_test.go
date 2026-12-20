@@ -29,13 +29,13 @@ func cardTags(t *testing.T, c botAnswerCard) ([]string, string) {
 }
 
 func TestAnswerCards(t *testing.T) {
-	if got := answerCards(i18n.ZhHans, nil, "# 标题\n正文", true, []string{"step"}, "foot"); got != nil {
+	if got := answerCards(t.Context(), i18n.ZhHans, nil, "# 标题\n正文", true, []string{"step"}, "foot", nil, nil); got != nil {
 		t.Fatalf("quiet: %v", got)
 	}
 
 	const foot = "FOOT-MARK"
 	long := "# 长\n" + strings.Repeat("## 节\n"+strings.Repeat("字", 3000)+"\n", 4)
-	cards := answerCards(i18n.ZhHans, nil, long, false, []string{"运行 · ls"}, foot)
+	cards := answerCards(t.Context(), i18n.ZhHans, nil, long, false, []string{"运行 · ls"}, foot, nil, nil)
 	if len(cards) < 2 {
 		t.Fatalf("%d cards", len(cards))
 	}
@@ -53,7 +53,7 @@ func TestAnswerCards(t *testing.T) {
 		}
 	}
 
-	cards = answerCards(i18n.ZhHans, nil, "正文", false, nil, foot)
+	cards = answerCards(t.Context(), i18n.ZhHans, nil, "正文", false, nil, foot, nil, nil)
 	tags, js := cardTags(t, cards[0])
 	if len(cards) != 1 || strings.Contains(js, "collapsible_panel") || strings.Count(js, foot) != 1 {
 		t.Fatalf("steps nil: tags %v", tags)
@@ -65,7 +65,7 @@ func TestAnswerCardsPanelBudget(t *testing.T) {
 	// '<' expands to "&#60;" in card Markdown, packing the first card's answer near its byte budget.
 	packed := "# H\n" + strings.Repeat("<", 2400) + strings.Repeat("字", 3600)
 	t.Run("pathological on packed card", func(t *testing.T) {
-		cards := answerCards(i18n.ZhHans, nil, packed, false, pathologicalSteps(40), "FOOT-MARK")
+		cards := answerCards(t.Context(), i18n.ZhHans, nil, packed, false, pathologicalSteps(40), "FOOT-MARK", nil, nil)
 		for i, ac := range cards {
 			if n := len(ac.card.JSON()); n > answerCardMaxBytes {
 				t.Fatalf("card %d is %d JSON bytes, want <= %d", i, n, answerCardMaxBytes)
@@ -85,13 +85,13 @@ func TestAnswerCardsPanelBudget(t *testing.T) {
 		}
 	})
 	t.Run("empty steps no panel", func(t *testing.T) {
-		js := answerCards(i18n.ZhHans, nil, packed, false, []string{}, "FOOT-MARK")[0].card.JSON()
+		js := answerCards(t.Context(), i18n.ZhHans, nil, packed, false, []string{}, "FOOT-MARK", nil, nil)[0].card.JSON()
 		if len(js) > answerCardMaxBytes || strings.Contains(js, "collapsible_panel") {
 			t.Fatalf("empty steps rendered a panel or card over budget: %d bytes", len(js))
 		}
 	})
 	t.Run("short line unchanged", func(t *testing.T) {
-		js := answerCards(i18n.ZhHans, nil, "正文内容", false, []string{"STEP-PLAIN-MARK `ls`"}, "FOOT-MARK")[0].card.JSON()
+		js := answerCards(t.Context(), i18n.ZhHans, nil, "正文内容", false, []string{"STEP-PLAIN-MARK `ls`"}, "FOOT-MARK", nil, nil)[0].card.JSON()
 		if !strings.Contains(js, "- STEP-PLAIN-MARK `ls`") || len(js) > answerCardMaxBytes {
 			t.Fatalf("short panel changed or card over budget: %s", js)
 		}
@@ -118,7 +118,7 @@ func TestAnswerCardsWriteChartsAsNumbersBeforeCutting(t *testing.T) {
 		{"across the cut", strings.Repeat("说", botAnswerPiece-100) + "\n\n" + across + "\n\n后面的话", "近 7 天步数", "8,007"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cards := answerCards(i18n.ZhHans, nil, tc.answer, false, nil, "FOOT")
+			cards := answerCards(t.Context(), i18n.ZhHans, nil, tc.answer, false, nil, "FOOT", nil, nil)
 			var all string
 			for i, c := range cards {
 				_, js := cardTags(t, c)

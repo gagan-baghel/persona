@@ -3,7 +3,7 @@
   "cases": [
     {
       "name": "persona_conversations_and_quiet_tasks",
-      "description": "Two cards on one Persona conversation count twice, including its form. Its approval display copy adds nothing. A quiet task's untold card counts once. The ordinary worker and the sessionless card belong to Agents.",
+      "description": "Two cards on one Persona conversation count twice, including its form. Its approval display copy adds nothing. A quiet task's untold card counts once. The ordinary worker belongs to Agents only. The sessionless owner card also homes to the main Persona conversation's Needs-you entry (D18) while staying in the Agents badge.",
       "input": {
         "sessions": [
           {"machine_id": "studio", "session_id": "persona", "assistant": true},
@@ -20,7 +20,21 @@
           {"id": "ix-copy", "machine_id": "studio", "session_id": "persona-main", "kind": "permission", "mirror_of": "ix-permission", "created_at": "2026-11-25T09:05:00Z"}
         ]
       },
-      "expected": {"card_ids": ["ix-permission", "ix-form", "ix-quiet"]}
+      "expected": {"card_ids": ["ix-permission", "ix-form", "ix-quiet", "ix-sessionless"]}
+    },
+    {
+      "name": "sessionless_owner_card_homes_to_main_conversation",
+      "description": "A card with no asking session that the owner must answer (a connector approval or a script ask) is counted on the main Persona conversation even with no Persona agent in the inventory; an assistant- or supervisor-held sessionless card and a display copy are excluded. It still also counts on the Agents badge.",
+      "input": {
+        "sessions": [],
+        "interactions": [
+          {"id": "ix-approval", "machine_id": "studio", "kind": "permission", "decision_class": "outward", "outward_write": true, "created_at": "2026-11-25T09:10:00Z"},
+          {"id": "ix-ask", "machine_id": "studio", "kind": "question", "created_at": "2026-11-25T09:11:00Z"},
+          {"id": "ix-supervisor", "machine_id": "studio", "kind": "permission", "delegating": true, "created_at": "2026-11-25T09:12:00Z"},
+          {"id": "ix-copy", "machine_id": "studio", "kind": "permission", "mirror_of": "ix-approval", "created_at": "2026-11-25T09:13:00Z"}
+        ]
+      },
+      "expected": {"card_ids": ["ix-approval", "ix-ask"]}
     },
     {
       "name": "excluded_cards_leave_a_known_zero",

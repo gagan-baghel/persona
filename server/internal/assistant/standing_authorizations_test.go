@@ -173,6 +173,8 @@ func TestStandingAuthorizationStaleApprovalCannotRestoreRevocation(t *testing.T)
 
 func TestStandingAuthorizationConflictReportsDefinitelyNotApplied(t *testing.T) {
 	ctx, s := context.Background(), newServiceOn(t, newFakeHub().withMachine(), taskRecoveryDatabase(t))
+	// main-1 is listed, so its card is the prepared approval whose stale Allow answers 410 (#35410), not a one-shot ask.
+	s.hub.(*fakeHub).setSessions("server", proto.Session{MachineID: "server", SessionID: "main-1", Assistant: true})
 	before, pending := seedPendingStandingSecondGrant(t, s)
 	var setting ownSetting
 	for _, o := range s.ownSettings(t.Context()) {
@@ -192,9 +194,8 @@ func TestStandingAuthorizationConflictReportsDefinitelyNotApplied(t *testing.T) 
 	if w := serve(s, "DELETE", "/api/v1/assistant/standing-authorizations/"+before.Authorizations[0].ID, ""); w.Code != 200 {
 		t.Fatalf("revoke while the card waits: %d %s", w.Code, w.Body)
 	}
-	allow := true
-	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); err != nil {
-		t.Fatal(err)
+	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: new(true)})}); !errors.Is(err, errNotPending) {
+		t.Fatalf("stale standing resolve err = %v, want errNotPending", err)
 	}
 	if got := recvWithin(t, done, 5*time.Second, "the stale standing authorization approval did not finish"); got.isErr || !strings.Contains(got.text, "Nothing was applied") || strings.Contains(got.text, "uncertain") {
 		t.Fatalf("stale standing authorization outcome = %+v", got)

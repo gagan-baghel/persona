@@ -316,7 +316,7 @@ func (h *Hub) serveHTTP(ctx context.Context) error {
 		h.shutdown = newShutdownBudget(h.cfg)
 		defer h.shutdown.close()
 	}
-	h.tunnel.graceful.Store(true)
+	h.tunnel.Graceful.Store(true)
 	var servers []*http.Server
 	var listeners []net.Listener
 	if h.public.listener != nil {
@@ -517,7 +517,7 @@ func (n *handshakeNoise) Write(p []byte) (int, error) {
 	}
 	n.mu.Unlock()
 	if count > 0 {
-		n.logf("tls: %d failed handshakes since %s (scanners, or a client with an old pin)", count, since.Format(time.TimeOnly))
+		n.logf("INFO tls: %d failed handshakes since %s (scanners, or a client with an old pin)", count, since.Format(time.TimeOnly))
 	}
 	return len(p), nil
 }

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
@@ -301,10 +302,10 @@ func (h *Hub) lookupToken(ctx context.Context, tok string) (principal, bool, err
 }
 
 func (h *Hub) touchDeviceToken(id string) {
-	if !h.quiesce.begin() {
+	store, tokens := h.store, &h.devtok
+	if store == nil || !h.quiesce.begin() {
 		return
 	}
-	tokens := &h.devtok
 	tokens.mu.Lock()
 	if tokens.isRevoked(id) || time.Since(tokens.touched[id]) <= 5*time.Minute {
 		tokens.mu.Unlock()
@@ -333,7 +334,7 @@ func (h *Hub) touchDeviceToken(id string) {
 		defer h.quiesce.end()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = h.store.TouchDeviceToken(ctx, id)
+		_ = store.TouchDeviceToken(ctx, id)
 	}()
 }
 
@@ -517,6 +518,12 @@ func (h *Hub) tokenRoutes(api *http.ServeMux) {
 		writeJSON(w, resp)
 	})
 	api.HandleFunc("GET /api/v1/auth/tokens", func(w http.ResponseWriter, r *http.Request) {
+		// A protocol-rejected device may only learn its own credential id so it can sign out.
+		// Returning the full list here would expose every device on the account during recovery.
+		if compat.RecoverySelfList(r.Context()) {
+			writeJSON(w, map[string]string{"current": principalOf(r.Context()).ID})
+			return
+		}
 		list := []db.DeviceToken{}
 		if h.store != nil {
 			var err error

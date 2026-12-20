@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -90,6 +91,42 @@ class VoicePageTest {
         advanceUntilIdle()
         assertEquals("重试 reads it again", VoiceSetup.Ready("deep"), page.state.value.setup)
         assertNotNull(page.session.value)
+        page.close()
+    }
+
+    @Test fun changingVoiceKeepsTheMicrophoneMutedOnlyForThisCall() = runTest {
+        val page = page()
+        page.begin()
+        advanceUntilIdle()
+        extensions.extension.onOpen()
+        extensions.extension.onText(Ready)
+        page.session.value!!.setMuted(true)
+
+        val speech = ByteArray(640) { if (it % 2 == 0) 0 else 8 }
+        fun speak(): ByteArray {
+            audios.last().listener!!.onFrame(speech.copyOf(), speech.size, 2048f / 6000)
+            return extensions.socket.frames.last()
+        }
+
+        fun firstFrame(): ByteArray {
+            extensions.extension.onOpen()
+            extensions.extension.onText(Ready)
+            return speak()
+        }
+
+        page.pickVoice("soft")
+        assertArrayEquals(ByteArray(speech.size), firstFrame())
+        assertTrue(page.session.value!!.state.value.muted)
+        page.pickVoice("calm")
+        page.pickVoice("soft") // Still connecting when the voice changes again.
+        assertArrayEquals(ByteArray(speech.size), firstFrame())
+        page.session.value!!.setMuted(false)
+        assertArrayEquals(speech, speak())
+
+        page.session.value!!.setMuted(true)
+        page.begin()
+        advanceUntilIdle()
+        assertArrayEquals(speech, firstFrame())
         page.close()
     }
 

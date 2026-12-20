@@ -172,6 +172,52 @@ data class CoreTaskIdle(
     val since: String? = null,
 )
 
+/**
+ * The task's priority level. The todos.priority column stores only the empty string (the normal default), high or low
+ * (constraint todos_priority_known); the write parser also accepts the explicit alias normal and folds it to the
+ * empty string. The projection maps the empty stored value to the zero value so the field is omitted, and maps a
+ * literal historical normal to this member. Values outside the closed set are not forged into a known priority; a
+ * decoder keeps the raw string and counts it as unknown. A value this app does not know decodes to Unknown with the
+ * raw value, and encodes back as it came.
+ */
+@Serializable(with = CoreTaskPrioritySerializer::class)
+sealed interface CoreTaskPriority {
+    val raw: String
+
+    data object High : CoreTaskPriority { override val raw: String = "high" }
+    data object Normal : CoreTaskPriority { override val raw: String = "normal" }
+    data object Low : CoreTaskPriority { override val raw: String = "low" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : CoreTaskPriority
+
+    companion object {
+        val ALL: List<CoreTaskPriority> = listOf(CoreTaskPriority.High, CoreTaskPriority.Normal, CoreTaskPriority.Low)
+
+        fun of(raw: String): CoreTaskPriority = when (raw) {
+            "high" -> CoreTaskPriority.High
+            "normal" -> CoreTaskPriority.Normal
+            "low" -> CoreTaskPriority.Low
+            else -> CoreTaskPriority.Unknown(raw)
+        }
+    }
+}
+
+object CoreTaskPrioritySerializer : KSerializer<CoreTaskPriority> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.CoreTaskPriority", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): CoreTaskPriority {
+        val raw = decoder.decodeString()
+        val value = CoreTaskPriority.of(raw)
+        if (value is CoreTaskPriority.Unknown) TaskCoreWireDefects.unknownEnum?.invoke("CoreTaskPriority", raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: CoreTaskPriority) {
+        encoder.encodeString(value.raw)
+    }
+}
+
 @Serializable
 data class TaskSummary(
     val id: TaskID,
@@ -225,6 +271,17 @@ data class TaskSummary(
      * Whether the task currently has an open ask awaiting the owner.
      */
     @SerialName("ask_pending") val askPending: Boolean? = null,
+    /**
+     * Whether the task is muted from supervision and digest nudges, aligned with PUT /api/v1/tasks/{id}/quiet and the
+     * committed TaskWritten.Quiet; absent when the task is not quiet.
+     */
+    val quiet: Boolean? = null,
+    /**
+     * The task's priority level; absent when no priority is stored (the normal default is the empty stored value).
+     * The projection maps the stored vocabulary to the closed CoreTaskPriority set instead of passing a bare string
+     * through.
+     */
+    val priority: CoreTaskPriority? = null,
 )
 
 /**
@@ -245,6 +302,65 @@ data class TaskList(
      * Omitted on the last page.
      */
     @SerialName("next_cursor") val nextCursor: TaskPageCursor? = null,
+)
+
+/**
+ * The committed scalar row returned by a Core Task write (POST/PATCH/seen/Inbox commit/external-run), the `task`
+ * member of TaskWriteReply. It is the narrow Core receipt: the rich legacy `/todos` write delta carries additional
+ * personal fields and count deltas. The lifecycle clocks use omitzero, so an absent clock is the zero/cleared state;
+ * the v2 scalars (cancelled_at, due_at, project, priority) are additive and omitted by older managers.
+ */
+@Serializable
+data class TaskWritten(
+    val id: TaskID,
+    val manager: TaskManagerID,
+    val title: TaskTitle,
+    /**
+     * The committed note body; always present, possibly empty.
+     */
+    val notes: String,
+    @SerialName("created_at") val createdAt: String,
+    @SerialName("updated_at") val updatedAt: String,
+    /**
+     * When the task was completed; omitted while open. This omitzero clock is authoritative: an absent value means
+     * cleared.
+     */
+    @SerialName("done_at") val doneAt: String? = null,
+    /**
+     * When the task was last reopened; omitted when never reopened or the zero state.
+     */
+    @SerialName("reopened_at") val reopenedAt: String? = null,
+    /**
+     * When the owner last looked; omitted while unseen.
+     */
+    @SerialName("seen_at") val seenAt: String? = null,
+    /**
+     * When the task was cancelled, normalized with the same boundary rule as TaskSummary: a legacy cancellation whose
+     * own marker was never stored borrows the closed row's done_at. Omitted while open.
+     */
+    @SerialName("cancelled_at") val cancelledAt: String? = null,
+    /**
+     * The task's due moment; omitted when no due time is set. This is the moment scalar, not the personal due_date
+     * day field.
+     */
+    @SerialName("due_at") val dueAt: String? = null,
+    /**
+     * The slug of the project the task belongs to; omitted when it belongs to no project.
+     */
+    val project: String? = null,
+    /**
+     * The closed Core Task priority; omitted for the empty normal default. A newer value decodes to the explicit
+     * unknown case instead of a forged known priority.
+     */
+    val priority: CoreTaskPriority? = null,
+    /**
+     * Whether the task is muted from supervision and digest nudges; always present.
+     */
+    val quiet: Boolean,
+    /**
+     * The bound external run, when one exists.
+     */
+    @SerialName("external_run") val externalRun: TaskExternalRun? = null,
 )
 
 /**

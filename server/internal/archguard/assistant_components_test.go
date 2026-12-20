@@ -96,9 +96,10 @@ var componentHooks = []struct {
 	{"internal/assistant/nodeadapters/hooks.go", 1},
 	// the root's skill import tool tests: the tool's arguments they send and its answer they read (#7891)
 	{"internal/assistant/skillimport/hooks.go", 2},
-	// the root's quick capture tests: a sorting round on a store, a round's batch and the tries a capture gets; the
-	// root's storage checks test: the kinds and statuses a capture may have (#7891)
-	{"internal/assistant/captures/hooks.go", 5},
+	// the root's storage checks test: the kinds and statuses a capture may have (#7891). The sort-round/batch hooks
+	// moved with the write engine to internal/modules/captures behind internal/captureshost in PR-C3 (#35361); the
+	// last root integration tests migrate onto the module in PR-C5.
+	{"internal/assistant/captures/hooks.go", 2},
 	// the root's attention mode tests: the mode's clock, a stored write, the stored mode and one turn of the loop
 	// (#7891)
 	{"internal/assistant/attentionmode/hooks.go", 4},
@@ -122,6 +123,8 @@ var componentHooks = []struct {
 	{"internal/assistant/agentprefs/hooks.go", 8},
 	// the root's card decision tests: a card's scope, tags and expiry, and how long a decision is kept (#7891)
 	{"internal/assistant/entrysources/hooks.go", 2},
+	// the root's finished-push tests: a followed turn's generation and start (#33595)
+	{"internal/assistant/donealert/hooks.go", 2},
 }
 
 const componentHooksHint = "move the test that needs it into the component's own package and delete the hook " +

@@ -2,8 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ChatActionsContext, liveValue, type ChatActions } from "./chat-actions";
 import { t } from "../../i18n";
-import { MessageActions } from "./MessageActions";
-import { moreActions, rewindActions, savePromptActions } from "./ReplyBar";
+import { MessageActions } from "../shell/chat/MessageActions";
+import { moreActions, rewindActions, savePromptActions } from "../shell/chat/ReplyBar";
 import { takeCheckpointTurn } from "../../lib/rewind-checkpoints";
 import { LatestReplyId } from "./latest-message-time";
 

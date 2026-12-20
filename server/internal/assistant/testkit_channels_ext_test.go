@@ -719,11 +719,7 @@ func (st *trustMemStore) ForgetExtensionTrust(_ context.Context, ext string) err
 
 func externalSourceHTTPFixture(t *testing.T) (*Service, *repositorystore.Store) {
 	t.Helper()
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	store := repositorystore.New(database)
 	now := time.Now()
 	if err := store.CreateTodo(t.Context(), db.TodoRow{ID: "todo_source", Title: "Work", CreatedAt: now, UpdatedAt: now}); err != nil {

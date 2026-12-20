@@ -187,8 +187,7 @@ func TestTrackUsageRulesTighten(t *testing.T) {
 		}
 	}
 	// A rule never loosens: allow over a sensitive floor keeps the floor.
-	loose := infoUse{Categories: []string{categoryEmotion}, Known: true, SourceTrack: "qa-k",
-		Rules: []assistantwire.TrackUsageRule{{Scene: "kb_write", Category: "*", Rule: "allow"}}}
+	loose := infoUse{SourceTrack: "qa-k", Rules: []assistantwire.TrackUsageRule{{Scene: "kb_write", Category: "*", Rule: "allow"}}}
 	if got := usage(loose, sceneKBWrite, extensionGrant{}); got != usageDeny {
 		t.Errorf("a looser rule = %v, want deny", got)
 	}

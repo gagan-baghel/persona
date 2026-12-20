@@ -50,7 +50,7 @@ func TestScheduledRoundStartsTheKindItsOwnerGranted(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("the owner's Start: %d %s", w.Code, w.Body)
 	}
-	waitFor(t, "the first task's agent", func() bool { return fakeStarts(g.f) == 1 })
+	waitFor(t, "the first task's agent", func() bool { return startCount(g.f) == 1 })
 	waitFor(t, "the schedule's grant", func() bool {
 		task, _ := taskByID(g.s, "deps")
 		return task.LiveGrant() != nil && slices.Equal(task.StartGrant.Kinds, []string{"box|/code/app|edit"})
@@ -76,7 +76,7 @@ func TestScheduledRoundStartsTheKindItsOwnerGranted(t *testing.T) {
 	if _, out := g.plan(machine, session2, "/wt/app/deps-2"); !strings.Contains(out, "without asking") {
 		t.Fatalf("the granted schedule's clean round waited for Start: %s", out)
 	}
-	waitFor(t, "the second task's agent", func() bool { return fakeStarts(g.f) == 2 })
+	waitFor(t, "the second task's agent", func() bool { return startCount(g.f) == 2 })
 	if _, out := g.plan(machine, session2, "/wt/other/x"); !waitsForStart(out) {
 		t.Fatalf("a kind outside the grant started: %s", out)
 	}
@@ -103,7 +103,7 @@ func TestInventoryCleanupApprovalCannotBeRemembered(t *testing.T) {
 		t.Fatalf("the pending cleanup card offers a future schedule grant: %+v", card.Plan.Tasks[0])
 	}
 	e.must("POST", path+"/start", `{"remember":true,"schedule_grant":true}`)
-	waitFor(t, "the approved cleanup", func() bool { return fakeStarts(g.f) == 1 })
+	waitFor(t, "the approved cleanup", func() bool { return startCount(g.f) == 1 })
 	if kinds := storedTrust(t, g.s.store().(*profileTaskStore).memStore); len(kinds) != 0 {
 		t.Fatalf("an irreversible approval remembered a general rule: %v", kinds)
 	}
@@ -152,8 +152,8 @@ func TestWorkGuideScheduledGrant(t *testing.T) {
 				if !strings.Contains(out, "without asking") {
 					t.Fatal(out)
 				}
-				waitFor(t, "covered dispatch", func() bool { return fakeStarts(g.f) == 1 })
-			} else if !waitsForStart(out) || fakeStarts(g.f) != 0 {
+				waitFor(t, "covered dispatch", func() bool { return startCount(g.f) == 1 })
+			} else if !waitsForStart(out) || startCount(g.f) != 0 {
 				t.Fatalf("expected approval with zero starts: %s", out)
 			}
 		})
@@ -234,7 +234,7 @@ func TestScheduledRoundWithoutTheOwnersGrantWaits(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The grant is added at admission, before the agent starts: once it started, it is settled.
-		waitFor(t, "the task's agent", func() bool { return fakeStarts(g.f) == 1 })
+		waitFor(t, "the task's agent", func() bool { return startCount(g.f) == 1 })
 		if task, _ := taskByID(g.s, "deps"); task.StartGrant != nil {
 			t.Fatalf("a Start after the prompt changed granted the new prompt: %+v", task.StartGrant)
 		}
@@ -247,7 +247,7 @@ func TestScheduledRoundWithoutTheOwnersGrantWaits(t *testing.T) {
 			t.Fatal(err)
 		}
 		// The grant is added at admission, before the agent starts: once it started, it is settled.
-		waitFor(t, "the task's agent", func() bool { return fakeStarts(g.f) == 1 })
+		waitFor(t, "the task's agent", func() bool { return startCount(g.f) == 1 })
 		if task, _ := taskByID(g.s, "deps"); task.StartGrant != nil {
 			t.Fatalf("a Start that is not the owner's granted the schedule: %+v", task.StartGrant)
 		}
@@ -321,7 +321,7 @@ func TestRoundRefusedForItsPreviousRoundsTaskIsRecordedSkipped(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	g.s.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/task-plans/"+planIDPattern.FindString(out)+"/start", strings.NewReader(`{"schedule_grant":true}`)))
-	waitFor(t, "the first round's agent", func() bool { return fakeStarts(g.f) == 1 && len(onlyTodo(g.s).Agents) == 1 })
+	waitFor(t, "the first round's agent", func() bool { return startCount(g.f) == 1 && len(onlyTodo(g.s).Agents) == 1 })
 	g.s.schedule().EndRound(machine, session, "deps")
 
 	machine, session2 := g.round("deps", nil)
@@ -351,7 +351,7 @@ func TestRoundRefusedForItsOwnTaskKeepsItsRun(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	g.s.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/task-plans/"+planIDPattern.FindString(out)+"/start", strings.NewReader(`{"schedule_grant":true}`)))
-	waitFor(t, "the round's agent", func() bool { return fakeStarts(g.f) == 1 && len(onlyTodo(g.s).Agents) == 1 })
+	waitFor(t, "the round's agent", func() bool { return startCount(g.f) == 1 && len(onlyTodo(g.s).Agents) == 1 })
 	if _, err := roundTaskPlan(g, machine, session, "/wt/app/deps-1"); err == nil || !strings.Contains(err.Error(), "matches this request") {
 		t.Fatalf("the round's same task planned again: %v", err)
 	}

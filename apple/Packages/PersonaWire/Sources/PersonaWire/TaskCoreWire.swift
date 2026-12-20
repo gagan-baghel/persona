@@ -240,6 +240,51 @@ public nonisolated struct CoreTaskIdle: Codable, Hashable, Sendable {
     }
 }
 
+/// The task's priority level. The todos.priority column stores only the empty string (the normal default), high or
+/// low (constraint todos_priority_known); the write parser also accepts the explicit alias normal and folds it to the
+/// empty string. The projection maps the empty stored value to the zero value so the field is omitted, and maps a
+/// literal historical normal to this member. Values outside the closed set are not forged into a known priority; a
+/// decoder keeps the raw string and counts it as unknown.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum CoreTaskPriority: Codable, Hashable, Sendable {
+    case high
+    case normal
+    case low
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [CoreTaskPriority] = [.high, .normal, .low]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "high": self = .high
+        case "normal": self = .normal
+        case "low": self = .low
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .high: "high"
+        case .normal: "normal"
+        case .low: "low"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { TaskCoreWireDefects.unknownEnum?("CoreTaskPriority", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
 public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     public var id: TaskID
     public var manager: TaskManagerID
@@ -270,8 +315,15 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     public var effectiveDirectionName: String?
     /// Whether the task currently has an open ask awaiting the owner.
     public var askPending: Bool?
+    /// Whether the task is muted from supervision and digest nudges, aligned with PUT /api/v1/tasks/{id}/quiet and
+    /// the committed TaskWritten.Quiet; absent when the task is not quiet.
+    public var quiet: Bool?
+    /// The task's priority level; absent when no priority is stored (the normal default is the empty stored value).
+    /// The projection maps the stored vocabulary to the closed CoreTaskPriority set instead of passing a bare string
+    /// through.
+    public var priority: CoreTaskPriority?
 
-    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, rolePipeline: RolePipelineSummary? = nil, createdAt: String? = nil, doneAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, project: String? = nil, effectiveDirectionId: ConversationID? = nil, effectiveDirectionName: String? = nil, askPending: Bool? = nil) {
+    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, rolePipeline: RolePipelineSummary? = nil, createdAt: String? = nil, doneAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, project: String? = nil, effectiveDirectionId: ConversationID? = nil, effectiveDirectionName: String? = nil, askPending: Bool? = nil, quiet: Bool? = nil, priority: CoreTaskPriority? = nil) {
         self.id = id
         self.manager = manager
         self.title = title
@@ -288,6 +340,8 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.effectiveDirectionId = effectiveDirectionId
         self.effectiveDirectionName = effectiveDirectionName
         self.askPending = askPending
+        self.quiet = quiet
+        self.priority = priority
     }
 
     enum CodingKeys: String, CodingKey {
@@ -307,6 +361,8 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         case effectiveDirectionId = "effective_direction_id"
         case effectiveDirectionName = "effective_direction_name"
         case askPending = "ask_pending"
+        case quiet
+        case priority
     }
 
     public init(from decoder: Decoder) throws {
@@ -327,6 +383,8 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.effectiveDirectionId = try c.decodeIfPresent(ConversationID.self, forKey: .effectiveDirectionId)
         self.effectiveDirectionName = try c.decodeIfPresent(String.self, forKey: .effectiveDirectionName)
         self.askPending = try c.decodeIfPresent(Bool.self, forKey: .askPending)
+        self.quiet = try c.decodeIfPresent(Bool.self, forKey: .quiet)
+        self.priority = try c.decodeIfPresent(CoreTaskPriority.self, forKey: .priority)
     }
 }
 
@@ -379,6 +437,97 @@ public nonisolated struct TaskList: Codable, Hashable, Sendable {
         self.tasks = try c.decode([TaskSummary].self, forKey: .tasks)
         self.counts = try c.decode(TaskListCounts.self, forKey: .counts)
         self.nextCursor = try c.decodeIfPresent(TaskPageCursor.self, forKey: .nextCursor)
+    }
+}
+
+/// The committed scalar row returned by a Core Task write (POST/PATCH/seen/Inbox commit/external-run), the `task`
+/// member of TaskWriteReply. It is the narrow Core receipt: the rich legacy `/todos` write delta carries additional
+/// personal fields and count deltas. The lifecycle clocks use omitzero, so an absent clock is the zero/cleared state;
+/// the v2 scalars (cancelled_at, due_at, project, priority) are additive and omitted by older managers.
+public nonisolated struct TaskWritten: Codable, Hashable, Sendable {
+    public var id: TaskID
+    public var manager: TaskManagerID
+    public var title: TaskTitle
+    /// The committed note body; always present, possibly empty.
+    public var notes: String
+    public var createdAt: String
+    public var updatedAt: String
+    /// When the task was completed; omitted while open. This omitzero clock is authoritative: an absent value means
+    /// cleared.
+    public var doneAt: String?
+    /// When the task was last reopened; omitted when never reopened or the zero state.
+    public var reopenedAt: String?
+    /// When the owner last looked; omitted while unseen.
+    public var seenAt: String?
+    /// When the task was cancelled, normalized with the same boundary rule as TaskSummary: a legacy cancellation
+    /// whose own marker was never stored borrows the closed row's done_at. Omitted while open.
+    public var cancelledAt: String?
+    /// The task's due moment; omitted when no due time is set. This is the moment scalar, not the personal due_date
+    /// day field.
+    public var dueAt: String?
+    /// The slug of the project the task belongs to; omitted when it belongs to no project.
+    public var project: String?
+    /// The closed Core Task priority; omitted for the empty normal default. A newer value decodes to the explicit
+    /// unknown case instead of a forged known priority.
+    public var priority: CoreTaskPriority?
+    /// Whether the task is muted from supervision and digest nudges; always present.
+    public var quiet: Bool
+    /// The bound external run, when one exists.
+    public var externalRun: TaskExternalRun?
+
+    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), notes: String = "", createdAt: String = "", updatedAt: String = "", doneAt: String? = nil, reopenedAt: String? = nil, seenAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, project: String? = nil, priority: CoreTaskPriority? = nil, quiet: Bool = false, externalRun: TaskExternalRun? = nil) {
+        self.id = id
+        self.manager = manager
+        self.title = title
+        self.notes = notes
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+        self.doneAt = doneAt
+        self.reopenedAt = reopenedAt
+        self.seenAt = seenAt
+        self.cancelledAt = cancelledAt
+        self.dueAt = dueAt
+        self.project = project
+        self.priority = priority
+        self.quiet = quiet
+        self.externalRun = externalRun
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case manager
+        case title
+        case notes
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+        case doneAt = "done_at"
+        case reopenedAt = "reopened_at"
+        case seenAt = "seen_at"
+        case cancelledAt = "cancelled_at"
+        case dueAt = "due_at"
+        case project
+        case priority
+        case quiet
+        case externalRun = "external_run"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(TaskID.self, forKey: .id)
+        self.manager = try c.decode(TaskManagerID.self, forKey: .manager)
+        self.title = try c.decode(TaskTitle.self, forKey: .title)
+        self.notes = try c.decode(String.self, forKey: .notes)
+        self.createdAt = try c.decode(String.self, forKey: .createdAt)
+        self.updatedAt = try c.decode(String.self, forKey: .updatedAt)
+        self.doneAt = try c.decodeIfPresent(String.self, forKey: .doneAt)
+        self.reopenedAt = try c.decodeIfPresent(String.self, forKey: .reopenedAt)
+        self.seenAt = try c.decodeIfPresent(String.self, forKey: .seenAt)
+        self.cancelledAt = try c.decodeIfPresent(String.self, forKey: .cancelledAt)
+        self.dueAt = try c.decodeIfPresent(String.self, forKey: .dueAt)
+        self.project = try c.decodeIfPresent(String.self, forKey: .project)
+        self.priority = try c.decodeIfPresent(CoreTaskPriority.self, forKey: .priority)
+        self.quiet = try c.decode(Bool.self, forKey: .quiet)
+        self.externalRun = try c.decodeIfPresent(TaskExternalRun.self, forKey: .externalRun)
     }
 }
 

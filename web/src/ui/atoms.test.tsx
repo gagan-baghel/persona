@@ -163,7 +163,8 @@ describe("dialog", () => {
   it("is a column on a wide screen too, no taller than the room under its 12vh and above the pb-8", () => {
     const html = renderDialog(<button type="button">启动</button>);
     expect(html).toMatch(/role="dialog"[^>]*class="flex max-h-\[calc\(88vh-\(--spacing\(8\)\)\)\] [^"]*flex-col/);
-    expect(html).toContain("pt-[12vh] pb-8");
+    // 12vh, or below the macOS titlebar strip on a window short enough for 12vh to reach it
+    expect(html).toContain("pt-[max(12vh,calc(var(--mac-titlebar-inset)+(--spacing(2))))] pb-8");
   });
 });
 

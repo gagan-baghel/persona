@@ -9,6 +9,8 @@ struct ModelSwitchAllView: View {
     var model: ModelSwitchAllModel
     @State private var conversationsExpanded = false
     @State private var skippedExpanded = false
+    /// False once the page is gone: an Apply that answers after that keeps its result but must not dismiss again.
+    @State private var visible = false
 
     var body: some View {
         SettingsForm {
@@ -26,11 +28,15 @@ struct ModelSwitchAllView: View {
                 }
             }
             if model.sources != nil {
-                modeAndSourcesSection
-                if !model.isBalanced && model.selectedSource != nil {
-                    singleSourceDetailSection
+                // Locked while Apply is in flight: the write already carries this choice (#33872 review).
+                Group {
+                    modeAndSourcesSection
+                    if !model.isBalanced && model.selectedSource != nil {
+                        singleSourceDetailSection
+                    }
+                    optionsSection
                 }
-                optionsSection
+                .disabled(model.choicesLocked)
             }
             if let across = model.across {
                 acrossAgentsSection(across)
@@ -57,7 +63,11 @@ struct ModelSwitchAllView: View {
         .task {
             await model.loadAll()
         }
+        .onAppear {
+            visible = true
+        }
         .onDisappear {
+            visible = false
             model.close()
         }
         .sheet(isPresented: pinDraftPresented) {
@@ -627,7 +637,7 @@ struct ModelSwitchAllView: View {
                     Task {
                         if await model.runApply() {
                             Haptics.success()
-                            dismiss()
+                            if visible { dismiss() }
                         } else {
                             Haptics.error()
                         }

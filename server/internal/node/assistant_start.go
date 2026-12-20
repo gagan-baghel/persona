@@ -247,9 +247,14 @@ func (n *Node) spawnAssistantWith(id, cwd, launcher string, resume, spare bool, 
 			return nil, errGuestAgent
 		}
 	}
+	if agent == traexAgent {
+		// The main-repo TRAE app-server launch is retired; active TRAE runs on the runtime/remote-driver extension.
+		// Refuse instead of falling through to the Claude spawner, which would start the wrong agent on this id.
+		return nil, unsupportedAgentTypeError(traexAgent)
+	}
 	if rt, ok := runnerRuntimes[agent].(codexRunner); ok {
-		// Codex and the TRAE CLI run their app-server through their runtime adapter, hosted in a runner with runner
-		// hosting on (sessionhost_codex.go).
+		// Codex runs its app-server through its runtime adapter, hosted in a runner with runner hosting on
+		// (sessionhost_codex.go).
 		return rt.spawn(n, id, cwd, launcher, resume, spare, "", options...)
 	}
 	if id == "" {
@@ -436,7 +441,7 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	if err := n.prepareAssistantCwd(cwd, execution.Strict); err != nil {
 		return nil, err
 	}
-	catalog := n.launchCatalog(startCtx, id, cwd, round.toolSet, isGuest)
+	catalog := n.launchCatalog(startCtx, id, cwd, round.toolSet, isGuest, !isGuest && !execution.TurnResumeToolsDisabled)
 	guest := isGuest // a guest, a meeting's room too (assistant_guest.go)
 	var writePolicy proto.AssistantWriteBoundary
 	if !guest {
@@ -731,12 +736,10 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	if tui {
 		p.mode, p.effort = tuiMode, tuiEffort // its start flags: nothing to set by control request (syncAssistantModes)
 	}
-	p.owner.Bind(n)
+	n.bindOwner(p)
 	liveAssistants.Store(p, struct{}{})
 	if !spare {
-		n.mu.Lock()
-		n.processes.Register(id, "", p)
-		n.mu.Unlock()
+		n.publishSession(p)
 		if !guest { // so a node started afresh still knows a protected main one (write_boundary_starts.go)
 			n.recordWriteBoundaryStart(id, execution.IsMain, execution.Origin == originInbox, writePolicy)
 		}
@@ -872,9 +875,7 @@ func (n *Node) watchClaudeExit(p *assistantProc, cmd *exec.Cmd, cacheProxy assis
 	releaseGates()
 	liveAssistants.Delete(p)
 	close(p.exited)
-	if n.keeper != nil {
-		n.keeper.forget(p) // kept by a handover while its group was being swept
-	}
+	n.retireAuthority(true, p, false) // kept by a handover while its group was being swept
 	if wasSpare {
 		return
 	}

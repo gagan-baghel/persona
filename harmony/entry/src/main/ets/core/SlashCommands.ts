@@ -1,5 +1,5 @@
 // The composer's "/" list for a conversation, as the web composer offers it (web/src/lib/composer-commands.ts
-// agentCommands, web/src/views/chat/Composer.tsx AGENT_COMMANDS): /model and /switch open the model menu, /btw asks on
+// agentCommands, web/src/views/shell/chat/Composer.tsx AGENT_COMMANDS): /model and /switch open the model menu, /btw asks on
 // the side, /permissions opens the permission menu, /clear clears an idle terminal Agent's context after a
 // confirmation (POST /api/v1/sessions/{mid}/{sid}/clear), and /compact, /context and /loop are the Agent's own
 // commands, put in the box to send as they are.

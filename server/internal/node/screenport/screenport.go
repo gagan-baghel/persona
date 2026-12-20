@@ -5,6 +5,8 @@
 // persona_core_only) provides none, and a live screen runs as the plain relayed stream it already uses when the phone
 // asks for no session; so does a node whose hub announced the module switched off (moduleswitch.FromFeatures), from
 // then on. It is its own package so that the composition root need not import internal/node.
+//
+//persona:layer library
 package screenport
 
 import (

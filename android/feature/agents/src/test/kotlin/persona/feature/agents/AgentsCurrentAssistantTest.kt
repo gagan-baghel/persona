@@ -2,12 +2,9 @@ package persona.feature.agents
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performScrollToKey
-import androidx.compose.ui.test.performTextInput
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
@@ -200,14 +197,11 @@ class AgentsCurrentAssistantTest {
             lastSeen = java.time.Instant.now().minusSeconds(3 * 3600).toString()), "assistant")
         // Nothing of another group's here either (its agents are on every assistant's list).
         val model = model(only = { it.machineId != "far~g0123abcd" })
-        var todos by androidx.compose.runtime.mutableStateOf(false)
         AssistantManagerChoice.choose("hub", "m-3", "assistant")
         rule.setContent {
             PersonaTheme(darkTheme = false, reduceMotion = true) {
                 CompositionLocalProvider(LocalManagerRoster provides away) {
-                    if (todos) TodosScreen(emptyList(), emptyList(), null, onBack = null, onOpenTodo = {},
-                        assistant = persona.core.designsystem.currentAssistant())
-                    else AgentsScreen(model, Nowhere, AgentsMetadata())
+                    AgentsScreen(model, Nowhere, AgentsMetadata())
                 }
             }
         }
@@ -219,15 +213,6 @@ class AgentsCurrentAssistantTest {
         assertTrue(shown("Last synced 3 hours ago. This updates when it's back online."))
         assertFalse(shown("No computers yet"))
         assertFalse(shown("Start your first coding session"))
-        rule.runOnIdle { todos = true }
-        rule.waitForIdle()
-        assertTrue(shown("Home is offline"))
-        assertFalse(shown("No to-dos yet"))
-        // Work is online: its to-dos page with none is empty, as before.
-        rule.runOnIdle { AssistantManagerChoice.pick("m-2") }
-        rule.waitForIdle()
-        assertTrue(shown("No to-dos yet"))
-        assertFalse(shown("is offline"))
     }
 
     /** Offline reads as offline only when nothing is kept: a kept computer (or to-do) means the page has something to do or find. */
@@ -236,14 +221,11 @@ class AgentsCurrentAssistantTest {
             lastSeen = java.time.Instant.now().minusSeconds(3 * 3600).toString()), "assistant")
         // The hub still keeps one of Home's computers, with no agent yet.
         val model = model(only = { it.machineId != "far~g0123abcd" }, extraMachines = listOf(Machine("nas", "Home NAS", online = true, manager = "m-3")))
-        var todos by androidx.compose.runtime.mutableStateOf(false)
         AssistantManagerChoice.choose("hub", "m-3", "assistant")
         rule.setContent {
             PersonaTheme(darkTheme = false, reduceMotion = true) {
                 CompositionLocalProvider(LocalManagerRoster provides away) {
-                    if (todos) TodosScreen(listOf(Todo("t1", "Water the plants")), emptyList(), null, onBack = null, onOpenTodo = {},
-                        assistant = persona.core.designsystem.currentAssistant())
-                    else AgentsScreen(model, Nowhere, AgentsMetadata())
+                    AgentsScreen(model, Nowhere, AgentsMetadata())
                 }
             }
         }
@@ -251,12 +233,6 @@ class AgentsCurrentAssistantTest {
         rule.waitUntil(5_000) { model.page.value.loaded && model.page.value.allCount == 0 }
         rule.onNode(androidx.compose.ui.test.hasScrollToKeyAction()).performScrollToKey("empty")
         rule.waitUntil(5_000) { shown("Start your first coding session") }
-        assertFalse(shown("Home is offline"))
-        rule.runOnIdle { todos = true }
-        rule.waitForIdle()
-        // A to-do is kept: a search with no hit is "no match", not offline.
-        rule.onNode(androidx.compose.ui.test.hasSetTextAction()).performTextInput("zzz")
-        rule.waitUntil(5_000) { shown("No matching to-dos") }
         assertFalse(shown("Home is offline"))
     }
 

@@ -3,11 +3,16 @@
 // The hub sends it on its paged sessions list (`with_space_order=1`, over all of a computer's rows, not the page), so one
 // one-row page reads it, again after the list changes (debounced) and at once on a hint that only the order moved
 // (`sessions_list` with `space_order: true`: a pin changes no row). An older hub has no feature: nothing is read and the
-// sidebar keeps its own order.
+// sidebar keeps its own order. While the Agents list (runtimeAgents) is loaded, the order rides on that list's own reads
+// (SessionList.setRider): the hub works it out from the computers a read covers, not its filters or page
+// (hub/sessions_space_order.go), so the list's read after a change brings it and this module reads only on connect, for
+// an order-only hint (the list's revision did not move, so the list does not read) and when the list is not loaded.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { api } from "./api";
 import { afterFirstMessages } from "./first-screen-gate";
 import { getState, onHubEvent, useStore } from "./store";
+import { runtimeAgents, supportsPagedAgents } from "./runtime-list";
+import type { PageRider } from "./session-list";
 
 export const SESSIONS_SPACE_ORDER_FEATURE = "sessions_space_order";
 type SpaceRef = { machine_id: string; id: string };
@@ -37,9 +42,25 @@ async function read() {
   }
 }
 
+const rider: PageRider = {
+  query: () => ({ with_space_order: "1" }),
+  take: (page) => {
+    if (!users || !Array.isArray(page.space_order)) return;
+    order = page.space_order as SpaceRef[];
+    changed();
+  },
+};
+
+/** Whether the Agents list reads after the next list hint (store.ts invalidates it), bringing the order. */
+function riding() {
+  const list = runtimeAgents.getSnapshot();
+  return supportsPagedAgents(getState().features) && list.loaded && list.error === null && list.supported !== false;
+}
+
 /** A read after the list changed: one for a burst of hints; `now` for an order-only hint. */
-function schedule(now = false) {
+function schedule(now = false, listHint = false) {
   if (!users || !getState().features.includes(SESSIONS_SPACE_ORDER_FEATURE)) return;
+  if (listHint && !now && riding()) return;
   clearTimeout(timer);
   timer = setTimeout(() => void read(), now ? 0 : 1500);
 }
@@ -51,8 +72,9 @@ function start() {
   // The initial read already covers any hints that came in while the transcript was loading.
   void afterFirstMessages().then(() => {
     if (dead) return;
+    runtimeAgents.setRider(rider);
     offEvents = [
-      onHubEvent("sessions_list", (msg) => schedule((msg as { space_order?: boolean } | undefined)?.space_order === true)),
+      onHubEvent("sessions_list", (msg) => schedule((msg as { space_order?: boolean } | undefined)?.space_order === true, true)),
       onHubEvent("sessions_delta", () => schedule()),
       onHubEvent("hello", () => schedule(true)),
     ];
@@ -60,6 +82,7 @@ function start() {
   });
   return () => {
     dead = true;
+    runtimeAgents.setRider(undefined);
     offEvents.forEach((off) => off());
     clearTimeout(timer);
   };

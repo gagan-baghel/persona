@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -101,10 +102,10 @@ echo "OK"
 	}
 
 	// 2. macOS with missing token file AND keychain:none -> NotLoggedIn: true, zero CLI invocation.
-	prevKC := agyKeychainStampFn
-	t.Cleanup(func() { agyKeychainStampFn = prevKC })
+	prevKC := agy.KeychainStampFn
+	t.Cleanup(func() { agy.KeychainStampFn = prevKC })
 	agyRuntimeGOOS = "darwin"
-	agyKeychainStampFn = func() string { return "keychain:none" }
+	agy.KeychainStampFn = func() string { return "keychain:none" }
 	res := n.launcherCheck(context.Background(), "agy")
 	if res.OK || !res.NotLoggedIn {
 		t.Fatalf("darwin missing file + keychain:none: got %+v, want NotLoggedIn=true", res)
@@ -114,7 +115,7 @@ echo "OK"
 	}
 
 	// 3. macOS with missing token file BUT valid keychain item -> proceeds to probe.
-	agyKeychainStampFn = func() string { return "keychain:20261130000000Z:20261130010000Z" }
+	agy.KeychainStampFn = func() string { return "keychain:20261130000000Z:20261130010000Z" }
 	res = n.launcherCheck(context.Background(), "agy")
 	if !res.OK || res.NotLoggedIn {
 		t.Fatalf("darwin with keychain login: got %+v, want OK", res)
@@ -138,14 +139,14 @@ echo "OK"
 	if err := os.Remove(filepath.Join(agyCfgDir, "antigravity-oauth-token")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(agyCfgDir, agyUnifiedTokenFile), []byte("unified-oauth-token"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(agyCfgDir, agy.UnifiedTokenFile), []byte("unified-oauth-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(agyCfgDir, agyUnifiedSessionFile), nil, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(agyCfgDir, agy.UnifiedSessionFile), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	agyRuntimeGOOS = "darwin"
-	agyKeychainStampFn = func() string { return "keychain:none" }
+	agy.KeychainStampFn = func() string { return "keychain:none" }
 	res = n.launcherCheck(context.Background(), "agy")
 	if !res.OK || res.NotLoggedIn {
 		t.Fatalf("darwin with unified token file + keychain:none: got %+v, want OK", res)

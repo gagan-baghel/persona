@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dbpools"
 	"github.com/nwverse/persona/server/internal/assistant/devupdate"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/managerhost"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/nodeupdate"
@@ -51,7 +52,9 @@ import (
 	"github.com/nwverse/persona/server/internal/managerupdate"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/spendcap"
 	"github.com/nwverse/persona/server/internal/update"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Main is `personad assistant`: the assistant as its own process, on the hub's bus. The hub starts one beside itself
@@ -375,6 +378,10 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		stopWriterLease()
 		releaseManagerWriterLease(database, writerLease, logf)
 	}()
+	defer func() {
+		_ = spendcap.Default().ShutdownWithTimeout(3 * time.Second)
+		spendcap.Default().Configure(spendcap.WithWindowStore(nil))
+	}()
 	// Its own secret.key (keyrotate.go), before anything of it reads a secret; the old key's watcher, if any, stops
 	// before the database closes.
 	keyDone := make(chan struct{})
@@ -410,8 +417,11 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	peers, devs := managerhost.New(devices.Options{Edition: build.Edition, PackageHub: func() *bus.Client { return bh.Client() }, Store: database, ConfigFile: o.ConfigFile, SecretKey: o.SecretKey, TailcatKey: o.TailcatKey, ManagerID: o.ID,
 		MachineAliases: machineAliases,
 		UsageOwners:    func(ctx context.Context) (devices.UsageOwnerLookup, error) { return svc.usageOwners(ctx) },
-		Logf:           log.New(stderr, "devices: ", log.LstdFlags).Printf,
-		ProjectState:   func(st devicewire.States) devicewire.States { return svc.logicalProjectStates(st) },
+		OnSessionUsage: func(ctx context.Context, machine wireids.MachineID, session wireids.SessionID, _ string, byModel map[string]proto.UsageCounts, incremental bool) {
+			budgetRuntime(svc).RecordSessionUsage(ctx, machine, session, byModel, incremental)
+		},
+		Logf:         log.New(stderr, "devices: ", log.LstdFlags).Printf,
+		ProjectState: func(st devicewire.States) devicewire.States { return svc.logicalHistory().LogicalProjectStates(st) },
 		Answer: func(ctx context.Context, machine, method string, params json.RawMessage) (any, bool, error) {
 			if !waitsOnPerson(method) && method != "mcp.tools" { // discovery watches reconnect after restart; actual tool calls hold idle
 				svc.nodeAnswering.Add(1)
@@ -420,12 +430,14 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 			if err := svc.machineTrust(ctx, machine); err != nil { // not confirmed yet: nothing of the assistant's (machine_trust.go)
 				return nil, true, err
 			}
-			if out, ok, err := svc.NodeAnswer(ctx, machine, method, params); ok {
+			if out, ok, err := svc.logicalHistory().NodeAnswer(ctx, machine, method, params); ok {
 				return out, ok, err
 			}
-			return svc.NodeRequest(ctx, machine, method, params) // the interactions, the MCP tools (fleet_events.go)
+			return svc.logicalHistory().NodeRequest(ctx, machine, method, params) // the interactions, the MCP tools (fleet_events.go)
 		},
-		Event:                  func(machine, event string, params json.RawMessage) bool { return svc.NodeEvent(machine, event, params) },
+		Event: func(machine, event string, params json.RawMessage) bool {
+			return svc.logicalHistory().NodeEvent(machine, event, params)
+		},
 		Detached:               func(machine string) { svc.NodeDetached(machine) },
 		HiddenAgentDirsChanged: func(machine string) { svc.HiddenAgentDirsChanged(machine) },
 		Location:               func() *time.Location { return svc.location(context.Background()) },
@@ -451,7 +463,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		// lines (#25219); one waiting to be confirmed gets them when it is (trustChanged, machine_trust.go).
 		NodeCalls: func(ctx context.Context, machine string) []devicewire.NodeCall {
 			calls := svc.models().NodeConnectCalls(ctx, machine)
-			if c, ok := svc.ownerWords().NodeConfigureCall(machine, svc.physicalDevices()); ok && !svc.machinePending(ctx, machine) {
+			if c, ok := svc.ownerWords().NodeConfigureCall(machine, svc.logicalHistory().PhysicalDevices()); ok && !svc.machinePending(ctx, machine) {
 				calls = append(calls, c)
 			}
 			return calls
@@ -473,6 +485,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		HostDataDir: o.HostDataDir, ConfigFile: o.ConfigFile, Outbox: database,
 		Logf: logf, Devices: devs, StopWhenRevoked: o.StopWhenRevoked, StopWhenRejected: o.TokenFirst,
 		StopForRestart: stopForRestart})
+	bh.initDRQuarantine(ctx)
 	svc = New(Options{Hub: bh, Store: func() Store { return assistantStore }, Logf: logf, Devices: devs,
 		ModulesOff: modulesOff,
 		KB:         &knowledge.Options{Dir: o.KBDir, KeyDir: o.HandlesDir}, SecretKey: o.SecretKey,
@@ -517,9 +530,11 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 			}
 			return nil
 		},
-		Lang:     func() i18n.Lang { return svc.lang(context.Background()) },
-		Timezone: svc.userTZ,
-		Pages:    pages, LegacyUIPlaces: legacyUIPlacementFeed}, bh, svc)
+		Lang:         func() i18n.Lang { return svc.lang(context.Background()) },
+		Timezone:     svc.userTZ,
+		OnSendFact:   svc.approvalDurable().NotifySentRow,
+		DRQuarantine: bh.drQuarantined,
+		Pages:        pages, LegacyUIPlaces: legacyUIPlacementFeed, PublicURL: func() string { return svc.hello(context.Background()).PublicURL }}, bh, svc)
 	bh.opts.Extensions = ext.SocketRelay(extmgr.Options{DialRelay: dialRelay, AssistantSocket: svc.ServeSocket, Logf: logf})
 	if ext != nil {
 		svc.SetExtensions(ext)
@@ -624,8 +639,8 @@ func readHubConfig() (hubConfig, error) {
 	cfg, err := readHubConfigAt(identity.HomeDir())
 	if err == nil {
 		// How long a logical conversation's input may wait for its receipt before it expires (logical_undelivered.go).
-		if d, ok := logicalInputDeadlineFrom(identity.Getenv("PERSONA_INPUT_DELIVERY_DEADLINE")); ok {
-			logicalInputDeliveryDeadline = d
+		if d, ok := logicalhistory.LogicalInputDeadlineFrom(identity.Getenv("PERSONA_INPUT_DELIVERY_DEADLINE")); ok {
+			logicalhistory.LogicalInputDeliveryDeadline = d
 		}
 	}
 	return cfg, err
@@ -709,7 +724,7 @@ func (s *Service) usageOwners(ctx context.Context) (devices.UsageOwnerLookup, er
 		return nil, errAssistantSettingsUnread
 	}
 	cfg := s.effective(ctx, saved)
-	_, index, err := s.readLogicalIndex(false, true)
+	_, index, err := s.logicalHistory().ReadLogicalIndex(false, true)
 	if err != nil {
 		return nil, err
 	}

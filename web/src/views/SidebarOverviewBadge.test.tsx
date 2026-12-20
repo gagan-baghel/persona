@@ -17,7 +17,7 @@ const agent: Session = { machine_id: "mac", session_id: "waiting", title: "Waiti
 const inboxItem: InboxItem = { id: "unread", source: "mail", account: "example", account_name: "Example mail", kind: "mail", title: "Unread example", preview: "Synthetic", tier: "action", read: false, count: 1, updated_at: at };
 let host: HTMLDivElement;
 let root: Root;
-let sidebar: typeof import("./Sidebar");
+let sidebar: typeof import("./shell/navigation/Sidebar");
 let gate: typeof import("../lib/first-screen-gate");
 let inboxStore: typeof import("../lib/inbox");
 let store: typeof import("../lib/store");
@@ -55,7 +55,7 @@ beforeAll(async () => {
     import("../lib/inbox"),
     import("../lib/managers"),
     import("../lib/manager-choice"),
-    import("./Sidebar"),
+    import("./shell/navigation/Sidebar"),
     import("../lib/api"),
     import("../App"),
     import("./inbox/Inbox"),
@@ -71,7 +71,7 @@ beforeEach(async () => {
   inboxStore = await import("../lib/inbox");
   managers = await import("../lib/managers");
   managerChoice = await import("../lib/manager-choice");
-  sidebar = await import("./Sidebar");
+  sidebar = await import("./shell/navigation/Sidebar");
   localStorage.clear();
   inboxPaths = [];
   inboxItems = [inboxItem];
@@ -155,12 +155,60 @@ describe("the Inbox baseline and badge on first paint", () => {
     expect(link("/inbox").title).toBe(i18n.t("sidebar.inbox_badge_title", { count: 1 }));
   });
 
+  it("publishes the direct Inbox route before the lazy page or sidebar can request attention", async () => {
+    await openColdApp("/inbox");
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(inboxPaths).toEqual(["/api/v1/inbox?sources=all&since=0&first=50"]);
+  });
+
+  it("uses the current manager's unread count including zero without loading an Inbox list", async () => {
+    const a = { id: "home", name: "Home", online: true, inbox_needs_you: 9, inbox_unread_needs_you: 0 };
+    const b = { id: "work", name: "Work", online: true, inbox_needs_you: 9, inbox_unread_needs_you: 3 };
+    managers.watchRoster();
+    await managers.initialRosterRead();
+    managers.setRoster({ default: a.id, managers: [a, b] });
+    act(() => renderSidebar({ name: "home" }));
+    await flush();
+    expect(inboxPaths).toEqual([]);
+    expect(link("/inbox").textContent).toBe(i18n.t("sidebar.nav_inbox"));
+    act(() => managerChoice.chooseManager(b.id));
+    expect(link("/inbox").title).toBe(i18n.t("sidebar.inbox_badge_title", { count: 3 }));
+    act(() => managers.setRoster({ default: a.id, managers: [a, { ...b, inbox_unread_needs_you: 2 }] }));
+    expect(link("/inbox").title).toBe(i18n.t("sidebar.inbox_badge_title", { count: 2 }));
+    expect(inboxPaths).toEqual([]);
+  });
+
+  it("joins a pending roster for handoffs and wakes the list on a positive or legacy answer", async () => {
+    const m = { id: "home", name: "Home", online: true, inbox_has_open_handoffs: false };
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => { finish = resolve; });
+    const serve = fetch;
+    vi.stubGlobal("fetch", (url: RequestInfo | URL, init?: RequestInit) => String(url).endsWith("/managers")
+      ? held.then(() => Response.json({ default: m.id, managers: [m] }))
+      : serve(url, init));
+    function WrapUps() {
+      inboxStore.useInboxRoster(m.id, "handoffs");
+      return null;
+    }
+    await act(async () => root.render(<WrapUps />));
+    expect(inboxPaths).toEqual([]);
+    await act(async () => { finish(); await managers.initialRosterRead(); });
+    expect(inboxPaths).toEqual([]);
+    await act(async () => managers.setRoster({ default: m.id, managers: [{ ...m, inbox_has_open_handoffs: true }] }));
+    expect(inboxPaths).toEqual([attentionRead]);
+    act(() => root.render(null));
+    inboxStore.resetInboxForTests();
+    managers.setRoster({ default: m.id, managers: [{ ...m, inbox_has_open_handoffs: undefined }] });
+    await act(async () => root.render(<WrapUps />));
+    expect(inboxPaths).toEqual([attentionRead, attentionRead]);
+  });
+
   it("requests the full list when navigating to the lazy Inbox page before the gate opens", async () => {
     await openColdApp("/");
     expect(inboxPaths).toEqual([]);
     act(() => link("/inbox").click());
     expect(location.pathname).toBe("/inbox");
-    const fullRead = "/api/v1/inbox?sources=all&since=0";
+    const fullRead = "/api/v1/inbox?sources=all&since=0&first=50";
     expect(inboxPaths).toEqual([fullRead]);
     await act(async () => { await vi.dynamicImportSettled(); });
     expect(inboxPaths).toEqual([fullRead]);
@@ -190,8 +238,8 @@ describe("the Inbox baseline and badge on first paint", () => {
     const route = { name: "home" } as const;
     gate.openFirstScreenGateForRoute(route);
     act(() => renderSidebar(route));
-    expect(inboxPaths).toEqual([attentionRead]);
     await flush();
+    expect(inboxPaths).toEqual([attentionRead]);
   });
 
   it("scopes the badge from an already loaded list while the first read waits", async () => {

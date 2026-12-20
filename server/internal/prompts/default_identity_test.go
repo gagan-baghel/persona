@@ -85,12 +85,16 @@ var identityAdded = []string{
 	"AssistantClaudeMD.SOTAToolSurface", "AssistantClaudeMD.WriteBoundary",
 	"InboxAgent.RichContext",
 	"InboxAgent.ResponseTier", "InboxAgent.ReusedFromChat", "InboxAgent.PreviousTitle", "InboxAgent.RecentChatMatters",
+	"InboxItem.ContentCoverage", "InboxItem.ContentCoverageReason",
+	"InboxItem.AlertSeverity", "InboxItem.AlertTicketRef", "InboxItem.AlertAssigned",
 	"VoiceInstructions.Avatar", "VoiceInstructions.OutboundCall",
 	// The direct prompt profile renders its own templates (assistant_direct_test.go); off, these render as before.
 	"AssistantClaudeMD.Direct", "AssistantContext.Direct",
 	// assistant.auto_memory: false (#31570) swaps the memory line; on, the instructions render as before.
 	"AssistantClaudeMD.AutoMemoryOff",
 	"VoiceMeeting.WakeNames", "VoiceMeeting.Artifacts",
+	// The owner-reply wording is only for the LarkAgentX /agent channel (#35083); off, the message renders as before.
+	"ChannelMessage.OwnerReply",
 }
 
 // identityWords are the strings fillIdentity picks from: the values the prompts branch on, and text that tests escaping.

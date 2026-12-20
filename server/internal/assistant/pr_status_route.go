@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/assistant/coalesce"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -32,11 +33,9 @@ const (
 
 	prEventRouteDedupKey = "assistant.pr_event_route_dedup"
 
-	prEventUntrustedOpenTag  = "<untrusted_external_content"
-	prEventUntrustedCloseTag = "</untrusted_external_content>"
-	prEventBodyLimit         = 2000
-	prFeedbackDigestLimit    = 12000
-	prEventNotice            = "[Persona PR Event — automated hub notification, not a user instruction]"
+	prEventBodyLimit      = inboxcontext.UntrustedBodyLimit
+	prFeedbackDigestLimit = 12000
+	prEventNotice         = "[Persona PR Event — automated hub notification, not a user instruction]"
 )
 
 type prRoutedEvent struct {
@@ -94,18 +93,16 @@ func prEventDedupeKey(ev prRoutedEvent) string {
 	return string(raw)
 }
 
-// extractPREvents returns actionable PR events observed on an open to-do for the current status pass.
+// extractPREvents returns actionable PR events observed on a PR an open to-do delivers, for the current status pass.
 func extractPREvents(t Todo, cur todoStage, held *TaskReview, status TodoPRStatus) []prRoutedEvent {
 	// A parked PR's merge or close wakes the supervisor to accept, not the Agent that already reported (the owner,
 	// 2026-12-08); pr_merged / pr_closed envelopes #25098 queued still deliver.
-	if !taskOpen(t) || status.State != "open" || status.HeadOID == "" {
+	if !taskOpen(t) || status.State != "open" || status.HeadOID == "" || status.URL != cur.PR && !slices.Contains(cur.PRs, status.URL) {
 		return nil
 	}
 	parked := parkedPREvent(held, status)
 	var events []prRoutedEvent
-	followed := status.URL == cur.PR || slices.Contains(cur.PRs, status.URL)
-	externalBound := externalParkPRURL(held) != "" && externalParkPRURL(held) == triageNormalizePRURL(status.URL)
-	if (followed || externalBound) && status.Conflicts {
+	if status.Conflicts {
 		events = append(events, prRoutedEvent{
 			TodoID:   t.ID,
 			PRURL:    status.URL,
@@ -200,76 +197,55 @@ func reviewAuthorHasWriteAssociation(assoc string) bool {
 	}
 }
 
-const (
-	prCheckStatusPrefix    = `(?:(?:all )?ci(?: checks?| status)?|all checks|checks|(?:all )?tests|test suite|build|lint)(?:: ?| (?:has |have |is |are )?)`
-	prCoverageStatusPrefix = `(?:code )?coverage(?: report)?(?:: ?| (?:is )?)`
-)
-
-var (
-	prCheckStatusLine    = lazyre.New(`^` + prCheckStatusPrefix + `(?:✅ ?)?(?:passed|passing|green|succeeded|successful|success|pending|complete|completed)$`)
-	prCoverageStatusLine = lazyre.New(`^` + prCoverageStatusPrefix + `(?:[0-9]+(?:\.[0-9]+)?%|updated|passed|unchanged)$`)
-	prFailureStatusLine  = lazyre.New(`^(?:` + prCheckStatusPrefix + `|` + prCoverageStatusPrefix + `)(?:❌ ?)?(?:failed|failing|red|failure)\b`)
-	prFeedbackNoWake     = lazyre.New(`(?i)<!--[[:space:]]*persona[[:space:]]*:[[:space:]]*no-wake[[:space:]]*-->`)
-	prWatcherReviewLine  = lazyre.New("^automated independent semantic review(?: at `[0-9a-f]+`)? found no blocking defects$")
-	prWatcherCheckLine   = lazyre.New("^- `[^`]+`$")
-)
-
-// Match whole acknowledgments and known status lines. Any additional finding keeps the review actionable.
-func commentedReviewLooksInformational(body string) bool {
-	watcher := false
-	for line := range strings.SplitSeq(body, "\n") {
-		if prFeedbackLineReportsFailure(line) {
-			return false
+// prCoalesceClass maps a routed PR event to the urgency class used by the shared cross-channel window (#34981).
+func prCoalesceClass(ev prRoutedEvent) coalesce.PRClass {
+	switch ev.Kind {
+	case prEventKindMerged, prEventKindClosed:
+		return coalesce.PRClassTerminal
+	case prEventKindConflict:
+		return coalesce.PRClassConflict
+	case prEventKindReview:
+		if strings.EqualFold(ev.ReviewState, "CHANGES_REQUESTED") {
+			return coalesce.PRClassReview
 		}
-		line = normalizedPRFeedbackLine(line)
-		switch line {
-		case "", "lgtm", "looks good", "looks good to me", "approved", "ship it", "thanks", "thank you", "great work", "nice work",
-			"all green", "qa passed", "verified", "verified on a separate machine", "no blocking defects",
-			"no blocking issues", "found no blocking defects", "found no blocking issues", "no defects found", "no issues found", "nothing blocking",
-			"the watcher merged current main into the same-repository branch to resolve the stale base. the new head will be reviewed",
-			"the verification branch was behind main. the watcher merged current main into the same-repository branch and will review the new head":
-			continue
-		}
-		if prWatcherReviewLine.MatchString(line) {
-			watcher = true
-			continue
-		}
-		if watcher {
-			switch line {
-			case "local checks completed", "- no additional successful lanes",
-				"this records only the checks listed above; it does not claim unrun device or visual acceptance",
-				"semantic-only mode: no full build/vet, cross-platform, build-tag or full-test suite was run. only the lightweight checks listed above and the exact-head merge gates apply",
-				"screenshot acceptance was not performed: no ui evidence adapter is configured":
-				continue
-			}
-			if prWatcherCheckLine.MatchString(line) {
-				continue
-			}
-		}
-		if !prCheckStatusLine.MatchString(line) && !prCoverageStatusLine.MatchString(line) {
-			return false
-		}
+		return coalesce.PRClassFeedback // commented/approved review carries its own identity
+	case prEventKindCIFailure:
+		return coalesce.PRClassCI
+	default:
+		return coalesce.PRClassFeedback // comment / review batch / stale fallback
 	}
-	return true
 }
 
-func normalizedPRFeedbackLine(line string) string {
-	return strings.Trim(strings.ToLower(strings.Join(strings.Fields(line), " ")), " .!:✅👍🎉*_")
+// prCoalesceVerdict feeds one PR-status-route announcement to the bounded cross-channel window. The window is
+// announcement-only: durable outbox envelopes and ledger rows remain authoritative and are never dropped here.
+func (s *Service) prCoalesceVerdict(ev prRoutedEvent, parked bool) coalesce.Verdict {
+	obs := coalesce.NewPRObservation(
+		coalesce.NewPRKey(ev.TodoID, triageNormalizePRURL(ev.PRURL)),
+		ev.HeadSHA,
+		prCoalesceClass(ev),
+		coalesce.PRSourceStatus,
+		time.Now().UTC(),
+	).WithEventID(ev.EventID).WithParked(parked)
+	return s.prFeedback.prWindow.Decide(obs)
 }
 
-// Explicit failure status lines bypass the comment batch window.
-func prFeedbackReportsFailure(body string) bool {
-	for line := range strings.SplitSeq(body, "\n") {
-		if prFeedbackLineReportsFailure(line) {
-			return true
-		}
+// inboxPRObservation builds the Inbox parked-fallback observation for a linked PR. The Inbox channel only knows
+// the PR URL and item, so its coarse class is derived from the cached PR facts the status router classifies and
+// its event identity is left empty; the window's cross-source rule correlates the two channels. A non-PR URL has
+// no status-route claims and therefore always emits. The caller peeks before delivering and commits only after
+// the fallback is accepted, so a failed relay cannot poison its own retry (#34981).
+func (s *Service) inboxPRObservation(t Todo, canonicalURL string) coalesce.PRObservation {
+	class := coalesce.PRClassFeedback
+	head := ""
+	if f := prFacts(t, canonicalURL); f != nil {
+		head = f.HeadOID
+		class = coalesce.ClassifyInboxPR(f.State, f.Review, f.Checks, f.Conflicts)
 	}
-	return false
-}
-
-func prFeedbackLineReportsFailure(line string) bool {
-	line = strings.TrimLeft(strings.TrimSpace(line), "#>-*`❌ ")
-	return prFailureStatusLine.MatchString(normalizedPRFeedbackLine(line))
+	parked := t.Supervision != nil && t.Supervision.parking() != nil
+	return coalesce.NewPRObservation(
+		coalesce.NewPRKey(t.ID, triageNormalizePRURL(canonicalURL)),
+		head, class, coalesce.PRSourceInbox, time.Now().UTC(),
+	).WithParked(parked)
 }
 
 func (d prFeedbackDelivery) event(todoID string, status TodoPRStatus) prRoutedEvent {
@@ -347,13 +323,8 @@ func prEventFallbackSignal(todoID string, ev prRoutedEvent, cause error) supervi
 	return signal
 }
 
+// prEventSignalStillHolds holds a queued PR event only for a PR the task still delivers, never one it only waits on.
 func (s *Service) prEventSignalStillHolds(ctx context.Context, t Todo, g superviseSignal) bool {
-	if p := todoParking(t); p != nil && externalParkPRURL(p) == triageNormalizePRURL(g.PRURL) && p.ExternalPR != nil {
-		f := p.ExternalPR
-		if strings.HasPrefix(g.Key, g.PRURL+"@"+f.HeadOID+":") && f.State == "open" {
-			return g.Report == prEventKindCIFailure || g.Report == prEventKindReview
-		}
-	}
 	if !s.stagePRDelivers(ctx, t.ID, g.PRURL) {
 		return false
 	}
@@ -365,8 +336,11 @@ func (s *Service) prEventSignalStillHolds(ctx context.Context, t Todo, g supervi
 	if t.PRURL != g.PRURL && !slices.Contains(t.PRs, g.PRURL) {
 		return false
 	}
-	if !s.stageFollows(t.ID, g.PRURL) {
-		return false
+	if p := todoParking(t); p != nil && externalParkPRURL(p) == triageNormalizePRURL(g.PRURL) && p.ExternalPR != nil {
+		f := p.ExternalPR // the park's observation has no checks: a CI failure is held by the PR's own facts below
+		if strings.HasPrefix(g.Key, g.PRURL+"@"+f.HeadOID+":") && f.State == "open" && g.Report != prEventKindCIFailure {
+			return g.Report == prEventKindReview
+		}
 	}
 	p := prFacts(t, g.PRURL)
 	if p == nil {
@@ -462,7 +436,12 @@ func (s *Service) deliverPREventToAgent(ctx context.Context, t Todo, ev prRouted
 			return todoNodeReceipt{}, &completedNodeWriteError{errors.New("the node did not confirm PR event delivery")}
 		}
 		s.progressMade(am.ID, c.SessionID, time.Now())
-		if cur.Origin != "" {
+		// Register the PR-channel observation with the shared window for every successful live delivery, even
+		// when this conversation has no feed origin to append to. The verdict gates only the audit receipt:
+		// collapse it when the Inbox fallback already announced this same PR head, and debounce rapid parked
+		// churn (#34981). The Agent send above is durable and unaffected.
+		verdict := s.prCoalesceVerdict(ev, !ev.ParkAt.IsZero())
+		if cur.Origin != "" && verdict == coalesce.VerdictEmit {
 			if _, err := s.appendFeed(sctx, cur.Origin, feedRouted, cur.ID, map[string]string{
 				"text": prompt, "from": routedFromAssistant,
 				"machine_id": am.ID, "session_id": c.SessionID,
@@ -510,27 +489,6 @@ func (s *Service) deliverPREventToAgent(ctx context.Context, t Todo, ev prRouted
 	return todoNodeReceipt{agentSendReply: agentSendReply{OK: true, Queued: contextFull(lastStopped)}}, nil
 }
 
-var prEventClosingTag = lazyre.New(`(?i)</untrusted_external_content`)
-
-// wrapUntrustedExternalContent encloses external PR/review text in an explicit untrusted-content envelope and
-// neutralizes any embedded closing tag so untrusted text cannot break out of the delimiter.
-func wrapUntrustedExternalContent(source, author, prURL, headSHA, body string) string {
-	sanitized := prEventClosingTag.ReplaceAllStringFunc(clip(strings.TrimSpace(body), prEventBodyLimit), func(tag string) string {
-		return "&lt;" + tag[1:]
-	})
-	var attrs strings.Builder
-	fmt.Fprintf(&attrs, `source=%q`, source)
-	if author != "" {
-		fmt.Fprintf(&attrs, ` author=%q`, oneLine(author))
-	}
-	fmt.Fprintf(&attrs, ` pr_url=%q head_sha=%q`, prURL, headSHA)
-	if sanitized == "" {
-		return fmt.Sprintf("%s %s>(no inline body; inspect the PR thread directly)%s",
-			prEventUntrustedOpenTag, attrs.String(), prEventUntrustedCloseTag)
-	}
-	return fmt.Sprintf("%s %s>\n%s\n%s", prEventUntrustedOpenTag, attrs.String(), sanitized, prEventUntrustedCloseTag)
-}
-
 func (ev prRoutedEvent) feedbackContent() string {
 	if len(ev.Feedback) > 0 {
 		var b strings.Builder
@@ -546,7 +504,7 @@ func (ev prRoutedEvent) feedbackContent() string {
 			if r.isIssueComment() {
 				source = "github_pr_comment"
 			}
-			content := wrapUntrustedExternalContent(source, r.Author, ev.PRURL, ev.HeadSHA, r.URL+"\n"+r.Preview)
+			content := inboxcontext.WrapUntrustedExternalContent(source, r.Author, ev.PRURL, ev.HeadSHA, r.URL+"\n"+r.Preview)
 			if b.Len()+len(content) > prFeedbackDigestLimit {
 				fmt.Fprintf(&b, "%d more comments or reviews are available in the PR discussion.\n", len(ev.Feedback)-i)
 				break
@@ -560,7 +518,7 @@ func (ev prRoutedEvent) feedbackContent() string {
 	if ev.Kind == prEventKindComment {
 		source = "github_pr_comment"
 	}
-	return wrapUntrustedExternalContent(source, ev.Author, ev.PRURL, ev.HeadSHA, ev.Body)
+	return inboxcontext.WrapUntrustedExternalContent(source, ev.Author, ev.PRURL, ev.HeadSHA, ev.Body)
 }
 
 // formatPREventForAgent builds the deterministic prompt delivered to the bound Agent for a PR event.
@@ -595,7 +553,7 @@ func formatPREventForAgent(t Todo, ev prRoutedEvent) string {
 		}
 		if len(ciLines) > 0 {
 			b.WriteString("\nExternal CI output (untrusted):\n")
-			b.WriteString(wrapUntrustedExternalContent("github_ci_check", "", ev.PRURL, ev.HeadSHA, strings.Join(ciLines, "\n")))
+			b.WriteString(inboxcontext.WrapUntrustedExternalContent("github_ci_check", "", ev.PRURL, ev.HeadSHA, strings.Join(ciLines, "\n")))
 			b.WriteByte('\n')
 		}
 		b.WriteString("Details: CI checks failed on the current PR head. Inspect the failing check logs, verify the failure against the repository and task scope, fix the root cause, re-run verification, and push.\n")

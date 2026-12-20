@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildTaskChatFallback } from "../lib/conversation-origins";
 import { groupPreview } from "../lib/conversation-groups";
+import { compareStabilizedItems, toTimeMs } from "../lib/sidebar-time-sort";
 import type { AssistantInfo, Session } from "../lib/types";
 import { personaChatOrder } from "./sidebar-persona-order";
 
@@ -178,5 +179,49 @@ describe("personaChatOrder with server-backed ordinary pins (#31269)", () => {
       taskChats,
     });
     expect(shown.plan.recent.map((s) => s.session_id)).toEqual(["task-own", "plain"]);
+  });
+
+  it("ignores stale assistant.conversation_order when stabilized compareRecent is active and preserves it when off (#35503)", () => {
+    const conversations = [
+      chat("main", 0, { updated_at: "2026-12-18T18:00:00Z" }),
+      chat("old-dec15", 0, { updated_at: "2026-12-15T10:00:00Z" }),
+      chat("mid-dec18", 0, { updated_at: "2026-12-18T15:08:00Z" }),
+      chat("unread-dec18", 0, { updated_at: "2026-12-18T17:28:00Z", state: "unread", status: "done" }),
+    ];
+    const assistant: AssistantInfo = {
+      machine_id: "hub",
+      main: "main",
+      conversation_order: ["old-dec15", "mid-dec18"],
+      conversations,
+    };
+
+    const byBucket = (bucket: "hour" | "day") => (a: Session, b: Session) =>
+      compareStabilizedItems(
+        { id: a.session_id, timeMs: toTimeMs(a.updated_at) },
+        { id: b.session_id, timeMs: toTimeMs(b.updated_at) },
+        bucket,
+        new Map(),
+      );
+
+    for (const bucket of ["hour", "day"] as const) {
+      const stabilized = personaChatOrder({
+        assistant,
+        conversations,
+        preview: groupPreview(assistant),
+        recentCount: 5,
+        mutes: EMPTY_MUTES,
+        compareRecent: byBucket(bucket),
+      });
+      expect(stabilized.plan.recent.map((s) => s.session_id)).toEqual(["unread-dec18", "mid-dec18", "old-dec15"]);
+    }
+
+    const manual = personaChatOrder({
+      assistant,
+      conversations,
+      preview: groupPreview(assistant),
+      recentCount: 5,
+      mutes: EMPTY_MUTES,
+    });
+    expect(manual.plan.recent.map((s) => s.session_id)).toEqual(["old-dec15", "mid-dec18", "unread-dec18"]);
   });
 });

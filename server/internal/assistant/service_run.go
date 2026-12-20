@@ -4,9 +4,11 @@ import (
 	"context"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxrun"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/spendcap"
 )
 
 // Run runs what the assistant does on its own until ctx ends: the scheduled tasks, closing finished tasks' agents, the
@@ -30,6 +32,7 @@ func (s *Service) Run(ctx context.Context) {
 	go s.resourceLoop(ctx)
 	go s.transcriptionReadyLoop(ctx)
 	go s.healthReminders(ctx)
+	go s.captureLoop(ctx) // optional captures module sort loop; absent without it
 	recoverCtx, cancel := context.WithTimeout(ctx, taskFailTimeout)
 	if err := s.recoverTaskStarts(recoverCtx, s.tasks.recoverBefore); err != nil {
 		s.logf("recover interrupted task starts: %v", err)
@@ -39,6 +42,8 @@ func (s *Service) Run(ctx context.Context) {
 	s.recoverIdleArchiveAudit(recoverCtx)
 	s.recoverHeldTodoWork(recoverCtx)
 	cancel()
+	unsubSendFacts := s.approvalDurable().SubscribeSendFacts(s.handleSettledSendFact)
+	defer unsubSendFacts()
 	s.fleet.mcpOps.Start(ctx, mcpdedup.StoreOf(s.store()), s.logf)
 	s.main.startOps.Start(ctx, startops.StoreOf(s.store()), s.logf)
 	if !s.schedule().RestoreDelayedWaits(ctx) {
@@ -65,7 +70,6 @@ func (s *Service) Run(ctx context.Context) {
 	go s.memoryMergeLoop(ctx)              // telling the user what the node merged into the one memory (memory_merge.go)
 	go s.viewsComp().ViewActionLoop(ctx)   // durable card reply outbox
 	go s.viewsComp().PagesLoop(ctx)        // the taps on pages and the pages' upkeep (views/pages_actions.go)
-	go s.rulebooks().ViewLoop(ctx)         // the managed rulebooks' copies on computers (rulebooks/rulebook_materialize.go)
 	go s.acceptLoop(ctx)                   // "Please verify" cards that did not go out, and reminders each morning (acceptance.go)
 	go s.admissionQueueLoop(ctx)           // plan tasks the admission gate parked: timed retries until they start or time out (task_queue.go)
 	go s.placementFallbackLoop(ctx)        // plan tasks waiting for automatic machine placement (placement_queue.go)
@@ -82,7 +86,8 @@ func (s *Service) Run(ctx context.Context) {
 	go s.schedule().FailureNoticeLoop(ctx) // retrying scheduled failure/recovery notices (schedule_failure_notices.go)
 	go s.schedule().WakeOnLoop(ctx)        // follow-ups that wait for a reply in a chat (schedule_wake_on.go)
 	go s.commandGate.Run(ctx)
-	s.kernel.StartLoops(ctx) // the loops the modules registered through the kernel (kernel/seam: knowledge, capture sort)
+	go inboxrun.NewRunner(inboxRunHost{s}).LoopWithStore(ctx, s.Store()) // opt-in command sources + run-script rules (#32702, off until configured)
+	s.kernel.StartLoops(ctx)                                             // the loops the modules registered through the kernel (kernel/seam: knowledge, capture sort, rulebook views)
 	s.schedule().ScheduleLoop(ctx)
 	s.todoViewsStop() // the To-dos view's timers (todo_view_push.go)
 	s.stopIdleArchiveAuditRetry()
@@ -91,10 +96,13 @@ func (s *Service) Run(ctx context.Context) {
 
 // Close stops background timers and drains in-flight work for callers/tests that did not drive Run.
 func (s *Service) Close() {
+	s.tasks.turns.judging.Stop() // a judgment ending after this applies nothing; those being made are waited for (drainInflight)
+	s.tasks.turns.recover.Stop()
 	s.stopReceiptRechecks()
 	s.todoViewsStop()
 	s.stopIdleArchiveAuditRetry()
 	s.drainInflight(2 * time.Second)
+	_ = spendcap.Default().FlushWithTimeout(2 * time.Second)
 }
 
 // runSuperviseLoop executes one catch-up sweep immediately on startup so a newly promoted slot does not wait a full
@@ -110,6 +118,7 @@ func (s *Service) runSuperviseLoop(ctx context.Context) {
 		s.backgroundStranded(ctx)
 		s.superviseWatch(ctx, now)
 		s.drainHeldRelays(ctx, now)
+		s.RunConversationPatrol(ctx, now)
 	}
 	s.superviseLoop(ctx)
 }

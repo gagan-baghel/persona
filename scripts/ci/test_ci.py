@@ -292,9 +292,14 @@ class PullRequestBaseTests(unittest.TestCase):
                    GITHUB_ENV=str(runner / "env"), GITHUB_OUTPUT=str(self.output_file), RUNNER_TEMP=runner.as_posix())
         for path, expected, core in (
             ("docs/guide.md", [], False),
-            ("server/internal/db/migrations/CLAUDE.md", ["archguard=true", "migrations=true", "guides=true"], True),
-            ("schema/example.txt", ["archguard=true"], False),
-            ("schema/core-paths.txt", ["archguard=true"], True),
+            ("docs/assistant/prompts.md", ["cross_cutting=true"], False),
+            ("docs/extensions/lark-migration-inventory.md", ["cross_cutting=true"], False),
+            ("harmony/entry/src/main/ets/core/KnowledgeMapOutline.ts", ["cross_cutting=true"], False),
+            ("scripts/ci/wire_types_baseline.json", ["cross_cutting=true"], False),
+            ("sdk/go/wire/wire_gen.go", ["cross_cutting=true"], True),
+            ("server/internal/db/migrations/CLAUDE.md", ["archguard=true", "cross_cutting=true", "migrations=true", "guides=true"], True),
+            ("schema/example.txt", ["archguard=true", "cross_cutting=true"], False),
+            ("schema/core-paths.txt", ["archguard=true", "cross_cutting=true"], True),
         ):
             self.git("checkout", "-q", "--detach", base)
             head = self.commit(path, "guide", "edit a guide")
@@ -605,8 +610,13 @@ class ManualWorkflowTests(unittest.TestCase):
         self.assertIn('github.event.pull_request.number', workflow['concurrency']['group'])
         self.assertNotIn('pull_request.base.sha', path.read_text())
         jobs = workflow['jobs']
-        for job in jobs.values():
-            checkout = job['steps'][0]['with']
+        for name, job in jobs.items():
+            checkouts = [step for step in job['steps'] if str(step.get('uses', '')).startswith('actions/checkout@')]
+            if name == 'archguard':
+                self.assertEqual(checkouts, [])
+                continue
+            self.assertEqual(len(checkouts), 1)
+            checkout = checkouts[0]['with']
             self.assertEqual(checkout['ref'], '${{ github.sha }}')
             self.assertEqual(checkout['fetch-depth'], '2')
             self.assertEqual(checkout['persist-credentials'], 'false')
@@ -614,8 +624,130 @@ class ManualWorkflowTests(unittest.TestCase):
         # static's formatting step runs the bare `gofmt`, so it pins to the module's Go.
         go_setup = next(step for step in jobs['static']['steps'] if step.get('uses') == 'actions/setup-go@v5')
         self.assertEqual(go_setup['with'], {'go-version-file': 'server/go.mod'})
-        self.assertEqual(jobs['archguard']['needs'], 'static')
+        self.assertEqual(jobs['archguard-checks']['needs'], 'static')
+        self.assertIn("needs.static.outputs.archguard == 'true'", jobs['archguard-checks']['if'])
+        self.assertIn(
+            'AGY turnfsm JSONL trace cross-check',
+            [step.get('name', '') for step in jobs['archguard-checks']['steps']],
+        )
+        self.assertEqual(jobs['cross-cutting-guards']['needs'], 'static')
+        self.assertIn("needs.static.outputs.cross_cutting == 'true'", jobs['cross-cutting-guards']['if'])
+        cross_checkout = next(
+            step for step in jobs['cross-cutting-guards']['steps'] if str(step.get('uses', '')).startswith('actions/checkout@')
+        )
+        self.assertIn('harmony/entry/src/main/ets/core', cross_checkout['with']['sparse-checkout'].splitlines())
+        self.assertEqual(jobs['archguard']['name'], 'Go archguard Delta Gate')
+        self.assertEqual(jobs['archguard']['needs'], ['static', 'archguard-checks', 'cross-cutting-guards'])
+        self.assertIn("!cancelled()", jobs['archguard']['if'])
+        self.assertNotIn("needs.static.result", jobs['archguard']['if'])
         self.assertIn("needs.static.outputs.archguard == 'true'", jobs['archguard']['if'])
+        self.assertIn("needs.static.outputs.cross_cutting == 'true'", jobs['archguard']['if'])
+
+    def test_fast_guards_prefetch_missing_diff_blobs_in_one_batch(self):
+        root = Path(__file__).resolve().parents[2]
+        workflow = yaml.load((root / '.github/workflows/pr-fast-guards.yml').read_text(), Loader=yaml.BaseLoader)
+        steps = workflow['jobs']['static']['steps']
+        names = [step.get('name', '') for step in steps]
+        prefetch_index = names.index('Prefetch missing blobs for the merge diff')
+        privacy_index = names.index('Check privacy on the merge diff')
+        self.assertLess(prefetch_index, privacy_index)
+        prefetch = steps[prefetch_index]['run']
+
+        def git(repo, *args, data=None):
+            return subprocess.run(['git', '-C', str(repo), *args], input=data, capture_output=True,
+                                  check=True, timeout=30).stdout.decode('utf-8')
+
+        with tempfile.TemporaryDirectory() as temporary:
+            base_dir = Path(temporary)
+            origin = base_dir / 'origin.git'
+            seed = base_dir / 'seed'
+            clone = base_dir / 'clone'
+            git(base_dir, 'init', '--bare', '-q', str(origin))
+            git(origin, 'config', 'uploadpack.allowFilter', 'true')
+            git(origin, 'config', 'uploadpack.allowAnySHA1InWant', 'true')
+
+            git(base_dir, 'init', '-q', str(seed))
+            git(seed, 'config', 'user.name', 'Test')
+            git(seed, 'config', 'user.email', 'test@example.com')
+            git(seed, 'checkout', '-q', '-b', 'main')
+
+            def write_file(rel, text):
+                target = seed / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(text, encoding='utf-8')
+
+            write_file('scripts/privacy_check.py', '# sparse checked-out file\n')
+            write_file('pkg/mod.go', 'package pkg\n// base\n')
+            write_file('pkg/old.go', 'package pkg\n// deleted in pr\n')
+            write_file('unrelated/big.txt', 'untouched unrelated blob\n')
+            write_file('harmony/native/ssh/licenses/public-attribution.json', '{}\n')
+            write_file('sub/CLAUDE.md', '# nested guide\n')
+            git(seed, 'add', '-A')
+            git(seed, 'commit', '-q', '-m', 'base commit')
+            base_sha = git(seed, 'rev-parse', 'HEAD').strip()
+
+            git(seed, 'checkout', '-q', '-b', 'pr')
+            write_file('pkg/mod.go', 'package pkg\n// modified in pr\n')
+            write_file('pkg/new.go', 'package pkg\n// added in pr\n')
+            (seed / 'pkg/old.go').unlink()
+            git(seed, 'add', '-A')
+            git(seed, 'commit', '-q', '-m', 'pr commit')
+            pr_sha = git(seed, 'rev-parse', 'HEAD').strip()
+
+            git(seed, 'checkout', '-q', 'main')
+            git(seed, 'merge', '-q', '--no-ff', '-m', 'synthetic merge', pr_sha)
+            git(seed, 'remote', 'add', 'origin', origin.as_uri())
+            git(seed, 'push', '-q', 'origin', 'HEAD:refs/pull/1/merge')
+
+            def blob_oid(rev, rel):
+                return git(seed, 'rev-parse', f'{rev}:{rel}').strip()
+
+            expected_diff = {
+                blob_oid(base_sha, 'pkg/mod.go'),
+                blob_oid('HEAD', 'pkg/mod.go'),
+                blob_oid('HEAD', 'pkg/new.go'),
+                blob_oid(base_sha, 'pkg/old.go'),
+                blob_oid('HEAD', 'harmony/native/ssh/licenses/public-attribution.json'),
+            }
+            guide_oid = blob_oid('HEAD', 'sub/CLAUDE.md')
+            unrelated_oid = blob_oid('HEAD', 'unrelated/big.txt')
+
+            git(base_dir, 'init', '-q', str(clone))
+            git(clone, 'remote', 'add', 'origin', origin.as_uri())
+            git(clone, 'config', 'core.sparseCheckout', 'true')
+            (clone / '.git/info/sparse-checkout').write_text('/scripts/privacy_check.py\n', encoding='utf-8')
+            git(clone, 'fetch', '-q', '--no-tags', '--filter=blob:none', '--depth=2',
+                'origin', '+refs/pull/1/merge:refs/remotes/pull/1/merge')
+            git(clone, 'checkout', '-q', '--force', 'refs/remotes/pull/1/merge')
+
+            def missing_from(oids):
+                listing = git(clone, 'rev-list', '--no-walk', '--objects', '--missing=print', '--stdin',
+                              data=('\n'.join(sorted(oids)) + '\n').encode('ascii'))
+                return {line[1:].split()[0] for line in listing.splitlines() if line.startswith('?')}
+
+            all_oids = expected_diff | {guide_oid, unrelated_oid}
+            self.assertEqual(missing_from(all_oids), all_oids)
+
+            env = dict(os.environ, GITHUB_WORKSPACE=str(clone), BASE=base_sha, GUIDES='')
+            res = subprocess.run([host_bash.bash(), '-e', '-c', prefetch], cwd=clone, env=env,
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(res.returncode, 0, (res.stdout, res.stderr))
+            self.assertEqual(missing_from(expected_diff), set())
+            self.assertEqual(missing_from({guide_oid, unrelated_oid}), {guide_oid, unrelated_oid})
+
+            # With GUIDES=true, nested guide blobs are fetched too while unrelated repo blobs stay unfetched.
+            res_guides = subprocess.run([host_bash.bash(), '-e', '-c', prefetch], cwd=clone,
+                                        env=dict(env, GUIDES='true'), capture_output=True, text=True, timeout=30)
+            self.assertEqual(res_guides.returncode, 0, (res_guides.stdout, res_guides.stderr))
+            self.assertEqual(missing_from({guide_oid}), set())
+            self.assertEqual(missing_from({unrelated_oid}), {unrelated_oid})
+
+            # Once all required blobs are local, rerunning makes no network call even without origin.
+            git(clone, 'remote', 'remove', 'origin')
+            res_noop = subprocess.run([host_bash.bash(), '-e', '-c', prefetch], cwd=clone,
+                                      env=dict(env, GUIDES='true'), capture_output=True, text=True, timeout=30)
+            self.assertEqual(res_noop.returncode, 0, (res_noop.stdout, res_noop.stderr))
+            self.assertIn('Prefetch: 0/', res_noop.stdout)
 
     def test_standalone_scripts_checkout_can_merge_base_origin_main(self):
         root = Path(__file__).resolve().parents[2]

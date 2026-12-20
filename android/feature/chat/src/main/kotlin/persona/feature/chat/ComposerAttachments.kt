@@ -65,7 +65,7 @@ class ComposerUploadLimiter {
 
 /** Photos go to the computer as JPEG at this quality, the long side at most the hub's `max_side` (default 1600, as iOS/web). */
 internal const val PHOTO_JPEG_QUALITY = 75
-private const val PHOTO_JPEG_FALLBACK_QUALITY = 60
+internal const val PHOTO_JPEG_FALLBACK_QUALITY = 60
 private const val PHOTO_FALLBACK_MAX_SIDE = 1280
 
 internal fun decodeComposerPhotoFallback(maxSide: Int, decode: (BitmapFactory.Options) -> Bitmap?): Bitmap? =
@@ -198,6 +198,38 @@ internal fun stageAttachment(context: Context, attachment: ComposerAttachment, l
     } catch (error: Throwable) { file.delete(); throw error }
 }
 
+/**
+ * A long picture's slices staged as JPEG files, in order, with how it was sliced: its planned [ComposerAttachment.slices],
+ * else planned now in [room]. Null for an ordinary picture, or when it cannot be sliced (it then goes whole, as before).
+ */
+internal fun stageLongImage(
+    context: Context, attachment: ComposerAttachment, limits: ImageLimits, room: () -> Pair<Int, Long>,
+): Pair<LongImageSlices, List<File>>? {
+    if (attachment.uri.isEmpty()) return null
+    val uri = Uri.parse(attachment.uri)
+    val geometry = pictureGeometry(context, uri) ?: return null
+    if (longImageShortSide(geometry.width, geometry.height, limits.maxSide) == null) return null
+    // A plan of one piece comes back as one file with a total of 1: the caller sends it as an ordinary picture (#35244).
+    val slices = attachment.slices ?: room().let { (countRoom, byteRoom) ->
+        longPhoto(context, uri, limits)?.plan?.invoke(countRoom, byteRoom)?.let { it.slices ?: it.single }
+    } ?: return null
+    val directory = File(context.cacheDir, "chat-uploads").apply { mkdirs() }
+    val files = mutableListOf<File>()
+    return try {
+        encodeLongImageSlices(context, uri, geometry, limits.maxSide, SliceStep(slices.shortSide, slices.quality), limit = slices.kept) { bytes ->
+            files += File.createTempFile("upload-", ".jpg", directory).apply { writeBytes(bytes) }
+        }
+        if (files.isEmpty()) { files.forEach(File::delete); null } else slices to files
+    } catch (_: Exception) {
+        // A picture the phone cannot cut goes whole, as it always did; never an error for the user.
+        files.forEach(File::delete)
+        null
+    } catch (_: OutOfMemoryError) {
+        files.forEach(File::delete)
+        null
+    }
+}
+
 /** A local photo as a software bitmap, its long side at most [maxSide]: what goes up, and what the editor marks up. */
 internal fun decodePhoto(context: Context, uri: Uri, maxSide: Int = ImageLimits.DEFAULT_MAX_SIDE): Bitmap =
     ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
@@ -215,14 +247,51 @@ suspend fun uploadAttachment(
     context: Context, service: ChatComposerService, session: SessionKey, attachment: ComposerAttachment,
     destination: String? = null,
     limits: ImageLimits = ImageLimits.Standard,
-    /** The exact staged byte count, for providers whose reported size was missing or stale. */
+    /**
+     * For a photo: the pictures and base64 bytes the message leaves it ([pictureRoom]), so that a long picture goes as
+     * ordered slices (#35106; its [ComposerAttachment.slices] when already planned). Null: every picture goes whole.
+     */
+    sliceRoom: (() -> Pair<Int, Long>)? = null,
+    /**
+     * A long picture planned only now (restored before it went up): how it is sliced, kept with the picture so a retry
+     * reuses it (one piece included, #35266), and for the composer's badge when it has several pieces.
+     */
+    onSliced: suspend (LongImageSlices) -> Unit = {},
+    /** The exact staged byte count, for providers whose reported size was missing or stale. Last: callers pass it trailing. */
     onStaged: suspend (Long) -> Unit = {},
 ): String {
     (service as? MessageTransport)?.readyToSend?.let { ready ->
         withTimeoutOrNull(UPLOAD_READY_WAIT_MILLIS) { ready.first { it } }
     }
-    val staged = withContext(Dispatchers.IO) { stageAttachment(context, attachment, limits) }
+    var single: File? = null
+    var singlePlan: LongImageSlices? = null
+    if (attachment.image && sliceRoom != null) {
+        val sliced = withContext(Dispatchers.IO) { stageLongImage(context, attachment, limits, sliceRoom) }
+        if (sliced != null && sliced.first.total <= 1) {
+            // One piece: an ordinary photo, staged as the piece the composer counted (#35244).
+            single = sliced.second.first()
+            singlePlan = sliced.first
+            sliced.second.drop(1).forEach(File::delete)
+        } else if (sliced != null) {
+            val (slices, files) = sliced
+            try {
+                if (attachment.slices == null) onSliced(slices)
+                onStaged(files.sumOf { it.length() })
+                val base = attachment.name.substringBeforeLast('.')
+                // One path per slice, in order: the message lists them as pictures of their own.
+                return files.mapIndexed { index, file ->
+                    withContext(Dispatchers.IO) { service.upload(session, "$base-${index + 1}.jpg", file, destination ?: "attachment") }
+                }.joinToString("\n")
+            } finally {
+                withContext(NonCancellable + Dispatchers.IO) { files.forEach(File::delete) }
+            }
+        }
+    }
+    val staged = single ?: withContext(Dispatchers.IO) { stageAttachment(context, attachment, limits) }
     try {
+        // A one-piece plan made only now is kept like a split one, before the upload, so a retry sends the same piece
+        // however the room changed meanwhile (#35266); `split` still treats the picture as an ordinary one.
+        if (singlePlan != null && attachment.slices == null) onSliced(singlePlan)
         onStaged(staged.length())
         return withContext(Dispatchers.IO) {
             val name = if (attachment.image) "${attachment.name.substringBeforeLast('.')}.jpg" else attachment.name
@@ -295,10 +364,16 @@ internal fun ComposerAttachmentPreviews(
                 photos.forEachIndexed { index, photo ->
                     key(photo.id) {
                         // The badge stays while a send is in flight (no flicker); taps are ignored until it finishes.
-                        AttachmentThumb(rememberThumbnail(photo.uri), stringResource(R.string.chat_attach_photo, index + 1), state = photo.thumbnailState(service),
+                        // A long picture stays one thumbnail, marked with how many slices it goes as (#35106).
+                        val slices = photo.split?.kept ?: photo.pictureCount.takeIf { it > 1 }
+                        val name = stringResource(R.string.chat_attach_photo, index + 1)
+                        AttachmentThumb(rememberThumbnail(photo.uri),
+                            slices?.let { stringResource(R.string.chat_attach_photo_sliced, name, it) } ?: name,
+                            state = photo.thumbnailState(service),
                             onRemove = { if (!sending) remove(photo.id) },
                             onRetry = if (canRetry) ({ retry(photo.id) }) else null,
-                            onEdit = if (onEdit != null && enabled && !sending && photo.editable) ({ onEdit(photo) }) else null)
+                            onEdit = if (onEdit != null && enabled && !sending && photo.editable) ({ onEdit(photo) }) else null,
+                            badge = slices?.let { stringResource(R.string.chat_composer_long_image_badge, it) })
                     }
                 }
             }

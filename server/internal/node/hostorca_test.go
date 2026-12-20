@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/noderunner"
@@ -54,6 +55,7 @@ func isolateNodeTestHome() (string, func()) {
 	if err != nil {
 		panic(err)
 	}
+	codexhome.RemoveStaleTempDirs(dir, "cxbus", time.Now())
 	if resolved, err := filepath.EvalSymlinks(home); err == nil {
 		home = resolved
 	}
@@ -95,6 +97,7 @@ func TestMain(m *testing.M) {
 	if externalAdapterStageDir != "" {
 		_ = os.RemoveAll(externalAdapterStageDir)
 	}
+	code = codexhome.CheckTempFixtures(code, "", "cxbus")
 	cleanupHome()
 	os.Exit(code)
 }
@@ -871,73 +874,6 @@ func TestOrcaEngineUse(t *testing.T) {
 	}
 	if _, ok := n.agent(sidB); ok {
 		t.Error("Orca's session kept after switching back")
-	}
-}
-
-// The process scan keeps the claude / codex processes in front (not suspended, not in the background), only the pane
-// key out of their environment (never the hook token), skips agents inside a herdr / herdr-core nested in an Orca
-// terminal, finds claude and codex under node too, falls back on ORCA_AGENT_PANE, and lists claude first.
-func TestOrcaProcessParsing(t *testing.T) {
-	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	args := strings.Join([]string{
-		"  101 S+   01:00 /usr/local/bin/claude --resume x",
-		"  102 S+   1-02:03:04 node /opt/lib/node_modules/@anthropic-ai/claude-code/cli.js",
-		"  103 R+   00:05 /opt/bin/codex",
-		"  104 Ss+  00:05 -zsh",
-		"  105 T+   00:09 /usr/local/bin/claude", // suspended (ctrl+z)
-		"  106 S    00:09 /usr/local/bin/claude", // in the background (claude -p … &)
-		"  107 S+   00:09 /usr/local/bin/claude", // inside a herdr nested in the Orca terminal
-		"  108 S+   00:09 /usr/local/bin/claude", // inside herdr-core
-		"  100 S+   00:30 node /opt/lib/node_modules/@openai/codex/bin/codex.js",
-		"garbage",
-	}, "\n")
-	cands := parseOrcaPSArgs(args, now)
-	if _, ok := cands[105]; ok {
-		t.Error("a suspended claude counts")
-	}
-	if _, ok := cands[106]; ok {
-		t.Error("a background claude counts")
-	}
-	if p := cands[102]; p.start != now.Add(-(26*time.Hour + 3*time.Minute + 4*time.Second)) {
-		t.Errorf("start %v", p.start)
-	}
-	env := strings.Join([]string{
-		"  101 /usr/local/bin/claude --resume x TERM=xterm ORCA_AGENT_HOOK_TOKEN=secret ORCA_PANE_KEY=tab1:leaf1 HOME=/h",
-		"  102 node /opt/lib/node_modules/@anthropic-ai/claude-code/cli.js ORCA_AGENT_PANE=tab2:leaf2",
-		"  103 /opt/bin/codex ORCA_PANE_KEY=tab1:leaf1",
-		"  107 /usr/local/bin/claude ORCA_PANE_KEY=tab5:leaf5 HERDR_PANE_ID=w1:p1",
-		"  108 /usr/local/bin/claude ORCA_PANE_KEY=tab5:leaf5 HC_TERMINAL_ID=t3",
-		"  100 node /opt/lib/node_modules/@openai/codex/bin/codex.js ORCA_PANE_KEY=tab4:leaf4",
-		"  999 /usr/local/bin/claude ORCA_PANE_KEY=tab9:leaf9", // not a candidate
-	}, "\n")
-	got := parseOrcaPSEnv(env, cands, nil) // the pty owners: TestOrcaNestedPtysAreNotThePanes
-	pids := map[string][]int{}
-	for pane, ps := range got {
-		for _, p := range ps {
-			pids[pane] = append(pids[pane], p.pid)
-		}
-	}
-	want := map[string][]int{"tab1:leaf1": {101, 103}, "tab2:leaf2": {102}, "tab4:leaf4": {100}}
-	if fmt.Sprint(pids) != fmt.Sprint(want) {
-		t.Errorf("parsed %v\nwant %v", pids, want)
-	}
-	if strings.Contains(fmt.Sprintf("%+v", got), "secret") {
-		t.Error("the hook token was kept")
-	}
-	for stat, front := range map[string]bool{
-		"42 (claude) S 1 42 42 34816 42 4194304":      true,
-		"42 (claude code) S 1 42 42 34816 77 4194304": false, // background: another group has the terminal
-		"42 (claude) T 1 42 42 34816 42 4194304":      false, // stopped
-	} {
-		if procInFront(stat) != front {
-			t.Errorf("procInFront(%q) = %v", stat, !front)
-		}
-	}
-	for s, want := range map[string]time.Duration{"00:05": 5 * time.Second, "01:02:03": time.Hour + 2*time.Minute + 3*time.Second,
-		"2-00:00:01": 48*time.Hour + time.Second} {
-		if d, ok := parseEtime(s); !ok || d != want {
-			t.Errorf("parseEtime(%q) = %v", s, d)
-		}
 	}
 }
 

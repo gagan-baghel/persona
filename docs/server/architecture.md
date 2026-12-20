@@ -191,6 +191,7 @@ The parts (the hub, the managers, the node on each computer, extensions) talk on
 | `imessagewire` | What the extension manager, the node and the iMessage connector module pass (manager.json's `imessage` section, the `Caller` to a Mac's node and its errors) and the `Remote` the manager drives and the node's `connector.*` handler (`docs/architecture/core-and-modules.md` "Provider seams") |
 | `mailwire` | What the extension manager and the mail module pass (accounts, messages, sends) and the `Service` the manager reaches mail through (`docs/architecture/core-and-modules.md` "Provider seams") |
 | `modapi` | The feature-module contract: a module's manifest, its registration and the `Host` it reaches the core through (`docs/architecture/core-and-modules.md`) |
+| `outboundhookwire` | The neutral outbound hook contract: `Surface`/`Purpose`/`Channel` and other DTOs, enumerations and the `Provider` interface that prepare outbound text and observe delivery carry; the bounded fail-open `Dispatcher` that fans providers out is the application-layer package `outboundhook`, not a contract |
 | `sdk/go/wire` (the SDK's module) | The extension protocol's types generated from its schema (an error report the bus carries, say), shared with extensions written against the SDK |
 
 The business packages alias the contract types so their callers keep the old names (`type InboxThing = connectorwire.InboxThing` in `connector`, `type Update = kbwire.Update` in `kb`).
@@ -1446,7 +1447,10 @@ files in December 2026: 0.41M source lines and 0.66M test lines, up from about 3
 through new files. Go compiles a package's tests as one binary, so every change there, and every `go test -run` of a
 single test, compiles all 1.07M lines: about a minute and 17 GiB of memory each time on a 32-core Linux machine,
 half of it single-threaded, and a few Agent lanes on one machine run out of memory. The way out is components with
-packages of their own (#22545); meanwhile the root package only shrinks.
+packages of their own (#22545); meanwhile the root package only shrinks. The namespace and ownership decision for that
+shrink — `internal/assistant` as the Manager control-plane business tree, the L0 membership test, the call-closure
+freezes and the rolling-upgrade gates — is recorded in
+[Control-plane evolution](../architecture/control-plane-evolution.md) (#34788).
 
 - **The platform base** (`server/internal/assistant/platform`, #22547) is what every component reaches the assistant
   through: `platform.Base`, sixteen methods a component needs of the assistant as a whole (the store, the request's

@@ -32,6 +32,9 @@ func needsYouTold(t *testing.T, f *fakeHub) []int {
 		if err := json.Unmarshal(e.params, &p); err != nil {
 			t.Fatalf("%s: %v", e.params, err)
 		}
+		if p.Unread == nil || *p.Unread < 0 || *p.Unread > p.Count {
+			t.Fatalf("missing or invalid unread: %s", e.params)
+		}
 		out = append(out, p.Count)
 	}
 	return out
@@ -80,10 +83,10 @@ func TestInboxNeedsYouToldToTheHub(t *testing.T) {
 	}
 	items := []*InboxItem{
 		item("untriaged", func(*InboxItem) {}),                                                                         // counts: not triaged yet is "Needs you"
-		item("action", func(it *InboxItem) { it.Tier = TierAction }),                                                   // counts
+		item("action", func(it *InboxItem) { it.Tier, it.Read = TierAction, true }),                                    // counts
 		item("connector", func(it *InboxItem) { it.Source, it.Mail, it.Connector = "github", nil, &InboxConnector{} }), // counts
 		item("failed", func(it *InboxItem) { it.Tier, it.Handling = TierFYI, &InboxHandling{State: HandlingFailed} }),  // counts
-		item("fyi", func(it *InboxItem) { it.Tier = TierFYI }),
+		item("fyi", func(it *InboxItem) { it.Tier = TierFYI; it.Handoffs = []InboxHandoff{{SessionID: "test"}} }),
 		item("noise", func(it *InboxItem) { it.Tier = TierNoise }),
 		item("working", func(it *InboxItem) { it.Tier, it.Handling = TierAction, &InboxHandling{State: HandlingWaiting} }),
 		item("done", func(it *InboxItem) { it.Tier, it.DoneAt = TierAction, &done }),
@@ -103,6 +106,21 @@ func TestInboxNeedsYouToldToTheHub(t *testing.T) {
 	s.saveInbox(context.Background(), items)
 	if got := waitNeedsYou(t, f, 2); !slices.Equal(got, []int{0, want}) {
 		t.Fatalf("after a change: told %v, want [0 %d]", got, want)
+	}
+
+	f.mu.Lock()
+	var counts assistantwire.InboxNeedsYou
+	for _, e := range f.told {
+		if e.event == assistantwire.EventInboxNeedsYou {
+			_ = json.Unmarshal(e.params, &counts)
+		}
+	}
+	f.mu.Unlock()
+	if counts.HasOpenHandoffs == nil || !*counts.HasOpenHandoffs {
+		t.Fatal("missing open FYI handoff")
+	}
+	if counts.Unread == nil || *counts.Unread != want-1 {
+		t.Fatal("read action counted as unread")
 	}
 
 	if _, err := s.setInboxDone(context.Background(), "action", true, false); err != nil {

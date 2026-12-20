@@ -1,6 +1,6 @@
-// Package codexqueue tracks Codex persistent native queues: decoding queue_*.sqlite payloads,
-// matching projected queue entries for Send-now, and detecting Persona-sent queued messages
-// withdrawn before entering the rollout transcript (#32509).
+// Package codexqueue tracks Codex persistent native queues: selecting the latest queue_*.sqlite
+// database, decoding payloads, planning Send-now queue actions, and detecting Persona-sent queued
+// messages withdrawn before entering the rollout transcript (#32509).
 //
 //persona:layer library
 package codexqueue

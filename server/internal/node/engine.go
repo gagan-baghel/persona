@@ -403,7 +403,6 @@ func (n *Node) useEngineChoice(ctx context.Context, c proto.EngineChoice) error 
 	n.mu.Lock()
 	n.engEpoch++
 	epoch := n.engEpoch
-	n.traexEvidence = nil
 	n.agentsGen++
 	n.hostAgents, n.hostAgyRaw, n.hostLayoutSeq, n.hostAgentsSeq, n.layouts, n.agents, n.panePIDs, n.codexPanePIDs, n.lastList = nil, nil, nil, nil, nil, map[string]host.Agent{}, map[string]panePID{}, nil, ""
 	n.processSessions, n.lastPanes, n.onAgentsList, n.agyBound, n.agyReports, n.agyCleared = nil, nil, nil, nil, nil, nil
@@ -411,7 +410,7 @@ func (n *Node) useEngineChoice(ctx context.Context, c proto.EngineChoice) error 
 	terms := n.terms
 	n.terms = nil
 	n.mu.Unlock()
-	n.sent.forget() // the new engine's list goes once even when the old one's was the same (sessions_sent.go)
+	n.sent.Forget() // the new engine's list goes once even when the old one's was the same (sessions_sent.go)
 	traexCache.Lock()
 	traexCache.panes, traexCache.status = map[int]string{}, map[string]traexState{}
 	traexCache.Unlock()
@@ -430,12 +429,12 @@ func (n *Node) useEngineChoice(ctx context.Context, c proto.EngineChoice) error 
 	n.engLists.Add(1)
 	go func() {
 		defer n.engLists.Done()
-		list := n.sessionList(rpc.ConnContext(ctx), true)
+		list, incomplete := n.sessionListWithCompleteness(rpc.ConnContext(ctx), true)
 		n.mu.Lock()
 		current := n.engEpoch == epoch
 		n.mu.Unlock()
 		if current {
-			n.publish(list)
+			n.publish(list, incomplete)
 		}
 	}()
 	return nil
@@ -444,9 +443,7 @@ func (n *Node) useEngineChoice(ctx context.Context, c proto.EngineChoice) error 
 // finishTermStreams stops detached streams and tells the hub why. It runs outside the engine and node locks.
 func (n *Node) finishTermStreams(terms map[string]*termStream, why string) {
 	for id, s := range terms {
-		s.mu.Lock()
-		control := s.ctl != nil || s.fit != nil // a fit gives its size back as its drive ends (terminal_fit.go)
-		s.mu.Unlock()
+		control := s.Driver() != nil || s.IsFit() // a fit gives its size back as its drive ends (terminal_fit.go)
 		n.stopTermStream(s)
 		if n.peer != nil {
 			_ = n.peer.Notify("terminal.end", map[string]any{"session_id": id, "error": why, "control": control})

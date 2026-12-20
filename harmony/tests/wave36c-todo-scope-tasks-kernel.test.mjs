@@ -179,6 +179,25 @@ function makeTodoRow(id, fields = {}) {
   };
 }
 
+// Mirror server/internal/assistantwire.TaskWritten: the bare /tasks/{id} PATCH ack omits
+// due_at/due_date/remind_at/priority/project. The wide fields only exist on /todos {todo}.
+function narrowTaskWritten(row) {
+  const out = {
+    id: row.id,
+    manager: row.manager || 'work',
+    title: row.title,
+    notes: row.notes || '',
+    created_at: row.created_at || '2026-12-04T10:00:00Z',
+    updated_at: row.updated_at
+  };
+  if (row.done_at) out.done_at = row.done_at;
+  if (row.reopened_at) out.reopened_at = row.reopened_at;
+  if (row.seen_at) out.seen_at = row.seen_at;
+  out.quiet = !!row.quiet;
+  if (row.external_run !== undefined) out.external_run = row.external_run;
+  return structuredClone(out);
+}
+
 function makeWorkspaceHarness(todos = [], opts = {}) {
   const state = {
     manager: opts.manager || 'work',
@@ -213,15 +232,17 @@ function makeWorkspaceHarness(todos = [], opts = {}) {
         state.todos.unshift(created);
         return { todo: structuredClone(created) };
       }
-      if (bare.startsWith('/api/v1/todos/') && method === 'PATCH') {
+      if ((bare.startsWith('/api/v1/todos/') || bare.startsWith('/api/v1/tasks/')) && method === 'PATCH') {
         const id = decodeURIComponent(bare.split('/')[4]);
         const idx = state.todos.findIndex((t) => t.id === id);
         const cur = idx >= 0 ? state.todos[idx] : makeTodoRow(id);
         const updated = { ...cur, ...body, updated_at: '2026-12-05T08:01:00Z' };
         if (idx >= 0) state.todos[idx] = updated;
         if (opts.minimalWriteReply) {
-          return { todo: { id: updated.id, manager: updated.manager, title: updated.title, updated_at: updated.updated_at } };
+          const minimal = { id: updated.id, manager: updated.manager, title: updated.title, updated_at: updated.updated_at };
+          return bare.startsWith('/api/v1/tasks/') ? { task: minimal } : { todo: minimal };
         }
+        if (bare.startsWith('/api/v1/tasks/')) return { task: narrowTaskWritten(updated) };
         return { todo: structuredClone(updated) };
       }
       if (bare === '/api/v1/assistant/directions/tree' && method === 'GET') {

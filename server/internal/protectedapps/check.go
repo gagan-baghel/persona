@@ -661,6 +661,7 @@ func above(a, b Window) bool {
 // target is where one action acts, as its arguments say; in steps, a step that names no window has the call's or
 // the step before's.
 type target struct {
+	raw     json.RawMessage // original action, before inheriting a target
 	tool    string
 	app     string // an app by name or bundle id
 	title   string // a window by its title
@@ -698,7 +699,7 @@ func (t target) placed() bool {
 func targetOf(tool string, raw json.RawMessage) target {
 	var a map[string]json.RawMessage
 	_ = json.Unmarshal(raw, &a)
-	t := target{tool: tool}
+	t := target{tool: tool, raw: raw}
 	text := func(k string) string {
 		var s string
 		_ = json.Unmarshal(a[k], &s)
@@ -782,6 +783,10 @@ func carriesFocusTarget(tool string) bool {
 // one naming no window has the call's default (app, window, pid, window_id), or the window of a previous single-action
 // step that carries a matching pointer or focus target. A step that is only a check (wait_for, expect) acts on nothing.
 func stepsTargets(call json.RawMessage) []target {
+	return actionTargets(call, targetOf)
+}
+
+func actionTargets(call json.RawMessage, parse func(string, json.RawMessage) target) []target {
 	var top map[string]json.RawMessage
 	_ = json.Unmarshal(call, &top)
 	var steps []map[string]json.RawMessage
@@ -799,7 +804,7 @@ func stepsTargets(call json.RawMessage) []target {
 			if a.tool == "kill_app" {
 				clearFocus = true
 			}
-			t := targetOf(a.tool, a.raw)
+			t := parse(a.tool, a.raw)
 			if t.placed() || t.desktop {
 				if !t.hasZoom && topTarget.zoom {
 					t.zoom = true
@@ -834,4 +839,44 @@ func stepsTargets(call json.RawMessage) []target {
 		}
 	}
 	return out
+}
+
+// CanBatch reports whether an unnamed sequence can use the same checked
+// snapshot. A focus change, click or key can raise a permission dialog, so
+// only a final action may activate a control. Never rely on inherited focus.
+func (l *Look) CanBatch(steps json.RawMessage) bool {
+	if l == nil || !l.windowsRead || !l.windowsOK || len(l.windows) == 0 || len(l.listed(prompt, true)) != 0 || len(l.listed(settings, false)) != 0 {
+		return false
+	}
+	var list []map[string]json.RawMessage
+	if json.Unmarshal(steps, &list) != nil || len(list) < 2 {
+		return false
+	}
+	var snapshot string
+	for i, step := range list {
+		actions := stepActions(step)
+		if len(actions) != 1 || len(step) != 1 {
+			return false
+		}
+		a := actions[0]
+		switch a.tool {
+		case "scroll", "move_cursor":
+		case "click", "type_text", "set_value":
+			if i != len(list)-1 {
+				return false
+			}
+		default:
+			return false
+		}
+		t := targetOf(a.tool, a.raw)
+		if t.desktop || t.zoom || t.nonPrimaryDisplay || len(t.points) > 0 || len(t.pids) > 0 || len(t.wids) > 0 || t.app != "" {
+			return false
+		}
+		snap, row, ok := strings.Cut(t.token, ":")
+		if !ok || !isSnapshotID(snap) || !isBareRow(row) || (i > 0 && snap != snapshot) {
+			return false
+		}
+		snapshot = snap
+	}
+	return true
 }

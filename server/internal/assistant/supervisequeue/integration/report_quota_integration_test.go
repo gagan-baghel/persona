@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
@@ -34,6 +35,12 @@ func (reportQuotaDevices) Sessions(string) ([]proto.Session, bool) { return nil,
 func (reportQuotaDevices) Notify(devicewire.NodeEvent)             {}
 func (reportQuotaDevices) Session(machine, session string) (proto.Session, bool) {
 	return proto.Session{MachineID: machine, SessionID: session, Agent: "agy", Status: proto.StatusWorking}, true
+}
+
+type idleReportQuotaDevices struct{ reportQuotaDevices }
+
+func (idleReportQuotaDevices) Session(machine, session string) (proto.Session, bool) {
+	return proto.Session{MachineID: machine, SessionID: session, Agent: "agy", Status: proto.StatusDone}, true
 }
 
 type reportQuotaStore struct {
@@ -266,4 +273,81 @@ func TestReportToSupervisorRejectedCallsDoNotBurnQuotaAndRateLimitIsStructured(t
 	if limited.RetryAfter <= 0 || limited.RetryAfter > 600 {
 		t.Fatalf("RetryAfter = %d, want in (0, 600]", limited.RetryAfter)
 	}
+}
+
+func TestReportDigestHeldWhenSessionGetHasUncodedUsageLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		now := time.Now().UTC()
+		base := newBacklogStore(false)
+		base.seedSetting("assistant", map[string]any{
+			"machine_id":            "server",
+			"main":                  "main-conv",
+			"main_machine_id":       "server",
+			"auto_supervision_mode": "all",
+		})
+		base.todos = []db.TodoRow{
+			{ID: "todo_agy_quota", Title: "AGY Quota Test", Origin: "main-conv", CreatedAt: now.Add(-time.Hour), UpdatedAt: now},
+		}
+		base.supervision = []db.TodoSupervisionRow{
+			{TodoID: "todo_agy_quota", Supervisor: "main-conv", State: "", UpdatedAt: now},
+		}
+		st := &reportQuotaStore{
+			backlogStore: base,
+			agents: []db.TodoAgentRow{{
+				TodoID:    "todo_agy_quota",
+				MachineID: "box",
+				SessionID: "agy-worker-1",
+				Title:     "AGY Worker",
+				Cwd:       "/code/app",
+				Agent:     "agy",
+				LinkedAt:  now.Add(-30 * time.Minute),
+			}},
+		}
+		// Simulate an older node's DeviceSessionGet response: raw quota text without TurnErrorKind or TurnErrorResetsAt.
+		lead := proto.Session{
+			SessionID: "main-conv",
+			MachineID: "server",
+			Assistant: true,
+			Status:    proto.StatusIdle,
+			UpdatedAt: now,
+			TurnError: "API Error: Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at " +
+				now.Add(2*time.Hour).Truncate(time.Minute).Format("2006-01-02 15:04") + " UTC (in 2h)",
+		}
+		worker := proto.Session{SessionID: "agy-worker-1", MachineID: "box", Cwd: "/code/app", Agent: "agy", Status: proto.StatusDone}
+		hub := &backlogHub{sessions: []proto.Session{lead, worker}, transcript: map[string][]proto.Item{}}
+		svc := assistant.New(assistant.Options{
+			Hub:     hub,
+			Devices: idleReportQuotaDevices{},
+			Store:   func() assistant.Store { return st },
+			Modules: []modapi.Module{},
+		})
+
+		req, err := json.Marshal(map[string]any{
+			"name":       "report_to_supervisor",
+			"session_id": "agy-worker-1",
+			"assistant":  false,
+			"args":       json.RawMessage(`{"kind":"blocked","text":"Blocked on dependency"}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, handled, err := svc.NodeRequest(ctx, "box", "mcp.call", req)
+		if err != nil || !handled {
+			t.Fatalf("NodeRequest(mcp.call): handled=%v err=%v", handled, err)
+		}
+		if res, ok := reply.(proto.ToolResult); !ok || res.IsError {
+			t.Fatalf("report_to_supervisor failed: %+v", reply)
+		}
+
+		// Wait past superviseGather so sendDigestLocked -> deliverDigest -> s.session runs.
+		<-time.After(30 * time.Second)
+		synctest.Wait()
+		if got := len(hub.snapshotSends()); got != 0 {
+			t.Fatalf("deliverDigest bypassed usage_limit hold on uncoded DeviceSessionGet row: sends=%d", got)
+		}
+		if q := queueLenFor(base, "main-conv"); q != 1 {
+			t.Fatalf("held supervision queue len = %d, want 1", q)
+		}
+	})
 }

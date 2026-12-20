@@ -28,6 +28,11 @@ const RPCReadLimit = 128 << 20
 // TaskInstructions separates delegated framework rules from the first user message.
 const TaskInstructions = "task_instructions_v1"
 
+// EventErrorReports carries a node's own error reports to its manager, as {"reports": [ErrorReport…]}
+// (internal/errreport/nodeerrors); the manager takes them as source node while an extension takes error reports. An
+// older manager forwards the event on to the hub, which drops it.
+const EventErrorReports = "node.error_reports"
+
 // EventUpdatePreflightFailed reports a refused resident reload for a committed node update.
 const EventUpdatePreflightFailed = "node.update.preflight_failed"
 
@@ -62,6 +67,27 @@ const SessionsSearch = "sessions_search_v1"
 // StopIfIdle is an additive automatic-stop RPC. Old peers refuse it before
 // stopping anything; callers must never fall back to unconditional session.stop.
 const StopIfIdle = "session.stop_if_idle"
+
+// RetireGuarded is the guarded retirement RPC with expected_rev / expected_updated_at CAS.
+const RetireGuarded = "session.retire_guarded"
+
+// SessionClose is the direct runtime/session close RPC routed on the cancellable retirement channel.
+const SessionClose = "session.close"
+
+// SessionArchiveGuarded is the retirement-token-guarded native archive RPC routed on the cancellable retirement channel.
+const SessionArchiveGuarded = "session.archive_guarded"
+
+// SupportsRetireCancel reports whether method forwards cancellation over the retirement lane.
+func SupportsRetireCancel(method string) bool {
+	return method == StopIfIdle || method == RetireGuarded || method == SessionClose || method == SessionArchiveGuarded
+}
+
+// FallsBackToLegacyCall reports whether a retirement-lane method may fall back to the legacy device call
+// channel when an older hub/manager rejects the expanded retirement lane with invalid_params.
+// Autonomous guarded retirement (session.retire_guarded) requires end-to-end cancellation and must never fall back.
+func FallsBackToLegacyCall(method string) bool {
+	return method == SessionClose
+}
 
 // ExternalLauncherInventory is optional source-scoped discovery from a trusted node-local adapter registration.
 // It is announced dynamically only while that registration is enabled, never as execution authority.
@@ -198,6 +224,8 @@ const (
 	// its next session.send carries out (docs/integrations/claude-integration.md "Switching a running Agent to another
 	// provider"). A node without it would drop launcher and apply the model on the launcher the Agent runs on.
 	LauncherSwitch = "launcher_switch"
+	// ModelQueue: session.modes takes queue and cancel_queued_model on eligible Claude Code terminal sessions.
+	ModelQueue = "model_queue"
 	// ModelHTTP: model.http, a direct-API model request an API connection sends through this computer
 	// (docs/assistant/model-config.md "Sending through a computer").
 	ModelHTTP = "model_http"
@@ -320,13 +348,16 @@ const ResumeWindowSeconds = 30
 // ping comes up to 30 s later and its silence check takes 15 s more, then it tries. The node keeps it past all that.
 const ResumeKeepSeconds = 60
 
+// MethodDebugTraceQuery queries a node's local bounded causal trace ring buffer on the control lane.
+const MethodDebugTraceQuery = "debug.trace_query"
+
 // ControlLane and BulkLane say which messages of a framed node connection go on those lanes (rpc.Peer.EnableLanes,
 // docs/protocol/protocol.md "Lanes"): a method names a request and its answer, an event itself. Every other request and
 // answer goes on the interactive lane, every other event on the events lane, rpc.cancel on control. Both ends use these
 // lists; a name one end does not know only changes the order its own side writes in.
 var (
-	// ControlLane: the heartbeat, and the port streams' credit, which bulk waits for.
-	ControlLane = []string{"ping", "stream.ack"}
+	// ControlLane: the heartbeat, trace diagnostics, and the port streams' credit, which bulk waits for.
+	ControlLane = []string{"ping", "stream.ack", MethodDebugTraceQuery}
 	// BulkLane: what carries a file's or a package's bytes, and a forwarded port's.
 	BulkLane = []string{"file.chunk", "file.read", "file.upload.chunk", "node.update.chunk", "stream.data"}
 	// NodeCreditReplies: the node's answers that can run to megabytes (a page of a transcript, an item whole, an
@@ -462,7 +493,12 @@ const OwnerLines = "owner_lines_v1"
 const MarkdownCloseout = "closeout.markdown.v1"
 
 // Announced is what a node built from this code announces.
-var Announced = []string{MarkdownCloseout, TaskWorkspace, ScratchWorkspace, SpaceWorkspace, TaskInstructions, SourcePermissions, OwnerControls, SessionSkills, ShareProjection, ShareProjectionAgy, CreationReceipt, TodoCreationID, PersonaContracts, ManagerUpdateInventory, MCPWait, InTurnHook, Sessions, SessionExists, SessionsSearch, SessionEchoStatus, SessionImagePreview, ModelConfiguration, AssistantConfigDir, AssistantSupervisionInstructions, AssistantStyleInstructions, AssistantSegmentClear, AssistantServiceTier, SessionStartSpeed, SessionStartServiceTier, SessionStartModelAliases, TaskExecution, TaskInput, NodeUpdate, Engines, MachineUID, HerdrServer, PluginNodeCall, Ultracode, HealthSpaces, Preview, SecretRun, SecretRunEnv, Clipboard, SecretEnv, LauncherSwitch, ModelHTTP, EngineSwitch, ModelRun, LauncherSwitchNow, LauncherSwitchIdle, SessionClear, PaneCwd, NodeUpdateIdle, NodeUpdateDrain, PaneNewSpace, MachineDiagnose, MachineStorageUsage, StartGoal, StartContinue, LauncherCheckAssistantTurn, StartAnswer, AssistantToolSearchFallback, AgentDirsBlocked, HerdrSessionsBlocked, PersonaStartedSessionsOnly, NodeLanes, GoalSync, ResumeOutsideHealth, DenyDirs, StartOpID, StartIdempotency, OrcaBots, NodeInstance, BrowserSiteAllowlist, NetTunnel, BrowserSecretFill, SecretEnvLaunchers, ComputerSecretFill, ComputerInspect, OwnerLines, DeliveryEvidence, MachinesExec}
+var Announced = []string{MarkdownCloseout, TaskWorkspace, ScratchWorkspace, SpaceWorkspace, TaskInstructions, SourcePermissions, OwnerControls, SessionSkills, ShareProjection, ShareProjectionAgy, CreationReceipt, TodoCreationID, PersonaContracts, ManagerUpdateInventory, MCPWait, InTurnHook, Sessions, SessionExists, SessionsSearch, SessionEchoStatus, SessionImagePreview, ModelConfiguration, AssistantConfigDir, AssistantSupervisionInstructions, AssistantStyleInstructions, AssistantSegmentClear, AssistantServiceTier, SessionStartSpeed, SessionStartServiceTier, SessionStartModelAliases, TaskExecution, TaskInput, NodeUpdate, Engines, MachineUID, HerdrServer, PluginNodeCall, Ultracode, ModelQueue, HealthSpaces, Preview, SecretRun, SecretRunEnv, Clipboard, SecretEnv, LauncherSwitch, ModelHTTP, EngineSwitch, ModelRun, LauncherSwitchNow, LauncherSwitchIdle, SessionClear, PaneCwd, NodeUpdateIdle, NodeUpdateDrain, PaneNewSpace, MachineDiagnose, MachineStorageUsage, StartGoal, StartContinue, LauncherCheckAssistantTurn, StartAnswer, AssistantToolSearchFallback, AgentDirsBlocked, HerdrSessionsBlocked, PersonaStartedSessionsOnly, NodeLanes, GoalSync, ResumeOutsideHealth, DenyDirs, StartOpID, StartIdempotency, OrcaBots, NodeInstance, BrowserSiteAllowlist, NetTunnel, BrowserSecretFill, SecretEnvLaunchers, ComputerSecretFill, ComputerInspect, OwnerLines, DeliveryEvidence, MachinesExec, TelemetryRelay}
+
+// TelemetryRelay: the node answers telemetry.spans (proto.MethodTelemetrySpans) with the spans it kept for its manager,
+// and a call keeps it keeping them for a minute (docs/protocol/protocol.md "Spans a node relays"). A manager that
+// exports traces asks only a node that announces it.
+const TelemetryRelay = "telemetry_relay"
 
 // NodeInstance: node.info's instance, the node process answering now ({id, pid, started_at}; a new id each time the
 // process starts, an in-place exec included). Older nodes leave both the capability and the field out.

@@ -25,11 +25,12 @@ import { HEALTH_INTAKE_UI } from "./health-intake-ui";
 import { SUBSCRIPTIONS_UI } from "./subscriptions-ui";
 import type { BindableBoolean, BindableString, ComponentSpan, CopyAction, GraphEdge, GraphStep, PushPresentation, SceneCamera, SceneLabel, ScenePin, SceneShape, TableComponent } from "./extension-wire";
 import type { UITone } from "./extension-ui-slots";
-import { TONES, toneOf } from "./extension-ui-presentation";
+import { TONES, toneOf } from "./extension-tone";
 import { isExprCall, isForbiddenProtoKey } from "./view-expr";
 
 export * from "./extension-ui-slots";
-export * from "./extension-ui-presentation";
+// the views' presentation helpers load with the views (extension-ui-presentation.ts); only the tones are read here
+export { TONES, toneOf } from "./extension-tone";
 
 /**
  * The UI version the web advertises for extension views, including v18 local form bindings, local copy actions,

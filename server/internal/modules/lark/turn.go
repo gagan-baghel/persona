@@ -261,12 +261,13 @@ func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note str
 	var repair *cotFallback
 	scope := s.cotScope(r)
 	read := readRun(r.Ext)
+	images := botcard.FeishuDiagramImageUploaderForOwnerDM(s.h.Call, r.Ext, read)
 	card := r.Ext["card"]
 	fin := &cotFinal{end: end}
 	worked := f.cotWorked(ctx, r, scope)
 	if worked && end == channel.EndDone && !quiet && !read && card == "" && f.cotUnified(ctx, scope) {
-		if plain := answerCards(l, s.linkNamer(ctx), answer, false, nil, foot); len(plain) == 1 && plain[0].fallback != "" {
-			fin.answer = plain[0].fallback + "\n\n" + foot
+		if plain := answerCards(ctx, l, s.linkNamer(ctx), answer, false, nil, foot, botcard.PVactScopeFor(s.h.PVactKey(ctx), botTargetOf(r), r.Ext, read), images); len(plain) == 1 && plain[0].fallback != "" {
+			fin.answer = plain[0].fallback // answerCards already appends the foot tail; do not add foot twice in unified mode
 		}
 	}
 	if worked {
@@ -317,10 +318,10 @@ func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note str
 	if newCard {
 		answerSteps = nil // they go into the folded progress card
 	}
-	cards := answerCards(l, s.linkNamer(ctx), answer, quiet, answerSteps, foot)
+	cards := answerCards(ctx, l, s.linkNamer(ctx), answer, quiet, answerSteps, foot, botcard.PVactScopeFor(s.h.PVactKey(ctx), botTargetOf(r), r.Ext, read), images)
 	var fallbackCards []botAnswerCard
 	if worker != nil && native && !read {
-		fallbackCards = answerCards(l, s.linkNamer(ctx), answer, quiet, all, foot)
+		fallbackCards = answerCards(ctx, l, s.linkNamer(ctx), answer, quiet, all, foot, botcard.PVactScopeFor(s.h.PVactKey(ctx), botTargetOf(r), r.Ext, read), images)
 	}
 	if quiet {
 		c := botcard.NewCard("", "", foot)

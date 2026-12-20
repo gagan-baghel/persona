@@ -253,7 +253,7 @@ func sendReceiptText(interactionID string, sends []db.SentAsUser, resolvedAt tim
 			return CodeRefused, "Send refused", "The connector refused the approved send. Inspect the conversation before retrying.", true
 		case "unavailable":
 			return CodeUnavailable, "Send unavailable", "The approved send could not reach its connector. Inspect the conversation before retrying.", true
-		case "unknown", "failed_or_unknown":
+		case "unknown", "failed_or_unknown", "outcome_unknown":
 			return CodeUnknown, "Send outcome unknown", "The approved send failed or its delivery could not be confirmed. Do not retry until the result is checked.", true
 		case "pending", "queued", "in_flight":
 			pending = true

@@ -241,9 +241,9 @@ func TestAgyCompanionOutlivesTheNodeProcessAndIsTakenOver(t *testing.T) {
 	instance := host.builtinAgyInstance()
 	var conv string
 	waitFor(t, "the companion supervised", func() bool {
-		host.agy.mu.Lock()
-		pid := host.agy.pid
-		host.agy.mu.Unlock()
+		host.agy().mu.Lock()
+		pid := host.agy().pid
+		host.agy().mu.Unlock()
 		liveCompanions.Range(func(k, v any) bool {
 			if c := v.(*hostedCompanion); c.runner.runtime == agyCompanionRuntime && c.runner.childPID == pid && pid > 0 {
 				conv = k.(string)
@@ -304,9 +304,9 @@ func TestAgyCompanionOutlivesTheNodeProcessAndIsTakenOver(t *testing.T) {
 	next.ctx, next.socketCheck = t.Context(), wake
 	next.setAgyBridge(true)
 	defer next.setAgyBridge(false)
-	next.agy.mu.Lock()
-	expected, expectedInstance, expectedPID := next.agy.expected, next.agy.instance, next.agy.pid
-	next.agy.mu.Unlock()
+	next.agy().mu.Lock()
+	expected, expectedInstance, expectedPID := next.agy().expected, next.agy().instance, next.agy().pid
+	next.agy().mu.Unlock()
 	if expected != conv || expectedInstance != instance || expectedPID != e.ChildPID {
 		t.Fatalf("expected companion %q %q %d", expected, expectedInstance, expectedPID)
 	}
@@ -330,9 +330,9 @@ func TestAgyCompanionOutlivesTheNodeProcessAndIsTakenOver(t *testing.T) {
 		_, ok := liveCompanions.Load(conv)
 		return ok
 	})
-	next.agy.mu.Lock()
-	gotInstance, gotPID, gotExpected := next.agy.instance, next.agy.pid, next.agy.expected
-	next.agy.mu.Unlock()
+	next.agy().mu.Lock()
+	gotInstance, gotPID, gotExpected := next.agy().instance, next.agy().pid, next.agy().expected
+	next.agy().mu.Unlock()
 	if gotInstance != instance || gotPID != e.ChildPID || gotExpected != "" {
 		t.Fatalf("supervising %q pid %d expected %q", gotInstance, gotPID, gotExpected)
 	}

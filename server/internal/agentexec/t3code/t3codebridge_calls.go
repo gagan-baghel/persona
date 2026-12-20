@@ -225,9 +225,20 @@ func (b *t3codeBridge) sendSteer(ctx context.Context, threadID, text string) (qu
 		return false, true, nil
 	}
 	if t3codeSteerDefiniteRefusal(err) {
-		return false, false, err
+		return false, false, t3codeSteerNotDelivered(err)
 	}
 	return false, false, uncertain(err)
+}
+
+// t3codeSteerNotDelivered states delivered: "none" on a missing or archived thread's refusal: T3 Code refused it before
+// dispatching anything, and since #35029 a send error without that mark counts as maybe delivered (#35240). The other
+// definite refusals stay as they are.
+func t3codeSteerNotDelivered(err error) error {
+	var te *t3codeToolError
+	if errors.As(err, &te) && (te.Code == "thread_not_found" || te.Code == "thread_not_sendable") {
+		return refusal(te.Code, err.Error(), nil)
+	}
+	return err
 }
 
 // t3codeSteerFallsBackToQueue reports whether err proves T3 Code refused t3_thread_send(mode: "steer") before

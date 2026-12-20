@@ -6,6 +6,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
@@ -31,13 +32,15 @@ type switchEndpoint interface {
 func (n *Node) adoptSwitch(id string, v sessionState) { n.state.adoptSwitch(id, v) }
 
 type switchShare struct {
-	sessions *assistant.Sessions
+	sessions assistant.Sessions
 	mu       sync.Mutex
-	titles   map[string]string // custom titles awaiting a transcript (rename.go); titleMu before mu
-	starts   startRequests     // resident start-idempotency waiters; the disk receipt stays authoritative
+	titles   map[string]string  // custom titles awaiting a transcript (rename.go); titleMu before mu
+	starts   startreceipt.Store // resident start-idempotency waiters; the disk receipt stays authoritative
 	// pending: the switches waiting for a message, of sessions with no state record (a recorded session keeps its own
 	// in the record).
-	pending map[string]proto.PendingSwitch
+	pending      map[string]proto.PendingSwitch
+	queuedModels map[string]*queuedModel // model picks of sessions without a state record
+	modelRetries map[string]queuedModelRetry
 	// marked: the sessions a message has taken a switch up for, from before its checks until it ends (how many).
 	marked map[string]int
 	// flights: the switches past their checks, from just before the quit until they end: the row listed meanwhile, and

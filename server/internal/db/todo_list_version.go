@@ -4,8 +4,12 @@ import "context"
 
 // TodoListSourceVersion fingerprints the committed row versions behind the list's database reads, without hydrating
 // their payloads. One statement observes all sources in the same snapshot, including changes made by another writer.
+// Every (source, ctid) pair is unique within the snapshot, so an order-independent count + 128-bit XOR digest avoids
+// sorting all row version strings on every cache validation.
 func (d *DB) TodoListSourceVersion(ctx context.Context) (string, error) {
-	const query = `SELECT md5(COALESCE(string_agg(source || ':' || version, ',' ORDER BY source, version), ''))
+	const query = `SELECT count(*)::text || ':' ||
+			COALESCE(bit_xor(hashtextextended(source || ':' || version, 0)), 0)::text || ':' ||
+			COALESCE(bit_xor(hashtextextended(source || ':' || version, 1)), 0)::text
 		FROM (
 			SELECT 'todo' AS source, xmin::text || ctid::text AS version FROM todos
 			UNION ALL SELECT 'supervision', xmin::text || ctid::text FROM todo_supervision

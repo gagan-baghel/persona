@@ -2,28 +2,22 @@ package writers
 
 import (
 	"encoding/json"
-	"math"
-	"slices"
-	"unicode"
 
+	"github.com/nwverse/persona/server/extensions/recording/echo"
 	"github.com/nwverse/persona/server/internal/recordingwire"
-	"golang.org/x/text/unicode/norm"
 )
 
-// Persona's echo in a meeting it speaks in (#5905, docs/assistant/meeting-minutes.md "Persona's echo"): the meeting's
-// microphone hears Persona's answers too, and the transcript cannot tell voices apart. A line is Persona's echo only
-// when it overlaps a stretch Persona spoke in (widened by echoMargin) and its words are what Persona said there
-// (echoContainment of its character bigrams). Echo lines are kept and marked (RecordingSegment.Echo), and left out of
-// what is built from the meeting: the minutes, the summary, the follow-up. The phone's copy of the rule is
-// apple/Shared/Recording/MeetingEcho.swift; both run the cases in spec/fixtures/meeting-echo.
+// Persona's echo rule moved to the standalone recording extension's echo package
+// (Wave B2-3b, Tracking #34719); this file keeps the writers' names and wire types
+// as thin mapping delegates. The rule's single home is now echo/echo.go; the
+// shared spec/fixtures/meeting-echo cases run there and here.
 
-// echoMargin widens a span by this many seconds on both sides: the recognizer's times are a little off. A starting
-// value, to calibrate against labelled recordings.
-const echoMargin = 0.5
+// echoMargin widens a span by this many seconds on both sides.
+const echoMargin = echo.Margin
 
-// echoContainment is the share of a line's distinct character bigrams that must be among those of what Persona said.
-// A starting value, to calibrate against labelled recordings.
-const echoContainment = 0.6
+// echoContainment is the share of a line's distinct character bigrams that must
+// be among those of what Persona said.
+const echoContainment = echo.Containment
 
 // Limits of an upload's spoken: more spans than maxSpokenSpans ignores the list, a text over maxSpokenText bytes is cut
 // at a character boundary.
@@ -38,142 +32,80 @@ type SpokenSpan = recordingwire.SpokenSpan
 // readSpoken is the upload's spoken, read leniently (recordingwire.ReadSpoken).
 func readSpoken(raw json.RawMessage) []SpokenSpan { return recordingwire.ReadSpoken(raw) }
 
+func toEchoSpans(spans []SpokenSpan) []echo.Span {
+	if spans == nil {
+		return nil
+	}
+	out := make([]echo.Span, len(spans))
+	for i, sp := range spans {
+		out[i] = echo.Span{Start: sp.Start, End: sp.End, Text: sp.Text}
+	}
+	return out
+}
+
+func toEchoTimeline(t Timeline) echo.Timeline {
+	return echo.Timeline{Speaking: toEchoSpans(t.Speaking)}
+}
+
 // markEcho marks the segments that are Persona's echo by spans; a segment the phone marked stays marked.
 func markEcho(segs []RecordingSegment, spans []SpokenSpan) {
 	if len(spans) == 0 {
 		return
 	}
+	es := toEchoSpans(spans)
 	for i := range segs {
 		if !segs[i].Echo {
-			segs[i].Echo = isEcho(segs[i].Start, segs[i].End, segs[i].Text, spans)
+			segs[i].Echo = echo.IsEcho(segs[i].Start, segs[i].End, segs[i].Text, es)
 		}
 	}
 }
 
 // isEcho: the line start–end saying text is Persona's echo by one of spans.
 func isEcho(start, end float64, text string, spans []SpokenSpan) bool {
-	for _, sp := range spans {
-		if spanEchoes(sp, start, end, text) {
-			return true
-		}
-	}
-	return false
+	return echo.IsEcho(start, end, text, toEchoSpans(spans))
 }
 
-// spanEchoes: the line is Persona's echo by this span. A span without text keeps the time rule from before #5905 (holds).
+// spanEchoes: the line is Persona's echo by this span.
 func spanEchoes(sp SpokenSpan, start, end float64, text string) bool {
-	if sp.Text == "" {
-		return spanHolds(sp, start, end)
-	}
-	return spanOverlaps(sp, start, end) && echoMatches(text, sp.Text)
+	return echo.SpanEchoes(echo.Span{Start: sp.Start, End: sp.End, Text: sp.Text}, start, end, text)
 }
 
-// spanOverlaps: the line overlaps the span widened by echoMargin on both sides; a line of no length, when it starts inside.
+// spanOverlaps: the line overlaps the span widened by echoMargin on both sides.
 func spanOverlaps(sp SpokenSpan, start, end float64) bool {
-	from, to := sp.Start-echoMargin, sp.End+echoMargin
-	if end <= start {
-		return start >= from && start <= to
-	}
-	return end >= from && start <= to
+	return echo.Overlaps(echo.Span{Start: sp.Start, End: sp.End, Text: sp.Text}, start, end)
 }
 
-// spanHolds is the time rule from before #5905: at least half of the line inside the span (no margin); a line of no
-// length, when it starts inside.
+// spanHolds is the time rule from before #5905.
 func spanHolds(sp SpokenSpan, start, end float64) bool {
-	length := end - start
-	if length <= 0 {
-		return start >= sp.Start && start <= sp.End
-	}
-	inside := math.Min(end, sp.End) - math.Max(start, sp.Start)
-	return inside/length >= 0.5
+	return echo.Holds(echo.Span{Start: sp.Start, End: sp.End, Text: sp.Text}, start, end)
 }
 
-// echoMatches: the words of line are what spoken said. Both are normalized (echoNormal); then at least echoContainment of
-// the line's distinct character bigrams are among the spoken text's. A line of one character is echo only when the
-// spoken text holds it; a line with nothing left is never echo.
-func echoMatches(line, spoken string) bool {
-	l := echoNormal(line)
-	if len(l) == 0 {
-		return false
-	}
-	s := echoNormal(spoken)
-	if len(l) < 2 {
-		for _, r := range s {
-			if r == l[0] {
-				return true
-			}
-		}
-		return false
-	}
-	said := map[[2]rune]bool{}
-	for i := 1; i < len(s); i++ {
-		said[[2]rune{s[i-1], s[i]}] = true
-	}
-	mine := map[[2]rune]bool{}
-	found := 0
-	for i := 1; i < len(l); i++ {
-		b := [2]rune{l[i-1], l[i]}
-		if mine[b] {
-			continue
-		}
-		mine[b] = true
-		if said[b] {
-			found++
-		}
-	}
-	return float64(found)/float64(len(mine)) >= echoContainment
-}
+// echoMatches: the bigram-containment wording rule.
+func echoMatches(line, spoken string) bool { return echo.Matches(line, spoken) }
 
-// echoNormal is text as the echo rule compares it: Unicode NFKC, lower case, letters (L*) and decimal digits (Nd) only;
-// punctuation, spaces, symbols and marks go.
-func echoNormal(text string) []rune {
-	var out []rune
-	for _, r := range norm.NFKC.String(text) {
-		r = unicode.ToLower(r)
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			out = append(out, r)
-		}
-	}
-	return out
-}
+// echoNormal is the normalization the echo rule compares.
+func echoNormal(text string) []rune { return echo.Normalize(text) }
 
-// ---- hub transcription (#3862 phase 5) ----
-
-// The hub's own sentences in hub mode are judged by the same rule, against the timeline's speaking spans
-// (Timeline.Speaking: the spans the phone reports on the audio socket and in an upload's timeline, each with the
-// answer said in it, as an upload's spoken has them; docs/assistant/meeting-minutes.md "No echo goes out first", "The
-// timeline"). Persona's echo is marked there too, never dropped: it goes into the hub's transcript with Echo, and never
-// into the live log, a line frame or the room. Everything outside this file that judges a sentence against the
-// speaking spans calls EchoOf, EchoHeld and EchoSpanClosed (TestEchoRuleIsOneFunction keeps it so), so a refinement of
-// the rule changes this file and no caller.
-
-// EchoOf: the sentence start–end saying text is Persona's echo (isEcho) by timeline t's speaking spans, or by extra (a
-// span the hub assumes closed for the sentences it held, never written to the timeline).
+// EchoOf: the sentence start–end saying text is Persona's echo by timeline t's
+// speaking spans, or by extra.
 func EchoOf(t Timeline, start, end float64, text string, extra ...SpokenSpan) bool {
-	spans := t.Speaking
+	et := toEchoTimeline(t)
 	if len(extra) > 0 {
-		spans = append(slices.Clone(spans), extra...)
-	}
-	return isEcho(start, end, text, spans)
-}
-
-// EchoHeld: a sentence that ends at end, after an open speaking span began at openFrom (less echoMargin), waits for the
-// span to close before EchoOf judges it ("No echo goes out first"): until then the span's end is unknown.
-func EchoHeld(end, openFrom float64) bool {
-	return end > openFrom-echoMargin
-}
-
-// EchoSpanClosed is the end of the timeline's speaking span that closes a span open since openFrom: one that begins at
-// or before it (to a sample) and ends after it (the speaking off a dropped socket lost, repaired by a socket's
-// start.timeline or an upload's timeline; a span still open is never in them). False when the timeline has none.
-func EchoSpanClosed(t Timeline, openFrom float64) (to float64, ok bool) {
-	const slack = 1.0 / AudioRate // times are rounded to a sample
-	for _, sp := range t.Speaking {
-		if sp.Start <= openFrom+slack && sp.End > openFrom+slack {
-			return sp.End, true
+		ee := make([]echo.Span, len(extra))
+		for i, sp := range extra {
+			ee[i] = echo.Span{Start: sp.Start, End: sp.End, Text: sp.Text}
 		}
+		return echo.Of(et, start, end, text, ee...)
 	}
-	return 0, false
+	return echo.Of(et, start, end, text)
+}
+
+// EchoHeld waits for an open speaking span to close before judging.
+func EchoHeld(end, openFrom float64) bool { return echo.Held(end, openFrom) }
+
+// EchoSpanClosed returns the end of the timeline's span closing an open one.
+func EchoSpanClosed(t Timeline, openFrom float64) (to float64, ok bool) {
+	return echo.SpanClosed(toEchoTimeline(t), openFrom)
 }
 
 // SpokenText is a speaking span's text as the hub keeps it (recordingwire.SpokenText).

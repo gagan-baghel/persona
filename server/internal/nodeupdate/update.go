@@ -28,7 +28,8 @@ import (
 )
 
 const (
-	MaxSize        = 256 << 20
+	// MaxSize bounds staged node executables; 512 MiB gives headroom above personad-linux-amd64 (~260 MiB).
+	MaxSize        = 512 << 20
 	MaxChunk       = proto.UploadChunkBytes
 	UploadTTL      = 10 * time.Minute
 	ConfirmTimeout = 3 * time.Minute
@@ -131,6 +132,13 @@ const psNoStart = "ps 读不出进程的启动时间，无法核对回滚进程�
 // whose supervisor predates hub updates there, or a node run by hand. The hub translates it by this original text
 // (devices-deploy.node_windows_unsupervised).
 const windowsUnsupervised = "这台电脑的 Persona Link 后台服务不会替 Persona 接收更新：在这台电脑上重跑一次 persona-link install"
+
+// systemdSystemUnsupervised is the reason a Linux node inside a system-level systemd unit gives when the user manager
+// is unreachable and the account cannot create an independent system transient unit, unless it explicitly declares a
+// restart supervisor with --supervised. A detached child would stay in the unit's cgroup and a KillMode=control-group
+// teardown could kill the rollback watchdog with the node, so the manager fails closed. The hub translates it by this
+// original text (devices-deploy.node_systemd_system_unsupported).
+const systemdSystemUnsupervised = "节点由系统级 systemd 单元管理，但用户级 systemd 总线不可达，且当前账户无权创建独立的系统级回滚单元；请改用 systemd 用户服务运行、授予 systemd-run --system 权限，或在确有外部守护进程重启本节点时以 --supervised 启动"
 
 // Manager must be shared by all of a resident's connection-scoped Nodes.
 type Manager struct {
@@ -255,6 +263,28 @@ func newManager(version, exe string, restart func(string), opts Options) *Manage
 			m.reason = "缺少 systemd-run，无法启动独立回滚守护"
 			return m
 		}
+		// INVOCATION_ID only proves systemd invoked the node; it does not say whether the node is a user or a
+		// system unit. Pick the transient-unit scope whose cgroup is independent of this unit, and fail closed
+		// for an unprivileged system unit that neither owns a reachable user manager nor declared a supervisor.
+		kind, reason := resolveSystemdWatchdog(currentSystemdScope(), currentEuid(), opts.Supervised)
+		if reason != "" {
+			m.reason = reason
+			return m
+		}
+		switch kind {
+		case watchdogSystemdUser:
+			m.startWatch = startSystemdWatchdog
+		case watchdogSystemdSystem:
+			m.startWatch = startSystemSystemdWatchdog
+		case watchdogDetached:
+			// Explicit --supervised fallback: the detached watchdog shares the cgroup, so verify ps can identify
+			// the node now exactly as the declared-supervisor path does.
+			m.startWatch = startDetachedWatchdog
+			if start, err := processStart(os.Getpid()); err != nil || start == "" {
+				m.reason = psNoStart
+				return m
+			}
+		}
 	case !launchd:
 		// The watchdog tells the node it may stop from a process that later took its pid by the start time ps
 		// reports. Ask once here, so a ps that cannot answer shows on the machine instead of failing an update.
@@ -318,8 +348,14 @@ func (m *Manager) Begin(p proto.NodeUpdateBeginParams) (proto.NodeUpdateBeginRes
 		return proto.NodeUpdateBeginResult{}, err
 	}
 	sum, err := hex.DecodeString(p.SHA256)
-	if p.Size <= 0 || p.Size > MaxSize || err != nil || len(sum) != sha256.Size || strings.TrimSpace(p.Version) == "" || len(p.Version) > 256 {
-		return proto.NodeUpdateBeginResult{}, errors.New("invalid node executable size, sha256, or version")
+	if p.Size <= 0 {
+		return proto.NodeUpdateBeginResult{}, errors.New("invalid node executable size: size must be greater than zero")
+	}
+	if p.Size > MaxSize {
+		return proto.NodeUpdateBeginResult{}, fmt.Errorf("invalid node executable size: %d bytes (%.2f MiB) exceeds the maximum %d bytes (%d MiB)", p.Size, float64(p.Size)/(1<<20), MaxSize, MaxSize>>20)
+	}
+	if err != nil || len(sum) != sha256.Size || strings.TrimSpace(p.Version) == "" || len(p.Version) > 256 {
+		return proto.NodeUpdateBeginResult{}, errors.New("invalid node executable sha256 or version")
 	}
 	p.SHA256 = strings.ToLower(p.SHA256)
 	m.expireLocked()

@@ -17,7 +17,7 @@ import { setRosterDefault, resetManagerChoice, chooseManager } from "../lib/mana
 import { closePalette, getPalette, openPaletteWith, setPaletteQuery, usePalette } from "../lib/palette";
 import { getState, reset } from "../lib/store";
 import type { SavedAgentSearch, SavedAgentSearches, SavedSearchMutation } from "../lib/saved-agent-searches";
-import { Palette } from "./Palette";
+import { Palette } from "./shell/overlays/Palette";
 await import("./palette/SavedSearchesDialog");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const word = (key: string, values?: Parameters<typeof t>[1]) => t(`saved-agent-searches.${key}`, values);

@@ -273,14 +273,14 @@ func TestClearStaleCompressBackoff(t *testing.T) {
 	}
 
 	// Verify compressFailed records CompressFailReason="truncated" on ErrTruncated and clears it on other errors.
-	if err := e.compressFailed(context.Background(), pre, fmt.Errorf("wrap: %w", aiwire.ErrTruncated)); !errors.Is(err, aiwire.ErrTruncated) {
+	if err := e.compressFailed(context.Background(), pre, compressWindow{}, fmt.Errorf("wrap: %w", aiwire.ErrTruncated)); !errors.Is(err, aiwire.ErrTruncated) {
 		t.Fatalf("compressFailed truncated err = %v", err)
 	}
 	pre, _ = store.Chat("pre-deploy")
 	if pre.CompressFailReason != compressFailTruncated || pre.CompressBackoffRev != compressBackoffRev || pre.CompressFailures != 1 {
 		t.Fatalf("after truncated failure: %+v", pre)
 	}
-	if err := e.compressFailed(context.Background(), pre, errors.New("generic bad json")); err == nil {
+	if err := e.compressFailed(context.Background(), pre, compressWindow{}, errors.New("generic bad json")); err == nil {
 		t.Fatal("expected error")
 	}
 	pre, _ = store.Chat("pre-deploy")

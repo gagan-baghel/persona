@@ -12,6 +12,9 @@ final class MeetingNetwork {
     /// Unknown, so not Wi-Fi, until the monitor's first answer: with **Hub transcription on Wi-Fi only** nothing goes
     /// before the phone knows it is on Wi-Fi.
     private(set) var kind: MeetingNetworkKind = .unknown
+    /// Whether the current path is marked constrained (Low Data Mode), observed separately by background all-day audio
+    /// uploads without altering meeting transcription's `kind`.
+    private(set) var isConstrained = false
     /// The monitor's answers as they come, on its own queue: what the Wi-Fi rule decides on, since `kind` reaches the main
     /// actor a hop later (a socket retried in between never goes on the path that just left).
     nonisolated let latest = MeetingNetworkState()
@@ -24,16 +27,18 @@ final class MeetingNetwork {
         let state = latest
         monitor.pathUpdateHandler = { @Sendable path in
             let kind = MeetingNetwork.kind(path)
-            state.set(kind)
+            let constrained = path.isConstrained
+            state.set(kind, constrained: constrained)
             Task { @MainActor in
                 if MeetingNetwork.shared.kind != kind { MeetingNetwork.shared.kind = kind }
+                if MeetingNetwork.shared.isConstrained != constrained { MeetingNetwork.shared.isConstrained = constrained }
             }
         }
         monitor.start(queue: DispatchQueue(label: "persona.meeting-network"))
     }
 
-    /// A path's kind: none without a usable path; metered on cellular or a network the system marks expensive (a phone's
-    /// hotspot); else unmetered (Wi-Fi, wired).
+    /// A path's kind: none without a usable path; metered on cellular or expensive (hotspot) networks; else unmetered
+    /// (Wi-Fi, wired).
     nonisolated static func kind(_ path: NWPath) -> MeetingNetworkKind {
         guard path.status == .satisfied else { return .none }
         if path.usesInterfaceType(.cellular) || path.isExpensive { return .metered }
@@ -48,18 +53,21 @@ final class MeetingNetwork {
 nonisolated final class MeetingNetworkState: @unchecked Sendable {
     private let lock = NSLock()
     private var current: MeetingNetworkKind = .unknown
+    private var constrained = false
     private var leftMetered: Date?
 
     var kind: MeetingNetworkKind { lock.withLock { current } }
+    var isConstrained: Bool { lock.withLock { constrained } }
 
     /// The last moment the path was on cellular or an expensive network: now while it is, nil when it wasn't since launch.
     var meteredUntil: Date? { lock.withLock { current == .metered ? Date() : leftMetered } }
 
     /// The monitor answered `kind` at `now`.
-    func set(_ kind: MeetingNetworkKind, at now: Date = Date()) {
+    func set(_ kind: MeetingNetworkKind, constrained: Bool = false, at now: Date = Date()) {
         lock.withLock {
             if current == .metered, kind != .metered { leftMetered = now }
             current = kind
+            self.constrained = constrained
         }
     }
 }

@@ -11,9 +11,9 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/browsersite"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // Permissions are what a plugin asks for (docs/plans/plan-extensions.md "Key decisions"). The vocabulary is closed: a manifest naming
@@ -60,7 +60,7 @@ type Permissions struct {
 	Secrets *SecretsPermission `json:"secrets,omitempty"`
 }
 
-var hostPattern = lazyre.New(`^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+var hostPattern = browsersite.HostPattern
 
 func (p Permissions) validate() error {
 	var errs []error
@@ -650,6 +650,9 @@ func nodeLines(l i18n.Lang, r, old *NodeRuntime) []PermissionLine {
 	}
 	if r.Permissions.MacOSPrivacy && (old == nil || !old.Permissions.MacOSPrivacy) {
 		out = append(out, permissionLine(l, "node_macos_privacy"))
+	}
+	if r.Permissions.AgentRuntimes && (old == nil || !old.Permissions.AgentRuntimes) {
+		out = append(out, permissionLine(l, "node_agent_runtimes"))
 	}
 	return out
 }

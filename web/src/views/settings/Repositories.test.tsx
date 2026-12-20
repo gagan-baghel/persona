@@ -259,7 +259,7 @@ it("fences late reads and 401s when the manager changes", async () => {
   await render("work"); await click("Manage repositories");
   const list = pending(CATALOG);
   await answer(list, { manager: "work", catalog_revision: 0, repositories: [] });
-  await answer(oldList, {}, 401);
+  await answer(oldList, { error: "invalid token" }, 401);
   await answer(oldSources, { manager: "assistant", providers: [...builtins, acme] });
   expect(unauthorized).toBe(0); expect(text()).not.toContain(binding.purpose);
   expect(document.querySelector("[data-repository-sources]")).toBeNull();

@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/db"
@@ -92,6 +93,18 @@ func (c *Component) Finish(ctx context.Context, id string, startErr error) {
 	}
 }
 
+// StartingVisitor says, of conversation session on machine that the hub started for a routine's run (Begin) and that is
+// still pending, whether the routine is not the owner's (schedule.Task.Visitor; one gone since is not the owner's
+// either), for what the run asks before its start notes it. starting is false for any other conversation.
+func (c *Component) StartingVisitor(ctx context.Context, machine, session string) (visitor, starting bool) {
+	pending, starting := c.pendingBound(machine, session)
+	if !starting {
+		return false, false
+	}
+	t, ok := c.host.Schedule().PeekTask(ctx, pending.Routine())
+	return !ok || t.Visitor, true
+}
+
 func (c *Component) pendingBound(machine, session string) (*sessionauth.PageRoutineStart, bool) {
 	machine = c.host.CanonicalMachine(machine)
 	return c.host.PageRoutineRuntime().Starts().Bound(machine, session, time.Now().UTC())
@@ -100,6 +113,11 @@ func (c *Component) pendingBound(machine, session string) (*sessionauth.PageRout
 // recoverPending rebuilds startup identity from the durable dispatch after a manager restart.
 func (c *Component) recoverPending(ctx context.Context, machine, session string) (*sessionauth.PageRoutineStart, bool, error) {
 	doc, err := c.host.Schedule().ReadDelayedWaits(ctx)
+	if errors.Is(err, scheduledrun.ErrStore) {
+		// A service with no settings store keeps no durable dispatch to recover a start from: nothing is recovered
+		// (the in-memory starts still resolve below), which is not a failed read.
+		return nil, false, nil
+	}
 	if err != nil {
 		return nil, false, sessionauth.PageRoutineUnavailable("identity_read", errors.New("page routine startup identity is unavailable"))
 	}
@@ -568,10 +586,12 @@ func (c *Component) Grant(ctx context.Context, machine, session, id, routinePage
 	return rc.page, rc.machine, rc.session, rc.runID, err
 }
 
-// IsConversation reports whether (machine, session) belongs to a page-bound routine's own conversation.
+// IsConversation reports whether (machine, session) belongs to a page-bound routine's own conversation. Every caller
+// uses it to withhold something from a routine's run (tools it lists, calls it refuses, consent), so a conversation
+// whose page routine identity cannot be read is withheld it too (#34674).
 func (c *Component) IsConversation(ctx context.Context, machine, session string) bool {
 	_, ok, err := c.pageRoutineTaskFor(ctx, machine, session)
-	return err == nil && ok
+	return err != nil || ok
 }
 
 // IsSession reports whether session (on any machine) belongs to a page-bound routine's own conversation.

@@ -470,3 +470,85 @@ test('a background command left by an earlier turn lets the next turn settle wit
   assert.deepEqual(row()?.background?.map((task) => task.id), [`${RAW}/task-4`])
   release()
 })
+
+test('unclosed live tool with a streamed DONE reply settles at 16 minutes and releases queued messages', async (t) => {
+  const logs = []
+  function staleToolThenReply({ msg, idx, text, send, ctx }) {
+    if (idx === 0) {
+      send({ method: 'session/update', params: { sessionId: ctx.rawId,
+        update: { sessionUpdate: 'tool_call', toolCallId: 'bg-tool-1', name: 'run_command', status: 'in_progress' } } })
+      setTimeout(() => {
+        send({ method: 'session/update', params: { sessionId: ctx.rawId,
+          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ctx.scenario.chunk } } } })
+      }, 30)
+      return
+    }
+    const step = (step_index, type, content) => ctx.appendFileSync(ctx.transcriptPath, JSON.stringify({
+      step_index, type, content, status: 'DONE', created_at: new Date().toISOString(),
+    }) + '\n')
+    step(6 + idx * 2, 'USER_INPUT', text)
+    const response = 'Recovered ' + text
+    step(7 + idx * 2, 'PLANNER_RESPONSE', response)
+    send({ method: 'session/update', params: { sessionId: ctx.rawId,
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: response } } } })
+    send({ id: msg.id, result: { stopReason: 'end_turn' } })
+  }
+
+  const fx = await startHeldPrompt(t, { chunk: REPLY, probe: PROBE_MS, promptHandler: staleToolThenReply, log: line => logs.push(line) })
+  fx.exportSteps(input(2))
+  shellStart(fx, 3, 'task-598', 'old output\n')
+  await until('streamed reply chunk received after unclosed tool', () => fx.node.all('session.delta').some(d => d.text.includes(REPLY)))
+  // Export the DONE reply with created_at slightly after tool_call started, before the message chunk finished.
+  const exportedAt = new Date(Date.now() - 10).toISOString()
+  fx.exportSteps({ step_index: 5, type: 'PLANNER_RESPONSE', source: 'MODEL', status: 'DONE', created_at: exportedAt, content: REPLY })
+  const send = (text, id) => fx.node.peer.call('session.send', { session_id: SESSION, text, client_msg_id: id })
+  assert.equal((await send('queued after stale tool', 'queued-1')).queued, true)
+  fx.poll(FOREGROUND_LIMIT_MS)
+  assert.ok(fx.receipt(), 'reply after stale live tool must settle as done instead of unknown')
+  await until('queued message delivered without parking queue', () => fx.row()?.last_text === 'Recovered queued after stale tool')
+  assert.equal(fx.row()?.status, 'done')
+  assert.equal(logs.some(line => line.includes('"event":"agy_queue_paused"')), false)
+  assert.equal(logs.some(line => line.includes('"event":"agy_foreground_deadline"')), false)
+})
+
+test('consecutive foreground deadlines park the queue with logs and send_now resumes all queued turns intact', async (t) => {
+  const logs = []
+  function recoverOnThirdPrompt({ msg, idx, text, send, ctx }) {
+    if (idx < 2) return
+    const step = (step_index, type, content) => ctx.appendFileSync(ctx.transcriptPath, JSON.stringify({
+      step_index, type, content, status: 'DONE', created_at: new Date().toISOString(),
+    }) + '\n')
+    step(4 + idx * 2, 'USER_INPUT', text)
+    const response = 'Resumed ' + text
+    step(5 + idx * 2, 'PLANNER_RESPONSE', response)
+    send({ method: 'session/update', params: { sessionId: ctx.rawId,
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: response } } } })
+    send({ id: msg.id, result: { stopReason: 'end_turn' } })
+  }
+
+  const fx = await startHeldPrompt(t, { promptHandler: recoverOnThirdPrompt, log: line => logs.push(line) })
+  fx.exportSteps(input(2))
+  fx.poll(FOREGROUND_LIMIT_MS)
+  await until('first deadline', () => fx.row()?.turn_error === unknownOutcomeText())
+
+  await fx.send('second attempt')
+  await until('second prompt sent', () => fx.calls().filter(m => m === 'session/prompt').length === 2)
+  fx.exportSteps(input(3, 'second attempt'))
+  const send = (text, id) => fx.node.peer.call('session.send', { session_id: SESSION, text, client_msg_id: id })
+  assert.equal((await send('queued item 1', 'q-1')).queued, true)
+  assert.equal((await send('queued item 2', 'q-2')).queued, true)
+
+  fx.poll(FOREGROUND_LIMIT_MS)
+  await until('second deadline parks queue', () => fx.row()?.turn_error_code === 'context_stalled')
+  const parsed = () => logs.flatMap(line => { try { return [JSON.parse(line)] } catch { return [] } })
+  assert.ok(parsed().some(e => e.event === 'agy_foreground_deadline' && e.reason === 'no_completed_reply'))
+  assert.ok(parsed().some(e => e.event === 'agy_queue_paused' && e.reason === 'consecutive_foreground_deadline' && e.queued === 2))
+
+  await fx.node.peer.call('session.queue.send_now', { session_id: SESSION })
+  await until('both queued turns finished in order', () => fx.row()?.last_text === 'Resumed queued item 2' && fx.row()?.status === 'done')
+  assert.ok(parsed().some(e => e.event === 'agy_queue_resumed' && e.reason === 'send_now' && e.remaining === 1))
+  const { items } = await fx.node.peer.call('session.items', { session_id: SESSION })
+  assert.deepEqual(items.filter(item => item.client_msg_id === 'q-1').map(item => item.text), ['queued item 1'])
+  assert.deepEqual(items.filter(item => item.client_msg_id === 'q-2').map(item => item.text), ['queued item 2'])
+  assert.equal(fx.calls().filter(m => m === 'session/prompt').length, 4)
+})

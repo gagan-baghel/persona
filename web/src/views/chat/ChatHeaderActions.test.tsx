@@ -6,8 +6,9 @@ import { t } from "../../i18n";
 import { IconButton, Menu, useMenu } from "../../ui/atoms";
 import { uIPlacementEntryVariantID, uIPlacementID, uIPlacementRegionID, uIPlacementScope } from "../../lib/ui-placements-wire";
 import { fixedChatKeys } from "./fixed-chat-placements";
-import { ChatHeaderActions } from "./ChatHeaderActions";
+import { ChatHeaderActions } from "../shell/chat/ChatHeaderActions";
 import {
+  CONVERSATION_CLEAR,
   CONVERSATION_FILES,
   CONVERSATION_HEADER_REGION,
   CONVERSATION_LOCATE_IN_SIDEBAR,
@@ -130,6 +131,39 @@ it("renders multi-action toolbar order, custom tooltip, and overview badge with 
   expect(save).not.toHaveBeenCalled();
 });
 
+it("gives pinned icons one delayed hover hint and immediate keyboard feedback without native titles", async () => {
+  const onIntent = vi.fn();
+  const pinned: PlacementID[] = [CONVERSATION_CLEAR, CONVERSATION_FILES, CONVERSATION_TERMINAL, CONVERSATION_SESSION_OVERVIEW];
+  const { toolbar } = resolveConversationHeaderPlacements(1024, [
+    { id: CONVERSATION_CLEAR, title: "Clear history", onSelect: vi.fn() },
+    { id: CONVERSATION_FILES, onSelect: vi.fn(), onIntent },
+    { id: CONVERSATION_TERMINAL, attentionDot: { title: "Needs you", terminalWaits: true }, onSelect: vi.fn() },
+    { id: CONVERSATION_SESSION_OVERVIEW, overviewTrigger: true, badgeCount: 2, onSelect: vi.fn() },
+  ], {
+    regular: { entries: pinned.map((id) => ({ id, visibility: "pinned" })) },
+    compact: { entries: [] },
+  });
+  await act(async () => root.render(<ChatHeaderActions actions={toolbar} />));
+  const buttons = [...host.querySelectorAll("button")];
+  expect(buttons).toHaveLength(4);
+  expect(host.querySelector("[title]")).toBeNull();
+  const hints = buttons.map((button) => {
+    expect(button.classList.contains("peer/header")).toBe(true);
+    const hint = button.parentElement!.querySelector(".bg-tooltip-bg")!;
+    expect(hint.getAttribute("aria-hidden")).toBe("true");
+    expect(hint.classList).toContain("pointer-events-none");
+    expect(hint.classList).toContain("peer-hover/header:delay-300");
+    expect(hint.classList).toContain("peer-focus-visible/header:visible");
+    expect(hint.classList).toContain("peer-focus-visible/header:transition-none");
+    return hint.textContent;
+  });
+  expect(hints).toEqual(["Clear history", t("chat-chatview.files"), "Needs you", t("chat-chatview.session_overview")]);
+  expect(host.querySelector("[data-terminal-waits]")).not.toBeNull();
+  expect(host.querySelector("[data-background-count]")?.textContent).toBe("2");
+  buttons[1].focus();
+  expect(onIntent).toHaveBeenCalledOnce();
+});
+
 it("renders icon-label variants for the 6 high-frequency header actions, falls back on unknown/unlisted variants, and keeps overflow native", async () => {
   const bucket = projectHeaderBucket({
     scope: uIPlacementScope("web:regular"),
@@ -183,6 +217,10 @@ it("renders icon-label variants for the 6 high-frequency header actions, falls b
     t("chat-chatview.new_chat"),
     t("lib-terminals.terminal"),
   ]);
+  expect(host.querySelector("[title]")).toBeNull();
+  const tips = [...host.querySelectorAll(".bg-tooltip-bg")];
+  expect(tips).toHaveLength(labels.length);
+  expect(tips.every((tip) => tip.classList.contains("@min-[680px]:hidden"))).toBe(true);
   expect(labels.every((el) => el.className.includes("@max-[680px]:hidden"))).toBe(true);
   expect(host.querySelectorAll('[data-ui-variant="icon-label"]')).toHaveLength(6);
   expect(host.querySelector("[data-background-count]")?.textContent).toBe("2");

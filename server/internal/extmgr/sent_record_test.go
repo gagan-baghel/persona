@@ -99,7 +99,7 @@ func TestSentRecordWritesARow(t *testing.T) {
 	if o := objectOf(t, row.Origin); o["extension"] != "example-chat" || o["machine_id"] != "box" || o["session_id"] != "conv_1" || len(o) != 3 {
 		t.Errorf("origin %s", row.Origin)
 	}
-	if lt := objectOf(t, row.LetThrough); lt["kind"] != "auto" || lt["setting"] != "auto_reply" || len(lt) != 2 {
+	if lt := objectOf(t, row.LetThrough); lt["kind"] != "auto" || lt["setting"] != "auto_reply" || !hasValidSentEventID(lt) || len(lt) != 3 {
 		t.Errorf("let through %s", row.LetThrough)
 	}
 	target := objectOf(t, row.Target)
@@ -114,8 +114,8 @@ func TestSentRecordWritesARow(t *testing.T) {
 		t.Fatal(err)
 	}
 	row = st.all()[1]
-	if row.Summary != "recordchat: chat chat_2" || row.MessageRef != "" || string(row.Origin) != `{"extension":"example-chat"}` ||
-		string(row.LetThrough) != `{"kind":"auto"}` {
+	if lt := objectOf(t, row.LetThrough); row.Summary != "recordchat: chat chat_2" || row.MessageRef != "" || string(row.Origin) != `{"extension":"example-chat"}` ||
+		lt["kind"] != "auto" || !hasValidSentEventID(lt) || len(lt) != 2 {
 		t.Errorf("second row %+v", row)
 	}
 	if err := sentRecord(spec, `{"contribution":"recordchat","target":{},"text":"x"}`); err != nil {

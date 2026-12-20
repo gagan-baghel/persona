@@ -144,7 +144,7 @@ internal class VoicePage(
         }
     }
 
-    private fun talk(model: String?) {
+    private fun talk(model: String?, muted: Boolean = false) {
         val useProtocol2 = protocol >= 2 && target != null
         val mode = state.value.chosenAvatarMode ?: VoiceAvatarMode.defaultFor(defaultWide)
         val cacheKey = buildString {
@@ -169,6 +169,7 @@ internal class VoicePage(
             posterCacheKey = cacheKey,
             externalScope = scope,
         )
+        if (muted) session.setMuted(true)
         avatarSurface?.let { session.attachAvatarSurface(it) }
         current.value = session
         session.start()
@@ -183,9 +184,10 @@ internal class VoicePage(
         }
         if (voice == before.checkedVoice) return // the voice it already speaks with
         val setup = before.setup as? VoiceSetup.Ready ?: return
-        if (current.value == null) return // still setting up: it starts with the new voice
-        current.value?.stop()
-        talk(setup.model)
+        val previous = current.value ?: return // still setting up: it starts with the new voice
+        val call = previous.state.value
+        previous.stop()
+        talk(setup.model, muted = call.phase != VoiceState.Phase.Ended && call.muted)
     }
 
     /** Selects the avatar presentation mode (`Full` / `Side` / `Voice`) and persists it on this phone. */

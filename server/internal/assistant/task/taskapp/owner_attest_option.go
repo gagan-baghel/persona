@@ -61,7 +61,7 @@ func IsAttestationOption(whyOwner string, option assistantwire.TodoDecisionOptio
 	if strings.TrimSpace(whyOwner) != WhyOwnerAcceptance {
 		return false
 	}
-	label := strings.Trim(strings.ToLower(strings.TrimSpace(option.Label)), "。.!！?？")
+	label := strings.Trim(strings.ToLower(strings.TrimSpace(option.Label)), "。.!！?？") // i18n-ignore: trims matched answer punctuation
 	_, ok := attestationPositiveLabels[label]
 	return ok
 }
@@ -73,6 +73,8 @@ func AnswerAttests(ownerPress, byDefault bool, whyOwner string, option assistant
 	return ownerPress && !byDefault && IsAttestationOption(whyOwner, option)
 }
 
+// attestationPositiveLabels are literal card answers matched as attestations. The CJK labels and punctuation are
+// input data, not copy shown by Persona, so their lines carry i18n-ignore.
 var attestationPositiveLabels = map[string]struct{}{
 	"approve": {}, "approved": {}, "accept": {}, "accepted": {}, "confirm": {},
 	"confirmed": {}, "approve and close": {}, "approve & close": {},
@@ -80,11 +82,11 @@ var attestationPositiveLabels = map[string]struct{}{
 	"yes close": {}, "close it": {}, "close the task": {}, "close out": {},
 	"it is live": {}, "it's live": {}, "deployed": {}, "verified": {},
 	"looks good": {}, "lgtm": {}, "pass": {}, "passed": {},
-	"通过": {}, "验收通过": {}, "确认通过": {}, "同意": {}, "可以": {}, "确认": {},
-	"确认上线": {}, "已上线": {}, "上线完成": {}, "部署完成": {}, "可以结项": {},
-	"确认结项": {}, "通过，结项": {}, "通过,结项": {}, "通过并结项": {}, "结项": {},
-	"同意结项": {}, "确认验收": {}, "验收": {}, "没问题": {},
-	"承認": {}, "承認する": {}, "確認": {}, "確認する": {}, "完了": {}, "クローズ": {},
-	"結了": {}, "承認してクローズ": {}, "クローズしてよい": {}, "リリース済み": {},
-	"デプロイ済み": {},
+	"通过": {}, "验收通过": {}, "确认通过": {}, "同意": {}, "可以": {}, "确认": {}, // i18n-ignore: literal card answers
+	"确认上线": {}, "已上线": {}, "上线完成": {}, "部署完成": {}, "可以结项": {}, // i18n-ignore: literal card answers
+	"确认结项": {}, "通过，结项": {}, "通过,结项": {}, "通过并结项": {}, "结项": {}, // i18n-ignore: literal card answers
+	"同意结项": {}, "确认验收": {}, "验收": {}, "没问题": {}, // i18n-ignore: literal card answers
+	"承認": {}, "承認する": {}, "確認": {}, "確認する": {}, "完了": {}, "クローズ": {}, // i18n-ignore: literal card answers
+	"結了": {}, "承認してクローズ": {}, "クローズしてよい": {}, "リリース済み": {}, // i18n-ignore: literal card answers
+	"デプロイ済み": {}, // i18n-ignore: literal card answers
 }

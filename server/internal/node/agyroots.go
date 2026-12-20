@@ -19,9 +19,10 @@ const (
 )
 
 type agyRootsState struct {
-	mu    sync.Mutex
-	extra []string
-	scan  agyswarm.ScanGate
+	mu     sync.Mutex
+	extra  []string
+	scan   agyswarm.ScanGate
+	swarms agyswarm.Working // the Swarm workers at work (agyswarm.go)
 }
 
 var (

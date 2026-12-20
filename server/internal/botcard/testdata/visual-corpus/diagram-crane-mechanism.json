@@ -1,0 +1,56 @@
+{
+  "title": "塔式起重机机构示意",
+  "fallback": "塔式起重机由基座与塔身、回转平台与驾驶室、起重臂与平衡臂、变幅小车、起升钢丝绳和吊钩组成；小车沿起重臂移动，吊钩负责升降。飞书端仅展示文字说明，结构图在 Web 端渲染。",
+  "sections": [
+    {
+      "title": "机构说明",
+      "items": [
+        {
+          "type": "markdown",
+          "text": "**工作原理**：回转平台带动起重臂整体旋转；变幅小车沿起重臂水平移动改变幅度；起升机构收放钢丝绳，使吊钩与吊载垂直升降。平衡重抵消吊载力矩，防止倾覆。"
+        },
+        {
+          "type": "diagram",
+          "alt": "塔式起重机侧视示意图：左侧平衡臂与平衡重，中部塔身和回转平台，右侧起重臂上有小车、钢丝绳、吊钩与吊载。",
+          "view_box": [0, 0, 420, 250],
+          "aspect": "wide",
+          "nodes": [
+            {"kind": "line", "x": 12, "y": 222, "x2": 408, "y2": 222, "stroke_color": "gray", "stroke_width": 2},
+            {"kind": "rect", "x": 92, "y": 212, "w": 76, "h": 10, "rx": 2, "fill_color": "gray"},
+            {
+              "kind": "group",
+              "children": [
+                {"kind": "rect", "x": 120, "y": 72, "w": 22, "h": 140, "fill_color": "blue", "opacity": 0.18, "stroke_color": "blue", "stroke_width": 1.5},
+                {"kind": "line", "x": 120, "y": 96, "x2": 142, "y2": 96, "stroke_color": "blue", "stroke_width": 1},
+                {"kind": "line", "x": 120, "y": 120, "x2": 142, "y2": 120, "stroke_color": "blue", "stroke_width": 1},
+                {"kind": "line", "x": 120, "y": 144, "x2": 142, "y2": 144, "stroke_color": "blue", "stroke_width": 1},
+                {"kind": "line", "x": 120, "y": 168, "x2": 142, "y2": 168, "stroke_color": "blue", "stroke_width": 1},
+                {"kind": "line", "x": 120, "y": 192, "x2": 142, "y2": 192, "stroke_color": "blue", "stroke_width": 1},
+                {"kind": "path", "d": "M120 72 L142 96 M142 72 L120 96 M120 120 L142 144 M142 120 L120 144 M120 168 L142 192 M142 168 L120 192", "stroke_color": "blue", "stroke_width": 1}
+              ]
+            },
+            {"kind": "rect", "x": 106, "y": 60, "w": 50, "h": 12, "rx": 2, "fill_color": "blue"},
+            {"kind": "circle", "x": 131, "y": 66, "r": 4, "fill_color": "blue"},
+            {"kind": "rect", "x": 156, "y": 62, "w": 22, "h": 10, "rx": 2, "fill_color": "teal"},
+            {"kind": "rect", "x": 140, "y": 50, "w": 244, "h": 7, "rx": 2, "fill_color": "gray"},
+            {"kind": "path", "d": "M140 57 L152 50 M164 57 L176 50 M188 57 L200 50 M212 57 L224 50 M236 57 L248 50 M260 57 L272 50 M284 57 L296 50 M308 57 L320 50 M332 57 L344 50 M356 57 L368 50", "stroke_color": "gray", "stroke_width": 1},
+            {"kind": "rect", "x": 44, "y": 50, "w": 86, "h": 7, "rx": 2, "fill_color": "gray"},
+            {"kind": "rect", "x": 38, "y": 57, "w": 20, "h": 24, "rx": 2, "fill_color": "red"},
+            {"kind": "rect", "x": 300, "y": 57, "w": 12, "h": 8, "rx": 1, "fill_color": "amber"},
+            {"kind": "line", "x": 306, "y": 65, "x2": 306, "y2": 128, "stroke_color": "gray", "stroke_width": 1.5},
+            {"kind": "rect", "x": 299, "y": 126, "w": 14, "h": 9, "rx": 2, "fill_color": "gray"},
+            {"kind": "path", "d": "M300 135 H312 V141 C312 148 304 151 300 146", "stroke_color": "gray", "stroke_width": 2},
+            {"kind": "rect", "x": 290, "y": 150, "w": 32, "h": 20, "rx": 2, "fill_color": "orange"},
+            {"kind": "text", "x": 252, "y": 42, "text": "起重臂", "text_anchor": "middle", "fill_color": "gray"},
+            {"kind": "text", "x": 48, "y": 95, "text": "平衡重", "text_anchor": "middle", "fill_color": "red"},
+            {"kind": "text", "x": 112, "y": 146, "text": "塔身", "text_anchor": "end", "fill_color": "blue"},
+            {"kind": "text", "x": 167, "y": 70, "text": "驾驶室", "text_anchor": "middle", "fill_color": "teal"},
+            {"kind": "text", "x": 322, "y": 146, "text": "吊钩", "text_anchor": "start", "fill_color": "gray"},
+            {"kind": "text", "x": 306, "y": 164, "text": "吊载", "text_anchor": "middle", "fill_color": "orange"},
+            {"kind": "text", "x": 130, "y": 238, "text": "基座", "text_anchor": "middle", "fill_color": "gray"}
+          ]
+        }
+      ]
+    }
+  ]
+}

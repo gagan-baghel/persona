@@ -3,6 +3,8 @@ package db
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,10 +16,16 @@ const putInboxItemSQL = `INSERT INTO inbox_items (id, data, updated_at, done_at)
 	ON CONFLICT (id) DO UPDATE SET data = $2, updated_at = $3, done_at = $4`
 
 // PutInboxItem stores one inbox item (the manager's inbox, assistant/inbox.go, owns the JSON). data is stored as json,
-// the bytes as written (0471: every reader unmarshals them). It must still be valid JSON with no \u0000 in a string, as
-// jsonb required: Postgres computes the source column from it, and that refuses the write.
+// the bytes as written (0471: every reader unmarshals them). NUL bytes and \u0000 / \U0000 escapes in JSON string
+// values are stripped before writing (preserving literal \\u0000 and normal fields) because Postgres computes the
+// source column from data and rejects U+0000 with SQLSTATE 22P05. Invalid JSON and NUL in object keys are still
+// rejected (ErrSettingJSONBNULKey).
 func (d *DB) PutInboxItem(ctx context.Context, id string, data []byte, updatedAt time.Time, doneAt *time.Time) error {
-	_, err := d.pool.Exec(ctx, putInboxItemSQL, id, data, updatedAt, doneAt)
+	data, err := sanitizeSettingJSONB("inbox_items "+id, data)
+	if err != nil {
+		return err
+	}
+	_, err = d.pool.Exec(ctx, putInboxItemSQL, id, data, updatedAt, doneAt)
 	return err
 }
 
@@ -40,10 +48,16 @@ func (d *DB) PutInboxItems(ctx context.Context, rows []InboxRow) error {
 }
 
 // WriteInboxItems lets the Inbox commit source receipts in the same transaction as its rows.
+// Each row's JSON string values are sanitized of NUL bytes and \u0000 / \U0000 escapes before queueing;
+// object keys containing NUL fail closed with ErrSettingJSONBNULKey and abort the transaction.
 func WriteInboxItems(ctx context.Context, tx pgx.Tx, rows []InboxRow) error {
 	var batch pgx.Batch
 	for _, row := range rows {
-		batch.Queue(putInboxItemSQL, row.ID, row.Data, row.UpdatedAt, row.DoneAt)
+		data, err := sanitizeSettingJSONB("inbox_items "+row.ID, row.Data)
+		if err != nil {
+			return err
+		}
+		batch.Queue(putInboxItemSQL, row.ID, data, row.UpdatedAt, row.DoneAt)
 	}
 	return tx.SendBatch(ctx, &batch).Close()
 }
@@ -113,6 +127,53 @@ func (d *DB) InboxItems(ctx context.Context, doneSince time.Time, each func(raw 
 		}
 	}
 	return nil
+}
+
+// LarkxPeerUserForChat resolves the other person's numeric user id for a
+// larkx direct chat from the inbox projection's connector tags (the same
+// sender/chat ids the LarkAgentX extension records). It backs the
+// same-source send guard's larkx_send_dm match. Only kind='dm' items are
+// consulted: a group/mention chat also carries a "sender" tag (the message's
+// author), but that person is not the chat's DM peer, so using it would let a
+// group turn wrongly refuse a direct message to that member. It returns
+// found=false when no larkx DM inbox item names that chat; callers then fail
+// open to the normal gate.
+func (d *DB) LarkxPeerUserForChat(ctx context.Context, chatID string) (string, bool, error) {
+	if chatID == "" {
+		return "", false, nil
+	}
+	// The tags column is a JSON array: containment needs a one-element array
+	// on the right; a bare object does not match an object element of an array.
+	chatTag, _ := json.Marshal([]map[string]string{{"key": "chat", "value": chatID}})
+	var data []byte
+	err := d.pool.QueryRow(ctx,
+		`SELECT data FROM inbox_items
+		 WHERE source = 'larkx' AND data->>'kind' = 'dm'
+		   AND (data->'connector'->'tags')::jsonb @> $1::jsonb
+		 ORDER BY updated_at DESC LIMIT 1`, string(chatTag)).Scan(&data)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	var item struct {
+		Connector struct {
+			Tags []struct {
+				Key   string `json:"key"`
+				Value string `json:"value"`
+			} `json:"tags"`
+		} `json:"connector"`
+	}
+	if err := json.Unmarshal(data, &item); err != nil {
+		return "", false, err
+	}
+	for _, tag := range item.Connector.Tags {
+		if tag.Key == "sender" && tag.Value != "" {
+			return tag.Value, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // StoredInboxSources lists the distinct source ids of every retained item, open and completed. The source index lets

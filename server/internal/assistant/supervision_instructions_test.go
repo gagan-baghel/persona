@@ -243,7 +243,7 @@ func TestSupervisionBackgroundStartUsesBackgroundPolicy(t *testing.T) {
 	requireSupervisionOK(t, err)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	failSupervisionIf(t, len(f.sends) == 0, "background first start was not dispatched")
+	failSupervisionIf(t, len(f.sends) == 0 || f.sends[len(f.sends)-1]["follows_setting"] != true, "background first start was not dispatched as a supervisor (follows_setting)")
 	send := f.sends[len(f.sends)-1]
 	if send["session_id"] != "" && send["session_id"] != nil {
 		t.Fatalf("first start unexpectedly resumed %v", send["session_id"])

@@ -182,3 +182,12 @@ func TestOutboundToneAdaptRequiresFullCredentials(t *testing.T) {
 		t.Fatalf("outbound tone adapt must not grant extension tokens: %s", scope)
 	}
 }
+
+func TestOutboundDocBriefRequiresFullCredentials(t *testing.T) {
+	if !slices.Contains(hubRoutePatterns(t), assistantwire.RouteOutboundDocBrief) {
+		t.Fatalf("missing outbound doc brief route: %s", assistantwire.RouteOutboundDocBrief)
+	}
+	if scope := extwire.RouteScopes[assistantwire.RouteOutboundDocBrief]; scope != "" {
+		t.Fatalf("outbound doc brief must not grant extension tokens: %s", scope)
+	}
+}

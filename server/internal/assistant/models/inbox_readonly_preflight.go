@@ -23,12 +23,7 @@ import (
 // computer using the same ResolveLaunch pipeline as owner-confirmed agent_start. Unknown/offline
 // targets and non-read-only transient failures fail open so suggestions are never falsely blocked
 // before confirmation.
-func (c *Component) PreflightInboxAgent(
-	ctx context.Context,
-	machine, tier, model string,
-	readonly bool,
-	callerSpace, directionID string,
-) (resolvedTier string, err error) {
+func (c *Component) PreflightInboxAgent(ctx context.Context, machine, tier, model string, readonly bool, callerSpace, directionID string) (resolvedTier string, err error) {
 	tier = strings.TrimSpace(tier)
 	model = strings.TrimSpace(model)
 	rolesEnabled := c.collaborationRolesEnabled(ctx)
@@ -133,23 +128,10 @@ func (c *Component) PreflightInboxAgent(
 
 func runtimeEnforcesReadonly(rt string) bool {
 	rt = strings.TrimSpace(rt)
-	if rt == "" || rt == "agy" {
-		return false
-	}
-	if rt == "cursor" {
-		return true
-	}
-	return !proto.IsWorkAgentType(rt) && !proto.IsNoModeAgentType(rt)
+	return rt != "" && rt != "agy" && (rt == "cursor" || (!proto.IsWorkAgentType(rt) && !proto.IsNoModeAgentType(rt)))
 }
 
-func (c *Component) compatibleReadonlyTiers(
-	ctx context.Context,
-	target assistantwire.Device,
-	rolesEnabled bool,
-	excludeTier string,
-	liveList []proto.Launcher,
-	hostRuntime, liveKnown bool,
-) []string {
+func (c *Component) compatibleReadonlyTiers(ctx context.Context, target assistantwire.Device, rolesEnabled bool, excludeTier string, liveList []proto.Launcher, hostRuntime, liveKnown bool) []string {
 	profile, err := c.ActiveTiers(ctx)
 	if err != nil || profile == nil || len(profile.Tiers) == 0 {
 		return nil
@@ -200,7 +182,9 @@ func (c *Component) compatibleReadonlyTiers(
 			if rt == "codex" && ((inLive && l.ReadonlyUnsupported) || slices.Contains(decl.readonlyUnsupported[target.ID], launcher)) {
 				continue
 			}
-			if !hostRuntime && !runtimeEnforcesReadonly(rt) {
+			agyEnforced := rt == "agy" && inLive && l.EnforceReadonly && !proto.IsEngineHost(tier.StartHost()) &&
+				!slices.Contains(decl.readonlyUnsupported[target.ID], launcher)
+			if !hostRuntime && !runtimeEnforcesReadonly(rt) && !agyEnforced {
 				continue
 			}
 			if hostRuntime && strings.TrimSpace(rt) == "" {

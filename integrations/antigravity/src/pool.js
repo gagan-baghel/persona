@@ -27,14 +27,14 @@ import{isAbsolute,join,resolve}from"node:path";import{nativeAuthError}from"./err
   authGeneration(spec) {
     return this.authGenerations.get(spec.id) ?? 0
   }
-  keyFor(spec, cwd, gen = this.binaryGen, authGen = this.authGeneration(spec || this.defaultSpec)) {
+  keyFor(spec, cwd, gen = this.binaryGen, authGen = this.authGeneration(spec || this.defaultSpec), scope = '') {
     const s = spec || this.defaultSpec
     const authPart = isNativeOAuthChannel(s) && authGen > 0 ? `\0a${authGen}` : ''
-    return `${s.key}\0${resolve(cwd || this.defaultCwd)}\0g${gen}${authPart}`
+    const scopePart = scope ? `\0s${scope}` : ''
+    return `${s.key}\0${resolve(cwd || this.defaultCwd)}\0g${gen}${authPart}${scopePart}`
   }
   rekeyAuth(key, authGen) {
-    const base = String(key).replace(/\0a\d+$/, '')
-    return authGen > 0 ? `${base}\0a${authGen}` : base
+    return String(key).replace(/(?:\0a\d+)?(\0s[^\0]*)?$/, (_, scope = '') => (authGen > 0 ? `\0a${authGen}` : '') + scope)
   }
   bumpBinaryGeneration() {
     this.binaryGen++
@@ -75,24 +75,27 @@ import{isAbsolute,join,resolve}from"node:path";import{nativeAuthError}from"./err
     return authGen
   }
   get(spec, cwd, opts) {
-    const s = spec || this.defaultSpec, key = this.keyFor(s, cwd)
+    const s = spec || this.defaultSpec, key = this.keyFor(s, cwd, this.binaryGen, this.authGeneration(s), opts?.scope || '')
     let acp = this.pools.get(key)
     if (!acp) {
-      acp = this.make(s, key, this.binaryGen, this.authGeneration(s))
+      acp = this.make(s, key, this.binaryGen, this.authGeneration(s), opts)
       this.pools.set(key, acp)
     }
     if (s.id !== 'native' && (opts?.markLatest !== false || !this.latestByChannel.has(s.id))) this.latestByChannel.set(s.id, s.key)
     return acp
   }
-  bindSession(rawId, spec, cwd) {
-    if (rawId && spec) this.sessionPools.set(rawId, this.keyFor(spec, cwd))
+  bindSession(rawId, spec, cwd, scope = '') {
+    const s = typeof scope === 'string' ? scope : scope?.scope || ''
+    if (rawId && spec) this.sessionPools.set(rawId, this.keyFor(spec, cwd, this.binaryGen, this.authGeneration(spec), s))
   }
-  poolKeyOf(rawId) {
-    return this.sessionPools.get(rawId) || this.defaultKey
+  poolKeyOf(rawId, requireScope = false) {
+    const req = typeof requireScope === 'boolean' ? requireScope : !!requireScope?.requireScope
+    return this.sessionPools.get(rawId) || (req ? '' : this.defaultKey)
   }
-  forSession(rawId) {
+  forSession(rawId, requireScope = false) {
+    const req = typeof requireScope === 'boolean' ? requireScope : !!requireScope?.requireScope
     const key = this.sessionPools.get(rawId)
-    return key && this.pools.get(key) || this.defaultAcp
+    return key && this.pools.get(key) || (req ? void 0 : this.defaultAcp)
   }
   isAuthSuperseded(acp) {
     return !!(isNativeOAuthChannel(acp?.channelSpec) && typeof acp.authGen === 'number' && acp.authGen !== this.authGeneration(acp.channelSpec))

@@ -20,7 +20,7 @@ func (s *Service) inboxRetryRoutes() {
 			apierr.Write(w, http.StatusForbidden, errAnswerOnly)
 			return
 		}
-		if !s.inboxUp(w, r) {
+		if !inboxItemUp(s, w, r) {
 			return
 		}
 		it, status, code, err := s.retryInboxHandling(r.Context(), r.PathValue("id"))

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { acceptHubs, addHub, hubTitle, loadHubs, loadRemoved, MAX_HUBS, MAX_REMOVED, mergeHubs, normalizeHubURL, rememberHub, removeHub, renameHub, restoreHub, switchURL, takeHubs, type SavedHub } from "./hubs";
+import { acceptHubs, hubTitle, loadHubs, loadRemoved, MAX_HUBS, MAX_REMOVED, mergeHubs, rememberHub, switchURL, takeHubs, type SavedHub } from "./hubs";
+import { addHub, normalizeHubURL, removeHub, renameHub, restoreHub } from "./hubs-manage";
 
 describe("normalizeHubURL", () => {
   it("keeps only the origin, the way location.origin writes it", () => {

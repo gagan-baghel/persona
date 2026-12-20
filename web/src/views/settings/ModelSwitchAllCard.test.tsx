@@ -60,7 +60,7 @@ describe("Switch all models on the Everyday models card (#30020)", () => {
     body: ModelConfigurationBody,
     calls: { url: string; body?: unknown; method?: string; headers?: Headers }[],
     answers: Answers = {},
-    options: { directCard?: boolean } = {},
+    options: { directCard?: boolean; onChanged?: () => void } = {},
   ) {
     const preview = structuredClone(switchAll.ModelSwitchAllResult[0]) as { dry_run: boolean; applied: boolean; undo_receipt?: string };
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -87,7 +87,7 @@ describe("Switch all models on the Everyday models card (#30020)", () => {
       if (options.directCard) {
         return <>
           <button data-testid="change-switch-all-manager" onClick={() => setManager("work")}>Change manager</button>
-          <ModelSwitchAllCard manager={manager} revision={body.overrides_revision ?? ""} onChanged={() => {}} />
+          <ModelSwitchAllCard manager={manager} revision={body.overrides_revision ?? ""} onChanged={options.onChanged ?? (() => {})} />
         </>;
       }
       return <ModelConfiguration open={open} onOpen={onOpen} onProviders={() => {}} />;
@@ -812,5 +812,82 @@ describe("Switch all models on the Everyday models card (#30020)", () => {
     expect(q("switch-all-preview-list")).toBeNull();
     expect(q("switch-all-apply")).toHaveProperty("disabled", true);
     expect(calls.filter((c) => c.url.includes("/switch-all"))).toHaveLength(1);
+  });
+
+  // #33872 review: a write that succeeds after the panel changed must keep its Undo receipt and refresh the catalog.
+  function delayedApply() {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const result = structuredClone(switchAll.ModelSwitchAllResult[0]) as Record<string, unknown>;
+    const switchAllAsync = async (sent: { dry_run: boolean }) => {
+      if (sent.dry_run) return undefined;
+      await gate;
+      return json({ ...result, dry_run: false, applied: true, undo_receipt: "receipt-1" });
+    };
+    return { release, switchAllAsync };
+  }
+
+  it("locks the source and option controls while Apply is in flight and keeps the result", async () => {
+    const calls: { url: string; body?: unknown }[] = [];
+    const onChanged = vi.fn();
+    const apply = delayedApply();
+    await render(catalog(true), calls, { switchAllAsync: apply.switchAllAsync }, { directCard: true, onChanged });
+    await click("switch-all-open");
+    await pick("switch-all-source", "launcher.claude");
+    await click("switch-all-preview");
+    await click("switch-all-apply");
+    expect(calls.filter((c) => c.url.includes("/switch-all"))).toHaveLength(2);
+
+    for (const id of ["switch-all-source", "switch-all-model", "switch-all-effort", "switch-all-includeOverrides", "switch-all-includeTiers", "switch-all-clearRoutines", "switch-all-followDefaults"]) {
+      expect(q(id), id).toHaveProperty("disabled", true);
+    }
+    // A change that slips through (a stale event) is ignored rather than invalidating the write.
+    await pick("switch-all-source", "launcher.channel");
+    expect(q<HTMLSelectElement>("switch-all-source")!.value).toBe("launcher.claude");
+
+    apply.release();
+    await flush();
+    expect(q("switch-all-panel")).toBeNull();
+    expect(q("switch-all-undo")).not.toBeNull();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the Undo receipt and reloads the catalog when the panel closes while Apply is in flight", async () => {
+    const calls: { url: string; body?: unknown }[] = [];
+    const onChanged = vi.fn();
+    const apply = delayedApply();
+    await render(catalog(true), calls, { switchAllAsync: apply.switchAllAsync }, { directCard: true, onChanged });
+    await click("switch-all-open");
+    await pick("switch-all-source", "launcher.claude");
+    await click("switch-all-preview");
+    await click("switch-all-apply");
+
+    const close = Array.from(host.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Close");
+    await act(async () => close!.click());
+    await flush();
+    expect(q("switch-all-panel")).toBeNull();
+
+    apply.release();
+    await flush();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    await click("switch-all-undo");
+    expect(calls.find((c) => c.url.includes("/overrides/restore"))?.body).toEqual({ undo_receipt: "receipt-1" });
+  });
+
+  it("drops an Apply result that arrives after the page switched Managers", async () => {
+    const calls: { url: string; body?: unknown }[] = [];
+    const onChanged = vi.fn();
+    const apply = delayedApply();
+    await render(catalog(true), calls, { switchAllAsync: apply.switchAllAsync }, { directCard: true, onChanged });
+    await click("switch-all-open");
+    await pick("switch-all-source", "launcher.claude");
+    await click("switch-all-preview");
+    await click("switch-all-apply");
+    await click("change-switch-all-manager");
+
+    apply.release();
+    await flush();
+    expect(q("switch-all-undo")).toBeNull();
+    expect(onChanged).not.toHaveBeenCalled();
   });
 });

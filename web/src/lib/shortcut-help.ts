@@ -1,4 +1,4 @@
-// Whether the shortcut help overlay (⌘/, views/ShortcutHelp.tsx) is open.
+// Whether the shortcut help overlay (⌘/, views/shell/overlays/ShortcutHelp.tsx) is open.
 import { useSyncExternalStore } from "react";
 
 let open = false;

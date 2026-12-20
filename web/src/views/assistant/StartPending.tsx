@@ -1,4 +1,4 @@
-// What the new-conversation page shows while a first message's start is on its way (#1697, views/PersonaAssistant.tsx
+// What the new-conversation page shows while a first message's start is on its way (#1697, views/shell/overlays/PersonaAssistant.tsx
 // `Starter`): the page is the conversation's already, the message at its top and "Preparing" under it, the box docked
 // at the bottom, so nothing moves when the conversation itself takes over. Part of the start's chunk
 // (assistant/start-conversation.ts), which the page asks for as it shows: in by the time a message is sent, so this

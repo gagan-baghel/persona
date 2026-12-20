@@ -90,7 +90,7 @@ func TestSteerRuntime(t *testing.T) {
 		{name: "approval", native: true, row: proto.Session{PendingInteractions: 1}},
 		{name: "pending card", pending: true},
 		{name: "agy pending", agy: true, pending: true},
-		{name: "switch", row: proto.Session{PendingSwitch: &proto.PendingSwitch{Launcher: "other"}}},
+		{name: "switch", row: proto.Session{SessionPending: &proto.SessionPending{PendingSwitch: &proto.PendingSwitch{Launcher: "other"}}}},
 		{name: "compaction", row: proto.Session{Compaction: &proto.Compaction{State: proto.CompactionRunning}}},
 		{name: "interrupted", wantInterrupt: true},
 		{name: "unsupported", unsupported: true, wantCode: "steer_interrupt_failed"},

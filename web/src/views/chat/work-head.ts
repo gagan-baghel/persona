@@ -2,10 +2,12 @@
 // header leaves with the summary's last step (#32808; work-head.css, WorkGroup.tsx). What makes it stick and says when
 // it is stuck loads with the first summary opened (work-head-watch.ts); a jump needs only to know how much it covers.
 
-/** The edge drawn under a stuck header (work-head.css `[data-work-group][data-stuck] > button`). */
+/** The edge drawn under a stuck header (work-head.css `[data-work-group][data-stuck] > button`, or the row holding it
+ *  and the plan's chip, `[data-work-head]`). */
 export const EDGE = 7;
 
-export const headOf = (group: Element) => group.querySelector<HTMLElement>(":scope > button");
+/** A group's header: its first child that is not the 1 px mark over it (WorkGroup.tsx). */
+export const headOf = (group: Element) => group.querySelector<HTMLElement>(":scope > :not(span)");
 
 /** How far down from the chat's top the stuck header of an opened summary holding `row` reaches (0 for none): a jump
  *  to a row inside an opened summary lands below that header, not under it. */

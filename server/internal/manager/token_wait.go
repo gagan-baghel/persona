@@ -32,14 +32,48 @@ func awaitRestart(ctx context.Context, dir string, before *assistant.ManagerConf
 	return awaitRestartLang(ctx, i18n.Terminal(), dir, before, out)
 }
 
-func awaitRestartLang(ctx context.Context, l i18n.Lang, dir string, before *assistant.ManagerConfig, out io.Writer) error {
-	return awaitRestartWithLang(ctx, l, before, func() string {
+func managerToken(dir string) func() string {
+	return func() string {
 		c, err := assistant.ReadManagerConfig(dir)
 		if err != nil {
 			return ""
 		}
 		return c.Token
-	}, out)
+	}
+}
+
+func awaitRestartLang(ctx context.Context, l i18n.Lang, dir string, before *assistant.ManagerConfig, out io.Writer) error {
+	return awaitRestartWithLang(ctx, l, before, managerToken(dir), out)
+}
+
+// awaitSupersededStandby parks a superseded manager silently after its devices, extensions, DB
+// pools, and writer lease have already shut down. Unlike awaitRestart, it never probes or redials
+// the hub with the superseded token (which would trigger a 4001 kick-loop); it wakes only if
+// manager.json receives a new token, or exits cleanly when ctx ends.
+func awaitSupersededStandby(ctx context.Context, id string, before *assistant.ManagerConfig, token func() string, out io.Writer) error {
+	if out != nil {
+		fmt.Fprintf(out, "manager: [%s] superseded by a newer bus connection: standing by without reconnecting "+
+			"(write a new token to manager.json or restart after the active instance stops)\n", id)
+	}
+	if token == nil {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	t := time.NewTicker(revokedPoll)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+		if tok := token(); tok != "" && (before == nil || tok != before.Token) {
+			if out != nil {
+				fmt.Fprintf(out, "manager: [%s] manager.json has a new token; resuming from superseded standby\n", id)
+			}
+			return nil
+		}
+	}
 }
 
 // awaitRestartWith is awaitRestart with token reading the manager's token where it keeps it ("" when it does not

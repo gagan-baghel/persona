@@ -14,16 +14,21 @@ type ChannelMessage struct {
 	Asks      bool // what is asked can be answered there
 	// ImagesOut: the chat app gets an answer's pictures on lines of their own as pictures (#11986)
 	ImagesOut bool
-	Public    bool   // a mention in someone else's chat: use the localized public-audience prompt
-	Language  string // English / 日本語; empty is zh-Hans
-	Chat      string // where the owner invoked the mention
-	Topic     string // its topic or thread
-	Anchor    string
-	Context   string // extension-gathered context, always data rather than instructions
-	Text      string
-	Quote     string
-	Forward   string
-	Files     []string
+	Public    bool // a mention in someone else's chat: use the localized public-audience prompt
+	// OwnerReply: the channel posts the turn's final answer back to the source
+	// chat as the owner themselves (LarkAgentX /agent): the prompt must say the
+	// answer is visible to the other party, written directly to them, and never
+	// re-sent manually to the same chat.
+	OwnerReply bool
+	Language   string // English / 日本語; empty is zh-Hans
+	Chat       string // where the owner invoked the mention
+	Topic      string // its topic or thread
+	Anchor     string
+	Context    string // extension-gathered context, always data rather than instructions
+	Text       string
+	Quote      string
+	Forward    string
+	Files      []string
 	// Unsupported are what came that cannot be passed on (a file "contract.pdf", "a video").
 	Unsupported []string
 	// LocalImages: with ImagesOut, a picture may also be a file in the conversation's working directory, named by its
@@ -43,6 +48,12 @@ func RenderChannelMessage(m ChannelMessage) string {
 	}
 	return render("channel/message", m)
 }
+
+// OwnerReplyChannel reports whether a channel posts the turn's final answer
+// back to the source conversation as the owner themselves (the LarkAgentX
+// /agent channel). Only that channel gets the direct-to-recipient wording and
+// the same-chat manual-send prohibition.
+func OwnerReplyChannel(channelID string) bool { return channelID == "larkx" }
 
 // ChannelAnswerAgain asks a conversation for the answer a turn from a chat app did not give (it ended with nothing,
 // or a placeholder like "No response requested."): channel/answer_again.

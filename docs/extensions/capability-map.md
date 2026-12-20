@@ -3,7 +3,7 @@
 A single-page, source-verified lookup for humans and Agents: **which extension point
 already covers this feature**, how it runs, and how to build and mount it. The full
 contracts, field tables and examples live in [`extensions.md`](extensions.md); this page
-is the index. It is checked against the manifest schema and the Go registry (48
+is the index. It is checked against the manifest schema and the Go registry (49
 contribution points today).
 
 > **Marketplace first.** A new vertical feature is an extension in the official
@@ -38,7 +38,7 @@ unix socket.
 
 | Point | Use it when… | Runtime |
 | --- | --- | --- |
-| `mcp_tools` | The assistant needs callable tools with JSON schema, `read`/`write`/`mixed` access and sensitivity. Methods `mcp_tools.*` | RPC |
+| `mcp_tools` | The assistant needs callable tools with JSON schema, `read`/`write`/`mixed` access and sensitivity; a `human_external` write takes the owner's own answer, and an `external_data` read taints its turn. Methods `mcp_tools.*` | RPC |
 | `mcp_servers` | Ship a declarative MCP server command installed on the assistant computer; tools appear as `mcp__<id>__*` | D |
 | `assistant` | Add skills directories (`SKILL.md`), an instructions `.md`, or one command gate | D / RPC for credentials |
 | `skills` | Deliver `SKILL.md` folders, optionally `programs` per OS and `agents: true` to reach every computer's Agents | D |
@@ -66,6 +66,12 @@ unix socket.
 | `api` | Serve an App-facing block under `/api/v1/<prefix>/…`, with optional `events` and write `receipts` | HTTP (+ RPC for events) |
 | `channel` | Transport an IM/mention channel into the shared chat pipeline (`channel.*`) | RPC + `on_startup` |
 | `messaging` | Add a native Messages entry with conversations and sending under `/api/v1/messaging/<id>/…` | HTTP + `on_startup` |
+
+## Outbound writing and delivery
+
+| Point | Use it when… | Runtime |
+| --- | --- | --- |
+| `outbound` | Prepare neutral, domain-neutral candidate text or annotations for an outbound `message` or `document` before adoption, and observe `sent` / `doc_write` events (`outbound.prepare`, `outbound.observe`). Slots carry metadata only, never raw values; results are candidates, never sends | RPC |
 
 ## Events, notifications, jobs and shortcuts
 

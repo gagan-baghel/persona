@@ -44,6 +44,7 @@ type chatData struct {
 	resolve        func(t assistantwire.ChatTarget) (assistantwire.ChatResolved, error)
 	answer         func(id string, r proto.Resolution) (bool, error)
 	answerStatus   assistantwire.InteractionResolveStatus
+	answerReason   assistantwire.InteractionResolveReason
 	view           func(ix proto.Interaction) assistantwire.AskView
 	route          func(ix proto.Interaction) assistantwire.AskRoute
 	sensitive      func(ix proto.Interaction) bool
@@ -79,6 +80,7 @@ type startedRun struct {
 	rt        assistantwire.ChatResolved
 	t         assistantwire.ChatTarget
 	messageID string
+	replyTo   string
 	text      string
 	images    []proto.Image
 	probe     string
@@ -220,12 +222,24 @@ func (s *Service) Allowed(l i18n.Lang, f assistantwire.FeishuFeatures, t assista
 
 func (s *Service) StartRun(_ context.Context, rt assistantwire.ChatResolved, t assistantwire.ChatTarget, messageID, text string, images []proto.Image, probe, reaction string, ext map[string]string, start *proto.ExecutionSpec) error {
 	d := s.ch()
+	replyTo := messageID
+	if ext != nil {
+		if v := ext[botcard.PVactReplyToExt]; v != "" {
+			replyTo = v
+		}
+	}
 	s.tmu.Lock()
-	d.started = append(d.started, startedRun{rt: rt, t: t, start: start, messageID: messageID, text: text, images: images, probe: probe,
+	d.started = append(d.started, startedRun{rt: rt, t: t, start: start, messageID: messageID, replyTo: replyTo, text: text, images: images, probe: probe,
 		reaction: reaction, ext: ext})
 	s.tmu.Unlock()
 	return d.startErr
 }
+
+// PVactKey is the fixed test HMAC key for pvact envelopes.
+func (s *Service) PVactKey(context.Context) []byte { return testPVactKey }
+
+// testPVactKey is a 32-byte key shared by the lark pvact tests.
+var testPVactKey = []byte("0123456789abcdef0123456789abcdef")
 
 func (s *Service) Hello(context.Context) assistantwire.Hello { return s.ch().hello }
 
@@ -362,6 +376,14 @@ func (s *Service) EndedText(l i18n.Lang, status, fallback string) string {
 		return i18n.T(l, "assistant-feishu_cards.card_expired")
 	case "cancelled":
 		return i18n.T(l, "assistant-feishu_cards.card_withdrawn")
+	case "stale":
+		return i18n.T(l, "assistant-answered.ended_stale")
+	case "not_applied":
+		return i18n.T(l, "assistant-answered.ended_not_applied")
+	case "caller_gone":
+		return i18n.T(l, "assistant-answered.ended_caller_gone")
+	case "failed":
+		return i18n.T(l, "assistant-answered.ended_failed")
 	}
 	return i18n.T(l, fallback)
 }
@@ -440,13 +462,14 @@ func (s *Service) ResolveInteractionAt(_ context.Context, id string, r proto.Res
 	d.resolved = append(d.resolved, resolvedAnswer{id: id, r: r, action: action, expected: expected})
 	answer := d.answer
 	status := d.answerStatus
+	reason := d.answerReason
 	s.tmu.Unlock()
 	ok := true
 	var err error
 	if answer != nil {
 		ok, err = answer(id, r)
 	}
-	return assistantwire.InteractionResolveReceipt{OK: ok, Status: status}, err
+	return assistantwire.InteractionResolveReceipt{OK: ok, Status: status, Reason: reason}, err
 }
 
 func (s *Service) ValidateClarifyQuestion(string) error { return nil }

@@ -714,10 +714,20 @@ func (h *Manager) botCardAction(ctx context.Context, source botport.Client, appI
 		action = h.issueOwnerAction(channel.Feishu, a.Str("id"))
 	}
 	var out json.RawMessage
-	// Feishu waits 3 s: share one callbackDeadline across cardChat and the assistant call.
-	press := assistantwire.FeishuAction{Event: raw, Action: action,
-		VerifiedOwnerButton: a.Str("a") == "accept" && a.Str("asked_at") == "" && a.Context.MessageID != "" &&
-			appID != "" && appID == api.AppID() && ctx.Err() == nil && botcard.FromOfficialConnection(ctx)}
+	// Feishu waits 3 s: share one callbackDeadline across cardChat and the assistant call. Only the actions that need
+	// the high-trust owner-button proof carry it; every other action keeps the owner-only/chat checks above.
+	ownerProofBase := a.Context.MessageID != "" && appID != "" && appID == api.AppID() &&
+		ctx.Err() == nil && botcard.FromOfficialConnection(ctx)
+	verifiedOwnerButton := false
+	switch a.Str("a") {
+	case "accept":
+		verifiedOwnerButton = ownerProofBase && a.Str("asked_at") == ""
+	case "pvact":
+		// Persona-view reply buttons are owner-DM only in this slice: require the callback chat to be the owner's
+		// private chat with the bot (groups/topics are refused, never routed without chat/thread ext).
+		verifiedOwnerButton = ownerProofBase && chat == set.Owner.ChatID
+	}
+	press := assistantwire.FeishuAction{Event: raw, Action: action, VerifiedOwnerButton: verifiedOwnerButton}
 	err := h.callAssistantWaitingCtx(ctx, assistantwire.MethodFeishuAction, press, &out, callbackDeadline, feishuCardCallPer)
 	switch {
 	case errors.Is(err, errAssistantOffline):

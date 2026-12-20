@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -68,7 +69,7 @@ func (n *Node) joinCodexPanes(ctx context.Context) {
 	}
 	n.mu.Unlock()
 	n.codices.mu.Lock()
-	remotes := slices.Collect(mapRemoteValues(n.codices.remotes))
+	remotes := slices.Collect(maps.Values(n.codices.remotes))
 	n.codices.mu.Unlock()
 	for _, c := range remotes {
 		c.mu.Lock()

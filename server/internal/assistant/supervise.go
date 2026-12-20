@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/closeoutgate"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwait"
+	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -94,7 +96,10 @@ type Supervision struct {
 	// pending_review and on every new review round.
 	CardlessToldAt *time.Time `json:"cardless_told_at,omitempty"`
 	ResumedAt      *time.Time `json:"resumed_at,omitempty"`
-	UpdatedAt      time.Time  `json:"updated_at"`
+	// QuietUntil/QuietSince are the bounded Agent-declared quiet window and its cumulative anchor.
+	QuietUntil *time.Time `json:"quiet_until,omitempty"`
+	QuietSince *time.Time `json:"quiet_since,omitempty"`
+	UpdatedAt  time.Time  `json:"updated_at"`
 	// Progress: what its agent last reported to the supervisor (report_to_supervisor, agent_control.go). A live
 	// reading kept in memory only (the next report brings it back after a restart), and apart from UpdatedAt, which
 	// names the review a task waits for.
@@ -257,16 +262,70 @@ type OwnerWait struct {
 }
 type ReviewCheck = assistantwire.ReviewCheck
 
+// header retains ownership and the terminal verdict for the direction tree,
+// cancellation and dependency checks. Do not retain the review backing array.
+func (v *Supervision) header() *Supervision {
+	if v == nil {
+		return nil
+	}
+	out := &Supervision{Supervisor: v.Supervisor, SupervisorSource: v.SupervisorSource, State: v.State, Round: v.Round, UpdatedAt: v.UpdatedAt, ExpectMinutes: v.ExpectMinutes}
+	if n := len(v.Reviews); n > 0 {
+		r := v.Reviews[n-1]
+		out.Reviews = []TaskReview{{At: r.At, Verdict: r.Verdict, By: r.By, UserCheck: r.UserCheck, Note: r.Note}}
+	}
+	return out
+}
+
+func (out *Supervision) setRecheck(v *Supervision) {
+	out.AcceptanceRecheck = nil
+	if p := pendingDeliveryRecheck(v); p != nil {
+		out.AcceptanceRecheck = &acceptanceRecheckStatus{Reason: p.Reason, RequestedAt: p.At, Queued: p.QueuedAt != nil}
+	}
+}
+
+func (p *TaskProgress) view() *TaskProgress {
+	if p == nil || isCodexRouteProgress(p) {
+		return nil
+	}
+	out := *p
+	out.Evidence = slices.Clone(p.Evidence)
+	return &out
+}
+
+// view borrows immutable review history. Writers clone before editing and
+// replace the ledger under the book lock. Formatting owns state and criteria.
+func (v *Supervision) view() *Supervision {
+	if v == nil {
+		return nil
+	}
+	out := *v
+	out.decisionAskKey, out.decisionImages = "", nil
+	out.setRecheck(v)
+	if len(v.Criteria) == len(v.DoneWhen) {
+		out.Criteria = slices.Clone(v.Criteria)
+	} else {
+		out.Criteria = db.AlignTodoCriteria(v.DoneWhen, v.Criteria)
+	}
+	if out.Criteria == nil {
+		out.Criteria = []db.TodoCriterion{}
+	}
+	out.Progress = v.Progress.view()
+	out.AutoReviewRunning = out.AutoReview != nil && out.AutoReview.State == autoRunning
+	out.Parked = out.parked()
+	if out.Reviews == nil {
+		out.Reviews = []TaskReview{}
+	}
+	out.DoneWhen = append([]string{}, v.DoneWhen...)
+	return &out
+}
+
 func (v *Supervision) clone() *Supervision {
 	if v == nil {
 		return nil
 	}
 	out := *v
 	out.decisionAskKey, out.decisionImages = "", nil
-	out.AcceptanceRecheck = nil
-	if p := pendingDeliveryRecheck(v); p != nil {
-		out.AcceptanceRecheck = &acceptanceRecheckStatus{Reason: p.Reason, RequestedAt: p.At, Queued: p.QueuedAt != nil}
-	}
+	out.setRecheck(v)
 	out.DoneWhen = slices.Clone(v.DoneWhen)
 	out.Criteria = db.AlignTodoCriteria(v.DoneWhen, v.Criteria)
 	out.Reviews = make([]TaskReview, len(v.Reviews))
@@ -281,24 +340,15 @@ func (v *Supervision) clone() *Supervision {
 		if r.ParkDelay != nil {
 			delay := *r.ParkDelay
 			delay.Evidence = r.ParkDelay.Evidence.clone()
-			if r.ParkDelay.ConsumedAt != nil {
-				at := *r.ParkDelay.ConsumedAt
-				delay.ConsumedAt = &at
-			}
+			delay.ConsumedAt = ownCopy(r.ParkDelay.ConsumedAt)
 			out.Reviews[i].ParkDelay = &delay
 		}
 		if r.WatchObservation != nil {
 			o := *r.WatchObservation
-			if o.Failure != nil {
-				failure := *o.Failure
-				o.Failure = &failure
-			}
+			o.Failure = ownCopy(o.Failure)
 			out.Reviews[i].WatchObservation = &o
 		}
-		if r.Handoff != nil {
-			handoff := *r.Handoff
-			out.Reviews[i].Handoff = &handoff
-		}
+		out.Reviews[i].Handoff = ownCopy(r.Handoff)
 		out.Reviews[i].Checks = slices.Clone(r.Checks)
 		for j := range out.Reviews[i].Checks {
 			out.Reviews[i].Checks[j].Artifacts = slices.Clone(r.Checks[j].Artifacts)
@@ -307,36 +357,18 @@ func (v *Supervision) clone() *Supervision {
 		out.Reviews[i].VisualEvidence = r.VisualEvidence.Clone()
 		out.Reviews[i].Evidence = r.Evidence.clone()
 		out.Reviews[i].AgentWait = r.AgentWait.clone()
-		if r.Automatic != nil {
-			a := *r.Automatic
-			out.Reviews[i].Automatic = &a
-		}
-		if r.Reply != nil {
-			receipt := *r.Reply
-			out.Reviews[i].Reply = &receipt
-		}
-		if r.ExternalPR != nil {
-			observation := *r.ExternalPR
-			out.Reviews[i].ExternalPR = &observation
-		}
+		out.Reviews[i].Automatic = ownCopy(r.Automatic)
+		out.Reviews[i].Reply = ownCopy(r.Reply)
+		out.Reviews[i].ExternalPR = ownCopy(r.ExternalPR)
 	}
 	if out.DoneWhen == nil {
 		out.DoneWhen = []string{}
 	}
-	if v.Progress != nil && !isCodexRouteProgress(v.Progress) {
-		p := *v.Progress
-		p.Evidence = slices.Clone(v.Progress.Evidence)
-		out.Progress = &p
-	} else {
-		out.Progress = nil
-	}
+	out.Progress = v.Progress.view()
 	out.OwnerWork = make([]ownerSessionWork, len(v.OwnerWork))
 	for i, w := range v.OwnerWork {
 		out.OwnerWork[i] = w
-		if w.Instruction != nil {
-			instruction := *w.Instruction
-			out.OwnerWork[i].Instruction = &instruction
-		}
+		out.OwnerWork[i].Instruction = ownCopy(w.Instruction)
 	}
 	if v.AutoReview != nil {
 		a := *v.AutoReview
@@ -354,6 +386,8 @@ func (v *Supervision) clone() *Supervision {
 	out.FollowedUpAt = taskapp.CloneTime(v.FollowedUpAt)
 	out.CardlessToldAt = taskapp.CloneTime(v.CardlessToldAt)
 	out.ResumedAt = taskapp.CloneTime(v.ResumedAt)
+	out.QuietUntil = taskapp.CloneTime(v.QuietUntil)
+	out.QuietSince = taskapp.CloneTime(v.QuietSince)
 	out.Investigation = v.Investigation.clone()
 	out.Parked = out.parked()
 	return &out
@@ -523,16 +557,27 @@ func (s *Service) supervisionDB() supervisionStore {
 	return st
 }
 func supervisionFromRow(r db.TodoSupervisionRow) *Supervision {
+	if v := decodeSupervision(r); v != nil {
+		return v
+	}
+	r.Reviews = nil
+	return decodeSupervision(r)
+}
+
+func decodeSupervision(r db.TodoSupervisionRow) *Supervision {
 	v := &Supervision{Supervisor: r.Supervisor, SupervisorSource: r.SupervisorSource, DoneWhen: r.DoneWhen, Criteria: r.Criteria, ExpectMinutes: r.ExpectMinutes, State: r.State, Round: r.Round,
-		PendingSince: r.PendingSince, CardlessToldAt: r.CardlessToldAt, FollowedUpAt: r.FollowedUpAt, ResumedAt: r.ResumedAt, UpdatedAt: r.UpdatedAt}
-	_ = json.Unmarshal(r.Reviews, &v.Reviews)
+		PendingSince: r.PendingSince, CardlessToldAt: r.CardlessToldAt, FollowedUpAt: r.FollowedUpAt, ResumedAt: r.ResumedAt, QuietUntil: r.QuietUntil, QuietSince: r.QuietSince, UpdatedAt: r.UpdatedAt}
+	if len(r.Reviews) != 0 && json.Unmarshal(r.Reviews, &v.Reviews) != nil {
+		return nil
+	}
 	if len(r.OwnerWork) > 0 {
 		_ = json.Unmarshal(r.OwnerWork, &v.OwnerWork)
 	}
 	v.StalledReworkRounds = v.stalledReworkRounds()
 	if len(r.InvestigationFindings) != 0 {
-		v.Investigation = &investigationFindings{}
-		_ = json.Unmarshal(r.InvestigationFindings, v.Investigation)
+		if json.Unmarshal(r.InvestigationFindings, &v.Investigation) != nil || v.Investigation == nil {
+			v.Investigation = &investigationFindings{Stale: true}
+		}
 	}
 	if len(r.AutoReview) > 0 {
 		var a storedAutoReview
@@ -547,7 +592,7 @@ func supervisionFromRow(r db.TodoSupervisionRow) *Supervision {
 			v.Waits = &w
 		}
 	}
-	return v.clone()
+	return v.view()
 }
 func (v *Supervision) stalledReworkRounds() int {
 	if v == nil {
@@ -589,7 +634,7 @@ func (v *Supervision) row(todoID string) db.TodoSupervisionRow {
 	}
 	row := db.TodoSupervisionRow{TodoID: todoID, InvestigationFindings: investigation, Supervisor: v.Supervisor, SupervisorSource: v.SupervisorSource, DoneWhen: v.DoneWhen, Criteria: v.Criteria, ExpectMinutes: v.ExpectMinutes,
 		State: v.State, Round: v.Round, Reviews: raw, AutoReview: auto, Waits: waits, OwnerWork: ownerWork,
-		PendingSince: v.PendingSince, CardlessToldAt: v.CardlessToldAt, FollowedUpAt: v.FollowedUpAt, ResumedAt: v.ResumedAt, UpdatedAt: v.UpdatedAt,
+		PendingSince: v.PendingSince, CardlessToldAt: v.CardlessToldAt, FollowedUpAt: v.FollowedUpAt, ResumedAt: v.ResumedAt, QuietUntil: v.QuietUntil, QuietSince: v.QuietSince, UpdatedAt: v.UpdatedAt,
 		StateGuard: db.TodoSupervisionGuard{PriorAt: &v.UpdatedAt}}
 	if len(v.Reviews) > 0 && v.decisionAskKey != "" {
 		last := v.Reviews[len(v.Reviews)-1]
@@ -634,19 +679,30 @@ func (s *Service) superviseTodo(ctx context.Context, id, supervisor string, done
 // more work sent to an accepted task's Agent, a message on its card, a Reopen by hand. A to-do with no ledger gets
 // none here, and a ledger in any other state is the current round's already.
 func (s *Service) startSupervisionRound(ctx context.Context, id string) {
-	if t, ok := s.todoNow(id); !ok || t.Supervision == nil {
+	t, ok := s.todoNow(id)
+	if !ok || t.Supervision == nil {
 		return
 	}
 	s.clearDriftCheck(id)
 	s.clearPlaceholderState(ctx, id, false)
+	wasParked := t.Supervision.parking() != nil
 	if _, _, err := s.updateSupervision(ctx, id, func(v *Supervision) bool {
 		changed := false
 		if v.State == reviewAccepted || v.State == reviewCancelled {
 			v.State, v.Round, v.StalledReworkRounds, v.Waits, v.ResumedAt = "", 0, 0, nil, nil
 			changed = true
 		}
-		// A new Agent round is distinct evidence even when a scope already cleared the terminal state, so there is no
-		// database field left to change. This process-local epoch still prevents a failed takeover restoring acceptance.
+		if p := v.parking(); p != nil { // replacement round ends the park (incl. command-watch); hook stamps ParkEndedAt
+			p.WatchStopped = true
+			v.State = parkwatch.EndedParkState(v.Round)
+			changed = true
+		}
+		// A new Agent round is distinct evidence even when a scope already cleared the terminal state; the epoch
+		// still prevents a failed takeover restoring acceptance.
+		if v.QuietUntil != nil || v.QuietSince != nil {
+			v.QuietUntil, v.QuietSince = nil, nil
+			changed = true
+		}
 		if s.supervise.roundEpochs == nil {
 			s.supervise.roundEpochs = map[string]uint64{}
 		}
@@ -654,7 +710,23 @@ func (s *Service) startSupervisionRound(ctx context.Context, id string) {
 		return changed
 	}); err != nil {
 		s.logf("task %s: new supervision round: %v", id, err)
+		return
 	}
+	if wasParked {
+		s.dropPendingSignals(id, sigParkedDue)
+	}
+}
+
+func (s *Service) dropPendingSignals(id string, kinds ...string) { // named in-process/durable pending keys
+	keys := make([]string, len(kinds))
+	b := &s.supervise
+	b.mu.Lock()
+	for i, kind := range kinds {
+		keys[i] = id + "|" + kind
+		delete(b.pending, keys[i])
+	}
+	b.mu.Unlock()
+	s.forgetSupervisePending(keys...)
 }
 func pendingSince(before, after string, since *time.Time, now time.Time) *time.Time {
 	return taskapp.PendingSince(before, after, since, now)
@@ -770,6 +842,9 @@ func (s *Service) updateSupervisionGuardedLockedAt(ctx context.Context, id strin
 	return v, changed, err
 }
 func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id string, now time.Time, guard func(Todo) bool, change func(*Supervision) bool, closing *taskReviewClose, guards ...db.TodoSupervisionGuard) (Supervision, bool, taskapp.TerminalEvent, error) {
+	if err := s.todos.warm(ctx, id); err != nil {
+		return Supervision{}, false, taskapp.TerminalEvent{}, err
+	}
 	t, ok := s.todoNow(id)
 	if !ok {
 		return Supervision{}, false, taskapp.TerminalEvent{}, db.ErrTodoNotFound
@@ -868,7 +943,7 @@ func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id 
 	if cur := s.todos.todos[id]; cur != nil {
 		next := v.clone()
 		if cur.Supervision != nil { // the progress is noteProgress's: a report that came meanwhile stays
-			next.Progress = cur.Supervision.clone().Progress
+			next.Progress = ownCopy(cur.Supervision.Progress)
 		}
 		if direction != nil && (!guards[0].DirectionIfEmpty || cur.DirectionID == "") {
 			cur.DirectionID, cur.directionStored = *direction, true
@@ -881,6 +956,10 @@ func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id 
 	}
 	s.todos.mu.Unlock()
 	s.todosChanged(ctx)
+	after := t // a review or an owner wait opened a round (a judgment closes its own)
+	if after.Supervision = v; roundbind.RoundOpened(roundOpens(after)).After(roundbind.RoundOpened(roundOpens(t))) {
+		go s.markRound(s.runCtx(), id, time.Time{})
+	}
 	return *v, true, supervisionProgressEvent(t, before, *v), nil
 }
 func supervisionProgressEvent(t Todo, beforeState string, v Supervision) taskapp.TerminalEvent {
@@ -914,7 +993,7 @@ func (s *Service) refreshTodoSupervision(ctx context.Context, id string) {
 		s.todos.mu.Lock()
 		if cur := s.todos.todos[id]; cur != nil {
 			if cur.Supervision != nil {
-				next.Progress = cur.Supervision.clone().Progress
+				next.Progress = ownCopy(cur.Supervision.Progress)
 			}
 			cur.Supervision = next
 			cur.resetReopenedUserCheck(time.Time{})

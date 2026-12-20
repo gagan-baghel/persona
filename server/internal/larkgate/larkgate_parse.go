@@ -11,7 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
-	"github.com/nwverse/persona/server/internal/node/readonlyguard"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/shellread"
@@ -819,19 +819,11 @@ func LarkSegmentCLI(words []string) bool {
 	return ok && len(words) > 0 && IsLarkCLI(words[0])
 }
 
+// IsAssignment reports a shell variable assignment word. The implementation
+// lives in the shellcmd leaf so command-gate packages can share it without
+// importing larkgate's larger dependency closure.
 func IsAssignment(w string) bool {
-	k, _, ok := strings.Cut(w, "=")
-	if !ok || k == "" {
-		return false
-	}
-	for i := 0; i < len(k); i++ {
-		c := k[i]
-		if c == '_' || 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || i > 0 && '0' <= c && c <= '9' {
-			continue
-		}
-		return false
-	}
-	return true
+	return shellcmd.IsAssignment(w)
 }
 
 // IndirectLarkCommand identifies opaque execution in a command already naming the CLI.
@@ -1881,6 +1873,8 @@ func IsLarkFilter(words []string) bool {
 		return false
 	}
 	switch words[0] {
+	case "nl":
+		return len(words) == 1 // number stdin only, with no file operands
 	case "head":
 		// Gate projections also accept a leading plus in a head count.
 		return shellread.StdinHeadTailArgs(words[1:])
@@ -1900,7 +1894,7 @@ func IsSafeFilterInvocation(base string, args []string) bool {
 		writesFile, runsProgram := InspectSortArgs(args)
 		return !writesFile && !runsProgram
 	case "date":
-		return readonlyguard.SafeDateArgs(args)
+		return secgate.SafeDateArgs(args)
 	case "uniq":
 		return larkgateport.SafeUniqArgs(args)
 	default:

@@ -4,11 +4,10 @@ package assistant
 
 import (
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"net/http"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // TestTodoCountRevisionFencesClockExpiredBoardPostgres is the regression for issue #18901. A clock-driven projection
@@ -24,21 +23,18 @@ func TestTodoCountRevisionFencesClockExpiredBoardPostgres(t *testing.T) {
 	external := e.create("Check the release job")
 	other := e.create("Write the notes")
 	extPath := "/api/v1/todos/" + external.ID
-
 	// A seen completed external run that is still inside the just-finished window lands in Pending review.
 	e.must(http.MethodPut, extPath+"/seen", "")
 	at := clock.Now().UTC().Add(-time.Minute)
 	e.must(http.MethodPut, extPath+"/external-run", externalRunBody("workflow", "run-1", assistantwire.TodoExternalRunStatusRunning, at))
 	e.must(http.MethodPut, extPath+"/external-run", externalRunBody("workflow", "run-1", assistantwire.TodoExternalRunStatusDone, at.Add(time.Second)))
 	e.must(http.MethodPut, extPath+"/seen", "")
-
 	before := readTodoBoardForTest(t, e)
 	if before.Board == nil || before.Board.Counts.PendingReview != 1 || before.Board.Counts.Todo != 1 || before.CountRevision == "" {
 		t.Fatalf("fixture did not produce the T0 pending-review board: counts=%+v rev=%q", before.Board.Counts, before.CountRevision)
 	}
 	r0 := before.CountRevision
 	writes := e.s.trevision.writes.Load()
-
 	// Advance the view clock past the 24h just-finished window. The row reclassifies to Todo using the clock alone.
 	clock.advance(25 * time.Hour)
 	afterClock := readTodoBoardForTest(t, e)
@@ -61,7 +57,7 @@ func TestTodoCountRevisionFencesClockExpiredBoardPostgres(t *testing.T) {
 	}
 
 	// PATCH the unrelated todo done. The bounded delta covers only that row; the base revision must name the
-	// current-clock full board (R1), not the stale T0 revision (R0).
+	// current-clock full board, not the stale T0 revision.
 	resp := e.must(http.MethodPatch, "/api/v1/todos/"+other.ID, `{"done":true}`)
 	var write todoWriteResponse
 	if err := json.Unmarshal(resp.Body.Bytes(), &write); err != nil {

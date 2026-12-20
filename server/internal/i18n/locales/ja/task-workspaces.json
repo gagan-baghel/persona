@@ -1,4 +1,10 @@
 {
   "local_objects_missing": "ローカルリポジトリにこのコミットに必要な Git オブジェクトがありません。信頼できるリモートから不足分を取得するか、完全なクローンを使って再試行してください。",
+  "local_objects_missing_partial_filter": "パーシャルクローン（{mode}）に {ref} のローカルオブジェクトがありません（オフライン準備であり破損ではありません）。一括取得：{hydrate_cmd}；今後フル取得にする場合：{unset_cmd}；完了後に再試行してください。",
+  "local_objects_missing_partial": "パーシャルクローン（{mode}）に {ref} のローカルオブジェクトがありません（オフライン準備であり破損ではありません）。一括取得：{hydrate_cmd}；完了後に再試行してください。",
+  "local_objects_missing_partial_manual_filter": "{repo} のパーシャルクローン（{mode}）に {ref} のローカルオブジェクトがありません（オフライン準備であり破損ではありません）。promisor リモートからこのコミットの不足オブジェクトを一括取得してください；今後フル取得にする場合：{unset_cmd}；完了後に再試行してください。",
+  "local_objects_missing_partial_manual": "{repo} のパーシャルクローン（{mode}）に {ref} のローカルオブジェクトがありません（オフライン準備であり破損ではありません）。promisor リモートからこのコミットの不足オブジェクトを一括取得してから再試行してください。",
+  "local_objects_missing_corrupt": "ローカルリポジトリに {ref} の Git オブジェクトがありません（partialclonefilter/promisor 未設定のため破損または不完全の可能性があります）。git -C {repo} fsck で確認し、信頼できるリモートから修復または再クローンして再試行してください。",
+  "local_objects_missing_target_commit": "対象コミット",
   "invalid": "ワークスペースを準備できませんでした。状態と利用可能な復旧操作を確認してください。"
 }

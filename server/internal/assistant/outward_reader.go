@@ -34,18 +34,27 @@ func (s *Service) outwardReader(ctx context.Context, machine, session string) bo
 		// The hub created this exact page-routine start. Its origin is task-internal even before originSet can record it.
 		return false
 	}
-	b := &s.origins
-	b.mu.Lock()
-	if !s.originsLocked(ctx) {
-		b.mu.Unlock()
-		return true
+	o, known := s.originOf(ctx, session)
+	return !known || outwardOrigin(o) || o == nil && s.assistantStarting(machine)
+}
+
+// outwardOrigin says whether o is the origin of a conversation that writes to other people: one of outwardOrigins, or
+// one an extension opened.
+func outwardOrigin(o *convOrigin) bool {
+	return o != nil && (slices.Contains(outwardOrigins, o.Origin) || o.Ext != "")
+}
+
+// notOwnerSession says whether conversation session is not the owner's, so neither is what it opens or schedules
+// (requestrole.NotOwner): one that writes to other people (outwardOrigin, or the call's mark: also one whose start has
+// not noted its origin yet), one noted someone else's (convOrigin.Visitor; a routine's run not noted yet is its task's)
+// or, noted before that, a visitor's full session in larkx's book. known is false while the origins cannot be read;
+// the hub's own call is the owner's.
+func (s *Service) notOwnerSession(ctx context.Context, machine, session string) (notOwner, known bool) {
+	o, known := s.originOf(ctx, session)
+	if visitor, starting := s.pageRoutine().StartingVisitor(ctx, machine, session); starting && o == nil {
+		o = &convOrigin{Origin: OriginTask, Visitor: visitor}
 	}
-	o := b.m[session]
-	b.mu.Unlock()
-	if o != nil {
-		return slices.Contains(outwardOrigins, o.Origin) || o.Ext != ""
-	}
-	return s.assistantStarting(machine)
+	return o != nil && o.Visitor || isOutwardReader(ctx) || outwardOrigin(o) || larkxComponent(s).HasFullSession(ctx, session), known || session == ""
 }
 
 // assistantStarting says whether a conversation is being started on machine (beginAssistantStart).

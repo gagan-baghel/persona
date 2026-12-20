@@ -346,7 +346,12 @@ func TestSentAsUserSetResult(t *testing.T) {
 		t.Fatalf("let_through = %s", row.LetThrough)
 	}
 
-	// Repeated updates must never overwrite an already-recorded message_ref.
+	// Repeated updates after leaving 'pending' must be strictly idempotent:
+	// neither message_ref, outcome, nor settled_seq may mutate again.
+	firstSettledSeq := row.SettledSeq
+	if firstSettledSeq <= 0 {
+		t.Fatalf("settled_seq not allocated on pending->sent: %+v", row)
+	}
 	if err := d.SetSentAsUserResult(ctx, id, "sent", "om_different_ref"); err != nil {
 		t.Fatal(err)
 	}
@@ -354,13 +359,13 @@ func TestSentAsUserSetResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	row, _, err = d.SentAsUserByID(ctx, id)
-	if err != nil || row.MessageRef != "om_example_sent" {
-		t.Fatalf("message_ref changed on repeat update: row=%+v err=%v", row, err)
+	if err != nil || row.MessageRef != "om_example_sent" || row.SettledSeq != firstSettledSeq {
+		t.Fatalf("row mutated on repeat settlement: row=%+v wantSeq=%d err=%v", row, firstSettledSeq, err)
 	}
 	through = nil
 	_ = json.Unmarshal(row.LetThrough, &through)
-	if through["outcome"] != "already_delivered" {
-		t.Fatalf("outcome not updated: %s", row.LetThrough)
+	if through["outcome"] != "sent" {
+		t.Fatalf("outcome mutated after terminal settlement: %s", row.LetThrough)
 	}
 
 	// Oversize or empty refs leave message_ref empty.

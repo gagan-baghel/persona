@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -91,17 +92,10 @@ type adminOwnerShare struct {
 	ExpiresAt         time.Time `json:"expires_at"`
 }
 
-type adminOwnerManager struct {
-	ID              string     `json:"id"`
-	Name            string     `json:"name"`
-	Online          bool       `json:"online"`
-	SharingCapable  bool       `json:"sharing_capable"`
-	OwnerSubject    *string    `json:"owner_subject"`
-	OwnerLabel      string     `json:"owner_label,omitempty"`
-	BindingRevision int64      `json:"binding_revision"`
-	BoundAt         *time.Time `json:"bound_at,omitempty"`
-	AutoBound       bool       `json:"auto_bound,omitempty"`
-}
+// adminOwnerManager is the canonical owner-overview manager row declared in
+// hub/publicshare (SHARE-1); the root keeps the historical name as an alias so
+// the JSON wire shape and the global wire-type counts are unchanged.
+type adminOwnerManager = publicshare.AdminOwnerManager
 
 type adminOwnerSubjectDetail struct {
 	OwnerSubject string              `json:"owner_subject"`
@@ -151,23 +145,9 @@ type adminOwnerOverviewResponse struct {
 	InventoryPartial  bool                           `json:"inventory_partial,omitempty"`
 }
 
-type managerInventorySession struct {
-	MachineID               string     `json:"machine_id"`
-	SessionID               string     `json:"session_id"`
-	Title                   string     `json:"title"`
-	Agent                   string     `json:"agent,omitempty"`
-	AgentLabel              string     `json:"agent_label,omitempty"`
-	Status                  string     `json:"status,omitempty"`
-	Cwd                     string     `json:"cwd,omitempty"`
-	UpdatedAt               *time.Time `json:"updated_at,omitempty"`
-	OwnerSubject            *string    `json:"owner_subject"`
-	OwnerRevision           int64      `json:"owner_revision"`
-	AttributedAt            *time.Time `json:"attributed_at,omitempty"`
-	AttributionActorKind    string     `json:"attribution_actor_kind,omitempty"`
-	AttributionCredentialID string     `json:"attribution_credential_id,omitempty"`
-	ClaimCandidateSubject   string     `json:"claim_candidate_subject,omitempty"`
-	ClaimRecordedAt         string     `json:"claim_recorded_at,omitempty"`
-}
+// managerInventorySession is the canonical inventory row declared in
+// hub/publicshare (SHARE-1); the root aliases the historical name.
+type managerInventorySession = publicshare.ManagerInventorySession
 
 type managerInventoryAttributionAudit struct {
 	AuditID         string    `json:"audit_id"`
@@ -359,7 +339,7 @@ func (h *Hub) adminOwnerRoutes(mux *http.ServeMux) {
 		writeErrCode(w, 404, "not_found", i18n.Err("sharing.not_found"))
 	}
 	mux.HandleFunc("GET /api/v1/admin/owner-subjects", wrap(func(w http.ResponseWriter, r *http.Request, s ownerAuthStore, _ string) {
-		shareHeaders(w)
+		publicshare.ShareHeaders(w)
 		subjects, err := s.OwnerSubjects(r.Context(), h.hubID())
 		if err != nil {
 			fail(w, err)
@@ -371,7 +351,7 @@ func (h *Hub) adminOwnerRoutes(mux *http.ServeMux) {
 		writeJSON(w, ownerSubjectsResponse{Subjects: subjects})
 	}))
 	mux.HandleFunc("GET /api/v1/admin/owner-subjects/overview", wrap(func(w http.ResponseWriter, r *http.Request, s ownerAuthStore, admin string) {
-		shareHeaders(w)
+		publicshare.ShareHeaders(w)
 		issuer := h.hubID()
 		subjects, err := s.OwnerSubjects(r.Context(), issuer)
 		if err != nil {
@@ -637,7 +617,7 @@ func (h *Hub) adminOwnerRoutes(mux *http.ServeMux) {
 		})
 	}))
 	mux.HandleFunc("POST /api/v1/admin/owner-subjects", wrap(func(w http.ResponseWriter, r *http.Request, s ownerAuthStore, admin string) {
-		shareHeaders(w)
+		publicshare.ShareHeaders(w)
 		var p struct {
 			Label  string `json:"label"`
 			Reason string `json:"reason"`
@@ -654,7 +634,7 @@ func (h *Hub) adminOwnerRoutes(mux *http.ServeMux) {
 		writeJSON(w, out)
 	}))
 	mux.HandleFunc("PUT /api/v1/admin/owner-subjects/{subject}", wrap(func(w http.ResponseWriter, r *http.Request, _ ownerAuthStore, admin string) {
-		shareHeaders(w)
+		publicshare.ShareHeaders(w)
 		rs := h.ownerRenameStore()
 		if rs == nil {
 			writeErrCode(w, 503, "authority_unavailable", i18n.Err("sharing.unavailable"))

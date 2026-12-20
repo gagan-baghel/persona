@@ -245,6 +245,8 @@ function makeClient(handler, overrides = {}) {
     get managers() { return []; },
     keepSeenUnread: false,
     hideAgentIntroducedUnread: false,
+    broadHideAgentIntroducedUnread: false,
+    hasAnyQuietUnreadActive: () => false,
     connectionGeneration: () => state.generation,
     scope: () => state.scope,
     target: (row = state.selected) => JSON.stringify([state.scope, row.kind, row.machine, row.id]),

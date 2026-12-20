@@ -6,7 +6,7 @@ Status: proposal, waiting for the maintainer to decide ("Points for the maintain
 
 Many people open Claude Code / Codex directly in tmux panes. Today these sessions show only as "Not running" in the App: you can see the transcript but not the state,
 and sending a message starts another `claude --resume` in herdr. tmux appears in Persona only indirectly: botmux sessions run in its own tmux
-and are listed by the botmux host (`server/internal/node/hostbotmux.go`) through `botmux observe`, without reading tmux directly.
+and are listed by the botmux host (`server/internal/modules/engines-extra/botmuxhost/host.go`) through `botmux observe`, without reading tmux directly.
 
 The host interface has already been extracted (`server/internal/host/host.go`, design in `docs/integrations/engines.md` ("Host interface")), so tmux is just one more host implementation:
 type `tmux`, the host lives in the node package (new file hosttmux.go), plus a thin tmux client package (new package internal/tmux: run commands, parse `-F` output, read/write control mode).

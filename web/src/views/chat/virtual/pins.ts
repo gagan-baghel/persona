@@ -63,6 +63,13 @@ export function pinReason(el: Element): "selection" | "focus" | "overlay" | "non
   return "none";
 }
 
+/** A text selection (not a caret) that intersects `root`. */
+function selectionTouches(selection: Selection | null, root: Element): boolean {
+  if (!selection || selection.isCollapsed) return false;
+  for (let i = 0; i < selection.rangeCount; i++) if (selection.getRangeAt(i).intersectsNode(root)) return true;
+  return false;
+}
+
 /** Calls `onChange` when something that can change a pin happens outside React's render (selection, focus, clicks
  *  that open menus/forms, attribute changes of expanded controls). Returns the unsubscribe. */
 export function observePinChanges(root: Element | Document, onChange: () => void): () => void {
@@ -79,8 +86,23 @@ export function observePinChanges(root: Element | Document, onChange: () => void
       if (!disposed) onChange();
     });
   };
+  // Only what happens inside `root` can pin or unpin its rows (a selection touching a row, focus in it, a control opened
+  // in it). Typing in the composer, outside the transcript, fires input and selectionchange on every key, and each bump
+  // re-rendered the whole list (#35531). A selection counts while it touches the root, and once more as it leaves it.
+  const scope = root instanceof Document ? null : root;
+  let selectionInside = false;
+  const onEvent = (event: Event) => {
+    if (!scope) return bump();
+    if (event.type === "selectionchange") {
+      const inside = selectionTouches(doc.getSelection(), scope);
+      if (!inside && !selectionInside) return;
+      selectionInside = inside;
+      return bump();
+    }
+    if (event.target instanceof Node && scope.contains(event.target)) bump();
+  };
   const events: Array<keyof DocumentEventMap> = ["selectionchange", "focusin", "focusout", "click", "input", "toggle"];
-  for (const ev of events) doc.addEventListener(ev, bump, true);
+  for (const ev of events) doc.addEventListener(ev, onEvent, true);
   const target = root instanceof Document ? root.documentElement : root;
   let observer: MutationObserver | null = null;
   if (typeof MutationObserver !== "undefined" && target) {
@@ -94,7 +116,7 @@ export function observePinChanges(root: Element | Document, onChange: () => void
   }
   return () => {
     disposed = true;
-    for (const ev of events) doc.removeEventListener(ev, bump, true);
+    for (const ev of events) doc.removeEventListener(ev, onEvent, true);
     observer?.disconnect();
   };
 }

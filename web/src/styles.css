@@ -387,8 +387,8 @@
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-spring: cubic-bezier(0.22, 1.16, 0.36, 1);
   --ease-link: cubic-bezier(0.16, 1, 0.3, 1);
-  --sidebar-fold-open: 250ms;
-  --sidebar-fold-close: 200ms;
+  --sidebar-fold-open: 150ms;
+  --sidebar-fold-close: 120ms;
   --sidebar-fold-open-ease: ease-out;
   --sidebar-fold-close-ease: ease-in;
 
@@ -420,20 +420,21 @@ body {
    animationiteration event, and the page a style recalc, every cycle; at 100 turns that is once a minute or so, not every
    turn. --busy-cycles tells the reduced-motion rule below how many turns one cycle is. */
 @keyframes spin-long{to{transform:rotate(100turn)}}
+@keyframes orbit-dash-long{to{stroke-dashoffset:-10000}}
 @property --busy-cycles { syntax: "<number>"; inherits: false; initial-value: 1; }
 @keyframes indeterminate{0%{transform:translateX(-100%)}to{transform:translateX(300%)}}
 @keyframes pixel-on{0%,to{opacity:.15}18%,42%{opacity:1}62%{opacity:.15}}
 @layer components {
   .button-press {
     /* Tailwind v4 sets scale independently of transform. */
-    transition: scale var(--press, 220ms var(--ease-spring)),
-      background-color 150ms var(--default-transition-timing-function), color 150ms var(--default-transition-timing-function),
-      opacity 150ms var(--default-transition-timing-function), filter 150ms var(--default-transition-timing-function),
-      transform 150ms var(--default-transition-timing-function);
+    transition: scale var(--press, 110ms var(--ease-out-strong)),
+      background-color 80ms var(--default-transition-timing-function), color 80ms var(--default-transition-timing-function),
+      opacity 80ms var(--default-transition-timing-function), filter 80ms var(--default-transition-timing-function),
+      transform 80ms var(--default-transition-timing-function);
   }
 }
-.button-press:active { --press: 80ms var(--ease-out-strong); }
-.card-interactive { transition: box-shadow .15s, background-color .15s, transform .15s var(--ease-out-strong); }
+.button-press:active { --press: 60ms var(--ease-out-strong); }
+.card-interactive { transition: box-shadow 90ms, background-color 90ms, transform 90ms var(--ease-out-strong); }
 @media (hover: hover) {
   .card-interactive:hover:not(:focus-visible,:has(:focus-visible),:has(a:focus-visible)) { box-shadow: var(--shadow-btn); }
   .dark .card-interactive:hover { background-color: var(--hover); }
@@ -876,8 +877,8 @@ body {
 :root { --sidebar-row: 32px; --sidebar-row-pad: 4px; --space-indent-unit: 4px; --sidebar-indent: calc(var(--space-indent-unit) * 3); --sidebar-branch-chevron: 9px; --sidebar-branch-gap: --spacing(1.5); }
 @utility sidebar-guide { border-color: var(--tree-guide, var(--line)); }
 @utility sidebar-indent { padding-inline-start: var(--sidebar-indent); }
-/* Align non-branch rows inside an expanded direction body with TreeBranch's icon (pl-2 + 9px chevron + gap-1.5 = 23px). */
-@utility sidebar-branch-start { padding-inline-start: calc(--spacing(2) + var(--sidebar-branch-chevron) + var(--sidebar-branch-gap)); }
+/* Align branch-scoped footer links inside an expanded direction body with direction and task titles (24px + 20px + 8px = 52px). */
+@utility sidebar-branch-start { padding-inline-start: calc(--spacing(6) + --spacing(5) + --spacing(2)); }
 @utility sidebar-row { min-height: var(--sidebar-row); padding-block: var(--sidebar-row-pad); line-height: 18px; }
 :root { --sidebar-inline-menu-size: --spacing(5); }
 @media (hover: none) { :root { --sidebar-inline-menu-size: --spacing(11); } }
@@ -885,67 +886,39 @@ body {
 @media (pointer: coarse) and (width < 64rem) {
   [data-sidebar-root] { --sidebar-inline-menu-size: --spacing(7); }
 }
-/* Match the direction's trailing text: its link padding plus the wrapper padding and the in-flow menu, when present.
-   Both unpinned/single headers (direct child) and drag-wrapped pinned headers (inside [data-direction-drag-handle])
-   share the header edge without matching nested rows inside <Collapse>. */
-.sidebar-direction:has(> [data-sidebar-trailing="plain"], > [data-direction-drag-handle] > [data-sidebar-trailing="plain"]) { --sidebar-direction-end: --spacing(3); }
-.sidebar-direction:has(> [data-sidebar-trailing="menu"], > [data-direction-drag-handle] > [data-sidebar-trailing="menu"]) { --sidebar-direction-end: calc(--spacing(2.5) + var(--sidebar-inline-menu-size)); }
+/* Unified right baseline R0 (8px = --spacing(2)) on hover-capable desktops; touch devices reserve space for permanent ⋯. */
+.sidebar-direction:has(> [data-sidebar-trailing="plain"], > [data-direction-drag-handle] > [data-sidebar-trailing="plain"]) { --sidebar-direction-end: --spacing(2); }
+.sidebar-direction:has(> [data-sidebar-trailing="menu"], > [data-direction-drag-handle] > [data-sidebar-trailing="menu"]) { --sidebar-direction-end: --spacing(2); }
+@media (hover: none) {
+  .sidebar-direction:has(> [data-sidebar-trailing="menu"], > [data-direction-drag-handle] > [data-sidebar-trailing="menu"]) { --sidebar-direction-end: calc(--spacing(2.5) + var(--sidebar-inline-menu-size)); }
+}
 @utility sidebar-direction-end { padding-inline-end: var(--sidebar-direction-end, --spacing(2)); }
-/* A reorderable pinned direction's grip: it floats in the indent gutter rather than taking a column, so the title,
-   disclosure chevron and ⋯ keep their exact places. The handle's negative margin and matching padding put its own box
-   under the grip, so pressing the decorative, click-through glyph still starts the header's drag. The header stays the
-   drag surface (grab cursor on it, grabbing while a drag is in flight). Precise pointers see the grip only while
-   hovering or focusing the row; touch screens (no hover) always show it so the gesture is findable. Keyboard reordering
-   is the row menu's labeled Move up / Move down, so the grip stays hidden from assistive tech. */
-[data-direction-drag-handle] {
-  position: relative;
-  margin-inline-start: calc(var(--sidebar-indent) * -1);
-  padding-inline-start: var(--sidebar-indent);
-  cursor: grab;
-}
+/* Whole-header drag surface for reorderable pinned directions without floating outside the row capsule. */
+[data-direction-drag-handle] { position: relative; cursor: grab; }
 [data-direction-dragging] [data-direction-drag-handle] { cursor: grabbing; }
-.direction-drag-grip {
-  position: absolute;
-  inset-inline-start: 0;
-  top: 50%;
-  width: var(--sidebar-indent);
-  height: var(--sidebar-indent);
-  transform: translateY(-50%);
-  z-index: 20;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--color-ink-3);
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 150ms ease;
-}
-[data-direction-drag-handle]:is(:hover, :focus-within) .direction-drag-grip { opacity: 1; }
-[data-direction-dragging] .direction-drag-grip { opacity: 1; }
-@media (hover: none) { .direction-drag-grip { opacity: 1; } }
-@media (prefers-reduced-motion: reduce) { .direction-drag-grip { transition: none; } }
-:root { --sidebar-disclosure: 20px; --sidebar-persona-orbit: 22px; }
+:root { --sidebar-disclosure: 12px; --sidebar-persona-orbit: 22px; }
 .sidebar-conversation-disclosure { inline-size: var(--sidebar-disclosure); }
 .sidebar-conversation-children {
   position: relative;
-  padding-inline-start: calc(var(--sidebar-disclosure) + var(--sidebar-indent));
+  padding-inline-start: calc(--spacing(2) + var(--sidebar-disclosure) + --spacing(1));
 }
 .sidebar-conversation-children::before {
   content: "";
   position: absolute;
   inset-block: 0;
-  inset-inline-start: calc(var(--spacing) * 1.5 + var(--sidebar-disclosure) / 2);
+  inset-inline-start: calc(--spacing(2) + var(--sidebar-disclosure) / 2);
   border-inline-start: 1px solid var(--tree-guide, var(--line));
   opacity: .65;
   pointer-events: none;
 }
 :root[data-light-theme="paper"]:not(.dark) .sidebar-conversation-children::before { opacity: 1; }
 @media (hover: hover) { .sidebar-conversation-children:hover::before { opacity: 1; } }
-[data-conv-indent] { --conv-heading-indent: calc(var(--space-indent-unit) * var(--conv-heading-u, 3)); --conv-row-indent: calc(var(--space-indent-unit) * var(--conv-row-u, 6)); }
+[data-conv-rows] { padding-inline-start: var(--conv-row-indent, 0px); }
+[data-conv-indent] { --conv-heading-indent: calc(var(--space-indent-unit) * var(--conv-heading-u, 0)); --conv-row-indent: calc(var(--space-indent-unit) * var(--conv-row-u, 0)); }
 [data-conv-indent], [data-conv-indent="dot"] [data-conv-leading], [data-conv-indent="dot"] [data-conv-leading] > span > :is(a, div) { padding-inline-start: 0; }
 [data-conv-indent] [data-conv-heading] { margin-inline-start: var(--conv-heading-indent); }
 [data-conv-indent] [data-conv-rows] { padding-inline-start: var(--conv-row-indent); }
-[data-conv-indent="dot"] { --conv-row-indent: max(var(--sidebar-indent), calc(var(--space-indent-unit) * var(--conv-row-u, 6))); }
+[data-conv-indent="dot"] { --conv-row-indent: max(var(--sidebar-indent), calc(var(--space-indent-unit) * var(--conv-row-u, 0))); }
 [data-conv-indent="dot"] [data-conv-leading] { width: auto; margin-inline-start: calc(var(--sidebar-indent) * -1); }
 [data-conv-indent="dot"] [data-conv-leading] > :first-child { inline-size: var(--sidebar-disclosure); }
 [data-conv-indent="dot"] .sidebar-conversation-children { padding-inline-start: var(--sidebar-disclosure); }
@@ -1165,7 +1138,7 @@ a.path-link { text-decoration-color: transparent; }
    no code shows through it and the bar's tint reads as before. A scroll area with a sticky header of its own sets
    --sticky-top to that header's height, so the head stops under the header instead of going behind it. */
 .prose-j .code-block > [data-code-head] { position: sticky; top: var(--sticky-top, 0px); z-index: 1; background: inherit; }
-/* An exported image cuts a chat into pages with boxes that hide their overflow (views/chat/ExportImage.tsx), each a scroll
+/* An exported image cuts a chat into pages with boxes that hide their overflow (views/shell/chat/ExportImage.tsx), each a scroll
    box: a block running on from the page before would draw its head again over the code at the top of the next page. */
 [data-export-sheet] .prose-j .code-block > [data-code-head] { position: static; }
 /* The hand-written code views that bypass the shared CodeBlock (#25169): the Mermaid source strip, the extension
@@ -1237,9 +1210,11 @@ a.path-link { text-decoration-color: transparent; }
 /* The dock and the rows above it (the first message's readiness cards, a live call's bar) follow the composer. */
 .composing { max-width: var(--chat-composer-max); }
 /* A module's stage over the whole conversation (a live call's avatar Full screen, ChatSlots `cover`): only the dock stays
-   over it, narrower, floating; what is under it is out of sight and out of reach. */
-[data-chat-call]:has(> [data-chat-stage-cover]:not(:empty)) > :first-child > :not([data-chat-dock]) { visibility: hidden; }
-[data-chat-call]:has(> [data-chat-stage-cover]:not(:empty)) [data-chat-dock] { position: relative; z-index: 21; max-width: 680px; }
+   over it, narrower, floating; what is under it is out of sight and out of reach. `data-chat-covered` is set while the
+   cover holds anything (ui/chat-stage-cover.ts): a `:has()` on [data-chat-call] restyled the whole chat on every node
+   added inside it (#35633). */
+[data-chat-call][data-chat-covered] > :first-child > :not([data-chat-dock]) { visibility: hidden; }
+[data-chat-call][data-chat-covered] [data-chat-dock] { position: relative; z-index: 21; max-width: 680px; }
 /* The dock shares its height with the composer, card controls and choices. Leave room for them first. */
 [data-chat-dock] [data-question-body] {
   --question-body-limit: clamp(3lh, calc(var(--dock-max) - 22rem), 220px);
@@ -1406,7 +1381,7 @@ select:not([multiple], [size], .appearance-none) {
   --mark-glow: 6px; --mark-glow-mix: 50%; --mark-ring-gap: 1.5px; --mark-ring-mix: 40%; --mark-hollow: 1.5px;
   --mark-spin-dur: .9s;
   --status-offline: var(--ink-3);
-  --seg-track: color-mix(in srgb, var(--ink) 7%, transparent); --seg-dur: 220ms;
+  --seg-track: color-mix(in srgb, var(--ink) 7%, transparent); --seg-dur: 130ms;
 }
 @theme inline { --color-seg-track: var(--seg-track); }
 @theme inline { --color-switch-on: var(--switch-on); --color-switch-off: var(--switch-off); --shadow-knob: var(--shadow-knob); }
@@ -1432,9 +1407,19 @@ select:not([multiple], [size], .appearance-none) {
   --mark-color: var(--orange);
   --mark-spin-size: var(--sidebar-persona-orbit);
   position: absolute;
-  inset: calc((18px - var(--sidebar-persona-orbit)) / 2);
+  inset: calc((100% - var(--sidebar-persona-orbit)) / 2);
   margin: 0;
   pointer-events: none;
+}
+.status-mark.sidebar-persona-orbit[data-orbit-shape="tile"] {
+  --mark-spin-size: var(--sidebar-tile-orbit, 24px);
+  inset: calc((100% - var(--mark-spin-size)) / 2);
+  will-change: auto;
+  animation: none;
+}
+.sidebar-tile-orbit-track {
+  --busy-cycles: 100;
+  animation: orbit-dash-long calc(var(--mark-spin-dur) * 100) linear infinite;
 }
 /* Under reduced motion the arc carries .busy-motion (lib/busy-motion.ts): it turns at 2.4s instead of freezing. */
 /* A folded group's tally: the mark, then a monospace count (ui/StatusMark.tsx StateTally). */
@@ -1450,6 +1435,22 @@ select:not([multiple], [size], .appearance-none) {
 .range::-webkit-slider-runnable-track { height: 4px; border-radius: 999px; background: linear-gradient(to right, var(--accent) var(--fill, 0%), var(--hover-2) var(--fill, 0%)); }
 .range::-moz-range-track { height: 4px; border-radius: 999px; background: var(--hover-2); }
 .range::-moz-range-progress { height: 4px; border-radius: 999px; background: var(--accent); }
+
+/* ── Overlays under the macOS unified titlebar ──────────────────────────────────────────────────────────────── */
+/* Electron decides drag regions without z-index, so a menu, popover or dialog stacked over the titlebar's drag strip
+   would take clicks as window drags; the traffic lights also draw over it. Overlays keep their top edge below
+   --mac-titlebar-inset (lib/mac-chrome.ts MAC_TITLEBAR_PX, the placement code reads the same value) and are no-drag
+   wherever they end up. */
+:root {
+  --mac-titlebar-inset: 0px;
+}
+:root:has(:is([data-app-shell], [data-admin-shell])[data-mac-chrome="windowed"]) {
+  --mac-titlebar-inset: 44px;
+}
+:root:has(:is([data-app-shell], [data-admin-shell])[data-mac-chrome="windowed"]) :is([role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"], [aria-modal="true"], [data-menu], [data-usage-popover]) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
 
 /* ── macOS unified titlebar + 44 px co-linear Apple G2 control bay (#16607) ────────────────────────────────── */
 /* Hub Admin's sidebar under the same titlebar takes the expanded sidebar's inset and drag strip (#16992). */
@@ -1732,7 +1733,7 @@ select:not([multiple], [size], .appearance-none) {
 .range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 2px var(--accent), var(--shadow-btn); }
 .range:disabled { opacity: 0.5; cursor: default; }
 
-/* The phone's tab bar (views/PhoneTabBar.tsx) gives its room to the composer while the keyboard is up (lib/viewport.ts). */
+/* The phone's tab bar (views/shell/navigation/PhoneTabBar.tsx) gives its room to the composer while the keyboard is up (lib/viewport.ts). */
 :root[data-kb] [data-phone-tabs] { display: none; }
 /* The Terminal page's bar on a touch screen (views/terminal/ShellPage.tsx: computer, tabs, "+") does the same. On a
    phone on its side (lib/viewport.ts SHORT) the page draws no bar: the three are in its header. */

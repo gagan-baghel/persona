@@ -9,7 +9,7 @@ import { t } from "../i18n";
 import { agentId, providerAgent } from "./agent-kind";
 import {
   ALL_EFFORTS, defaultModel, effortChoices, effortRule, effortVariantBase, followedBinding, LAUNCHER_DEFAULT_MODEL_ID as DEFAULT_ROW,
-  launcherAgent, modelName, nativeOmpStart, terminalOmp, typedModelOffered, type AgentModel, type LauncherModels, type PickerTier,
+  launcherAgent, listedModel, modelName, nativeOmpStart, terminalOmp, typedModelOffered, type AgentModel, type LauncherModels, type PickerTier,
   type UnavailableLauncher,
 } from "./launcher-models";
 import { isOrchestratorModelId } from "./orchestrator-models";
@@ -145,6 +145,8 @@ export function newAgentPanel({ launchers, listOf, choice, configured, runs, tie
     if (defaultEffort) first.defaultEffort = defaultEffort;
     if (folded?.resolved) first.resolved = folded.resolved;
     const defaultQuotaModel = followed.model || l.model || d?.resolved || d?.id;
+    const owner = defaultQuotaModel && listedModel(all, defaultQuotaModel)?.owned_by;
+    if (owner) first.owner = owner;
     if (defaultQuotaModel) first.unavailable = modelQuotaReason(list, defaultQuotaModel);
     const models: PanelModel[] = [first];
     // a launcher that fixes its own --model takes no pick of a model: its Default row alone
@@ -154,6 +156,7 @@ export function newAgentPanel({ launchers, listOf, choice, configured, runs, tie
         if (m.id === DEFAULT_ROW) continue;
         const row: PanelModel = { id: m.id, name: modelName(m), efforts: effortsOf(m) };
         if (m.default && !m.custom) row.currentDefault = true;
+        if (m.owned_by) row.owner = m.owned_by;
         const description = modelRowDescription(m);
         if (description) row.description = description;
         if (m.context_window) {

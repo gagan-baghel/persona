@@ -576,41 +576,9 @@ func TestCollabLarkNamedMembers(t *testing.T) {
 	}
 }
 
-func TestCollabLarkParsesCommands(t *testing.T) {
-	for _, c := range []struct {
-		in, topic string
-		names     []string
-		ok        bool
-	}{
-		{"/圆桌 发布节奏", "发布节奏", nil, true},
-		{"/圆桌 发布节奏 成员：Fable、Carbon", "发布节奏", []string{"Fable", "Carbon"}, true},
-		{"/roundtable release members: Fable, Carbon", "release", []string{"Fable", "Carbon"}, true},
-		{"/roundtable release 成员:Fable，Carbon", "release", []string{"Fable", "Carbon"}, true},
-		{"/圆桌 成员：Fable", "", nil, false},
-		{"/roundtables x", "", nil, false},
-	} {
-		topic, names, ok := collabLarkCommand(c.in)
-		if ok != c.ok || topic != c.topic || !slices.Equal(names, c.names) {
-			t.Errorf("%q → %q %q %v, want %q %q %v", c.in, topic, names, ok, c.topic, c.names, c.ok)
-		}
-	}
-	for _, c := range []struct{ in, kind, name, extra string }{
-		{"停", collabLarkStop, "", ""},
-		{"/stop", collabLarkStop, "", ""},
-		{"总结。", collabLarkSummary, "", ""},
-		{"/summary", collabLarkSummary, "", ""},
-		{"/ask Fable 看看回滚", collabLarkAsk, "Fable", "看看回滚"},
-		{"让 Carbon 再看一下", collabLarkAsk, "Carbon", ""},
-		{"让Carbon再看一下，重点是性能", collabLarkAsk, "Carbon", "重点是性能"},
-		{"停一下我想想", collabLarkTakeover, "", "停一下我想想"},
-		{"/asking x", collabLarkTakeover, "", "/asking x"},
-	} {
-		kind, name, extra := collabLarkInterjection(c.in)
-		if kind != c.kind || name != c.name || extra != c.extra {
-			t.Errorf("%q → %s %q %q, want %s %q %q", c.in, kind, name, extra, c.kind, c.name, c.extra)
-		}
-	}
-}
+// The pure command/interjection table tests moved with the rules to
+// internal/collabport/lark_rules_test.go; the route-level coverage below keeps
+// exercising the same parsing through the bot and the settings API.
 
 // plainEvent is the owner's message in an ordinary group chat's main stream (no topic, no thread).
 func plainEvent(id, chat, text string, mentions []map[string]any) []byte {

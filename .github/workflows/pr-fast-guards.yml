@@ -20,6 +20,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       archguard: ${{ steps.paths.outputs.archguard }}
+      cross_cutting: ${{ steps.paths.outputs.cross_cutting }}
       base: ${{ steps.paths.outputs.base }}
     steps:
       - uses: actions/checkout@v4
@@ -43,6 +44,8 @@ jobs:
             /android/settings.gradle.kts
             /server/internal/db/
             /server/internal/archguard/
+            /server/internal/agentexec/agy/turnfsm/trace.go
+            /server/internal/agentexec/agy/turnfsm/tla/
             /server/go.mod
             /server/go.sum
             /CLAUDE.md
@@ -87,13 +90,120 @@ jobs:
           from pathlib import Path
           import sys
           paths = (Path(sys.argv[1]) / "paths").read_bytes().split(b"\0")
+          cross_cutting_prefixes = (
+              b"server/",
+              b"schema/",
+              b"sdk/go/",
+              b"sdk/ts/",
+              b"spec/fixtures/token-count/",
+              b"spec/fixtures/injected/",
+              b"docs/extensions/",
+          )
+          cross_cutting_files = {
+              b"docs/assistant/prompts.md",
+              b"web/src/lib/kb-map.ts",
+              b"apple/Persona/Views/Knowledge/KBTopics.swift",
+              b"android/module/knowledge-ui/src/main/kotlin/persona/module/knowledge/KnowledgeMap.kt",
+              b"harmony/entry/src/main/ets/core/KnowledgeMapOutline.ts",
+              b"scripts/ci/wire_types_baseline.json",
+              b"scripts/ci/archguard_delta.py",
+              b".github/workflows/pr-fast-guards.yml",
+          }
           if any(p.startswith((b"server/", b"schema/")) for p in paths):
               print("archguard=true")
+          if any(p.startswith(cross_cutting_prefixes) or p in cross_cutting_files for p in paths):
+              print("cross_cutting=true")
           if any(p.startswith(b"server/internal/db/migrations/") for p in paths):
               print("migrations=true")
           if any(p.rsplit(b"/", 1)[-1] in (b"AGENTS.md", b"CLAUDE.md") or
                  p == b"scripts/test/test_agents_md.py" for p in paths):
               print("guides=true")
+          PY
+      - name: Prefetch missing blobs for the merge diff
+        env:
+          GUIDES: ${{ steps.paths.outputs.guides }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A blobless checkout fetches each uncached blob in its own network round trip
+          # when privacy_check, changed_ratchets, gofmt or test_agents_md reads it.
+          # Fetch only the missing blobs needed by this job in one batch without
+          # downloading the rest of the repository.
+          python3 -I -B - "$GITHUB_WORKSPACE" "$BASE" "${GUIDES:-}" <<'PY'
+          import subprocess, sys
+
+          root, base, guides = sys.argv[1], sys.argv[2], sys.argv[3] == "true"
+          blob_modes = {b"100644", b"100755", b"120000"}
+          oids = []
+
+          def git(*args, data=None):
+              return subprocess.run(
+                  ["git", "-C", root, *args], input=data, capture_output=True, check=True
+              ).stdout
+
+          # Both sides of BASE..HEAD (tree-only; --no-renames avoids lazy blob fetches).
+          fields = git(
+              "diff-tree", "-r", "--no-renames", "--no-abbrev", "--raw", "-z", base, "HEAD"
+          ).split(b"\0")
+          for i in range(0, len(fields) - 1, 2):
+              header = fields[i].split(b" ")
+              if len(header) != 5 or not header[0].startswith(b":"):
+                  raise ValueError(f"unexpected git diff-tree header: {fields[i]!r}")
+              old_mode, new_mode, old_oid, new_oid = header[0][1:], header[1], header[2], header[3]
+              if old_mode in blob_modes and old_oid.strip(b"0"):
+                  oids.append(old_oid.decode("ascii"))
+              if new_mode in blob_modes and new_oid.strip(b"0"):
+                  oids.append(new_oid.decode("ascii"))
+
+          # Public attribution support files read by privacy_check.py at HEAD.
+          support = (
+              "harmony/native/ssh/licenses/public-attribution.json",
+              "harmony/native/ssh/licenses/locked-inventory.json",
+              "harmony/native/ssh/licenses/sdk-runtime/supplemental-inventory.json",
+              "harmony/entry/src/main/resources/rawfile/native-ssh-licenses.html",
+          )
+          for record in git("ls-tree", "-r", "-z", "--full-tree", "HEAD", "--", *support).split(b"\0"):
+              if not record:
+                  continue
+              meta = record.split(b"\t", 1)[0].split(b" ")
+              if len(meta) == 3 and meta[1] == b"blob":
+                  oids.append(meta[2].decode("ascii"))
+
+          # All tracked AGENTS.md / CLAUDE.md blobs when test_agents_md.py will run.
+          if guides:
+              for record in git(
+                  "ls-files", "-s", "-z", "--", ":(glob)**/AGENTS.md", ":(glob)**/CLAUDE.md"
+              ).split(b"\0"):
+                  if not record:
+                      continue
+                  meta = record.split(b"\t", 1)[0].split(b" ")
+                  if len(meta) == 3 and meta[0] in blob_modes:
+                      oids.append(meta[1].decode("ascii"))
+
+          unique = list(dict.fromkeys(oids))
+          if not unique:
+              print("Prefetch: 0 candidate blobs")
+              sys.exit(0)
+
+          listing = git(
+              "rev-list", "--no-walk", "--objects", "--missing=print", "--stdin",
+              data=("\n".join(unique) + "\n").encode("ascii"),
+          ).decode("ascii")
+          missing = [line[1:].split()[0] for line in listing.splitlines() if line.startswith("?")]
+          if not missing:
+              print(f"Prefetch: 0/{len(unique)} blobs missing")
+              sys.exit(0)
+
+          print(f"Prefetch: fetching {len(missing)}/{len(unique)} missing blob(s)")
+          for offset in range(0, len(missing), 2000):
+              chunk = missing[offset:offset + 2000]
+              subprocess.run(
+                  ["git", "-C", root, "-c", "fetch.negotiationAlgorithm=noop",
+                   "fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no",
+                   "--no-auto-gc", "--stdin", "origin"],
+                  input=("\n".join(chunk) + "\n").encode("ascii"),
+                  check=True,
+              )
           PY
       - name: Check privacy on the merge diff
         env:
@@ -107,6 +217,12 @@ jobs:
           mode=()
           if grep -q -- '--pr-static' "$guard"; then mode=(--pr-static); fi
           python3 -I -B "$guard" "${mode[@]}" --root "$GITHUB_WORKSPACE" --base "$BASE" --head HEAD
+      # Pure-Python TLA<->Go edge drift guard; the script path-gates itself and
+      # skips when no turn-lifecycle path changed. The JSONL export/validation
+      # needs Go and runs in the archguard job below.
+      - name: AGY TLA/Go edge drift gate
+        shell: bash
+        run: python3 -I -B scripts/ci/agy_trace_check.py gate --base "$BASE"
       - name: Check formatting of changed Go files
         shell: bash
         run: |
@@ -155,8 +271,8 @@ jobs:
           python3 -I -B "$RUNNER_TEMP/scripts/ci/claude_md_size_ratchet.py" --root "$GITHUB_WORKSPACE"
           python3 -m unittest scripts/test/test_agents_md.py
 
-  archguard:
-    name: Go archguard Delta Gate
+  archguard-checks:
+    name: Go archguard Checks
     needs: static
     if: "!cancelled() && needs.static.outputs.archguard == 'true'"
     runs-on: ubuntu-latest
@@ -193,3 +309,100 @@ jobs:
           if [[ -z "$existing" ]]; then source=HEAD; fi
           git -C "$GITHUB_WORKSPACE" show "$source:$helper" > "$RUNNER_TEMP/archguard_delta.py"
           python3 -I -B "$RUNNER_TEMP/archguard_delta.py" --base "$BASE"
+      # Path-gated JSONL cross-check: export a deterministic trace from the real
+      # turnfsm kernel and validate its edges/guards/invariants against the TLA
+      # model. The script exits 0 immediately when no guarded path changed.
+      - name: AGY turnfsm JSONL trace cross-check
+        env:
+          BASE: ${{ needs.static.outputs.base }}
+        shell: bash
+        run: bash scripts/ci/agy_trace_gate.sh --base "$BASE"
+
+  cross-cutting-guards:
+    name: Go Cross-Cutting Guard Delta Gate
+    needs: static
+    if: "!cancelled() && needs.static.outputs.cross_cutting == 'true'"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          filter: blob:none
+          persist-credentials: false
+          sparse-checkout: |
+            server
+            sdk/go
+            sdk/ts/src
+            schema
+            spec/fixtures/token-count
+            spec/fixtures/injected
+            docs/assistant
+            docs/extensions
+            docs/server
+            web/src/lib
+            apple/Persona/Views/Knowledge
+            android/module/knowledge-ui/src/main/kotlin/persona/module/knowledge
+            harmony/entry/src/main/ets/core
+            scripts/ci
+            scripts/test
+      - id: go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache: false
+      - name: Restore server Go caches
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: server-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-managers-${{ hashFiles('server/go.sum', 'sdk/go/go.sum') }}-${{ hashFiles('server/**/*.go', 'sdk/go/**/*.go') }}
+          restore-keys: |
+            server-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-managers-${{ hashFiles('server/go.sum', 'sdk/go/go.sum') }}-
+            server-go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-build-${{ hashFiles('server/go.sum', 'sdk/go/go.sum') }}-
+            server-go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-core-other-${{ hashFiles('server/go.sum', 'sdk/go/go.sum') }}-
+            server-go-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+            server-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+      - name: Compare failing cross-cutting guards with the first parent
+        env:
+          BASE: ${{ needs.static.outputs.base }}
+        shell: bash
+        run: |
+          helper=scripts/ci/archguard_delta.py
+          # Bootstrap only on the PR that adds --suite to the helper. Later edits use the base copy.
+          source="$BASE"
+          if ! git -C "$GITHUB_WORKSPACE" show "$BASE:$helper" 2>/dev/null | grep -q -- '--suite'; then
+            source=HEAD
+          fi
+          git -C "$GITHUB_WORKSPACE" show "$source:$helper" > "$RUNNER_TEMP/archguard_delta.py"
+          /usr/bin/time -f 'cross-cutting-guards: elapsed=%es max_rss=%MKB' \
+            python3 -I -B "$RUNNER_TEMP/archguard_delta.py" --suite cross-cutting --base "$BASE"
+
+  archguard:
+    name: Go archguard Delta Gate
+    needs: [static, archguard-checks, cross-cutting-guards]
+    if: "!cancelled() && (needs.static.outputs.archguard == 'true' || needs.static.outputs.cross_cutting == 'true')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require all triggered Go guard delta lanes to pass
+        env:
+          ARCHGUARD_WANTED: ${{ needs.static.outputs.archguard }}
+          ARCHGUARD_RESULT: ${{ needs.archguard-checks.result }}
+          CROSS_CUTTING_WANTED: ${{ needs.static.outputs.cross_cutting }}
+          CROSS_CUTTING_RESULT: ${{ needs.cross-cutting-guards.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          failed=0
+          if [[ "$ARCHGUARD_WANTED" == "true" && "$ARCHGUARD_RESULT" != "success" ]]; then
+            echo "::error::Go archguard Checks did not pass (result=$ARCHGUARD_RESULT)"
+            failed=1
+          fi
+          if [[ "$CROSS_CUTTING_WANTED" == "true" && "$CROSS_CUTTING_RESULT" != "success" ]]; then
+            echo "::error::Go Cross-Cutting Guard Delta Gate did not pass (result=$CROSS_CUTTING_RESULT)"
+            failed=1
+          fi
+          exit "$failed"

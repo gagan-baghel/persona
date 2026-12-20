@@ -70,6 +70,15 @@ func TestDecideProgressionReworkAndReviewContract(t *testing.T) {
 	if err != nil || !dec.Accepted || !dec.Rework || p.Current != 1 || p.ReworkRounds != 1 {
 		t.Fatalf("rework: %+v %v current=%d rounds=%d", dec, err, p.Current, p.ReworkRounds)
 	}
+	if blocked, _ := BlocksReview(p); !blocked || FinalPassed(p) {
+		t.Fatal("a change request passed final review")
+	}
+	if summary := SummaryOf(p); summary.Stages[1].Done || summary.Stages[2].Done || !summary.Stages[0].Done {
+		t.Fatalf("wrong rework projection: %+v", summary)
+	}
+	if changed, _ := SyncTaskReview(p, "accepted", "", now); changed {
+		t.Fatal("accepted active rework")
+	}
 	// The rework carries the review's findings and evidence back to the implementing stage.
 	if len(p.Reworks) != 1 || p.Reworks[0].ToStage != 1 || p.Reworks[0].Findings[0] != "the error path still leaks" || p.Reworks[0].Head != head {
 		t.Fatalf("rework record = %+v", p.Reworks)
@@ -77,6 +86,9 @@ func TestDecideProgressionReworkAndReviewContract(t *testing.T) {
 	second := strings.Repeat("c", 64)
 	if dec, err = Decide(p, assistantwire.RolePipelineReceipt{StageIndex: 1, Kind: assistantwire.RoleReceiptDone, Head: second}, now); err != nil || !dec.Accepted || p.Current != 2 {
 		t.Fatalf("second implement: %+v %v", dec, err)
+	}
+	if FinalPassed(p) || SummaryOf(p).Stages[2].Done {
+		t.Fatal("old review applied to a new commit")
 	}
 	dec, err = Decide(p, assistantwire.RolePipelineReceipt{StageIndex: 2, Kind: assistantwire.RoleReceiptDone,
 		Head: second, Verdict: assistantwire.RoleVerdictPass}, now)
@@ -153,5 +165,71 @@ func TestNormalizeHonorsRoleWorktreeDefault(t *testing.T) {
 		if _, err := stage(role, true); err == nil {
 			t.Fatalf("%s accepted a worktree it opted out of", role)
 		}
+	}
+}
+
+func TestStageAssignmentExpiresOnReworkAndReplacement(t *testing.T) {
+	p := testPipeline(t, 2)
+	now := time.Now()
+	p.Current = 1
+	first := assistantwire.RolePipelineStageSession{StageIndex: 1, MachineID: "one", SessionID: "old"}
+	BindStageSession(p, first, now)
+	replacement := first
+	replacement.SessionID = "new"
+	BindStageSession(p, replacement, now)
+	if StageBoundToAgent(p, "one", "old") || !StageBoundToAgent(p, "one", "new") {
+		t.Fatal("replaced worker still owns stage")
+	}
+	if _, err := Reporter(p, "one", "old"); err == nil {
+		t.Fatal("stale worker accepted")
+	}
+	if _, err := Reporter(p, "two", "new"); err == nil {
+		t.Fatal("wrong computer accepted")
+	}
+	if _, err := Reporter(p, "one", "new"); err != nil {
+		t.Fatal(err)
+	}
+	p.Reworks = append(p.Reworks, assistantwire.RolePipelineRework{FromStage: 2, ToStage: 1, At: now.Add(time.Second)})
+	if StageBoundToAgent(p, "one", "new") {
+		t.Fatal("new round accepted the previous assignment")
+	}
+	if !BindStageSession(p, replacement, now.Add(2*time.Second)) || !StageBoundToAgent(p, "one", "new") {
+		t.Fatal("rework handoff did not renew the binding")
+	}
+	p.Current = 2
+	if !NeedsHandoff(p, replacement, StageLaunch{}) {
+		t.Fatal("author may not supply the verdict")
+	}
+}
+
+func TestStagePlanKeepsTaskCeilingAcrossHandoffs(t *testing.T) {
+	roles := rulesTestRoles()
+	spec := &assistantwire.RolePipelinePlanSpec{Enabled: true, Stages: []assistantwire.RolePipelineStage{
+		{Role: "@codeinsight", Prompt: "Find the cause"},
+		{Role: "@dev", Prompt: "Fix it"},
+		{Role: "@dev", Kind: assistantwire.RoleStageReview, Prompt: "Check the commit"},
+	}}
+	in, _ := StartRequest(spec, roles, true)
+	if _, err := Normalize("t", "fix", in, 1, time.Now(), roles); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("read-only plan accepted implementation: %v", err)
+	}
+	in, _ = StartRequest(spec, roles, false)
+	p, err := Normalize("t", "fix", in, 1, time.Now(), roles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.Stages[0].ReadOnly || p.Stages[1].ReadOnly || !p.Stages[2].ReadOnly || !p.Stages[2].Contract.Verdict {
+		t.Fatalf("wrong stage capabilities: %+v", p.Stages)
+	}
+}
+
+func TestStageSummaryShowsCurrentBlocker(t *testing.T) {
+	p := testPipeline(t, 2)
+	_, err := Decide(p, assistantwire.RolePipelineReceipt{StageIndex: 0, Kind: assistantwire.RoleReceiptBlocked, Summary: "The computer is offline."}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := SummaryOf(p); got.State != assistantwire.RolePipelineNeedsUser || got.LastFinding != "The computer is offline." {
+		t.Fatalf("blocked stage: %+v", got)
 	}
 }

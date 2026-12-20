@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -84,12 +85,12 @@ func TestAgentArchiveControllableCodexWait(t *testing.T) {
 func TestAgentArchiveDiscoveredCodexCloseRefused(t *testing.T) {
 	ft, row := closeTestService(t, blockedDiscoveredCodex)
 	setSettings(t, ft.s, func(settings *Settings) { settings.Main = "conv1" })
-	ft.d.machines["mac"].call = func(method string, raw json.RawMessage) (any, error) {
+	ft.d.setArchiveCall(row.MachineID, func(method string, raw json.RawMessage) (any, error) {
 		if method == "session.close" {
 			return nil, &rpc.Error{Code: "codex_read_only", Message: "external owner"}
 		}
 		return nil, nil
-	}
+	})
 	args := map[string]any{"machine": "mac", "session_id": row.SessionID, "close": true}
 	if _, err := archiveTool(t, ft, "agent_archive", args); err == nil || !strings.Contains(err.Error(), "waiting") {
 		t.Fatalf("close: %v", err)
@@ -124,7 +125,7 @@ func TestAgentArchiveDiscoveredCodexGuards(t *testing.T) {
 			var row proto.Session
 			blockedDiscoveredCodex(&row)
 			edit(&row)
-			if !agentArchiveBusy(row) {
+			if !archiveread.ArchiveBusy(row) {
 				t.Fatal("blocked session lost archive protection")
 			}
 		})

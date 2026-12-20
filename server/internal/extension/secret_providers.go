@@ -3,16 +3,17 @@ package extension
 import (
 	"slices"
 	"sort"
-	"strings"
-	"unicode"
+
+	"github.com/nwverse/persona/server/internal/secretref"
 )
 
 // Secret providers (docs/extensions/secret-providers.md): an extension's secret_providers contribution supplies the
 // values of references of its schemes (op://vault/item/field). The registry only says which enabled extension claims
 // a scheme; resolving is the manager's (extmgr/secret_providers.go).
 
-// ReferenceMost is the longest reference a setting may hold.
-const ReferenceMost = 1024
+// ReferenceMost is the longest reference a setting may hold. The canonical constant lives in the secretref leaf so
+// the computer-use node module shares the bound.
+const ReferenceMost = secretref.MaxReference
 
 // SecretProvider is the contribution that resolves references of one scheme.
 type SecretProvider struct {
@@ -22,18 +23,9 @@ type SecretProvider struct {
 }
 
 // ReferenceScheme is the scheme of a reference ("op" for op://vault/item/field); false for text that cannot be one
-// (no scheme, a reserved one such as https, nothing after ://, too long, a control character).
-func ReferenceScheme(ref string) (string, bool) {
-	i := strings.Index(ref, "://")
-	if i <= 0 || i+3 == len(ref) || len(ref) > ReferenceMost || strings.ContainsFunc(ref, unicode.IsControl) {
-		return "", false
-	}
-	scheme := ref[:i]
-	if !schemePattern.MatchString(scheme) || slices.Contains(reservedSchemes, scheme) {
-		return "", false
-	}
-	return scheme, true
-}
+// (no scheme, a reserved one such as https, nothing after ://, too long, a control character). The rule lives in the
+// secretref leaf and is shared with the computer-use node fill path.
+func ReferenceScheme(ref string) (string, bool) { return secretref.Scheme(ref) }
 
 // SecretProviderFor is the enabled extension (without a problem, the contribution switched on) that claims scheme.
 // The install refuses a second claim, so there is at most one.

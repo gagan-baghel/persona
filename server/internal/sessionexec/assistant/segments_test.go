@@ -2,6 +2,20 @@ package assistant
 
 import "testing"
 
+func TestZeroSessionsIsUsable(t *testing.T) {
+	var s Sessions // a zero-value switchShare literal that never went through NewSessions
+	dir := s.Execution()
+	if dir == nil {
+		t.Fatal("Execution on a zero Sessions returned nil")
+	}
+	if s.Execution() != dir {
+		t.Fatal("Execution must lazily build and return the same directory")
+	}
+	if s.Life() == nil || s.Segments() == nil {
+		t.Fatal("Life and Segments must be non-nil on a zero Sessions")
+	}
+}
+
 func TestRetireWhileRestoring(t *testing.T) {
 	var s Segments
 	done, ok := s.Restore("a")

@@ -183,6 +183,23 @@ describe("Channels", () => {
     expect(document.querySelector("[data-channel-editor]")).toBeNull();
   });
 
+  it("opts into hourly refresh alongside filters and allows switching back to manual", async () => {
+    await card();
+    for (const mode of ["hourly", "manual"]) {
+      await click(testId("channel-edit-gw"));
+      await click(disclosure(t("execution.discovery_rules")));
+      const select = testId<HTMLSelectElement>("channel-discovery-refresh")!;
+      expect(select.value).toBe(mode === "hourly" ? "manual" : "hourly");
+      await choose("channel-discovery-refresh", mode);
+      expect(document.body.textContent?.includes(t("execution.discovery_hourly_note"))).toBe(mode === "hourly");
+      await type("channel-discovery-include", "vendor/*");
+      const policy = { mode: "passthrough" as const, discover: { path: "/v1/models", refresh: mode, include: ["vendor/*"] } };
+      view.channels[0].model_policy = policy;
+      await click(testId("channel-save"));
+      expect(writes().at(-1)?.body?.model_policy).toEqual(policy);
+    }
+  });
+
   it("saves which models a refresh keeps and the levels for unknown models, and leaves an untouched channel's discovery alone", async () => {
     view.channels[0].model_policy = { mode: "passthrough", discover: { path: "/v1/models", refresh: "save" } };
     await card();
@@ -224,7 +241,19 @@ describe("Channels", () => {
     expect(body).not.toHaveProperty("aliases");
   });
 
-  it("refuses an only-listed-models policy with no models listed", async () => {
+  it.each(["save", "hourly"])("allows the first discovery to populate a fixed channel on %s", async (refresh) => {
+    await card();
+    await click(testId("channel-add"));
+    await type("channel-name", "fixed-gw");
+    await type("channel-base-url", "https://fixed.example");
+    await choose("channel-model-policy", "fixed");
+    await click(disclosure(t("execution.discovery_rules")));
+    await choose("channel-discovery-refresh", refresh);
+    await click(testId("channel-save"));
+    expect(writes()[0]?.body?.model_policy).toEqual({ mode: "fixed", discover: { path: "/v1/models", refresh } });
+  });
+
+  it("refuses an empty fixed channel with manual refresh", async () => {
     await card();
     await click(testId("channel-add"));
     await type("channel-name", "fixed-gw");

@@ -83,8 +83,16 @@ func NormalizeGitHubTaskURL(raw string) (canonical, kind string, ok bool) {
 	return canonical, kind, canonical != ""
 }
 
-// NormalizeTaskLinkURL returns the task root for a PR, MR or issue across supported code hosts.
+// NormalizeTaskLinkURL returns the task root for a PR, MR or issue across supported code hosts. A link it cannot read
+// as written is read once more in lower case, so a segment in another case (…/PULL/12 on a self-hosted forge) names it.
 func NormalizeTaskLinkURL(raw string) (canonical, kind string, ok bool) {
+	if canonical, kind, ok = normalizeTaskLinkURL(raw); !ok && raw != strings.ToLower(raw) {
+		return normalizeTaskLinkURL(strings.ToLower(raw))
+	}
+	return canonical, kind, ok
+}
+
+func normalizeTaskLinkURL(raw string) (canonical, kind string, ok bool) {
 	if canonical, kind, ok := NormalizeGitHubTaskURL(raw); ok {
 		return canonical, kind, true
 	}

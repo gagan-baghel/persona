@@ -750,6 +750,68 @@ class NativeHosts(unittest.TestCase):
             with self.subTest(word=word):
                 self.assertFalse(guard.extra_control(word))
 
+    def test_display_collection_regex_names_only_ui_id_sets(self):
+        # The exact local `ids` list used by managed message/composer menus and the explicit
+        # UI action/menu/tool/shortcut/placement/slot/tab/button ID suffixes stay protected.
+        for owner in ('ids', 'menuIds', 'actionIds', 'toolIds', 'shortcutIds', 'placementIds',
+                      'slotIds', 'tabIds', 'buttonIds', 'messageMenuIds', 'actions', 'filters',
+                      'tools', 'menuItems', 'shortcuts', 'options', 'buttons', 'tabs',
+                      'interactions'):
+            with self.subTest(owner=owner):
+                self.assertTrue(guard.DISPLAY_COLLECTION_RE.search(owner))
+        # Generic state/transport and content-deduplication ID sets are not UI collections.
+        for owner in ('acceptedClientIds', 'mergedNoticeIds', 'clientIds', 'noticeIds',
+                      'requestIds', 'sessionIds'):
+            with self.subTest(owner=owner):
+                self.assertFalse(guard.DISPLAY_COLLECTION_RE.search(owner))
+
+    def test_display_edges_run_only_for_registered_hosts(self):
+        # A non-host state/transport file is discovered for page_actions but must not be read as
+        # a display/ordering collection (the acceptedClientIds false positive, #34850).
+        state_path = 'android/spacepro/src/main/kotlin/persona/spacepro/state/ProbeCoordinator.kt'
+        self.assertNotIn(state_path, CATALOG.native_paths)
+        state_edge = 'fun probe() { acceptedClientIds.add("client-1") }'
+        state_entries = guard.snapshot({state_path: state_edge}, CATALOG, guard.Source, {state_path})
+        self.assertFalse([entry for entry in state_entries if entry[1] == 'display'])
+        state_before = 'class Coordinator { private val acceptedClientIds = mutableSetOf<String>() }'
+        state_after = state_before + '\nfun track(id: String) { acceptedClientIds.add(id) }'
+        self.assertEqual(guard.compare({state_path: state_before}, {state_path: state_after}), [])
+
+        # The same display-edge machinery still guards a declared host.
+        host_edge = 'fun probe() { menuIds.add("core/menu/probe") }'
+        host_entries = guard.snapshot({SCREEN: host_edge}, CATALOG, guard.Source, set())
+        self.assertTrue([entry for entry in host_entries if entry[1] == 'display'])
+        self.blocked(SCREEN, '',
+                     'fun Probe() { val menuIds = mutableListOf<String>(); menuIds.add("core/menu/probe") }',
+                     'core/menu/probe')
+
+    def test_arkts_type_positions_are_not_rendered_controls(self):
+        type_only = '''
+export interface AgentBrandBadge { readonly icon: Resource }
+export type BrandBadgeAlias = AgentBrandBadge;
+export function agentBrandBadge(x: string): AgentBrandBadge { return {} as AgentBrandBadge }
+class BadgeList implements AgentBrandBadge {}
+class BadgeExt extends AgentBrandBadge {}
+'''
+        self.assertEqual(list(guard.page_actions(guard.Source(type_only, 'ets'), set())), [])
+        # Real invocations stay visible, including a component used as a colon-prefixed value.
+        for call in ('AgentBrandBadge({ brand: "x" })', 'SomeBadge()',
+                     'const box = { badge: AgentBrandBadge({ brand: "x" }) }'):
+            with self.subTest(call=call):
+                self.assertTrue(list(guard.page_actions(guard.Source(call, 'ets'), set())), call)
+        # End-to-end on the reported design file: adding only type declarations is clean, while a
+        # genuine new component mount is still blocked.
+        path = ETS + 'design/AgentBrand.ets'
+        original = read(path)
+        type_addition = (
+            '\nexport interface AgentBrandBadge { icon: Resource; glyph: string }'
+            '\nexport function probeBadge(x: string): AgentBrandBadge { return {} as AgentBrandBadge }\n'
+        )
+        self.assertEqual(guard.compare({path: original}, {path: original + type_addition}), [])
+        self.blocked(path, original,
+                     original + '\n@Builder probeRender() { AgentBrandBadge({ brand: "x" }) }\n',
+                     'AgentBrandBadge')
+
     def _positional_entries(self, source):
         parsed = guard.Source(source, 'kt')
         return list(guard.actions('android/platform/capsule/Probe.kt', parsed, 0,
@@ -783,6 +845,63 @@ class NativeHosts(unittest.TestCase):
         pending_bare = 'fun probe() { setOnClickPendingIntent(R.id.refresh, pendingIntent) }'
         self.assertEqual(self._positional_entries(pending_bare),
                          [('probe', 'setOnClickPendingIntent', 'R.id.refresh', 'pendingIntent')])
+
+    def _tap_control_name(self, snippet, strict):
+        source = guard.Source('struct Probe { var body: some View { Color.clear' + snippet + ' } }', 'swift')
+        index = source.words.index('onTapGesture')
+        return guard.control(source, index, strict=strict)[1]
+
+    def test_swiftui_coordinate_tap_is_spatial_picking_outside_core_hosts(self):
+        # A chart/canvas/calendar tap that reads the coordinate point's x/y is spatial
+        # picking, the SwiftUI counterpart of Android pointerInput detectTapGestures,
+        # not a page-level optional control. Ordinary non-host files must pass.
+        chart_path = 'apple/Persona/DesignSystem/DataChart.swift'
+        coordinate_taps = (
+            # Exact shape added by PR #35151 DataChart.swift.
+            '.onTapGesture(coordinateSpace: .local) { point in '
+            'toggle(atX: point.x - plot.minX, width: plot.width) }',
+            # Anonymous $0 shorthand.
+            '.onTapGesture(coordinateSpace: .local) { select($0.x, width: proxy.size.width) }',
+            # Named parameter, multiple statements and a y read.
+            '.onTapGesture(coordinateSpace: .named(Self.space)) { p in '
+            'pickDay(day, UnitPoint(x: p.x / w, y: p.y / h)) }',
+            # Parenthesized named parameter reading y.
+            '.onTapGesture(coordinateSpace: .local) { (point) in toggle(point.y) }',
+        )
+        for snippet in coordinate_taps:
+            with self.subTest(snippet=snippet):
+                source_text = 'struct Probe { var body: some View { Color.clear' + snippet + ' } }'
+                self.assertEqual(guard.compare({chart_path: ''}, {chart_path: source_text}), [])
+                self.assertIsNone(self._tap_control_name(snippet, strict=False))
+
+    def test_swiftui_coordinate_tap_fail_closed_for_discarded_or_unused_point(self):
+        # Without coordinateSpace, with a discarded `_` point, or with a declared point
+        # that never reads x/y, the gesture is an ordinary business tap and stays counted.
+        chart_path = 'apple/Persona/DesignSystem/DataChart.swift'
+        ordinary_taps = (
+            '.onTapGesture { togglePanel() }',
+            '.onTapGesture(coordinateSpace: .local) { _ in openSecretSheet() }',
+            '.onTapGesture(coordinateSpace: .local) { point in openSecretSheet() }',
+            # A coordinate space alone does not make a gesture spatial if $0 is never read.
+            '.onTapGesture(coordinateSpace: .local) { openSecretSheet() }',
+        )
+        for snippet in ordinary_taps:
+            with self.subTest(snippet=snippet):
+                source_text = 'struct Probe { var body: some View { Color.clear' + snippet + ' } }'
+                failures = guard.compare({chart_path: ''}, {chart_path: source_text})
+                self.assertTrue(failures, snippet)
+                self.assertIsNotNone(self._tap_control_name(snippet, strict=False))
+
+    def test_swiftui_coordinate_tap_stays_blocked_in_registered_core_hosts(self):
+        # Registered core shell hosts are strict: the coordinate-pick exemption never
+        # applies there, even when the closure genuinely reads point.x/y.
+        host = CHAT
+        self.assertIn(host, CATALOG.native_paths)
+        snippet = '.onTapGesture(coordinateSpace: .local) { point in toggle(atX: point.x) }'
+        self.assertIsNotNone(self._tap_control_name(snippet, strict=True))
+        source_text = 'struct Probe { var body: some View { Color.clear' + snippet + ' } }'
+        failures = guard.compare({host: ''}, {host: source_text})
+        self.assertTrue(any('onTapGesture' in failure and 'toggle' in failure for failure in failures), failures)
 
     def test_positional_actions_reject_short_and_lookalike_sources(self):
         for source in (

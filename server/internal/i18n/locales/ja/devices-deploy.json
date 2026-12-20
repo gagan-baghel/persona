@@ -55,6 +55,7 @@
   "node_ps_no_start": "psがプロセスの開始時刻を返せないため（BusyBoxのpsでは不可。procpsを入れてください）、ロールバックプロセスの識別情報を確認できません",
   "node_windows_unsupervised": "このコンピューターのPersona Linkバックグラウンドサービスは、まだ Persona の更新を受け取れません。コンピューターでpersona-link installを一度実行し直してください",
   "node_no_systemd_run": "systemd-runがないため、独立したロールバック監視を開始できません",
+  "node_systemd_system_unsupported": "ノードはシステムレベルの systemd ユニットで実行され、ユーザーレベルの systemd バスに到達できず、このアカウントには独立したシステムロールバックユニットを作成する権限がありません。systemd ユーザーサービスとして実行するか、システム一時ユニットを作成できる権限で実行するか、別のスーパーバイザーがノードを再起動する場合は --supervised で起動してください。",
   "node_no_executable": "Persona のバックグラウンドサービスの実行ファイルを特定できません",
   "node_bad_executable": "Persona のバックグラウンドサービスの実行ファイルを使用できません",
   "node_no_restart": "Persona のバックグラウンドサービスにプロセスの再起動手段がありません",

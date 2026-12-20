@@ -3,6 +3,7 @@ package supervisequeue
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,5 +53,20 @@ func TestUSM07PrivateProgress(t *testing.T) {
 	BriefProgress(p, &b, now, time.UTC, true)
 	if b.Open != 2 || b.Doing != "" || b.Reached != "" || b.NeedsYou != "" {
 		t.Fatal(b)
+	}
+}
+
+// A direction seat has no slug (#35196): its progress is redacted when it is private all the same, and kept when it is
+// not; neither names a space.
+func TestDirectionProgressPrivateWithoutSlug(t *testing.T) {
+	p := assistantwire.LeaderProgressSnapshot{At: time.Now(), Doing: "sample work", Reached: "first step", NeedsYou: "choose", Links: []string{"https://example.com"}}
+	ev := ProgressEvent(p, i18n.Lang("en"), "conv-lead", "", "", true)
+	if ev.Doing != "" || ev.Reached != "" || ev.NeedsYou != "" || ev.Link != "" || len(ev.Links) != 0 || ev.Text != ev.Kind || ev.Scope != "" || ev.SpaceSlug != "" {
+		t.Fatalf("private direction progress: %+v", ev)
+	}
+	ev = ProgressEvent(p, i18n.Lang("en"), "conv-lead", "", "", false)
+	if ev.Doing != "sample work" || ev.Reached != "first step" || ev.NeedsYou != "choose" || ev.Link != "https://example.com" ||
+		!strings.Contains(ev.Text, "sample work") || ev.Scope != "" || ev.SpaceSlug != "" {
+		t.Fatalf("public direction progress: %+v", ev)
 	}
 }

@@ -5,7 +5,7 @@
 import { callPlacement } from "../lib/ui-placements-call";
 import { SlotBoundary } from "./SlotBoundary";
 import { useCallback, useSyncExternalStore, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { hasVoiceRequest, onVoiceRequest } from "../lib/voice-request";
+import { hasVoiceRequest, onVoiceRequest } from "../lib/voice-request-state";
 import { useModuleSlot, useLoadedParts } from "./module-contributions";
 import type { Interaction } from "../lib/types";
 import { chatSlotFillers, type ChatBarPlace, type ChatPageProps, type ChatSlot, type ChatSlotComponents, type ComposerAction, type StarterPageProps } from "./module-host";

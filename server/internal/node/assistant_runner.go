@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/noderunner/runnerproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/sessionhost"
 	"github.com/nwverse/persona/server/internal/sessionhost/handover"
 )
@@ -53,17 +54,20 @@ var runnerInputs = handover.NewInSeqTracker()
 // that ends for a hot update hands it over (handOff) instead of stopping it, and the next one takes it over through
 // the handover state machine, re-dialing with the applied cursor (runner_handover.go).
 type runnerProcess struct {
-	conv           string               // the conversation it hosts ("" numbers no input)
-	runtime        string               // what its child is (runnerRuntimes), recorded in the runner's metadata
-	slot           string               // launch slot key, guarded by runnerSlotTable.mu
-	inputMu        sync.Mutex           // one input numbered and written at a time
-	prepared       *noderunner.Prepared // nil for a runner taken over
-	client         *noderunner.Client
-	meta           runnerproto.Metadata
-	ends           runnerproto.Endpoints
-	childPID       int
-	runnerPID      int
-	streams        *runnerStreams
+	conv      string               // the conversation it hosts ("" numbers no input)
+	runtime   string               // what its child is (runnerRuntimes), recorded in the runner's metadata
+	slot      string               // launch slot key, guarded by runnerSlotTable.mu
+	inputMu   sync.Mutex           // one input numbered and written at a time
+	prepared  *noderunner.Prepared // nil for a runner taken over
+	client    *noderunner.Client
+	meta      runnerproto.Metadata
+	ends      runnerproto.Endpoints
+	childPID  int
+	runnerPID int
+	streams   *sessionexec.RunnerStreams
+	// runnerCursor is this lineage's resident sessionexec Runner lane (nil for
+	// standalone/hosted runners not wired to a Node directory).
+	runnerCursor   *sessionexec.Cursor
 	stdout, stderr io.ReadCloser
 	done           chan struct{}
 	childDone      chan struct{}
@@ -134,8 +138,11 @@ func (r *runnerProcess) attach(c *noderunner.Client, meta runnerproto.Metadata, 
 	r.meta = meta
 	r.childPID = meta.ChildPID
 	r.runnerPID = meta.PID
-	r.streams = newRunnerStreams(base)
-	r.stdout, r.stderr = r.streams.reader(runnerStdout), r.streams.reader(runnerStderr)
+	r.streams = sessionexec.NewRunnerStreams(base)
+	if r.runnerCursor != nil {
+		r.streams.BindCursor(r.runnerCursor)
+	}
+	r.stdout, r.stderr = r.streams.Reader(sessionexec.RunnerStdout), r.streams.Reader(sessionexec.RunnerStderr)
 	go func() {
 		defer func() {
 			if r.handedOff.Load() {
@@ -151,7 +158,7 @@ func (r *runnerProcess) attach(c *noderunner.Client, meta runnerproto.Metadata, 
 				// Before the cleanup frees the conversation for a new runner, whose inputs start again from 1.
 				runnerInputs.Forget(sessionhost.ConvID(r.conv))
 			}
-			r.streams.closeWrite()
+			r.streams.CloseWrite()
 			_ = c.Close()
 			if r.prepared != nil {
 				r.prepared.Wait()
@@ -212,11 +219,11 @@ func (r *runnerProcess) attach(c *noderunner.Client, meta runnerproto.Metadata, 
 					onTrip()
 				}
 			case runnerproto.EventOutput:
-				stream := runnerStdout
+				stream := sessionexec.RunnerStdout
 				if event.Stream == "stderr" {
-					stream = runnerStderr
+					stream = sessionexec.RunnerStderr
 				}
-				if err = r.streams.hand(stream, event.Seq, append(event.Data, '\n')); err != nil {
+				if err = r.streams.Hand(stream, event.Seq, append(event.Data, '\n')); err != nil {
 					if !r.handedOff.Load() {
 						_ = r.signal(true)
 					}
@@ -272,9 +279,9 @@ func (r *runnerProcess) handOff(within time.Duration) (uint64, bool) {
 	case <-timer.C:
 	}
 	timer.Stop()
-	r.streams.settle(deadline) // the readers finish the lines they hold, so those count as applied
-	r.streams.halt()
-	return r.streams.cursor(), true
+	r.streams.Settle(deadline) // the readers finish the lines they hold, so those count as applied
+	r.streams.Halt()
+	return r.streams.Cursor(), true
 }
 
 // appliedCursor is how far this process applied the runner's output so far (runner_handover.go records it).
@@ -282,7 +289,7 @@ func (r *runnerProcess) appliedCursor() uint64 {
 	if r.streams == nil {
 		return 0
 	}
-	return r.streams.cursor()
+	return r.streams.Cursor()
 }
 
 type runnerCache struct {
@@ -387,7 +394,7 @@ func (n *Node) prepareRunnerProcess(parent context.Context, id, slot string, res
 	// previous owner is waited out, a genuine live collision gets a structured coded busy refusal. Whatever a runner
 	// of another node process left for the conversation is reclaimed first, or its names would fail this launch
 	// (noderunner/reclaim.go).
-	r := &runnerProcess{conv: id}
+	r := &runnerProcess{conv: id, runnerCursor: n.execution().Output().AttachRunner(id)}
 	if err := runnerSlots.acquireRunnerSlot(parent, slot, r); err != nil {
 		return nil, err
 	}
@@ -494,7 +501,7 @@ func (r *runnerProcess) childFinished() bool {
 	}
 }
 func (r *runnerProcess) finishChild() {
-	r.childOnce.Do(func() { r.streams.closeWrite(); close(r.childDone) })
+	r.childOnce.Do(func() { r.streams.CloseWrite(); close(r.childDone) })
 }
 
 // reclaimRunnersWait bounds the resident node's startup sweep of runners (AdoptOrReclaimRunners, runner_handover.go):
@@ -544,12 +551,12 @@ func (p *assistantProc) registered() bool {
 	o.mu.Lock()
 	in := o.processes.Session(p.id) == p
 	o.mu.Unlock()
-	if in || o.keeper == nil {
+	if in || o.keeper() == nil {
 		return in
 	}
-	o.keeper.mu.Lock()
-	defer o.keeper.mu.Unlock()
-	return o.keeper.procs[p.id] == p
+	o.keeper().mu.Lock()
+	defer o.keeper().mu.Unlock()
+	return o.keeper().sessions.Has(p.id, p)
 }
 
 // snapshot is p's record now, with cursor as its applied sequence.
@@ -712,9 +719,7 @@ func (claudeRunner) handOff(dataDir string, p *assistantProc, cursor uint64, gp 
 	if err != nil {
 		return nil, err
 	}
-	runnerRecords.Lock()
-	delete(runnerRecords.written, rec.Conv) // the final word, written whatever was written before
-	runnerRecords.Unlock()
+	runnerRecords.Forget(string(rec.Conv)) // the final word, written whatever was written before
 	if err := writeRunnerRecord(dataDir, rec, nil); err != nil {
 		log.Printf("node: runner conv=%s: handover record: %v", short(p.id), err)
 	}
@@ -733,7 +738,7 @@ func (claudeRunner) restore(ctx context.Context, n *Node, entry sessionhost.Host
 		return nil, errors.New("adapter state names another conversation")
 	}
 	dataDir := n.dir
-	runner := &runnerProcess{conv: id, runtime: entry.Runtime, ends: runnerproto.Endpoints{CacheBase: rec.CacheBase}}
+	runner := &runnerProcess{conv: id, runtime: entry.Runtime, ends: runnerproto.Endpoints{CacheBase: rec.CacheBase}, runnerCursor: n.execution().Output().AttachRunner(id)}
 	if err := runnerSlots.acquireRunnerSlot(ctx, id, runner); err != nil {
 		return nil, err
 	}
@@ -790,7 +795,7 @@ func (claudeRunner) restore(ctx context.Context, n *Node, entry sessionhost.Host
 	}
 	p.partial.WriteString(rec.Partial)
 	p.started() // its CLI started long ago, in the earlier process
-	p.owner.Bind(n)
+	n.bindOwner(p)
 	liveAssistants.Store(p, struct{}{})
 	if cacheProxy != nil {
 		n.cacheWarmPool().put(id, cacheProxy, rec.Launcher, rec.Model, n.executionFingerprint(rec.Launcher, modelExecution{}))
@@ -825,9 +830,7 @@ func (n *Node) restoreRunner(ctx context.Context, host sessionhost.Host, e sessi
 		}
 		return false
 	}
-	n.keeper.mu.Lock()
-	n.keeper.procs[p.id] = p
-	n.keeper.mu.Unlock()
+	n.publishSession(p) // W6-3a F6: keyed view + Resident authority in one direct birth
 	n.logf("runner conv=%s: taken over at seq %d", short(p.id), e.OutSeq)
 	return true
 }
@@ -851,7 +854,7 @@ func (n *Node) handoverReport() *sessionhost.Report {
 // runnerInventory is node.info's runners: every runner-hosted conversation this resident process reads (nil for a
 // node serving one connection, which keeps no resident keeper).
 func (n *Node) runnerInventory() []proto.NodeRunner {
-	if n.keeper == nil {
+	if n.keeper() == nil {
 		return nil
 	}
 	out := []proto.NodeRunner{}
@@ -890,7 +893,7 @@ func (n *Node) runnerCounts() (before, reattached *int) {
 // the current node no longer announces them. On Windows the gate stays closed while its supervisor's Job Object forbids
 // runner breakaway (fail-closed).
 func (n *Node) announcesHotUpdate() bool {
-	if n.keeper == nil || !runnerHandoverPossible() || n.updater == nil {
+	if n.keeper() == nil || !runnerHandoverPossible() || n.updater == nil {
 		return false
 	}
 	ok, _ := n.updater.Capability()

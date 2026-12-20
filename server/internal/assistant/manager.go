@@ -19,6 +19,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/errreport"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/link"
@@ -207,7 +208,7 @@ func SameDatabase(a, b string) bool {
 // token (removed in the app, or installed again elsewhere) it says so once and returns bus.ErrRevoked, not trying
 // again with it.
 func RunManagerWith(ctx context.Context, build update.Build, dir string, h MainHooks) error {
-	logger := log.New(os.Stderr, "manager: ", log.LstdFlags)
+	logger := log.New(errreport.Stderr, "manager: ", log.LstdFlags) // its lines observed too (internal/telemetry)
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return err

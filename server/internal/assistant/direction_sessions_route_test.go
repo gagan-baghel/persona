@@ -666,11 +666,7 @@ func TestDirectionFileNodeRequest(t *testing.T) {
 	)
 
 	// Omitting machine_id uses the calling node's canonical machine id, bypasses logical caller validation, and makes zero model calls.
-	reply, handled, err := ft.s.NodeRequest(context.Background(), "old-mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":"conv_lead_a"}`))
-	if !handled || err != nil {
-		t.Fatalf("file dispatch: handled=%v err=%v", handled, err)
-	}
-	m := reply.(map[string]any)
+	m := privacyRequest(t, ft.s, "old-mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":"conv_lead_a"}`)).(map[string]any)
 	if m["status"] != "ok" || directionValue(m["direction"].(*string)) != "conv_lead_a" || m["previous"].(*string) != nil || m["changed"] != true {
 		t.Fatalf("file reply: %+v", m)
 	}
@@ -682,21 +678,13 @@ func TestDirectionFileNodeRequest(t *testing.T) {
 	}
 
 	// Mark on own.
-	ownReply, handled, err := ft.s.NodeRequest(context.Background(), "mac", "direction.file", json.RawMessage(`{"machine_id":"old-mac","session_id":"ext-term-1","direction":""}`))
-	if !handled || err != nil {
-		t.Fatalf("own dispatch: handled=%v err=%v", handled, err)
-	}
-	om := ownReply.(map[string]any)
+	om := privacyRequest(t, ft.s, "mac", "direction.file", json.RawMessage(`{"machine_id":"old-mac","session_id":"ext-term-1","direction":""}`)).(map[string]any)
 	if om["status"] != "ok" || directionValue(om["direction"].(*string)) != "" || directionValue(om["previous"].(*string)) != "conv_lead_a" || om["changed"] != true {
 		t.Fatalf("own reply: %+v", om)
 	}
 
 	// Remove filing.
-	rmReply, handled, err := ft.s.NodeRequest(context.Background(), "mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":null}`))
-	if !handled || err != nil {
-		t.Fatalf("remove dispatch: handled=%v err=%v", handled, err)
-	}
-	rm := rmReply.(map[string]any)
+	rm := privacyRequest(t, ft.s, "mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":null}`)).(map[string]any)
 	if rm["status"] != "ok" || rm["direction"].(*string) != nil || directionValue(rm["previous"].(*string)) != "" || rm["changed"] != true {
 		t.Fatalf("remove reply: %+v", rm)
 	}
@@ -706,11 +694,7 @@ func TestDirectionFileNodeRequest(t *testing.T) {
 	if !handled || err != nil || inv.(map[string]any)["status"] != "invalid" {
 		t.Fatalf("missing direction reply: handled=%v reply=%+v err=%v", handled, inv, err)
 	}
-	fail, handled, err := ft.s.NodeRequest(context.Background(), "mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":"dir_missing"}`))
-	if !handled || err != nil {
-		t.Fatalf("unknown direction dispatch: handled=%v err=%v", handled, err)
-	}
-	fm := fail.(map[string]any)
+	fm := privacyRequest(t, ft.s, "mac", "direction.file", json.RawMessage(`{"session_id":"ext-term-1","direction":"dir_missing"}`)).(map[string]any)
 	if fm["status"] != "failed" || fm["code"] != "direction_not_found" || fm["error"] == "" {
 		t.Fatalf("unknown direction reply: %+v", fm)
 	}

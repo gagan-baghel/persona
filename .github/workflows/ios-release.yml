@@ -259,7 +259,12 @@ jobs:
           UPLOADER: asc
         run: |
           set -euo pipefail
-          scripts/release/release.sh "$PERSONA_TESTFLIGHT_BUILD"
+          # Keep the ASC upload table (Upload/File ids + IPA size) as a small
+          # artifact so closure evidence does not depend on re-downloading the
+          # whole job log after the run (#34601). pipefail preserves the
+          # release.sh failure code through tee.
+          mkdir -p release-evidence
+          scripts/release/release.sh "$PERSONA_TESTFLIGHT_BUILD" 2>&1 | tee release-evidence/asc-upload.log
 
       - name: Wait for VALID and attach Internal/Friends with Beta App Review
         run: python3 scripts/release/asc_testflight.py wait "${{ inputs.wait_minutes }}" "$PERSONA_TESTFLIGHT_BUILD"
@@ -311,16 +316,26 @@ jobs:
           set -euo pipefail
           mkdir -p release-evidence
           python3 - <<'PY'
-          import json, os, sys
+          import json, os, subprocess, sys
+          from pathlib import Path
           sys.path.insert(0, 'scripts/release')
           import asc_testflight as tf
           build = tf.build_by_version(os.environ['PERSONA_TESTFLIGHT_BUILD'])
           detail = tf.request('GET', f"/v1/builds/{build['id']}/buildBetaDetail")['data']['attributes']
+          # Authoritative checkout truth: actions/checkout pinned inputs.source_ref
+          # and left the workspace at that exact commit. GITHUB_SHA is the
+          # workflow_dispatch ref head and can be newer (the headSha trap).
+          try:
+              checkout_sha = subprocess.check_output(
+                  ['git', 'rev-parse', 'HEAD'], text=True).strip()
+          except Exception:
+              checkout_sha = None
           evidence = {
               'platform': 'ios',
               'build': os.environ['PERSONA_TESTFLIGHT_BUILD'],
               'marketing_version': '${{ inputs.marketing_version }}',
               'source_ref': '${{ inputs.source_ref }}',
+              'checkout_sha': checkout_sha,
               'source_sha': os.environ.get('GITHUB_SHA'),
               'processing_state': build['attributes']['processingState'],
               'internal_state': detail.get('internalBuildState'),
@@ -330,12 +345,33 @@ jobs:
           with open('release-evidence/ios-testflight.json', 'w') as f:
               json.dump(evidence, f, indent=2)
               f.write('\n')
-          print(json.dumps(evidence, indent=2))
+          # Supplement the ASC API read-back with the Upload/File ids, IPA byte
+          # size and checkout prefix captured at upload time. Missing fields
+          # stay absent rather than rendering placeholders; the parser is pure
+          # and covered by scripts/release/test_ios_upload_evidence.py (#34601).
+          # The checked-out tree is inputs.source_ref, which may predate this
+          # helper when the workflow is dispatched from a newer workflow ref;
+          # a missing helper must never fail an already-uploaded build's
+          # evidence step — asc-upload.log is uploaded as the raw evidence.
+          upload_log = Path('release-evidence/asc-upload.log')
+          if upload_log.exists():
+              try:
+                  import ios_upload_evidence as ie
+              except ImportError:
+                  print('WARNING: scripts/release/ios_upload_evidence.py is absent from the pinned '
+                        'source_ref; keeping raw asc-upload.log as evidence and skipping enrichment')
+              else:
+                  merged = ie.merge_into_evidence('release-evidence/ios-testflight.json', upload_log.read_text(errors='replace'))
+                  print('upload evidence:', {k: merged.get(k) for k in (
+                      'asc_upload_id', 'asc_file_id', 'ipa_bytes', 'checkout_head')})
+          print(Path('release-evidence/ios-testflight.json').read_text())
           PY
 
       - uses: actions/upload-artifact@v4
         with:
           name: ios-testflight-evidence-${{ github.run_id }}
-          path: release-evidence/ios-testflight.json
+          path: |
+            release-evidence/ios-testflight.json
+            release-evidence/asc-upload.log
           if-no-files-found: error
           retention-days: 30

@@ -86,13 +86,13 @@ import { DEFAULT_ROW_DISPLAY, resetSidebarRowDisplay, setSidebarRowDisplayOption
 import { setRecentCount } from "../lib/sidebar-recent";
 import { HOME_FEATURE, setShellEntry } from "../lib/shell-entry";
 import * as store from "../lib/store";
-import { AllChatsPopover } from "./assistant/AllChatsPopover";
+import { AllChatsPopover } from "./shell/navigation/AllChatsPopover";
 import { AssistantSwitcherMenu } from "./AssistantSwitcherMenu";
-import { Sidebar, SidebarRail } from "./Sidebar";
+import { Sidebar, SidebarRail } from "./shell/navigation/Sidebar";
 import { SidebarRowDisplayMenu } from "./SidebarDisplayMenus";
 import { SidebarDirectionsSection } from "./SidebarDirections";
 import { SidebarRowHoverHost } from "./SidebarRowHover";
-import { SessionRow, SidebarConversationsPlacementContext } from "./SidebarRows";
+import { SessionRow, SidebarConversationsPlacementContext } from "./shell/navigation/SidebarRows";
 import { personaChatOrder } from "./sidebar-persona-order";
 import { sidebarOrderNow } from "./chat/ForwardDialog";
 import { UsageBars } from "./UsageBars";
@@ -1358,7 +1358,7 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     const dirBadge = host.querySelector<HTMLElement>(`[data-direction-indicator][data-ui-placement="${NAV_CONVERSATION_ROW_DIRECTION_BADGE}"]`);
     expect(dirBadge).not.toBeNull();
     expect(dirBadge?.className).toContain("@max-[264px]:hidden");
-    expect(dirBadge?.className).toContain("group-hover/row:invisible");
+    expect(dirBadge?.className).toContain("group-hover/row:opacity-0");
     const disclosureBtn = host.querySelector<HTMLButtonElement>(`button[data-ui-placement="${NAV_CONVERSATION_DIRECTION_TODOS}"]`)!;
     expect(disclosureBtn).not.toBeNull();
     act(() => disclosureBtn.click());

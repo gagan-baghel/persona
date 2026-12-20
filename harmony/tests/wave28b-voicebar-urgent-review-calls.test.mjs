@@ -55,6 +55,9 @@ registerHooks({
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('../core/')) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
+    if (context.parentURL?.endsWith('.ts') && specifier.startsWith('./') && !specifier.endsWith('.ts')) {
+      return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
+    }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
       return { url: new URL(specifier.endsWith('.ets') ? specifier : specifier + '.ets', context.parentURL).href, shortCircuit: true };
     }

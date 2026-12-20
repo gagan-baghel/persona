@@ -47,6 +47,10 @@ func newTestManager(t *testing.T) *Manager {
 
 func newTestManagerWithModules(t *testing.T, modules moduleswitch.Set) *Manager {
 	t.Helper()
+	// The white-box extmgr binary does not link the modules/all composition root, so simulate the canonical full-build
+	// program seam (ownership + provider presence) that production registers. Trim-build wiring is tested separately
+	// under the persona_* tags in internal/modules/all.
+	registerFullComputerUseSeam()
 	dir := shortTempDir(t)
 	cfg := &Config{Listen: ":18660", Token: "test-master-token-" + randomHex(4), PublicURL: "http://hub.example:18660", dir: dir}
 	th := &testHub{}

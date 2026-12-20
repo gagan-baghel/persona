@@ -17,7 +17,13 @@ import (
 // gate is what is checked before every call and during every wait: the run ends when the process does, when STOP is
 // there, when kb.history no longer enables the source, when the knowledge base is not writable, or when the plan is
 // no longer approved, the selection reading more than was approved among the reasons (the approval is taken back).
-func (d *historyDriver) gate(ctx context.Context) error {
+func (d *historyDriver) gate(ctx context.Context) (retErr error) {
+	defer func() {
+		var h *Halt
+		if errors.As(retErr, &h) {
+			h.fromGate = true
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return err
 	}

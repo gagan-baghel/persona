@@ -63,9 +63,9 @@ type opencodeBridge struct {
 }
 
 func (rh *RuntimeHost) builtinOpencodeInstance() string {
-	rh.opencode.mu.Lock()
-	defer rh.opencode.mu.Unlock()
-	return rh.opencode.instance
+	rh.opencode().mu.Lock()
+	defer rh.opencode().mu.Unlock()
+	return rh.opencode().instance
 }
 
 // noteOpencodeHello records that the built-in companion's current instance reached runtime.sock, so its exit is not
@@ -74,17 +74,17 @@ func (rh *RuntimeHost) noteOpencodeHello(instance string) {
 	if instance == "" {
 		return
 	}
-	rh.opencode.mu.Lock()
-	if rh.opencode.instance == instance {
-		rh.opencode.hello.receive()
+	rh.opencode().mu.Lock()
+	if rh.opencode().instance == instance {
+		rh.opencode().hello.receive()
 	}
-	rh.opencode.mu.Unlock()
+	rh.opencode().mu.Unlock()
 }
 
 func (rh *RuntimeHost) wakeOpencodeBridge() {
-	rh.opencode.mu.Lock()
-	wake := rh.opencode.wakeCh
-	rh.opencode.mu.Unlock()
+	rh.opencode().mu.Lock()
+	wake := rh.opencode().wakeCh
+	rh.opencode().mu.Unlock()
 	select {
 	case wake <- struct{}{}:
 	default:
@@ -92,7 +92,7 @@ func (rh *RuntimeHost) wakeOpencodeBridge() {
 }
 
 func (rh *RuntimeHost) setOpencodeBridge(on bool) {
-	b := &rh.opencode
+	b := rh.opencode()
 	b.lifecycleMu.Lock()
 	defer b.lifecycleMu.Unlock()
 	b.mu.Lock()
@@ -110,11 +110,7 @@ func (rh *RuntimeHost) setOpencodeBridge(on bool) {
 		b.mu.Lock()
 		return
 	}
-	base := rh.ctx
-	if base == nil {
-		base = context.Background()
-	}
-	ctx, cancel := context.WithCancel(base)
+	ctx, cancel := rh.bridgeContext()
 	done := make(chan struct{})
 	wakeCh := make(chan struct{}, 1)
 	b.cancel, b.done = cancel, done
@@ -252,24 +248,24 @@ type opencodeRun struct {
 
 func (rh *RuntimeHost) runOpencodeBridge(ctx context.Context, opencodeBin string, wake <-chan struct{}) (opencodeRun, error) {
 	instance := fmt.Sprintf("builtin-opencode-%d-%d", os.Getpid(), opencodeInstanceSeq.Add(1))
-	rh.opencode.mu.Lock()
-	rh.opencode.instance = instance
-	rh.opencode.bin = opencodeBin
-	rh.opencode.hello = companionHello{}
-	rh.opencode.mu.Unlock()
+	rh.opencode().mu.Lock()
+	rh.opencode().instance = instance
+	rh.opencode().bin = opencodeBin
+	rh.opencode().hello = companionHello{}
+	rh.opencode().mu.Unlock()
 	defer func() {
-		rh.opencode.mu.Lock()
-		if rh.opencode.instance == instance {
-			rh.opencode.instance = ""
-			rh.opencode.bin = ""
-			rh.opencode.hello = companionHello{}
+		rh.opencode().mu.Lock()
+		if rh.opencode().instance == instance {
+			rh.opencode().instance = ""
+			rh.opencode().bin = ""
+			rh.opencode().hello = companionHello{}
 		}
-		rh.opencode.mu.Unlock()
+		rh.opencode().mu.Unlock()
 	}()
 	connected := func() bool {
-		rh.opencode.mu.Lock()
-		defer rh.opencode.mu.Unlock()
-		return rh.opencode.instance == instance && rh.opencode.hello.received
+		rh.opencode().mu.Lock()
+		defer rh.opencode().mu.Unlock()
+		return rh.opencode().instance == instance && rh.opencode().hello.received
 	}
 
 	cmd, err := opencodeBridgeCommand(ctx, rh, opencodeBin, instance)
@@ -290,9 +286,9 @@ func (rh *RuntimeHost) runOpencodeBridge(ctx context.Context, opencodeBin string
 	if err := cmd.Start(); err != nil {
 		return opencodeRun{}, fmt.Errorf("start: %w", err)
 	}
-	rh.opencode.mu.Lock()
-	stopHelloWait := rh.opencode.hello.watch(ctx, rh, nil)
-	rh.opencode.mu.Unlock()
+	rh.opencode().mu.Lock()
+	stopHelloWait := rh.opencode().hello.watch(ctx, rh, nil)
+	rh.opencode().mu.Unlock()
 	defer stopHelloWait()
 	rh.logger.Printf("opencode runtime: running (pid %d, opencode %s)", cmd.Process.Pid, opencodeBin)
 	logged := make(chan struct{})

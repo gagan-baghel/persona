@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 )
 
 // The owner's API for page sign-in and page data (#26565; docs/server/web-publishing.md "Owner API"). Like every
@@ -67,7 +68,7 @@ func (h *Hub) mintArtifactOwnerSession(w http.ResponseWriter, r *http.Request) {
 			h.artifactErr(w, r, http.StatusServiceUnavailable, "unavailable", "artifacts.unavailable")
 			return
 		}
-		if !artifactOnline(art, now) {
+		if !artifactrules.Online(art, now) {
 			h.artifactErr(w, r, http.StatusConflict, "not_active", "artifacts.not_active")
 			return
 		}
@@ -79,7 +80,7 @@ func (h *Hub) mintArtifactOwnerSession(w http.ResponseWriter, r *http.Request) {
 	} else {
 		rest, ok := strings.CutPrefix(in.ReturnTo, "/s/")
 		token, _, _ = strings.Cut(rest, "/")
-		if !ok || !isWellFormedArtifactToken(token) || !strings.HasPrefix(rest, token+"/") {
+		if !ok || !artifactrules.WellFormedToken(token) || !strings.HasPrefix(rest, token+"/") {
 			h.artifactErr(w, r, http.StatusNotFound, "not_found", "artifacts.not_found")
 			return
 		}
@@ -88,11 +89,11 @@ func (h *Hub) mintArtifactOwnerSession(w http.ResponseWriter, r *http.Request) {
 			h.artifactErr(w, r, http.StatusServiceUnavailable, "unavailable", "artifacts.unavailable")
 			return
 		}
-		if err != nil || art.Issuer != caller.Issuer || art.OwnerSubject != caller.OwnerSubject || !artifactOnline(art, now) {
+		if err != nil || art.Issuer != caller.Issuer || art.OwnerSubject != caller.OwnerSubject || !artifactrules.Online(art, now) {
 			h.artifactErr(w, r, http.StatusNotFound, "not_found", "artifacts.not_found")
 			return
 		}
-		returnTo = artifactReturnTo(in.ReturnTo, token)
+		returnTo = artifactrules.ReturnTo(in.ReturnTo, token)
 	}
 	code, codeHash, err := newArtifactToken()
 	if err != nil {
@@ -205,7 +206,7 @@ func (h *Hub) listArtifactStateForOwner(w http.ResponseWriter, r *http.Request) 
 		q.Set("scope", db.ArtifactStateMine)
 	}
 	scope, okScope := artifactStateScopeParam(q, false)
-	opts, okList := parseArtifactStateList(q)
+	opts, okList := artifactrules.ParseStateList(q)
 	if !okScope || !okList {
 		h.artifactErr(w, r, http.StatusBadRequest, "invalid_request", "artifacts.invalid_request")
 		return
@@ -250,7 +251,7 @@ func (h *Hub) getArtifactStateItemForOwner(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	scope, okScope := artifactStateScopeParam(r.URL.Query(), false)
-	key, okKey := artifactStateKeyParam(r)
+	key, okKey := artifactrules.StateKeyParam(r)
 	if !okScope || !okKey {
 		h.artifactErr(w, r, http.StatusBadRequest, "invalid_request", "artifacts.invalid_request")
 		return
@@ -277,8 +278,8 @@ func (h *Hub) deleteArtifactStateItemForOwner(w http.ResponseWriter, r *http.Req
 		return
 	}
 	scope, okScope := artifactStateScopeParam(r.URL.Query(), false)
-	key, okKey := artifactStateKeyParam(r)
-	ifMatch, okMatch := parseArtifactIfMatch(r)
+	key, okKey := artifactrules.StateKeyParam(r)
+	ifMatch, okMatch := artifactrules.ParseIfMatch(r)
 	if !okScope || !okKey || !okMatch {
 		h.artifactErr(w, r, http.StatusBadRequest, "invalid_request", "artifacts.invalid_request")
 		return

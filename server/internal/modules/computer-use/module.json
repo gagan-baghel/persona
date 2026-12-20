@@ -1,0 +1,11 @@
+{
+  "$schema": "../../../../schema/module.schema.json",
+  "id": "computer-use",
+  "api": 1,
+  "origin": "builtin",
+  "title": "Computer use",
+  "categories": ["devices_infra"],
+  "tier": "advanced",
+  "hot_reload": false,
+  "feature": "module.computer-use"
+}

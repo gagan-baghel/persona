@@ -1,0 +1,9 @@
+{
+  "title": "一个 Agent 报告未能送达主管",
+  "body": "一份发给主管的 Agent 报告被永久拒绝并移入本地死信队列，主管没有收到。原因：{cause}未通过 hub 校验。Agent 需要修正后重新提交。",
+  "task_suffix": " 任务：{todo}。",
+  "report_suffix": " 报告 ID：{report}。",
+  "cause_delivery_pr": "交付拉取请求",
+  "cause_pr_artifact": "拉取请求验收标准附件",
+  "cause_arguments": "报告参数"
+}

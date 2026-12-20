@@ -1,7 +1,6 @@
 package hub
 
-// An extension's token acts only as its manager (docs/assistant/managers.md "Ownership"): whatever names the target
-// (path, query, header, body), another manager's machines, sessions, cards, conversations, or another manager itself are out of reach.
+// An extension token acts only as its manager (docs/assistant/managers.md "Ownership"): naming another manager's machines, sessions, cards, conversations or the manager itself via any selector is out of reach.
 
 import (
 	"context"
@@ -15,11 +14,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	xt "github.com/nwverse/persona/server/internal/hub/extterminal/extsocket/extsockettest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// reachHub: A (the assistant) owns ma with session s3, its card ix_a and its conversation conv-a; B owns mb with
-// session b1 and knows the extension token bx-token (opening every route: the scope is not what is tested).
+// reachHub: A (the assistant) owns ma with session s3, its card ix_a and its conversation conv-a; B owns mb with session b1 and knows the extension token bx-token (opening every route: the scope is not what is tested).
 func reachHub(t *testing.T) (*Hub, string, *guardManager, *guardManager) {
 	t.Helper()
 	h, srv, _ := newBusHub(t)
@@ -101,8 +100,7 @@ func reached(f *guardManager) []string {
 	return out
 }
 
-// B's extension cannot reach A by naming it, nor A's machine, session, card or conversation wherever it is named, and
-// A's things are left out of the hub's own lists; what is B's goes through.
+// B's extension cannot reach A by naming it, nor A's machine, session, card or conversation wherever it is named, and A's things are left out of the hub's own lists; what is B's goes through.
 func TestAnExtensionsTokenActsOnlyAsItsManager(t *testing.T) {
 	h, url, a, b := reachHub(t)
 	namesA := map[string]string{ManagerHeader: assistantwire.AssistantID}
@@ -117,7 +115,7 @@ func TestAnExtensionsTokenActsOnlyAsItsManager(t *testing.T) {
 		{"names A by query: a naming preview", "POST", "/api/v1/assistant/workspace-naming/preview?manager=assistant", `{"machine_id":"mb","layout":"root"}`, nil},
 		{"names A: source to-do", "POST", "/api/v1/todos/from-source", `{}`, namesA},
 		{"names A: to-do confirmation", "POST", "/api/v1/bots/feishu/todo-confirmations", `{}`, namesA},
-		{"names A: read to-do confirmation", "GET", "/api/v1/bots/feishu/todo-confirmations/confirmation", "", namesA},
+		{"names A: read to-do confirmation", "GET", "/api/v1/bots/feishu/todo-confirmations/confirmation", "", namesA}, {"names A: upcoming meetings", "GET", "/api/v1/meetings/upcoming", "", namesA}, {"names A by query: upcoming meetings", "GET", "/api/v1/meetings/upcoming?manager=assistant", "", nil},
 		{"names A: an inbox reply", "POST", "/api/v1/inbox/item-1/reply", `{"text":"x"}`, namesA},
 		{"names A: an inbox retry", "POST", "/api/v1/inbox/item-1/retry", "", namesA},
 		{"names A: the knowledge base", "GET", "/api/v1/kb/people", "", namesA},
@@ -258,8 +256,7 @@ func TestAssistantEntriesStayOnTokenManager(t *testing.T) {
 	}
 }
 
-// The To-dos view's reads (todo_view.go): one to-do and its timeline go to its own manager (byTodo), another manager's
-// are refused; the places are asked of the extension's own manager alone (mergedAsk), and naming another is refused.
+// The To-dos view's reads (todo_view.go): a to-do and its timeline go to its own manager (byTodo), others are refused; places are asked of the extension's own manager alone (mergedAsk), and naming another is refused.
 func TestTodoViewRoutesStayOnTheirManager(t *testing.T) {
 	h, url, a, b := reachHub(t)
 	h.noteTodoOwner("todo-a", assistantwire.AssistantID)
@@ -316,8 +313,7 @@ func TestSpacesRoutesStayOnTheirManager(t *testing.T) {
 		{"PUT", "/api/v1/assistant/conversations/conv-b/categories", `{}`},
 	} {
 		beforeA, beforeB := len(reached(a)), len(reached(b))
-		// Track and kind routes go to the token's manager. The category route additionally checks its conversation's
-		// owner, so the same request against A's conversation is refused before any manager sees it.
+		// Track and kind routes go to the token's manager. The category route additionally checks its conversation's owner, so the same request against A's conversation is refused before any manager sees it.
 		crossPath := route.path
 		if strings.Contains(crossPath, "/conversations/") {
 			crossPath = "/api/v1/assistant/conversations/conv-a/categories"
@@ -356,13 +352,11 @@ func TestSpacesRoutesStayOnTheirManager(t *testing.T) {
 	}
 }
 
-// The literal self-refresh route has no object id to route by. The authenticated extension token alone chooses its
-// manager; explicitly naming another manager is not an alternate path to that manager's markets.
+// The literal self-refresh route has no object id to route by. The authenticated extension token alone chooses its manager; explicitly naming another manager is not an alternate path to that manager's markets.
 func TestExtensionSelfMarketRefreshStaysOnTokenManager(t *testing.T) {
 	_, url, a, b := reachHub(t)
 	beforeA, beforeB := len(reached(a)), len(reached(b))
-	// guardManager answers RPCs but does not take an HTTP relay. Stop after the dispatch this test is about; the real
-	// manager's immediate 202 and its background read are covered in extmgr.
+	// guardManager answers RPCs but does not take an HTTP relay. Stop after the dispatch this test is about; the real manager's immediate 202 and its background read are covered in extmgr.
 	const path = "/api/v1/extensions/-/self/market/refresh"
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -407,11 +401,9 @@ func TestExtensionSelfMarketRefreshStaysOnTokenManager(t *testing.T) {
 	}
 }
 
-// Every route an extension's token can open (extwire.RouteScopes) is bounded to its manager one way or another; a new
-// one has to say how here. "path": its machine, session, card or conversation is in the path (extensionReach);
-// "manager": it goes to the extension's own manager (requestManager, byConversation, byTodo, mergeList), which is held to its
-// own machines like any manager; "own": the hub's own answer, limited to the manager's things; "body": the route
-// checks what its body or query names itself.
+// Every route an extension token can open (extwire.RouteScopes) is bounded to its manager one way or another; a new one must say how here. "path": its machine/session/card/conversation is in the path (extensionReach);
+// "manager": it goes to the extension's own manager (requestManager, byConversation, byTodo, mergeList), held to its own machines like any manager; "own": the hub's answer limited to the manager's things; "body": the
+// route checks its body/query.
 func TestEveryExtensionRouteIsBounded(t *testing.T) {
 	bounded := map[string]string{
 		"GET /api/v1/kb/{kind}": "manager", "GET /api/v1/kb/{kind}/{id}": "manager", "GET /api/v1/kb/chats/{id}/context": "manager",
@@ -450,19 +442,18 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"POST /api/v1/sessions/{mid}/{sid}/interrupt":      "path",
 		"POST /api/v1/sessions/{mid}/{sid}/queue":          "path",
 		"POST /api/v1/sessions/{mid}/{sid}/queue/send-now": "path",
-		"POST /api/v1/sessions/{mid}/{sid}/seen":           "path",
-		"POST /api/v1/sessions/{mid}/{sid}/rename":         "path",
-		"POST /api/v1/sessions/{mid}/{sid}/archive-idle":   "path",
-		"GET /api/v1/sessions/archive-idle/audit":          "manager",
-		"POST /api/v1/sessions/{mid}/{sid}/modes":          "path", // and only of a conversation its extension opened (extensionModeRefused)
-		"POST /api/v1/interactions/{id}/choose":            "path",
-		"POST /api/v1/interactions/{id}/resolve":           "path",
-		"POST /api/v1/interactions/{id}/reanswer":          "path", // pending: its card; no longer pending: its manager
-		"POST /api/v1/agents/sessions/{id}/messages":       "manager",
-		"POST /api/v1/agents/sessions/{id}/read":           "manager",
-		"GET /api/v1/machines":                             "own",
-		// The launcher list names nothing in the path: the relay's requestManager holds the extension to its own
-		// manager, whose manager answers for its own machines, and the manager redacts the extension's answer.
+		"POST /api/v1/sessions/{mid}/{sid}/seen":           "path", "POST /api/v1/sessions/{mid}/{sid}/unread-promote": "path", // promote: promoted=true on extension-opened session
+		"POST /api/v1/sessions/{mid}/{sid}/rename":       "path",
+		"POST /api/v1/sessions/{mid}/{sid}/archive-idle": "path",
+		"GET /api/v1/sessions/archive-idle/audit":        "manager",
+		"POST /api/v1/sessions/{mid}/{sid}/modes":        "path", // and only of a conversation its extension opened (extensionModeRefused)
+		"POST /api/v1/interactions/{id}/choose":          "path",
+		"POST /api/v1/interactions/{id}/resolve":         "path",
+		"POST /api/v1/interactions/{id}/reanswer":        "path", // pending: its card; no longer pending: its manager
+		"POST /api/v1/agents/sessions/{id}/messages":     "manager",
+		"POST /api/v1/agents/sessions/{id}/read":         "manager",
+		"GET /api/v1/machines":                           "own",
+		// The launcher list names nothing in the path: the relay's requestManager holds the extension to its own manager, whose manager answers for its own machines, and the manager redacts the extension's answer.
 		"GET /api/v1/launchers":              "manager",
 		"GET /api/v1/machines/{id}/metrics":  "path",
 		"GET /api/v1/machines/{id}/usage":    "path",
@@ -479,10 +470,9 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"GET /api/v1/agents/triage":          "manager", // the token's manager's switches (byRequest; TestVoiceProgramOnAnExtensionsToken)
 		"GET /api/v1/assistant":              "manager",
 		"GET /api/v1/assistant/capabilities": "manager",
-		"GET /api/v1/assistant/entries":      "manager", // TestAssistantEntriesStayOnTokenManager
-		"GET /api/v1/style/resolve":          "manager", // the token manager's tone cards, relayed like every assistant route
-		// The Health archive's reads (health.archive.read): the token manager's own archive, relayed like every
-		// assistant route; no selector reaches another manager's.
+		"GET /api/v1/assistant/entries":      "manager",                                                                                                                                                // TestAssistantEntriesStayOnTokenManager
+		"GET /api/v1/ws":                     "own", "PUT /api/v1/assistant/live-calls/{id}": "manager", "DELETE /api/v1/assistant/live-calls/{id}": "manager", "GET /api/v1/style/resolve": "manager", // an extension's socket (hub/extterminal/extsocket), the voice extension's calls (#35806), and the token manager's tone cards
+		// The Health archive's reads (health.archive.read): the token manager's own archive, relayed like every assistant route; no selector reaches another manager's.
 		"GET /api/v1/assistant/health/archive/changes":      "manager",
 		"GET /api/v1/assistant/health/archive/samples":      "manager",
 		"GET /api/v1/assistant/health/archive/status":       "manager",
@@ -527,18 +517,18 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"GET /api/v1/assistant/start-defaults":                             "manager",
 		"PUT /api/v1/assistant/start-defaults":                             "manager",
 		"POST /api/v1/assistant/start-defaults/preview":                    "manager",
-		"GET /api/v1/assistant/machine-resources":                          "manager", "POST /api/v1/assistant/placement/recommend": "manager",
+		"GET /api/v1/assistant/machine-resources":                          "manager", "GET /api/v1/assistant/machine-capabilities": "manager", "POST /api/v1/assistant/placement/recommend": "manager",
 		"GET /api/v1/assistant/placement/pending":           "manager",
 		"PUT /api/v1/assistant/placement/machine-verdicts":  "manager",
 		"GET /api/v1/assistant/placement/audit":             "manager",
 		"POST /api/v1/assistant/placement/{todo_id}/assign": "manager",
 		"POST /api/v1/assistant/placement/{todo_id}/defer":  "manager",
-		"GET /api/v1/todos":                                 "manager", "GET /api/v1/todos/{id}/decisions": "manager",
+		"GET /api/v1/todos":                                 "manager", "GET /api/v1/todos/{id}/decisions": "manager", "GET /api/v1/modules/personal-todos/items": "manager", // W2-S4 items read shares todos.read and is relayed to the token's selected manager
 		"GET /api/v1/todos/{id}": "manager", "GET /api/v1/todos/places": "manager", // TestTodoViewRoutesStayOnTheirManager
-		"GET /api/v1/todos/{id}/timeline":                     "manager", // TestTodoViewRoutesStayOnTheirManager
-		assistantwire.RouteTaskList:                           "manager", // TestCoreTaskReadsRouteAndMergeByManager
-		assistantwire.RouteTaskDetail:                         "manager",
-		assistantwire.RouteTaskTimeline:                       "manager",
+		"GET /api/v1/todos/{id}/timeline": "manager", // TestTodoViewRoutesStayOnTheirManager
+		assistantwire.RouteTaskList:       "manager", // TestCoreTaskReadsRouteAndMergeByManager
+		assistantwire.RouteTaskDetail:     "manager",
+		assistantwire.RouteTaskTimeline:   "manager", assistantwire.RouteTaskRounds: "manager", // W2-S3 rounds is the same {id} todo read as timeline
 		assistantwire.RouteTaskListDecisions:                  "manager",
 		assistantwire.RouteTaskCreate:                         "manager",
 		assistantwire.RouteTaskEdit:                           "manager",
@@ -550,8 +540,7 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"GET /api/v1/todos/{id}/repositories":                 "manager", // associations stay with the todo's manager
 		"PUT /api/v1/todos/{id}/repositories":                 "manager",
 		"PUT /api/v1/todos/{id}/repositories/{repo_id}/links": "manager",
-		// The Todo's owner selects the manager; sample previews use the token's own manager.
-		// The manager checks machine_id before resolving a preview or saving a plan.
+		// The Todo's owner selects the manager; sample previews use the token's own manager. The manager checks machine_id before resolving a preview or saving a plan.
 		"GET /api/v1/todos/{id}/workspace-rules":                       "manager",
 		"PUT /api/v1/todos/{id}/workspace-rules":                       "manager",
 		"POST /api/v1/todos/{id}/workspace-naming/preview":             "manager",
@@ -560,7 +549,7 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		"POST /api/v1/assistant/workspace-naming/preview":              "manager",
 		"POST /api/v1/todos":                                           "manager", "PATCH /api/v1/todos/{id}": "manager", "POST /api/v1/todos/{id}/plans": "manager", "GET /api/v1/todos/{id}/plans/{plan_id}": "manager", "POST /api/v1/tasks/{id}/plans": "manager", "GET /api/v1/tasks/{id}/plans/{plan_id}": "manager",
 		// The paired bot is the owner's; the manager reads its public identity and bounds every handoff (bots_handoff.go).
-		"GET /api/v1/bots/feishu/identity":  "manager",
+		"GET /api/v1/bots/feishu/identity": "manager", "GET /api/v1/meetings/upcoming": "manager",
 		"POST /api/v1/bots/feishu/handoffs": "manager",
 		"POST /api/v1/todos/from-source":    "manager", "POST /api/v1/tasks/from-source": "manager", // Wave 0 S1 twin: the token's own manager, like the to-do route
 		"POST /api/v1/bots/feishu/todo-confirmations":     "manager",
@@ -601,3 +590,18 @@ func TestEveryExtensionRouteIsBounded(t *testing.T) {
 		}
 	}
 }
+func init() { xt.Use(newExtensionSocketHub, newHubServer, tokenDo, extTokensOf, (*fakeExt).issue) }
+
+// newExtensionSocketHub is newTestHub with one computer, mac, owning session conv, so an extension's live-call report
+// names its own manager's machine and session.
+func newExtensionSocketHub(t *testing.T) *Hub {
+	t.Helper()
+	h := newTestHub(t)
+	m := newMachine(h, MachineConfig{ID: "mac", Name: "mac", Kind: "local"})
+	m.sessions = []proto.Session{{MachineID: "mac", SessionID: "conv"}}
+	h.machines, h.byID["mac"] = []*Machine{m}, m
+	return h
+}
+
+func TestExtensionLiveCallsReportScope(t *testing.T)       { xt.ReportScope(t) }
+func TestExtensionEventSocketNeedsAgentsRead(t *testing.T) { xt.AgentsRead(t) }

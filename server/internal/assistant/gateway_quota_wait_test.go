@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -252,11 +252,7 @@ func TestGatewayQuotaWaitRestartsAndClaimsOnceInPostgres(t *testing.T) {
 func testGatewayClaimOnce(t *testing.T, resourceWait bool) {
 	t.Helper()
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	before, f0, d0 := admissionHubOn(t, database)
 	configureQuotaFixture(before, f0, d0)
 	original, _ := queuedStart(t, before, "busy")
@@ -284,8 +280,7 @@ func testGatewayClaimOnce(t *testing.T, resourceWait bool) {
 		}
 	}
 	p := dueQuota(t, first, original.ID, false)
-	start := make(chan struct{})
-	var workers sync.WaitGroup
+	start, workers := make(chan struct{}), sync.WaitGroup{}
 	for _, s := range []*Service{first, second} {
 		workers.Add(1)
 		go func(s *Service) {
@@ -308,11 +303,7 @@ func testGatewayClaimOnce(t *testing.T, resourceWait bool) {
 
 func TestGatewayQuotaWaitKeepsUnconfirmedClaimAcrossRestart(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	before, f0, d0 := admissionHubOn(t, database)
 	configureQuotaFixture(before, f0, d0)
 	plan, _ := queuedStart(t, before, "busy")
@@ -343,11 +334,7 @@ func TestGatewayQuotaWaitChecksPeerCancellationAndLink(t *testing.T) {
 		for _, phase := range []string{"before claim", "before dispatch"} {
 			t.Run(how+"/"+phase, func(t *testing.T) {
 				ctx := context.Background()
-				database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(database.Close)
+				database := managerDB(t)
 				first, f0, d0 := admissionHubOn(t, database)
 				configureQuotaFixture(first, f0, d0)
 				p, todo := queuedStart(t, first, "busy")
@@ -393,7 +380,7 @@ func TestGatewayQuotaWaitChecksPeerCancellationAndLink(t *testing.T) {
 				}
 				if phase == "before dispatch" {
 					// The stale worker can get a machine refusal after the peer already cleared its claim.
-					denied := admissionMessage("assistant-tasks.admission_load", i18nArgsLoad())
+					denied := admissionline.Message("assistant-tasks.admission_load", i18nArgsLoad())
 					first.queueAdmissionRefusal(p.ID, 0, task, &admissionDeniedError{msg: denied, reason: denied}, false)
 					if q := quotaPlan(t, first, p.ID).Tasks[0].Queue; q != nil {
 						t.Fatalf("a stale refusal recreated the cleared release claim: %+v", q)

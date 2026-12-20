@@ -1,10 +1,10 @@
 // One folded execution summary while running or completed; manual expansion reveals its complete trace (#2602): with
 // intermediate narration and flat action groups, with one rail and one latest-text slot (#10247).
-import { lazy, memo, type ReactNode, type RefObject, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, type ReactElement, type ReactNode, type RefObject, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { childMachineOf, childSessionOf, isChildSessionStep } from "../../lib/child-cards";
 import { useSessionLive, useSessionLiveRetry } from "../../lib/live";
 import type { Item } from "../../lib/types";
-import { actionSummary, groupTitle, isThinkingOnlyGroup, thinkingOnlyTitle, nestedLineDefault, togglesLiveOverride, workLineOpen, workLineOpens, isAgentStep, isCollaborationStep, isPlanStep, isRowStep, isWorkflowStep, stepPlan, type AgentStatus, type ToolStep, type WorkGroupNode, type WorkLineStyle, type WorkNode } from "../../lib/work-groups";
+import { actionSummary, groupTitle, isThinkingOnlyGroup, thinkingOnlyTitle, nestedLineDefault, togglesLiveOverride, workLineOpen, workLineOpens, isAgentStep, isCollaborationStep, isPlanStep, isRowStep, isWorkflowStep, type AgentStatus, type ToolStep, type WorkGroupNode, type WorkLineStyle, type WorkNode } from "../../lib/work-groups";
 import type { WorkflowCalls } from "../../lib/workflow-reads";
 import type { Step } from "../../lib/turns";
 import { Collapse, cx, Spinner } from "../../ui/atoms";
@@ -19,6 +19,7 @@ import { useStore } from "../../lib/store";
 import { onDemand } from "../../lib/on-demand";
 import { assignAwaitingSteps, candidatesFromToolSteps } from "../../lib/approval-wait";
 import { AwaitingMapContext } from "../../lib/awaiting-context";
+import type { LatestPlan } from "./latest-plan";
 
 /** Re-exported for callers/tests that resolve the shared map from the chat view module. */
 export { AwaitingMapContext };
@@ -33,8 +34,8 @@ import { t } from "../../i18n";
 
 // Subagent cards load when their row is drawn, including standalone collaboration rows.
 const SubagentCard = lazy(() => import("./SubagentCard").then((m) => ({ default: m.SubagentCard })));
-// the plan's card loads with an opened summary, off the first screen (#5156)
-const PlanCard = lazy(() => import("./PlanCard").then((m) => ({ default: m.PlanCard })));
+// the header with the plan's chip after it loads with the plan, off the first screen
+const PlanHead = lazy(() => import("./PlanCard").then((m) => ({ default: m.PlanHead })));
 // Thought rows too (#5155), with their emphasis parser: only an opened summary draws them.
 const ThinkingRow = lazy(() => import("./ThinkingRow").then((m) => ({ default: m.ThinkingRow })));
 // A child session's card (#5120) the same way: drawn only once the work summary it sits in is opened.
@@ -66,9 +67,11 @@ export interface WorkProps {
   manager?: string;
   /** The exchange these steps are of is still running. */
   turnLive?: boolean;
-  /** The step that draws the exchange's plan card (work-groups.ts planCardStep; "" for none): its other plan updates are
-   *  rows. Unset: every plan update draws a card. */
-  plan?: string;
+  /** The chat's newest plan (latest-plan.ts, the pill's), set on its last exchange while it runs or once it was cut
+   *  short: the outermost header shows it as a chip (PlanCard.tsx PlanHead). Every plan update is a row among the steps. */
+  plan?: LatestPlan;
+  /** The exchange ended in a model API error or an interruption (Segment.cut): the plan's chip stays while steps are left. */
+  cut?: boolean;
   /** The outermost group's fold fetch failed and is waiting for manual retry: suppress the fold loading spinner. */
   foldFailed?: boolean;
   /** Semantic stage label for a live foreground turn header, passed from ChatView's current RunStep. */
@@ -85,7 +88,7 @@ const workflowCard = (s: ToolStep, p: WorkProps) => isWorkflowStep(s) && Boolean
 /** A step drawn as an action row, sitting with the rows next to it. */
 const drawnAsRow = (s: Step, p: WorkProps): s is ToolStep =>
   !(p.collaborationRoles && isCollaborationStep(s)) &&
-  ((p.trace && s.kind === "tool") || isRowStep(s) || (isWorkflowStep(s) && !workflowCard(s, p)) || (isPlanStep(s) && p.plan !== undefined && s.id !== p.plan));
+  ((p.trace && s.kind === "tool") || isRowStep(s) || (isWorkflowStep(s) && !workflowCard(s, p)) || isPlanStep(s));
 
 /** A step drawn as a task the agent started (TaskCard): a subagent, a child session or a workflow run. Those next to
  *  each other are rows of one card (#24666, P6 Q3), in the order they were started. */
@@ -178,6 +181,17 @@ function StuckCollapse() {
     </span>
   );
 }
+
+/** The outermost header `head`, with the exchange's plan as a chip after it where it has one (`plan`, PlanCard.tsx
+ *  PlanHead, loaded with it): the header alone until then. `collapse`: the summary is open (its Collapse). */
+const planSlot = (plan: unknown, head: ReactElement, g: WorkGroupNode, p: WorkProps, collapse?: () => void) =>
+  plan ? (
+    <Suspense fallback={head}>
+      <PlanHead head={head} g={g} p={p} collapse={collapse} />
+    </Suspense>
+  ) : (
+    head
+  );
 
 /** `limit`: inside an open group whose budget (work-budget.ts) does not reach all of this one, how many of its steps it
  *  draws for now. */
@@ -315,40 +329,46 @@ export const WorkGroup = memo(function WorkGroup({ g, p, limit, liveAnswerTarget
       data-ui-placement={!p.nested ? (p.thinkingBlock ? "core/message.thinking-block" : "core/message.work-steps") : undefined}
     >
       {outermostOpen && <span aria-hidden className="relative block h-0"><span ref={mark} className="pointer-events-none absolute left-0 h-px w-px" /></span>}
-      {topLiveCapsule ? (
-        <TurnStatusCapsule
-          mode={style === "assistant" ? "assistant" : "agents"}
-          phase="working"
-          tone="warm"
-          label={heading}
-          liveGroup={g}
-          meta={loading ? <Spinner size={11} /> : undefined}
-          metaDivider
-          metaYields={Boolean(retryHeading)}
-          disclosure={disclosure || chevron}
-          trailing={outermostOpen ? <StuckCollapse /> : undefined}
-          opens={opens}
-          open={open}
-          onClick={toggle}
-          title={titleText}
-        />
-      ) : (
-        <button
-          type="button"
-          onClick={opens ? toggle : undefined}
-          disabled={!opens}
-          aria-expanded={opens ? open : undefined}
-          title={titleText}
-          // on a touch screen 40 tall, the margin taking back what it adds, so nothing around it moves
-          className={cx("flex w-full min-w-0 items-center gap-1.5 py-[2px] text-left select-none [@media(pointer:coarse)]:-my-[7.5px] [@media(pointer:coarse)]:min-h-10", compactHeader && "motion-safe:animate-[fade-in_220ms_var(--ease-out-strong)_both]", opens ? "cursor-pointer transition-opacity hover:opacity-80" : "cursor-default")}
-        >
-          {!compactHeader && leadingIcon && <span className="inline-flex h-[1lh] shrink-0 items-center text-tool-ink">{leadingIcon}</span>}
-          <span className={cx("min-w-0 translate-y-[1px] truncate text-[length:var(--chat-secondary)]", p.nested ? "font-medium text-work-step-ink" : "text-tool-ink")}>{heading}</span>
-          {compactHeader && disclosure}
-          {loading && <Spinner size={11} />}
-          {!compactHeader && disclosure}
-          {outermostOpen && <StuckCollapse />}
-        </button>
+      {planSlot(
+        !p.nested && p.plan,
+        topLiveCapsule ? (
+          <TurnStatusCapsule
+            mode={style === "assistant" ? "assistant" : "agents"}
+            phase="working"
+            tone="warm"
+            label={heading}
+            liveGroup={g}
+            meta={loading ? <Spinner size={11} /> : undefined}
+            metaDivider
+            metaYields={Boolean(retryHeading)}
+            disclosure={disclosure || chevron}
+            trailing={outermostOpen ? <StuckCollapse /> : undefined}
+            opens={opens}
+            open={open}
+            onClick={toggle}
+            title={titleText}
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={opens ? toggle : undefined}
+            disabled={!opens}
+            aria-expanded={opens ? open : undefined}
+            title={titleText}
+            // on a touch screen 40 tall, the margin taking back what it adds, so nothing around it moves
+            className={cx("flex w-full min-w-0 items-center gap-1.5 py-[2px] text-left select-none [@media(pointer:coarse)]:-my-[7.5px] [@media(pointer:coarse)]:min-h-10", compactHeader && "motion-safe:animate-[fade-in_220ms_var(--ease-out-strong)_both]", opens ? "cursor-pointer transition-opacity hover:opacity-80" : "cursor-default")}
+          >
+            {!compactHeader && leadingIcon && <span className="inline-flex h-[1lh] shrink-0 items-center text-tool-ink">{leadingIcon}</span>}
+            <span className={cx("min-w-0 translate-y-[1px] truncate text-[length:var(--chat-secondary)]", p.nested ? "font-medium text-work-step-ink" : "text-tool-ink")}>{heading}</span>
+            {compactHeader && disclosure}
+            {loading && <Spinner size={11} />}
+            {!compactHeader && disclosure}
+            {outermostOpen && <StuckCollapse />}
+          </button>
+        ),
+        g,
+        p,
+        outermostOpen ? toggle : undefined,
       )}
       {open && failed && !loading && (
         <div className="mt-1 flex items-center gap-2 pl-5 text-[12px] text-ink-3" role="status">
@@ -532,12 +552,6 @@ export const StepView = memo(function StepView({ step, p, live, fade, awaitingAp
       if (p.trace) return <ActionRow step={step} running={live && !step.result} mid={p.mid} sid={p.sid} trace awaitingApproval={awaitingApproval} />;
       if (isChildSessionStep(step)) return <Suspense fallback={null}><ChildSessionCard mid={childMachineOf(step, p.mid)} sid={childSessionOf(step)} parentMid={p.mid} parentSid={p.sid} scope={p.scope} /></Suspense>;
       if (isAgentStep(step)) return <Suspense fallback={null}><SubagentCard step={step} status={p.agentStatus(step)} mid={p.mid} sid={p.sid} scope={p.scope} /></Suspense>;
-      if (isPlanStep(step)) {
-        // the plan as the call left it, the hub's (work-groups.ts stepPlan); a call with none (a task call from an older
-        // hub, one that changed nothing) is a row
-        const plan = stepPlan(step);
-        if (plan?.todos.length) return <Suspense fallback={null}><PlanCard id={step.id} todos={plan.todos} done={plan.done} total={plan.total} live={live} /></Suspense>;
-      }
       if (workflowCard(step, p)) return <WorkflowCallCard step={step} mid={p.mid} sid={p.sid} scope={p.scope} />;
       return <ActionRow step={step} running={live && !step.result} mid={p.mid} sid={p.sid} awaitingApproval={awaitingApproval} />;
     case "thinking":

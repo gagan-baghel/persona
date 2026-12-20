@@ -5,11 +5,19 @@ import persona.core.contracts.CoreText.Key
 import persona.core.contracts.CoreText
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import persona.core.contracts.generated.HubUpgradePhase
 import persona.core.contracts.generated.HubUpgradeRisk
+import persona.core.contracts.generated.HubUpgradeSeverity
 import persona.core.contracts.generated.HubUpgradeStatus
+
+/** One `hub_update` push received over the socket, preserving whether private fields were redacted. */
+data class HubUpdatePush(
+    val status: HubUpdateStatus,
+    val redacted: Boolean = false,
+)
 
 /**
  * Settings › Hub version (docs/operations/hub-update.md "In the app"): the selected hub's version and channel, checking for and installing a
@@ -19,6 +27,9 @@ import persona.core.contracts.generated.HubUpgradeStatus
 interface HubUpdates {
     /** The hub's `hub_update` pushes: the status after every change, while the page is open too. */
     val events: Flow<HubUpdateStatus> get() = emptyFlow()
+
+    /** The hub's `hub_update` pushes with their [HubUpdatePush.redacted] marker; defaults to unredacted [events]. */
+    val pushes: Flow<HubUpdatePush> get() = events.map { HubUpdatePush(it) }
 
     /** `GET /api/v1/hub/update`; a hub from before updates in the app is a [HubUpdatesUnsupported]. */
     suspend fun status(): HubUpdateStatus
@@ -137,17 +148,32 @@ data class HubUpdateStatus(
     /** Doing something the page shows progress for (no buttons meanwhile). */
     val working: Boolean get() = state in WorkingStates
 
-    /** A hard block, recovery lock, or unrecognized future risk value forbids installation and can never be confirmed away. */
+    /** A hard block, recovery lock, blocking preflight check, or unrecognized future risk value forbids installation and can never be confirmed away. */
     val isHardBlocked: Boolean
-        get() = when (val risk = upgrade?.risk) {
-            HubUpgradeRisk.HardBlock -> true
-            is HubUpgradeRisk.Unknown -> risk.raw.isNotBlank()
-            HubUpgradeRisk.ClientCompatWarning, null -> false
-        } || upgrade?.attempt?.phase == HubUpgradePhase.RecoveryBlocked
+        get() {
+            if (upgrade?.attempt?.phase == HubUpgradePhase.RecoveryBlocked) return true
+            return when (val risk = upgrade?.risk) {
+                HubUpgradeRisk.HardBlock -> true
+                is HubUpgradeRisk.Unknown -> if (risk.raw.isNotBlank()) true else hasBlockingUpgradeCheck
+                HubUpgradeRisk.ClientCompatWarning -> false
+                null -> hasBlockingUpgradeCheck
+            }
+        }
+
+    private val hasBlockingUpgradeCheck: Boolean
+        get() = upgrade?.checks.orEmpty().any { it.severity == HubUpgradeSeverity.Blocking }
 
     /** Candidate would disconnect incompatible apps: pauses auto-update and requires explicit manual confirmation. */
     val isClientCompatWarning: Boolean
         get() = !isHardBlocked && upgrade?.risk == HubUpgradeRisk.ClientCompatWarning
+
+    /** Number of clients reported as incompatible for this candidate (newly incompatible count, falling back to the affected list size). */
+    val clientCompatAffectedCount: Int
+        get() {
+            val newly = upgrade?.newlyIncompatibleCount ?: 0
+            if (newly > 0) return newly
+            return upgrade?.affectedClients?.size ?: 0
+        }
 
     /** Auto-update is enabled but paused because this candidate would disconnect incompatible apps. */
     val isAutoPausedForClientCompat: Boolean
@@ -160,6 +186,89 @@ data class HubUpdateStatus(
     /** The active update source (`release` | `beta` | `web-dev`), defaulting to `release` when omitted by older hubs. */
     val effectiveSource: String
         get() = source?.takeIf { it.isNotBlank() } ?: "release"
+
+    /** Whether [event] carries an older upgrade revision within the same non-empty upgrade epoch. */
+    fun isNewerEpochRevisionThan(event: HubUpdateStatus): Boolean {
+        val prevUpgrade = upgrade ?: return false
+        val nextUpgrade = event.upgrade ?: return false
+        return prevUpgrade.epoch.raw.isNotEmpty() &&
+            prevUpgrade.epoch == nextUpgrade.epoch &&
+            nextUpgrade.revision > 0 &&
+            nextUpgrade.revision < prevUpgrade.revision
+    }
+
+    /**
+     * Applies a redacted `hub_update` broadcast while keeping matching authorized HTTP details
+     * (`latest.notes`, `upgrade.affectedClients`, `confirmClientCompat`, `hideUpdateNotice`, and
+     * development backup paths) and dropping older upgrade revisions within the same epoch
+     * (aligns with iOS `HubUpdateStatus.mergingRedactedEvent` and Web `mergeRedactedHubUpdate`).
+     */
+    fun mergingRedactedEvent(event: HubUpdateStatus): HubUpdateStatus {
+        if (isNewerEpochRevisionThan(event)) {
+            return this
+        }
+        if (build != event.build || version != event.version || channel != event.channel) {
+            return event
+        }
+        val sameSource = effectiveSource == event.effectiveSource
+        val prevLatest = latest
+        val nextLatest = event.latest
+        val sameCandidate = sameSource &&
+            prevLatest != null &&
+            nextLatest != null &&
+            prevLatest.version == nextLatest.version &&
+            prevLatest.build == nextLatest.build &&
+            upgrade?.candidateId == event.upgrade?.candidateId
+        val mergedLatest = if (sameCandidate && nextLatest.notes == null) {
+            nextLatest.copy(notes = prevLatest.notes)
+        } else {
+            nextLatest
+        }
+        val prevUpgrade = upgrade
+        val nextUpgrade = event.upgrade
+        val sameCompatUpgrade = sameCandidate &&
+            prevUpgrade != null &&
+            nextUpgrade != null &&
+            prevUpgrade.epoch == nextUpgrade.epoch &&
+            prevUpgrade.risk == nextUpgrade.risk &&
+            prevUpgrade.newlyIncompatibleCount == nextUpgrade.newlyIncompatibleCount &&
+            prevUpgrade.previouslyIncompatibleCount == nextUpgrade.previouslyIncompatibleCount
+        val mergedUpgrade = if (
+            sameCompatUpgrade &&
+            nextUpgrade.affectedClients.isNullOrEmpty() &&
+            !prevUpgrade.affectedClients.isNullOrEmpty()
+        ) {
+            nextUpgrade.copy(affectedClients = prevUpgrade.affectedClients)
+        } else {
+            nextUpgrade
+        }
+        val mergedConfirm = event.confirmClientCompat ?: if (
+            sameCompatUpgrade &&
+            nextUpgrade.risk == HubUpgradeRisk.ClientCompatWarning
+        ) {
+            confirmClientCompat
+        } else {
+            null
+        }
+        val prevDev = development
+        val nextDev = event.development
+        val mergedDev = if (prevDev != null && nextDev != null) {
+            nextDev.copy(
+                backupDirectory = nextDev.backupDirectory
+                    ?: if (nextDev.backupDirectoryIsDefault == prevDev.backupDirectoryIsDefault) prevDev.backupDirectory else null,
+                backupDefaultDirectory = nextDev.backupDefaultDirectory ?: prevDev.backupDefaultDirectory,
+            )
+        } else {
+            nextDev
+        }
+        return event.copy(
+            hideUpdateNotice = event.hideUpdateNotice ?: hideUpdateNotice,
+            latest = mergedLatest,
+            upgrade = mergedUpgrade,
+            confirmClientCompat = mergedConfirm,
+            development = mergedDev,
+        )
+    }
 
     companion object {
         /** Whether [state] represents an in-progress update phase. */

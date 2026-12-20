@@ -152,6 +152,163 @@ describe("hub notice", () => {
     expect(hubNotice(paused, [hubNoticeKey(notice)!])).toBeNull();
   });
 
+  it("emits client_compat_warning in manual mode with device counts, fallback copy, and web-dev candidates", () => {
+    const EPOCH = hubUpgradeEpoch("1".repeat(32));
+    const CANDIDATE = hubUpgradeCandidateID("4".repeat(32));
+    const manual = hub({
+      auto: false,
+      can_update: true,
+      latest: newer,
+      upgrade: {
+        epoch: EPOCH,
+        revision: 2,
+        candidate_id: CANDIDATE,
+        risk: "client_compat_warning",
+        newly_incompatible_count: 2,
+        previously_incompatible_count: 0,
+      },
+    });
+    const notice = hubNotice(manual)!;
+    expect(notice).toEqual({
+      kind: "client_compat_warning",
+      version: "v2",
+      build: 2,
+      count: 2,
+      candidateId: CANDIDATE,
+    });
+    expect(hubNoticeKey(notice)).toBe(`compatWarn:${CANDIDATE}:2`);
+    expect(hubNoticeText(notice)).toBe("需先更新 2 台设备 App");
+    expect(hubNoticeTitle(notice)).toBe("升级 Persona 服务器到 v2 前，有 2 台设备需先更新 App · 打开设置 › Persona 服务器");
+    expect(hubNotice(manual, [hubNoticeKey(notice)!])).toBeNull();
+
+    // Falls back to affected_clients.length when newly_incompatible_count is 0.
+    const fromAffected = hub({
+      auto: false,
+      can_update: true,
+      latest: newer,
+      upgrade: {
+        epoch: EPOCH,
+        revision: 3,
+        candidate_id: CANDIDATE,
+        risk: "client_compat_warning",
+        newly_incompatible_count: 0,
+        affected_clients: [
+          { name: "iPhone", platform: "ios", online: true, previously_incompatible: true, collapsed: false },
+        ],
+      },
+    });
+    expect(hubNotice(fromAffected)).toEqual({
+      kind: "client_compat_warning",
+      version: "v2",
+      build: 2,
+      count: 1,
+      candidateId: CANDIDATE,
+    });
+
+    // Falls back to count-less copy when count is 0 and no affected_clients are present.
+    const zeroCount = hub({
+      auto: false,
+      can_update: true,
+      latest: newer,
+      upgrade: {
+        epoch: EPOCH,
+        revision: 4,
+        risk: "client_compat_warning",
+        newly_incompatible_count: 0,
+      },
+    });
+    const zeroNotice = hubNotice(zeroCount)!;
+    expect(zeroNotice).toEqual({
+      kind: "client_compat_warning",
+      version: "v2",
+      build: 2,
+      count: 0,
+      candidateId: undefined,
+    });
+    expect(hubNoticeKey(zeroNotice)).toBe("compatWarn:2:0");
+    expect(hubNoticeText(zeroNotice)).toBe("升级前需先更新设备 App");
+    expect(hubNoticeTitle(zeroNotice)).toBe("升级 Persona 服务器到 v2 前，需先更新 Persona App · 打开设置 › Persona 服务器");
+
+    // Manual web-dev candidate with client_compat_warning is not suppressed by webdev-day dismissal.
+    const today = new Date(2026, 11, 12, 9, 30, 0);
+    const devWarn = hub({
+      auto: false,
+      can_update: true,
+      latest: devLatest,
+      upgrade: {
+        epoch: EPOCH,
+        revision: 5,
+        candidate_id: CANDIDATE,
+        risk: "client_compat_warning",
+        newly_incompatible_count: 1,
+      },
+    });
+    const devNotice = hubNotice(devWarn, ["webdev-day:2026-12-12"], today)!;
+    expect(devNotice).toEqual({
+      kind: "client_compat_warning",
+      version: devLatest.version,
+      build: devLatest.build,
+      count: 1,
+      candidateId: CANDIDATE,
+    });
+    expect(hubNoticeKey(devNotice, today)).toBe(`compatWarn:${CANDIDATE}:1`);
+
+    // Respects can_update: false and bad: true in manual mode.
+    expect(hubNotice(hub({ ...manual, can_update: false }))).toBeNull();
+    expect(hubNotice(hub({ ...manual, latest: { ...newer, bad: true } }))).toBeNull();
+  });
+
+  it("emits upgrade_blocked on hard_block even when can_update is false", () => {
+    const EPOCH = hubUpgradeEpoch("1".repeat(32));
+    const CANDIDATE = hubUpgradeCandidateID("5".repeat(32));
+    const ATTEMPT = hubUpgradeAttemptID("6".repeat(32));
+    const blocked = hub({
+      auto: false,
+      can_update: false,
+      latest: newer,
+      upgrade: {
+        epoch: EPOCH,
+        revision: 2,
+        candidate_id: CANDIDATE,
+        risk: "hard_block",
+      },
+    });
+    const notice = hubNotice(blocked)!;
+    expect(notice).toEqual({
+      kind: "upgrade_blocked",
+      version: "v2",
+      build: 2,
+      candidateId: CANDIDATE,
+    });
+    expect(hubNoticeKey(notice)).toBe(`upgradeBlocked:${CANDIDATE}`);
+    expect(hubNoticeText(notice)).toBe("服务器更新受阻");
+    expect(hubNoticeTitle(notice)).toBe("Persona 服务器新版本 v2 更新受阻，请在设置中查看详情 · 打开设置 › Persona 服务器");
+    expect(hubNotice(blocked, [hubNoticeKey(notice)!])).toBeNull();
+
+    // Works in auto mode, with N-1 blocking checks (no candidate_id / risk), and on recovery_blocked.
+    expect(hubNotice(hub({ ...blocked, auto: true }))?.kind).toBe("upgrade_blocked");
+    const legacyBlocked = hubNotice(hub({
+      can_update: false,
+      latest: newer,
+      upgrade: {
+        epoch: EPOCH,
+        revision: 3,
+        checks: [{ category: "db", severity: "blocking", code: "database_incompatible", next_step: "check_backup" }],
+      },
+    }))!;
+    expect(legacyBlocked).toEqual({ kind: "upgrade_blocked", version: "v2", build: 2, candidateId: undefined });
+    expect(hubNoticeKey(legacyBlocked)).toBe("upgradeBlocked:2");
+    expect(hubNotice(hub({
+      can_update: false,
+      latest: newer,
+      upgrade: { epoch: EPOCH, revision: 4, attempt: { id: ATTEMPT, phase: "recovery_blocked" } },
+    }))?.kind).toBe("upgrade_blocked");
+
+    // Bad releases stay hidden; Docker channel stays new_image.
+    expect(hubNotice(hub({ ...blocked, latest: { ...newer, bad: true } }))).toBeNull();
+    expect(hubNotice(hub({ ...blocked, channel: "docker" }))?.kind).toBe("new_image");
+  });
+
   it("preserves authorized confirm_client_compat and affected_clients across matching redacted pushes and drops them when risk/counts change", () => {
     const EPOCH = hubUpgradeEpoch("1".repeat(32));
     const CANDIDATE = hubUpgradeCandidateID("2".repeat(32));
@@ -232,6 +389,30 @@ describe("hub notice", () => {
         risk: "client_compat_warning",
         newly_incompatible_count: 1,
         previously_incompatible_count: 0,
+      },
+    }))).toBeNull();
+    expect(hubNotice(hub({
+      hide_update_notice: true,
+      auto: false,
+      can_update: true,
+      latest: newer,
+      upgrade: {
+        epoch: EPOCH,
+        revision: 3,
+        candidate_id: CANDIDATE,
+        risk: "client_compat_warning",
+        newly_incompatible_count: 1,
+      },
+    }))).toBeNull();
+    expect(hubNotice(hub({
+      hide_update_notice: true,
+      can_update: false,
+      latest: newer,
+      upgrade: {
+        epoch: EPOCH,
+        revision: 4,
+        candidate_id: CANDIDATE,
+        risk: "hard_block",
       },
     }))).toBeNull();
 

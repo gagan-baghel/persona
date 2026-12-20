@@ -35,6 +35,14 @@ func TestToolNodeContextBounds(t *testing.T) {
 	}
 }
 
+// Reading a large cold transcript can take materially longer than an ordinary session.items call; the bound must
+// leave room for the bounded tail parse instead of failing first at the old 20 s limit.
+func TestSessionItemsWaitAllowsLargeTranscriptRead(t *testing.T) {
+	if got := toolNodeWait[assistantwire.DeviceSessionItems]; got != 45*time.Second {
+		t.Fatalf("session.items wait = %s, want 45s", got)
+	}
+}
+
 // A test's own waits replace the default ones whole: a method they do not list is not bounded, and the bound's cause
 // is ErrNodeSilent.
 func TestBoundTakesTheTestsWaits(t *testing.T) {
@@ -61,16 +69,16 @@ func TestSilentErrorSaysTheWaitTheLastReportAndWhatItLeaves(t *testing.T) {
 		want       string
 	}{
 		{assistantwire.DeviceSessionSend, map[string]time.Duration{assistantwire.DeviceSessionSend: 90 * time.Second}, -1,
-			"the node on Mac mini did not answer within 90s (no report from it is known): it is not known whether it " +
+			"the node on alpha-box did not answer within 90s (no report from it is known): it is not known whether it " +
 				"was done. The computer may be asleep or its node stuck; go on without it or try again later"},
 		{assistantwire.DeviceSessionItems, nil, 3 * time.Hour,
-			"the node on Mac mini did not answer within 20s (its last report was 3 h ago): the transcript could not be " +
+			"the node on alpha-box did not answer within 45s (its last report was 3 h ago): the transcript could not be " +
 				"read. The computer may be asleep or its node stuck; go on without it or try again later"},
 		{"session.close", map[string]time.Duration{}, 5 * time.Minute,
-			"the node on Mac mini did not answer within 0s (its last report was 5 min ago): it is not known whether it " +
+			"the node on alpha-box did not answer within 0s (its last report was 5 min ago): it is not known whether it " +
 				"was done. The computer may be asleep or its node stuck; go on without it or try again later"},
 	} {
-		err := NewSilentError(context.DeadlineExceeded, "Mac mini", tc.method, tc.waits, tc.lastReport)
+		err := NewSilentError(context.DeadlineExceeded, "alpha-box", tc.method, tc.waits, tc.lastReport)
 		if got := err.Error(); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.method, got, tc.want)
 		}

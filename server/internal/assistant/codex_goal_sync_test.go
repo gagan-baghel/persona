@@ -133,6 +133,12 @@ func TestCodexGoalWakeRetriesTransientFailureAndStopsAtThree(t *testing.T) {
 	if got := len(d2.Calls()); got != 3 || reports != 1 {
 		t.Fatalf("attempts=%d reports=%d, want 3 and 1", got, reports)
 	}
+	// A session its to-do let go of after the first attempt (an engine switch moved the link, #34362; here at the failure's log line) is not asked again, and nothing is reported.
+	s3, d3 := newGoalSyncService()
+	d3.Fail, s3.todos.todos, s3.goalSyncReportFailure, s3.logf = true, map[string]*Todo{task.ID: &task}, s2.goalSyncReportFailure, func(string, ...any) { task.Agents[0].ReleasedAt = new(time.Time) }
+	if _, err := s3.resumeCodexGoalForWake(context.Background(), task, ref, params); err != nil || len(d3.Calls()) != 1 || reports != 1 {
+		t.Fatalf("released link: err=%v attempts=%d reports=%d, want one quiet attempt", err, len(d3.Calls()), reports)
+	}
 }
 
 func TestTaskReviewParkPausesAndAgentWakeResumesGoal(t *testing.T) {
@@ -198,8 +204,9 @@ func TestCodexGoalSyncTerminalFailureSuppressedAcrossRestart(t *testing.T) {
 		t.Fatalf("terminal failure reported %d times in first process, want 1", reports)
 	}
 	doc := storedTerminalDoc(st)
-	rec, ok := doc["box\x00thread-1"]
-	if !ok || rec["code"] != string(assistantwire.GoalSyncErrorTerminalFinished) || rec["alerted"] != true {
+	key := codexgoal.Key("box", firstRow.SessionID)
+	rec, ok := doc[key]
+	if strings.ContainsRune(key, 0) || !ok || rec["code"] != string(assistantwire.GoalSyncErrorTerminalFinished) || rec["alerted"] != true {
 		t.Fatalf("terminal suppression doc = %+v ok=%v", doc, ok)
 	}
 
@@ -222,7 +229,7 @@ func TestCodexGoalSyncTerminalFailureSuppressedAcrossRestart(t *testing.T) {
 	if got := len(d.Calls()); got != 2 {
 		t.Fatalf("reopened session sent %d calls total, want 2", got)
 	}
-	if _, ok := storedTerminalDoc(st)["box\x00thread-1"]; ok {
+	if len(storedTerminalDoc(st)) != 0 {
 		t.Fatal("successful probe did not clear terminal suppression")
 	}
 }

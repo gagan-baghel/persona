@@ -50,3 +50,31 @@ func TestPutSessionProcessPolicies(t *testing.T) {
 		t.Fatal("confirm policy missing")
 	}
 }
+
+// follows_setting keys the node's process: every send into an existing conversation attests it, true or false, as does
+// a supervisor's first start; any other start keeps what it put.
+func TestPutSendProcessPolicies(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		id         string
+		supervisor bool
+		given      map[string]any
+		want       any // follows_setting; nil: not set
+	}{
+		{"lead relay", "lead", true, map[string]any{}, true},
+		{"side relay overrides a caller", "side", false, map[string]any{"follows_setting": true}, false},
+		{"lead start", "", true, map[string]any{}, true},
+		{"ordinary start keeps its own", "", false, map[string]any{"follows_setting": true}, true},
+		{"ordinary start", "", false, map[string]any{}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			PutSendProcessPolicies(c.id, true, false, c.supervisor, c.given)
+			if got := c.given["follows_setting"]; got != c.want {
+				t.Fatalf("follows_setting = %v, want %v (%v)", got, c.want, c.given)
+			}
+			if c.given["claude_interactive"] != true || c.given["tui_submit_confirm"] != false {
+				t.Fatalf("interactive policies not attached: %v", c.given)
+			}
+		})
+	}
+}

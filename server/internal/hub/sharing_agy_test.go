@@ -225,9 +225,7 @@ func TestShareAgyHubEndToEnd(t *testing.T) {
 		r.RemoteAddr = "127.0.0.1:12345"
 		r.Header.Set("Content-Type", "application/json")
 		if auth {
-			r.Header.Set("Authorization", "Bearer "+deviceToken)
-			r.Header.Set(ManagerHeader, devicesOwner)
-			r.Header.Set("Origin", "https://app.example.test")
+			r.Header = http.Header{"Authorization": {"Bearer " + deviceToken}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}, ManagerHeader: {devicesOwner}, "Origin": {"https://app.example.test"}}
 		}
 		w := httptest.NewRecorder()
 		routes.ServeHTTP(w, r)

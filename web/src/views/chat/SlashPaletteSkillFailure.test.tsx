@@ -5,8 +5,8 @@ import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { loadPages } from "../../lib/lazy-page";
 import { t } from "../../i18n";
 import type { ComposerCommand } from "../../lib/extension-prompts";
-import type { MentionSource } from "./ComposerPanel";
-import { Composer } from "./Composer";
+import type { MentionSource } from "../shell/chat/ComposerPanel";
+import { Composer } from "../shell/chat/Composer";
 
 const chunk = vi.hoisted(() => {
   let reject!: (error: Error) => void;

@@ -44,7 +44,7 @@ import { resetInboxViewMemoryForTests } from "../../lib/inbox-view-memory";
 import { settleRosterDefault } from "../../lib/manager-choice";
 import { closePanel, getPanel } from "../../lib/panel";
 import { initI18n, t } from "../../i18n";
-import { SidePanel } from "../SidePanel";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import { InboxDetail } from "./InboxDetail";
 
 settleRosterDefault();

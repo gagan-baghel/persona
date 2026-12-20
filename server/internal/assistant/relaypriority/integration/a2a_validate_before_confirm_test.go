@@ -209,9 +209,10 @@ func (*a2aSpyDevices) Canonical(id string) string { return id }
 func (*a2aSpyDevices) HeldMessages(string, i18n.Lang) map[string][]proto.UndeliveredMessage {
 	return nil
 }
-func (*a2aSpyDevices) ConnectedAt(string) time.Time { return time.Time{} }
-func (*a2aSpyDevices) Watched(string, string) bool  { return false }
-func (d *a2aSpyDevices) Has(id string) bool         { _, ok := d.Summary(id); return ok }
+func (*a2aSpyDevices) ConnectedAt(string) time.Time       { return time.Time{} }
+func (*a2aSpyDevices) Shown(string) (devices.Shown, bool) { return devices.Shown{}, false }
+func (*a2aSpyDevices) Watched(string, string) bool        { return false }
+func (d *a2aSpyDevices) Has(id string) bool               { _, ok := d.Summary(id); return ok }
 func (d *a2aSpyDevices) List() []devices.Summary {
 	d.hub.mu.Lock()
 	defer d.hub.mu.Unlock()

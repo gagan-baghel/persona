@@ -1,7 +1,7 @@
 // Package reqbody decodes the JSON bodies of the assistant's HTTP routes: within a size limit, as encoding/json's
 // Decoder does, and, for a body the hub relayed (already in memory), where it is instead of through another copy. It
 // holds no state; the assistant's root package serves the routes and calls it (docs/server/architecture.md "The
-// assistant root package").
+// assistant root package"), and the recording module calls it directly for its large uploads.
 //
 //persona:layer library
 package reqbody

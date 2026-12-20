@@ -47,10 +47,10 @@ func TestNonNativeAuthFailureExpires(t *testing.T) {
 
 func TestWithDeferUnhealthyWhen(t *testing.T) {
 	base := context.Background()
-	if deferUnhealthy(base) || deferUnhealthy(WithDeferUnhealthyWhen(base, false)) {
-		t.Fatal("deferUnhealthy should be false by default and when disabled")
+	if deferUnhealthyPolicy(base).active() || deferUnhealthyPolicy(WithDeferUnhealthyWhen(base, false)).active() {
+		t.Fatal("deferUnhealthyPolicy should be inactive by default and when disabled")
 	}
-	if !deferUnhealthy(WithDeferUnhealthyWhen(base, true)) {
-		t.Fatal("deferUnhealthy should be true when enabled")
+	if !deferUnhealthyPolicy(WithDeferUnhealthyWhen(base, true)).active() {
+		t.Fatal("deferUnhealthyPolicy should be active when enabled")
 	}
 }

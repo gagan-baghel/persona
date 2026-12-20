@@ -6,7 +6,7 @@ import { displayInteractionTitle, resolveInteractionFallbackTitle } from "../../
 import { useStore } from "../../lib/store";
 import type { Interaction, Item } from "../../lib/types";
 import { Dialog, IconButton } from "../../ui/atoms";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
 
 export function DecisionSourceDialog({ open, card, onClose }: { open: boolean; card: Interaction; onClose: () => void }) {
   const findSource = useCallback((items: readonly Item[]) => decisionSource(card, items, true), [card]);

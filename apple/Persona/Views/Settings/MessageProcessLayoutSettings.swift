@@ -107,9 +107,14 @@ struct MessageProcessLayoutSettings: View {
     }
 }
 
-private extension MessageProcessBlock {
+extension MessageProcessBlock {
+    // Internal (not private) so PersonaTests can pin the exhaustive title mapping; a new case must gain a title or
+    // the iOS build's switch exhaustiveness check fails first.
     var title: LocalizedStringResource {
         switch self {
+        // Reuses the existing trilingual "Background activity" catalog key (#36203); the exhaustive branch keeps
+        // the iOS Settings build green and the title-mapping test pins every case.
+        case .backgroundActivity: "Background activity"
         case .thinking: "Thinking Process"
         case .workSteps: "Work Steps"
         case .answer: "Assistant Reply"

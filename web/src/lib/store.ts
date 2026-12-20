@@ -1,4 +1,4 @@
-import { refreshAgentsDisplay, resetAgentsDisplay } from "./agents-display";
+import { onQuietSettingsSaved, refreshAgentsDisplay, resetAgentsDisplay } from "./agents-display";
 import { setPublishedImageLimits } from "./image-limits";
 import { forgetSentHistory } from "./send-history";
 import { availableConversation, clearConversationDeletions, conversationDeleted, conversationKeyDeleted, deletedConversation, hasDeletedConversations, rememberConversationDeleted } from "./conversation-deleted";
@@ -44,14 +44,14 @@ import { nextLaunchExpiry, registerLaunchRowObserver, settledLaunches } from "./
 import type { AgentLaunch } from "./new-agent";
 import { isClosedForHistory, isSpacesSupported, makeSessionLookup, TODO_LIST_CLOSED_LIMIT, type SessionLookup, type Todo } from "./todos";
 import { HANDOFF_TODO_LEGACY_GRACE_MS } from "./handoff-todo-sync";
-import { releaseAttachments } from "./attachments";
+import { releaseAttachments } from "./attachment-reads";
 import { dropElicitationDraft } from "./elicitation-drafts";
 import type { OutboxEntry } from "./outbox";
 import { NO_LINK, RESTARTING_MS, type ConnLink } from "./connection";
 import { unreachable } from "./shell";
 import { setOfflineProbe } from "./feedback";
 import { isExternalDirection, readDirectionTree } from "./direction-names";
-import { heldChatCount, rowBelongsToAssistant, unlistedConversations } from "./conversation-origins";
+import { heldChatCount, rowBelongsToAssistant, unlistedConversations } from "./conversation-origin-reads";
 import { directionTreeAwaitsHello } from "./direction-tree";
 import { configureMessageFeedback, resetMessageFeedback } from "./message-send";
 import { afterEvent, afterHello, graceUntil, isResumed, NO_CURSOR, refusedDelay, RESTART_FAST_MS, retryDelay, shownConn, wsQuery, type Drop, type EventCursor } from "./reconnect";
@@ -1350,7 +1350,7 @@ export function onHello(f: () => void): () => void {
 }
 
 // The assistant's live updates about the page itself rather than one conversation: only the shown manager's count.
-const PAGE_EVENTS = new Set(["assistant_schedule", "assistant_saved_prompts", "assistant_starred"]);
+const PAGE_EVENTS = new Set(["assistant_schedule", "assistant_notifications", "assistant_saved_prompts", "assistant_starred"]);
 
 function applyCountsView(event: CountsViewEvent) {
   const countsViews = reduceCountsViews(state.countsViews, event);
@@ -2530,7 +2530,13 @@ let pushedHidden = false; // only a failed hidden import; the loaded loop owns i
 let resetPushedTodos: () => void = () => {};
 
 export function todosPushed() {
+  // Detach in-flight reads on both prefixes. The /todos invalidation covers the list backbone; the /tasks one covers
+  // every migrated and upcoming Core twin GET (deliverables, pipeline, decisions, timeline, reports, handoffs, …).
+  // Without it a push that lands while a /tasks sub-resource GET is dedupe-shared can reuse the hub's 409 from the
+  // changed updated_at and swallow the refresh (#34522 ARK P2). Deleting the entry lets the next read open a fresh
+  // request; the old request is not aborted here, so its own waiter still gets its answer.
   invalidateInFlightGets("/todos");
+  invalidateInFlightGets("/tasks");
   const epoch = pushedEpoch;
   void import("./todo-pushes").catch(() => null).then((m) => {
     if (epoch !== pushedEpoch) return;
@@ -2658,9 +2664,11 @@ export function patchAssistant(patch: Partial<Omit<AssistantInfo, "conversations
   }
   // A Labs receipt can be newer than the last profile response.
   const merged = { ...a, ...(state.labsSeen && { labs_seen: state.labsSeen }), ...patch };
+  const bgSeen = mergeBgSeen(merged.manager || shownManager(), merged.background_seen);
   const pinned_conversations = filterOrdinaryPins(normalizeConversationPins(merged.pinned_conversations), merged);
   const assistant = {
     ...merged,
+    ...(bgSeen ? { background_seen: bgSeen } : {}),
     ...(pinned_conversations !== undefined ? { pinned_conversations } : {}),
   };
   cacheAssistant(assistant.manager || cacheKey(), assistant);
@@ -2668,6 +2676,29 @@ export function patchAssistant(patch: Partial<Omit<AssistantInfo, "conversations
 }
 
 const labsSeenByManager = new Map<string, string[]>();
+type BgSeen = AssistantInfo["background_seen"];
+let bgSeenMerge: ((manager: string, next?: BgSeen) => BgSeen) | undefined;
+let bgSeenReset: (() => void) | undefined;
+const mergeBgSeen = (manager: string, next?: BgSeen): BgSeen => bgSeenMerge?.(manager, next) ?? next;
+
+export function setBackgroundSeenMerger(merge: (manager: string, next?: BgSeen) => BgSeen, clear: () => void) {
+  bgSeenMerge = merge;
+  bgSeenReset = clear;
+  for (const [k, info] of assistantByManager) if (info.background_seen) merge(info.manager || k, info.background_seen);
+  if (state.assistant?.background_seen) merge(state.assistant.manager || shownManager(), state.assistant.background_seen);
+}
+
+export function applyBackgroundSeen(manager: string, update: (current?: BgSeen) => BgSeen) {
+  const a = state.assistant, activeMgr = a?.manager || shownManager(), active = Boolean(a && (!manager || activeMgr === manager));
+  const key = manager || activeMgr, cached = assistantByManager.get(key);
+  const next = update(active ? a?.background_seen : cached?.background_seen);
+  if (!next) return;
+  if (cached && cached.background_seen !== next) assistantByManager.set(key, { ...cached, background_seen: next });
+  if (!active || !a || a.background_seen === next) return;
+  const assistant = { ...a, background_seen: next };
+  cacheAssistant(assistant.manager || cacheKey(), assistant);
+  set({ assistant });
+}
 
 // A GET started before a receipt or a replayed event can carry a smaller set.
 function keepLabsSeen(manager: string, ids: string[]): string[] {
@@ -2699,10 +2730,13 @@ function showAssistant(assistant: AssistantInfo | null, fetched = false, read?: 
   if (shownAssistantRead && shownAssistantRead !== read) shownAssistantRead.view = state.assistant ?? undefined;
   if (read) read.view = undefined;
   shownAssistantRead = read;
-  const labsSeen = assistant?.labs_seen
-    ? keepLabsSeen(assistant.manager || shownManager(), assistant.labs_seen)
+  const mgr = assistant?.manager || shownManager();
+  const bgSeen = assistant ? mergeBgSeen(mgr, assistant.background_seen) : undefined;
+  const shown = assistant && bgSeen && assistant.background_seen !== bgSeen ? { ...assistant, background_seen: bgSeen } : assistant;
+  const labsSeen = shown?.labs_seen
+    ? keepLabsSeen(mgr, shown.labs_seen)
     : fetched ? null : undefined;
-  set({ assistant, assistantError: null, labsSeen });
+  set({ assistant: shown, assistantError: null, labsSeen });
 }
 
 /** A different default owns every no-header answer still on its way. Retire those reads and ask once for the new one. */
@@ -2812,6 +2846,8 @@ async function readAssistant(from: string, coalesce: boolean, reconcile?: Assist
     // Older profiles can omit the owner. The response still belongs to the manager we requested.
     if (!assistant.manager && manager) assistant.manager = manager;
     if (assistant.labs_seen) assistant.labs_seen = keepLabsSeen(manager || shownManager(), assistant.labs_seen);
+    const bgSeen = mergeBgSeen(manager || shownManager(), assistant.background_seen);
+    if (bgSeen) assistant.background_seen = bgSeen;
     defaultAssistantRetry = "";
     const scope = feedCacheScope();
     const cached = readFeedCache(scope);
@@ -2905,7 +2941,9 @@ export function markSeenLocally(mid: string, sid: string, manual = false) {
   // Manual mark as read (#7356): looking is not reading, only markRead is
   if (!manual && manualRead()) return;
   const s = getSession(mid, sid);
-  if (!s || !markSingleSeen(s, undefined, manual)) send({ type: "seen", machine_id: mid, session_id: sid, ...(manual ? { manual: true } : {}) });
+  if (s && markSingleSeen(s, undefined, manual)) return;
+  if (!s && !manual) return;
+  send({ type: "seen", machine_id: mid, session_id: sid, ...(manual ? { manual: true } : {}), ...(s?.updated_at ? { observed_at: s.updated_at } : {}) });
 }
 
 /** `manual`: the user's own Mark as read, which counts while Manual mark as read is on (#7356). */
@@ -2930,6 +2968,8 @@ function markSingleSeen(s: Session, updatedDetail?: Session, manual = false): bo
 export function markRead(mid: string, sid: string) {
   markSeenLocally(mid, sid, true);
 }
+
+onQuietSettingsSaved(() => { void refresh(); if (supportsPagedAgents(state.features)) runtimeAgents.invalidate(); });
 
 // The switch turned on: what this page marked by looking, and the hub may not have recorded yet, no longer holds its
 // rows seen (the hub ignores such a mark now). Turned off: the chats on screen are seen, as opening them would.
@@ -3009,15 +3049,24 @@ if (typeof document !== "undefined") {
 /** Over the socket while it is open, else over HTTP, which answers. Returns the mark as it was sent. */
 function deliverSeen(mid: string, sid: string, mark: SeenMark, overHTTP = false): SeenMark {
   const at = Date.now();
+  const payload = { ...(mark.manual ? { manual: true } : {}), ...(mark.observedAt ? { observed_at: mark.observedAt } : {}) };
   if (!overHTTP && isOpen()) {
-    send({ type: "seen", machine_id: mid, session_id: sid, ...(mark.manual ? { manual: true } : {}) });
+    send({ type: "seen", machine_id: mid, session_id: sid, ...payload });
     return { ...mark, sentAt: at, route: "socket", answered: false };
   }
   const id = runtimeIdentity({ machine_id: mid, session_id: sid } as Session);
-  void api(`${sessionPath(mid, sid)}/seen`, { method: "POST", ...(mark.manual ? { json: { manual: true } } : {}) }).then(
-    () => {
+  void api<{ ok?: boolean; recorded?: boolean }>(`${sessionPath(mid, sid)}/seen`, { method: "POST", ...(Object.keys(payload).length ? { json: payload } : {}) }).then(
+    (res) => {
       const m = state.seen[id];
-      if (m && m.sentAt === at) set({ seen: { ...state.seen, [id]: { ...m, answered: true } } });
+      if (!m || m.sentAt !== at) return;
+      if (res?.recorded === false) {
+        const seen = { ...state.seen };
+        delete seen[id];
+        set({ seen });
+        void refresh();
+        return;
+      }
+      set({ seen: { ...state.seen, [id]: { ...m, answered: true } } });
     },
     () => {}, // waits for the socket to come back (hello)
   );
@@ -3087,6 +3136,7 @@ export function reset() {
   shownProfileOwner = undefined;
   assistantByManager.clear();
   labsSeenByManager.clear();
+  bgSeenReset?.();
   restoredAssistant = null;
   defaultAssistantRetry = "";
   // and so do the pins and mutes of a refresh() or a failed save still on its way

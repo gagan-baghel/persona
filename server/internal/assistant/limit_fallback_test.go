@@ -141,7 +141,84 @@ func limitFallbackBatches(state convswitch.ConversationSwitchState) (fallbacks, 
 	}
 	return fallbacks, restores
 }
-
+func wantLeaderDown(t *testing.T, s *Service, id string, want bool) {
+	if _, ok := s.supervise.pending[sigLeaderDown+"@server/"+id]; ok != want {
+		t.Fatalf("leader_down %s present=%v want %v", id, ok, want)
+	}
+}
+func TestLimitFallbackLeaderDownWiring(t *testing.T) {
+	ctx := context.Background()
+	reset := time.Now().Add(2 * time.Hour)
+	rig := func() *conversationSwitchTestRig { r, _ := newLimitFallbackRig(t); r.s.stopSuperviseTimers(); return r }
+	t.Run("off once and repeated settles collapse", func(t *testing.T) {
+		r := rig()
+		setSettings(t, r.s, func(c *Settings) { c.LimitFallbacks, c.LimitFallbacksOff = nil, true })
+		limitRow(r, "lead-chat", usageLimitTurn(reset))
+		for range 3 {
+			r.s.limitFallbackTurnSettled(ctx, "server", "lead-chat")
+		}
+		wantLeaderDown(t, r.s, "lead-chat", true)
+		flushSuperviseDigest(t, ctx, r.s) // deliver and mark the key sent
+		for range 3 {
+			r.s.limitFallbackTurnSettled(ctx, "server", "lead-chat") // same failed turn, no clean recovery
+		}
+		wantLeaderDown(t, r.s, "lead-chat", false)
+	})
+	t.Run("no eligible backup notifies", func(t *testing.T) {
+		r := rig()
+		setLimitHealth(r.s, "backup", time.Now().Add(time.Hour))
+		limitRow(r, "lead-chat", usageLimitTurn(reset))
+		r.s.limitFallbackTurnSettled(ctx, "server", "lead-chat")
+		wantLeaderDown(t, r.s, "lead-chat", true)
+	})
+	t.Run("backup takes over or also fails stays silent", func(t *testing.T) {
+		r := rig()
+		limitRow(r, "lead-chat", usageLimitTurn(reset))
+		r.s.limitFallbackTurnSettled(ctx, "server", "lead-chat")
+		bs, _ := limitFallbackBatches(limitFallbackState(t, r.s))
+		wantLeaderDown(t, r.s, "lead-chat", false)
+		conversationSwitchTestDrive(t, r.s, bs[0].ID, map[string]string{"lead-chat": convswitch.Switched})
+		limitRow(r, "lead-chat", func(row *proto.Session) { row.Launcher = "backup"; row.UpdatedAt = time.Now() })
+		r.s.limitFallbackTurnSettled(ctx, "server", "lead-chat")
+		wantLeaderDown(t, r.s, "lead-chat", false) // backup-also-down notice paused: no Session failure record id yet
+	})
+	t.Run("queued switch refused after submit notifies", func(t *testing.T) {
+		r := rig()
+		limitRow(r, "lead-chat", usageLimitTurn(reset))
+		limitRow(r, "lead-chat", func(row *proto.Session) { row.Background = []proto.BackgroundTask{{ID: "shell-1", Kind: "shell"}} })
+		r.s.limitFallbackTurnSettled(ctx, "server", "lead-chat")
+		setLimitHealth(r.s, "backup", time.Now().Add(time.Hour))
+		limitRow(r, "lead-chat", func(row *proto.Session) { row.Background = nil })
+		conversationSwitchTestStatus(t, r.s, limitFallbackState(t, r.s).Batches[0].ID)
+		for range 3 {
+			r.s.limitFallbackTurnSettled(ctx, "server", "lead-chat")
+		}
+		wantLeaderDown(t, r.s, "lead-chat", true)
+	})
+	t.Run("main chat is not a leader", func(t *testing.T) {
+		r := rig()
+		setSettings(t, r.s, func(c *Settings) { c.LimitFallbacks, c.LimitFallbacksOff = nil, true })
+		limitRow(r, "main-chat", usageLimitTurn(reset))
+		r.s.limitFallbackTurnSettled(ctx, "server", "main-chat")
+		wantLeaderDown(t, r.s, "main-chat", false)
+	})
+	t.Run("resetless 503 re-arms after clean recovery (Q2)", func(t *testing.T) {
+		r := rig()
+		setSettings(t, r.s, func(c *Settings) { c.LimitFallbacks, c.LimitFallbacksOff = nil, true })
+		r.s.superviseTimes = superviseTimings{gather: time.Nanosecond, every: time.Nanosecond, urgent: time.Nanosecond}
+		gw := func() {
+			limitRow(r, "lead-chat", gatewayFailureTurn(time.Now(), "503"))
+			row, _ := r.s.session(ctx, "server", "lead-chat")
+			r.s.tryGatewayFallback(ctx, "server", row)
+		}
+		gw()
+		r.s.sendDigest(ctx)
+		limitRow(r, "lead-chat", func(row *proto.Session) { row.TurnError = "" })
+		r.s.limitFallbackTurnSettled(ctx, "server", "lead-chat")
+		gw()
+		wantLeaderDown(t, r.s, "lead-chat", true)
+	})
+}
 func TestLimitFallbackMovesMainToABackupAndBack(t *testing.T) {
 	r, sends := newLimitFallbackRig(t)
 	ctx := context.Background()
@@ -482,83 +559,6 @@ func TestLimitFallbackOwnerInputWins(t *testing.T) {
 	conversationSwitchTestDrive(t, r.s, b.ID, map[string]string{id: convswitch.Switched})
 	if got := sends.to("prepared-chat-1"); len(got) != 1 || got[0]["client_msg_id"] != "owner" || !strings.Contains(fmt.Sprint(got[0]["text"]), "<persona-context") {
 		t.Fatalf("expected only the owner's first input with the handoff, got %d sends", len(got))
-	}
-}
-
-type limitFallbackAcceptedStore struct {
-	logicalSwitchStore
-	operation *db.ConversationSwitch
-}
-
-func (s limitFallbackAcceptedStore) ConversationSwitch(context.Context, string, string, string) (*db.ConversationSwitch, error) {
-	return s.operation, nil
-}
-
-func TestLimitFallbackReturnCooldown(t *testing.T) {
-	ctx := context.Background()
-	accepted := time.Date(2026, time.January, 1, 10, 0, 0, 0, time.UTC)
-	current := models.ConversationExecution{Machine: "server", Launcher: "sub"}
-	restored := convswitch.ConversationSwitchItem{
-		Machine: "server", ConversationID: "main-chat", ExpectedEpoch: 5,
-		Target: current, OperationID: "return-operation", Outcome: convswitch.Switched,
-	}
-	next := convswitch.ConversationSwitchItem{Machine: "server", ConversationID: "main-chat", ExpectedEpoch: 6, Before: current}
-	for _, tc := range []struct {
-		name    string
-		prior   int
-		elapsed time.Duration
-		change  func(*convswitch.ConversationSwitchItem, *convswitch.ConversationSwitchBatch, *db.ConversationSwitch)
-		want    int
-		wait    time.Duration
-	}{
-		{name: "first repeat", elapsed: 3 * time.Minute, want: 1, wait: time.Hour},
-		{name: "second repeat after a restart", prior: 1, elapsed: time.Minute, want: 2, wait: 2 * time.Hour},
-		{name: "third repeat", prior: 2, elapsed: time.Minute, want: 3, wait: 4 * time.Hour},
-		{name: "six hour ceiling", prior: 4, elapsed: time.Minute, want: 4, wait: 6 * time.Hour},
-		{name: "hour on original launcher resets count", prior: 3, elapsed: time.Hour},
-		{name: "clock before the operation", prior: 3, elapsed: -time.Minute},
-		{name: "new owner choice retired that activation", prior: 1, elapsed: time.Minute, change: func(next *convswitch.ConversationSwitchItem, _ *convswitch.ConversationSwitchBatch, _ *db.ConversationSwitch) {
-			next.ExpectedEpoch++
-		}},
-		{name: "other launcher", prior: 1, elapsed: time.Minute, change: func(next *convswitch.ConversationSwitchItem, _ *convswitch.ConversationSwitchBatch, _ *db.ConversationSwitch) {
-			next.Before.Launcher = "another"
-		}},
-		{name: "manual restore", prior: 1, elapsed: time.Minute, change: func(_ *convswitch.ConversationSwitchItem, restore *convswitch.ConversationSwitchBatch, _ *db.ConversationSwitch) {
-			restore.FirstTurn = false
-		}},
-		{name: "without first delivery", prior: 1, elapsed: time.Minute, change: func(_ *convswitch.ConversationSwitchItem, _ *convswitch.ConversationSwitchBatch, op *db.ConversationSwitch) {
-			op.Phase = "active"
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			fallback := convswitch.ConversationSwitchBatch{ID: "fallback", Fallback: &convswitch.ConversationSwitchFallback{
-				Done: true, RestoreBatch: "restore", ReturnRepeats: tc.prior,
-			}}
-			restore := convswitch.ConversationSwitchBatch{ID: "restore", RestoreOf: fallback.ID, FirstTurn: true,
-				CreatedAt: accepted.Add(-90 * time.Minute), Items: []convswitch.ConversationSwitchItem{restored}}
-			item, operation := next, db.ConversationSwitch{Phase: "accepted", UpdatedAt: accepted}
-			if tc.change != nil {
-				tc.change(&item, &restore, &operation)
-			}
-			// Reload the same JSON the manager keeps in its settings through a restart.
-			raw, err := json.Marshal(convswitch.ConversationSwitchState{Batches: []convswitch.ConversationSwitchBatch{fallback, restore}})
-			mustDo(t, err)
-			var state convswitch.ConversationSwitchState
-			mustDo(t, json.Unmarshal(raw, &state))
-			now := accepted.Add(tc.elapsed)
-			got := limitFallbackReturnRepeats(ctx, limitFallbackAcceptedStore{operation: &operation}, state, item, now)
-			if got != tc.want {
-				t.Fatalf("repeats = %d, want %d", got, tc.want)
-			}
-			reset := now.Add(time.Hour)
-			wait := limitFallbackReturnAt(reset, now, got).Sub(reset)
-			if tc.wait != 0 && wait != tc.wait {
-				t.Fatalf("wait = %v, want %v", wait, tc.wait)
-			}
-			if tc.wait == 0 && (wait < limitContinueAfter || wait >= limitContinueAfter+limitContinueSpread) {
-				t.Fatalf("ordinary return wait = %v", wait)
-			}
-		})
 	}
 }
 

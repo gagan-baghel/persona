@@ -37,6 +37,18 @@ type UserUpdate struct {
 	Milestone  *MilestoneEdit `json:"milestone,omitempty"`
 	// Unmerge (projects): undo the merge that folded this project into another (Unmerge); nothing else applies.
 	Unmerge bool `json:"unmerge,omitempty"`
+	// Refresh (projects): rewrite the summary at the next round, ahead of the rewrite cooldown (pacing.go). Only the
+	// user's own paths send it; the background writers' news waits for the cooldown.
+	Refresh bool `json:"refresh,omitempty"`
+	// NotOwner: the update comes through a path the owner lets others use (an extension's token on the HTTP API, a
+	// conversation that writes to other people) rather than from the owner or the assistant. It may not ask for a
+	// rewrite now (ErrNotOwner), and a merge or unmerge it makes only marks the projects: their rewrite waits for the
+	// cooldown, as an automatic change's does. Not in the JSON: the caller sets it.
+	NotOwner bool `json:"-"`
+	// SensitiveCategories carries sensitive information categories detected by the caller's policy check (not on the
+	// wire). ApplyUser merges them into the add-only Tagging.SensitiveCategories field (separate from user-editable
+	// Tags), and for items (docs, meetings, events) maintains Sensitive=true and monotonic fail-closed Category.
+	SensitiveCategories []string `json:"-"`
 	// LockLists: a list a removal takes a link out of is locked whole too, on both entries, so automatic organizing
 	// changes nothing in it (locked_fields); false keeps out only the removed links (exclude.go). Unset: as lock says,
 	// what a removal did before exclusions, so a client that does not send it gets what it asked for.
@@ -63,6 +75,9 @@ func (e *Engine) ApplyUser(kind, id string, u UserUpdate) (string, error) {
 	}
 	if e.Store.ReadOnly() {
 		return "", ErrReadOnly
+	}
+	if u.Refresh && u.NotOwner {
+		return "", ErrNotOwner
 	}
 	e.Store.applyMu.Lock()
 	defer e.Store.applyMu.Unlock()
@@ -100,7 +115,7 @@ func (e *Engine) applyUserLocked(kind, id string, u UserUpdate) (string, error) 
 	if u.hasTreeEdit() {
 		return "", &TreeError{Code: CodeParentWithMerge}
 	}
-	return e.unmergeLocked(id)
+	return e.unmergeLocked(id, !u.NotOwner)
 }
 
 // Unmerge undoes, as the user, the merge that folded the project id names (its slug, or its name) into another
@@ -111,15 +126,17 @@ func (e *Engine) Unmerge(id string) (string, error) {
 	}
 	e.Store.applyMu.Lock()
 	defer e.Store.applyMu.Unlock()
-	return e.unmergeLocked(id)
+	return e.unmergeLocked(id, true)
 }
 
-func (e *Engine) unmergeLocked(id string) (string, error) {
+// unmergeLocked unmerges the project id names; ask: the owner asked for it, so both summaries are rewritten at the next
+// round rather than after their cooldown (UserUpdate.NotOwner).
+func (e *Engine) unmergeLocked(id string, ask bool) (string, error) {
 	p := e.mergedProject(id)
 	if p == nil {
 		return "", fmt.Errorf("%s: %w", id, ErrNotFound)
 	}
-	return p.Slug, e.unmergeProject(p)
+	return p.Slug, e.unmergeProject(p, ask)
 }
 
 // mergedProject is the project id names for an unmerge: the one with that slug, else the most recently merged one
@@ -155,7 +172,7 @@ func (e *Engine) mergedProject(id string) *Project {
 // Either way drop's lines leave the kept project's timeline (drop's own still has them), both projects are marked
 // dirty so their profiles (goal, kind, status, tags) are rewritten from what each now has, and dedupe never merges
 // the pair again. What another project still merged into the kept one brought it too stays: that merge still holds.
-func (e *Engine) unmergeProject(drop *Project) error {
+func (e *Engine) unmergeProject(drop *Project, ask bool) error {
 	if drop.Live() {
 		return fmt.Errorf("%s is not merged", drop.Slug)
 	}
@@ -243,7 +260,8 @@ func (e *Engine) unmergeProject(drop *Project) error {
 		if err := e.unmergeLogs(keep.Slug, drop.Slug, siblings); err != nil {
 			return err
 		}
-		keep.Dirty, keep.Updated = true, now
+		keep.Updated = now
+		keep.changed(ask) // the owner's own change: both projects' summaries are rewritten at the next round
 		if err := e.Store.putEntity(KindProject, keep.Slug, keep, &keep.Tagging, true); err != nil {
 			return err
 		}
@@ -269,7 +287,8 @@ func (e *Engine) unmergeProject(drop *Project) error {
 	if rec != nil && rec.Status != "" && rec.Status != "merged" {
 		drop.Status = rec.Status
 	}
-	drop.MergedInto, drop.Merge, drop.Dirty, drop.Updated = "", nil, true, now
+	drop.MergedInto, drop.Merge, drop.Updated = "", nil, now
+	drop.changed(ask)
 	if err := e.Store.putEntity(KindProject, drop.Slug, drop, &drop.Tagging, true); err != nil {
 		return err
 	}

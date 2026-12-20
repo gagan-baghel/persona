@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -44,7 +45,7 @@ func (d *watchDeadlockDevices) CallNode(ctx context.Context, machine, method str
 	return d.wdHub.DeviceCall(ctx, assistant.DeviceCall{Device: machine, Method: method, Params: raw})
 }
 
-func setupWatchDeadlockEnv(t *testing.T) (*assistant.Service, *watchDeadlockHub, string, string) {
+func setupWatchDeadlockEnv(t *testing.T) (*assistant.Service, *watchDeadlockHub, *db.DB, *watchDeadlockDevices, string, string) {
 	t.Helper()
 	database := openIsolatedManagerDB(t)
 	ctx := t.Context()
@@ -84,7 +85,7 @@ func setupWatchDeadlockEnv(t *testing.T) (*assistant.Service, *watchDeadlockHub,
 		t.Fatalf("agent_send adopt: %v", err)
 	}
 	todoID := waitTodoIDIn(t, s)
-	return s, hub, todoID, sid
+	return s, hub, database, devs, todoID, sid
 }
 
 func waitTodoIDIn(t *testing.T, s *assistant.Service) string {
@@ -128,7 +129,7 @@ func TestWatchWakePendingReviewReconcilesFossilResumedAt(t *testing.T) {
 	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
 	t.Cleanup(restore)
 
-	s, hub, todoID, sid := setupWatchDeadlockEnv(t)
+	s, hub, database, devs, todoID, sid := setupWatchDeadlockEnv(t)
 	ctx := t.Context()
 	ref := assistant.SessionRef{MachineID: "box", SessionID: sid}
 
@@ -171,13 +172,35 @@ func TestWatchWakePendingReviewReconcilesFossilResumedAt(t *testing.T) {
 		t.Fatalf("watch park should retain marker: %+v", got.Supervision)
 	}
 
-	// The round is judged while parked. The transcript gains a fresh turn (the same round-1 fixture would be the already
-	// judged turn and would not stamp a judgment after the marker). The ledger records the judgment, but
-	// superviseJudged's watch-park early return keeps the fossil marker.
+	// The round is judged while parked via TurnEnded so the turn ledger records the round-2 judgment. #33873 now clears
+	// resumed_at on watch-park judgments, so re-seed the persisted fossil marker in the database (as left by pre-#33873
+	// builds or failed clears) and restart to verify pending_review recovery still reconciles it.
+	rowsBefore, err := database.ListTodoSupervision(ctx)
+	if err != nil || len(rowsBefore) != 1 || rowsBefore[0].ResumedAt == nil {
+		t.Fatalf("load parked supervision row: %+v %v", rowsBefore, err)
+	}
+	fossilResumed := *rowsBefore[0].ResumedAt
+	judgeBefore := hub.judgeCalls.Load()
 	hub.setItems(sid, closedCodexItems(time.Now().UTC(), "turn-2", "Round two verified.")...)
-	runDoneCheck(t, s, todoID)
+	s.TurnEnded(ctx, ref)
+	waitSettleUntil(t, "round 2 judged while watch-parked", 10*time.Second, func() bool {
+		return hub.judgeCalls.Load() > judgeBefore && readStaleTodo(t, s, todoID).Supervision.ResumedAt == nil
+	})
+	rowsAfter, err := database.ListTodoSupervision(ctx)
+	if err != nil || len(rowsAfter) != 1 {
+		t.Fatalf("reload supervision row: %+v %v", rowsAfter, err)
+	}
+	rowsAfter[0].ResumedAt = &fossilResumed
+	if err := database.PutTodoSupervision(ctx, rowsAfter[0]); err != nil {
+		t.Fatalf("seed fossil resumed_at: %v", err)
+	}
+	s.Close()
+	s = assistant.New(assistant.Options{
+		Hub: hub, Devices: devs, Store: func() assistant.Store { return database }, Logf: safeTestLogf(t),
+	})
+	t.Cleanup(s.Close)
 	if got := readStaleTodo(t, s, todoID); got.Supervision.ResumedAt == nil {
-		t.Fatalf("parked judgment should leave the fossil marker: %+v", got.Supervision)
+		t.Fatalf("seeded fossil marker missing after restart: %+v", got.Supervision)
 	}
 
 	// Arm the watch to hit and trigger one authoritative check through the control endpoint.
@@ -189,16 +212,16 @@ func TestWatchWakePendingReviewReconcilesFossilResumedAt(t *testing.T) {
 	if code != http.StatusAccepted && code != http.StatusOK {
 		t.Fatalf("watch check = %d: %s", code, body)
 	}
+	waitSettleUntil(t, "watch wake to pending_review with marker", 10*time.Second, func() bool {
+		got := readStaleTodo(t, s, todoID)
+		return got.Supervision.State == "pending_review" && got.Supervision.ResumedAt != nil
+	})
 
 	runCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() { defer close(done); s.Run(runCtx) }()
 	t.Cleanup(func() { cancel(); <-done })
 
-	waitSettleUntil(t, "watch wake to pending_review with marker", 10*time.Second, func() bool {
-		got := readStaleTodo(t, s, todoID)
-		return got.Supervision.State == "pending_review" && got.Supervision.ResumedAt != nil
-	})
 	waitSettleUntil(t, "fossil resumed_at reconciled after watch wake", 10*time.Second, func() bool {
 		return readStaleTodo(t, s, todoID).Supervision.ResumedAt == nil
 	})

@@ -1,6 +1,7 @@
 package codexdesktop
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -44,5 +45,20 @@ func TestChatFactsEligibility(t *testing.T) {
 	}
 	if (ChatFacts{pathGone: true, goneFound: true, goneSub: true}).Eligible() {
 		t.Fatal("gone subagent DB thread must be ineligible")
+	}
+}
+
+func TestParseCodexSourceObject(t *testing.T) {
+	parent, guardian, sub := ParseCodexSourceObject(json.RawMessage(`{"subagent":{"other":"guardian"}}`))
+	if parent != "" || !guardian || !sub {
+		t.Fatalf("guardian = (%q, %v, %v), want (\"\", true, true)", parent, guardian, sub)
+	}
+	parent, guardian, sub = ParseCodexSourceObject(json.RawMessage(`{"subagent":{"thread_spawn":{"parent_thread_id":"p1"}}}`))
+	if parent != "p1" || guardian || !sub {
+		t.Fatalf("spawn = (%q, %v, %v), want (\"p1\", false, true)", parent, guardian, sub)
+	}
+	parent, guardian, sub = ParseCodexSourceObject(json.RawMessage(`{"subagent":null}`))
+	if parent != "" || guardian || sub {
+		t.Fatalf("null = (%q, %v, %v), want (\"\", false, false)", parent, guardian, sub)
 	}
 }

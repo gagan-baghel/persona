@@ -10,8 +10,18 @@ import { workspaceGridColumns, workspaceGridGutter } from '../core/WorkspaceGrid
 import { ClientModel } from '../models/ClientModel';
 import { deviceLook } from '../models/DeviceLook';
 import { deviceLookIconAccent } from '../core/DeviceLook';
-import { MachineSubscriptionUsage,SubscriptionAccount,SubscriptionProvider,SubscriptionWindow,
-  subscriptionGroups,usageProviderTitle,usageTicks,usageTimelinePosition } from '../models/MachineSubscriptionUsage';
+import {
+  formatUsageAccountUse,
+  MachineSubscriptionUsage,
+  SubscriptionAccount,
+  SubscriptionProvider,
+  SubscriptionWindow,
+  subscriptionGroups,
+  usageProviderTitle,
+  usageTicks,
+  usageTimelinePosition
+} from '../models/MachineSubscriptionUsage';
+import type { UsageAccountUseLine } from '../models/MachineSubscriptionUsage';
 
 function words(key:string,first:string='',second:string=''):string {
   return tr('sub_usage_'+key).replace('{1}',first).replace('{2}',second);
@@ -238,20 +248,58 @@ export struct MachineSubscriptionCards {
   private matchesProviderName(a:SubscriptionAccount,providerTitle:string):boolean {
     return a.title.trim().toLowerCase()===providerTitle.trim().toLowerCase();
   }
-  private hasAccountMeta(a:SubscriptionAccount,showNameRow:boolean):boolean {
-    return showNameRow || !!a.accountLabel || !!this.note(a) || ['error','failed','unreachable','rejected'].includes(a.problem);
+  private useLine(a:SubscriptionAccount,usedAccountsCount:number):UsageAccountUseLine | null {
+    return formatUsageAccountUse(
+      a.use,
+      usedAccountsCount,
+      this.now,
+      (resetMs:number) => resetLabel(resetMs, this.now, this.locale()),
+      {
+        active: tr('wave61_usage_use_active'),
+        activeCooling: tr('wave61_usage_use_active_cooling'),
+        standby: tr('wave61_usage_use_standby'),
+        cooling: tr('wave61_usage_use_cooling')
+      }
+    );
   }
-  @Builder account(a:SubscriptionAccount,showNameRow:boolean=true) {
+  private useDotColor(state:string):ResourceColor {
+    if (state === 'active') return Colors.positive;
+    if (state === 'cooling') return Colors.working;
+    return Colors.tertiary;
+  }
+  private hasAccountMeta(a:SubscriptionAccount,showNameRow:boolean,useLine:UsageAccountUseLine | null=null):boolean {
+    return showNameRow || !!a.accountLabel || useLine!==null || !!this.note(a) || ['error','failed','unreachable','rejected'].includes(a.problem);
+  }
+  @Builder accountUseBadge(line:UsageAccountUseLine | null) {
+    if (line !== null) Row({space:6}) {
+      Circle().width(6).height(6).fill(this.useDotColor(line.state))
+      Text(line.text)
+        .fontSize(Tokens.typeSize('label', this.isCompact))
+        .minFontScale(Tokens.typeMinScale('label'))
+        .maxFontScale(Tokens.typeMaxScale('label'))
+        .fontColor(Colors.secondary)
+        .maxLines(1)
+        .textOverflow({overflow:TextOverflow.Ellipsis})
+        .layoutWeight(1)
+    }.width('100%').accessibilityGroup(true)
+      .accessibilityText(line.text)
+      .id('usage.account.use.'+line.state)
+  }
+  @Builder accountBody(a:SubscriptionAccount,showNameRow:boolean,useLine:UsageAccountUseLine | null) {
     Column({space:8}) {
-      if (this.hasAccountMeta(a,showNameRow)) Column({space:2}) {
+      if (this.hasAccountMeta(a,showNameRow,useLine)) Column({space:2}) {
         if (showNameRow) Row({space:8}) {Text(a.title).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.ink).fontWeight(600).maxLines(1).layoutWeight(1);this.small(this.age(a),Colors.secondary)}.width('100%')
         if (a.accountLabel) QuotaAccountLabel({ label: a.accountLabel, compact: this.isCompact })
+        this.accountUseBadge(useLine)
         if (this.note(a)) Text(this.note(a)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontColor(Colors.secondary).maxLines(1)
           .accessibilityText(!this.sources(a) ? this.note(a) : a.plan ? words('source_plan',a.plan,this.sources(a,'、')) : words('source_named',this.sources(a,'、')))
         if (['error','failed','unreachable','rejected'].includes(a.problem)) Text(words(a.problem)).fontSize(Tokens.typeSize('label', this.isCompact)).minFontScale(Tokens.typeMinScale('label')).maxFontScale(Tokens.typeMaxScale('label')).fontColor(Colors.working)
       }.alignItems(HorizontalAlign.Start).width('100%')
       ForEach(a.liveWindows(this.now),(w:SubscriptionWindow)=>{this.windowRow(a,w)},(w:SubscriptionWindow,index:number)=> w.label + ':' + String(w.minutes) + ':' + w.model + ':' + String(index))
     }.alignItems(HorizontalAlign.Start).width('100%').opacity(a.outdated(this.now) ? 0.6 : 1)
+  }
+  @Builder account(a:SubscriptionAccount,showNameRow:boolean=true,usedAccountsCount:number=0) {
+    this.accountBody(a,showNameRow,this.useLine(a,usedAccountsCount))
   }
   @Builder card(g:SubscriptionProvider) {
     Column({space:12}) {
@@ -262,7 +310,7 @@ export struct MachineSubscriptionCards {
       }.width('100%').accessibilityGroup(true)
       ForEach(g.accounts,(a:SubscriptionAccount,index:number)=>{
         if (index>0) Divider().color(Colors.divider).strokeWidth(0.5)
-        this.account(a,!(g.accounts.length===1 && this.matchesProviderName(a,usageProviderTitle(g.provider,words('other')))))
+        this.account(a,!(g.accounts.length===1 && this.matchesProviderName(a,usageProviderTitle(g.provider,words('other')))),g.accounts.filter((x:SubscriptionAccount)=>x.use!==null).length)
       },(a:SubscriptionAccount)=>a.id)
       if (g.accounts.some((a:SubscriptionAccount)=>Number.isFinite(a.planReset(300,this.now)) || Number.isFinite(a.planReset(10080,this.now)))) {
         Divider().color(Colors.divider).strokeWidth(0.5)

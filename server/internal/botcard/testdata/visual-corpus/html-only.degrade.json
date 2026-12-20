@@ -1,0 +1,15 @@
+{
+  "title": "自包含 HTML 可视化（飞书降级）",
+  "fallback": "该视图是需要隔离沙箱执行的自包含 HTML，飞书卡片不执行脚本与 HTML，因此不产生原生元素，只保留此文字摘要。",
+  "sections": [
+    {
+      "items": [
+        {
+          "type": "html",
+          "height": 200,
+          "html": "<div style=\"padding:16px;background:var(--p-surface);color:var(--p-ink);border-radius:12px\"><strong>自定义可视化</strong><p>此内容只在支持沙箱 HTML 的客户端渲染。</p></div>"
+        }
+      ]
+    }
+  ]
+}

@@ -634,8 +634,10 @@ internal class AgentsViewModel(
                 }
             }
             viewModelScope.launch {
-                hubUpdates.events.collect { update ->
-                    _hubUpdate.value = update
+                hubUpdates.pushes.collect { push ->
+                    _hubUpdate.update { previous ->
+                        if (push.redacted && previous != null) previous.mergingRedactedEvent(push.status) else push.status
+                    }
                 }
             }
         }

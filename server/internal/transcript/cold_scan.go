@@ -260,7 +260,7 @@ func (s *coldScan) run() {
 		return
 	}
 	st, err := statOpenedTranscript(fh)
-	if err == nil && ((s.ino != 0 && inode(st) != s.ino) || st.Size() < s.win.starts[s.end]) {
+	if err == nil && ((s.ino != 0 && inode(st) != s.ino) || st.Size() < s.win.lineStart(s.end+1, s.win.end)) {
 		err = errColdScanChanged
 	}
 	if err != nil {

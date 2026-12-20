@@ -27,7 +27,7 @@ const seen = vi.hoisted(() => ({ rail: null as null | { ticks: { id: string }[];
 vi.mock("./NavRail", async (importOriginal) => ({ ...await importOriginal<typeof import("./NavRail")>(), NavRail: (p: { ticks: { id: string }[]; total?: number }) => { seen.rail = p; return null; } }));
 vi.mock("./ChatSearch", async (importOriginal) => ({ ...await importOriginal<typeof import("./ChatSearch")>(), ChatSearch: (p: { items: Item[]; hasMore: boolean }) => { seen.search = p; return null; } }));
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { getState, reset, upsertSession } = await import("../../lib/store");
 const { t } = await import("../../i18n");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

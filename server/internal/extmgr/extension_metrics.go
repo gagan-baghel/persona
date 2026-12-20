@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
 // How the extensions are running (docs/extensions/extensions.md "Runtime status", #1857): the hub counts each extension's calls,
@@ -118,6 +119,7 @@ func (s *extensionStats) Call(method string, took time.Duration, code string) {
 	if s == nil {
 		return
 	}
+	telemetry.ExtensionCall(s.id, method, took, isErrorCode(code))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	b := s.bucketLocked(s.now())

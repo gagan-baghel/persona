@@ -244,14 +244,14 @@ func TestLegacyListStreams(t *testing.T) {
 		m.sessions = busyList()
 		m.sessions[0].Manager = "someone-else"
 	}
-	// The legacy answer's rows are the decorated lists' sessions bounded (sessions_list.go legacyListCut): the same
+	// The legacy answer's rows are the decorated lists' sessions bounded (proto.Session.CutLegacyList): the same
 	// keys as before with long texts cut and the task arrays left out, stamped with each machine's manager.
 	var decorated []proto.Session
 	for _, m := range h.machines {
 		for _, s := range h.shown(m.cfg.ID, h.decorated(m)) {
 			cut := s
 			cut.Manager = h.machineOwner(m.cfg.ID)
-			legacyListCut(&cut)
+			cut.CutLegacyList()
 			decorated = append(decorated, cut)
 		}
 	}

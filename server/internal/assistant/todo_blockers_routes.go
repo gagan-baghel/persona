@@ -40,8 +40,7 @@ func (s *Service) todoBlockersRoutes() {
 		}
 		ctx := r.Context()
 		core := taskItemRequest(r)
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		todoID := strings.TrimSpace(r.PathValue("id"))
@@ -136,8 +135,7 @@ func (s *Service) finishTodoBlockerRoute(manual bool) http.HandlerFunc {
 		}
 		ctx := r.Context()
 		core := taskItemRequest(r)
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		id, blocker := strings.TrimSpace(r.PathValue("id")), strings.TrimSpace(r.PathValue("blockerId"))

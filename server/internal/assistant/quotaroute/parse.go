@@ -3,9 +3,10 @@ package quotaroute
 import (
 	"encoding/json"
 	"math"
-	"regexp"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
 // The most a quota document may carry. What is beyond a limit is left out, as an invalid element is.
@@ -27,8 +28,8 @@ const (
 )
 
 var (
-	idPattern       = regexp.MustCompile(`^[a-z0-9][a-z0-9_./-]{0,63}$`)
-	providerPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	idPattern       = lazyre.New(`^[a-z0-9][a-z0-9_./-]{0,63}$`)
+	providerPattern = lazyre.New(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 )
 
 type rawDocument struct {

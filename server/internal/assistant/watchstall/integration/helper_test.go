@@ -21,14 +21,15 @@ func seedSettings(t *testing.T, st *stallStore, cfg map[string]any) {
 }
 
 type parkSpec struct {
-	parkAt      time.Time
-	until       time.Time
-	checkedAt   time.Time
-	changeAt    time.Time
-	maxWaitS    int
-	stallAfterS int
-	hash        string
-	summary     string
+	parkAt        time.Time
+	until         time.Time
+	checkedAt     time.Time
+	changeAt      time.Time
+	maxWaitS      int
+	stallAfterS   int
+	hash          string
+	summary       string
+	noObservation bool
 }
 
 func parkReviewRaw(t *testing.T, p parkSpec) json.RawMessage {
@@ -53,13 +54,15 @@ func parkReviewRaw(t *testing.T, p parkSpec) json.RawMessage {
 			"kind": "watch", "target": "ci-replay", "wake": "done", "next_actor": "external",
 			"watch": watch,
 		},
-		"watch_observation": map[string]any{
+	}
+	if !p.noObservation {
+		review["watch_observation"] = map[string]any{
 			"checked_at":     p.checkedAt.UTC().Format(time.RFC3339Nano),
 			"last_change_at": p.changeAt.UTC().Format(time.RFC3339Nano),
 			"result": map[string]any{
 				"exit_code": 0, "output_hash": p.hash, "summary": p.summary,
 			},
-		},
+		}
 	}
 	raw, err := json.Marshal([]any{review})
 	if err != nil {

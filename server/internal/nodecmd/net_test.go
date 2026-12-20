@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/osproc"
 )
@@ -935,7 +935,7 @@ func TestNetExposeAddRemoveListWithTempHome(t *testing.T) {
 	if !strings.Contains(stderr.String(), "saved") || !strings.Contains(stderr.String(), "when it starts") {
 		t.Fatalf("stderr = %q, want offline saved notice", stderr.String())
 	}
-	saved, err := node.LoadNetExpose(node.NetExposePath(dataDir))
+	saved, err := netdiag.LoadNetExpose(netdiag.NetExposePath(dataDir))
 	if err != nil || !slices.Equal(saved, []int{22, 8080}) {
 		t.Fatalf("LoadNetExpose = %v, %v; want [22 8080]", saved, err)
 	}
@@ -954,7 +954,7 @@ func TestNetExposeAddRemoveListWithTempHome(t *testing.T) {
 			t.Errorf("expected SockNetExpose, got %+v", req)
 		}
 		notified.Add(1)
-		ports, err := node.LoadNetExpose(node.NetExposePath(dataDir))
+		ports, err := netdiag.LoadNetExpose(netdiag.NetExposePath(dataDir))
 		if err != nil {
 			t.Errorf("fake node LoadNetExpose: %v", err)
 		}
@@ -1175,7 +1175,7 @@ func TestNetExposeUsesTempPersonaHome(t *testing.T) {
 	if stdout.String() != "22\n8080\n" {
 		t.Fatalf("stdout=%q, want 22\\n8080\\n", stdout.String())
 	}
-	ports, err := node.LoadNetExpose(node.NetExposePath(personaHome))
+	ports, err := netdiag.LoadNetExpose(netdiag.NetExposePath(personaHome))
 	if err != nil || !slices.Equal(ports, []int{22, 8080}) {
 		t.Fatalf("LoadNetExpose(%s) = %v, %v; want [22 8080]", personaHome, ports, err)
 	}

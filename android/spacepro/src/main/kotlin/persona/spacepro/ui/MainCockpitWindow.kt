@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -64,7 +65,6 @@ import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Divider
 import com.pico.spatial.ui.design.Icon
-import com.pico.spatial.ui.design.LocalContentColor
 import com.pico.spatial.ui.design.NumberBadge
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
@@ -106,6 +106,10 @@ fun MainCockpitWindow(
     controller: SpatialAppController,
     modifier: Modifier = Modifier,
 ) {
+    DisposableEffect(controller) {
+        controller.setMainCockpitSwarmVisible(true)
+        onDispose { controller.setMainCockpitSwarmVisible(false) }
+    }
     val state by controller.state.collectAsState()
     CockpitContent(
         state = state,
@@ -124,11 +128,250 @@ private fun CockpitContent(
     val hostView = LocalView.current
     val palette = LocalSpatialPalette.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val photoActions = remember(controller, context) {
+    val hubGen = state.machineTelemetry.hubGeneration
+    val photoActions = remember(controller, context, hubGen) {
         PhotoComposerActions(
-            onAttach = { key -> controller.attachPhoto(context, key) },
-            onRemove = controller::removePendingPhoto,
-            onRetry = { key, id -> controller.retryPendingPhoto(context, key, id) },
+            onAttach = { key ->
+                controller.attachPhoto(
+                    context,
+                    key,
+                    expectedHubGen = hubGen,
+                    expectedDictationOwner = persona.spacepro.state.SpatialDictationOwner.Cockpit,
+                )
+            },
+            onRemove = { key, id ->
+                controller.removePendingPhoto(
+                    key,
+                    id,
+                    expectedHubGen = hubGen,
+                    expectedDictationOwner = persona.spacepro.state.SpatialDictationOwner.Cockpit,
+                )
+            },
+            onRetry = { key, id ->
+                controller.retryPendingPhoto(
+                    context,
+                    key,
+                    id,
+                    expectedHubGen = hubGen,
+                    expectedDictationOwner = persona.spacepro.state.SpatialDictationOwner.Cockpit,
+                )
+            },
+        )
+    }
+    val starredActions = remember(controller, hubGen) {
+        StarredMessageActions(
+            onToggleStar = { session, row, speaker ->
+                controller.toggleMessageStar(session, row, speaker, expectedHubGen = hubGen)
+            },
+            onUnstarSnapshot = { snapshot ->
+                controller.unstarSnapshot(snapshot, expectedHubGen = hubGen)
+            },
+            onRefreshList = { controller.refreshStarredList(expectedHubGen = hubGen) },
+            onRetryError = { controller.retryStarredMutationOrRefresh(expectedHubGen = hubGen) },
+            onOpenSnapshot = { snapshot -> controller.openStarredSnapshot(snapshot, expectedHubGen = hubGen) },
+        )
+    }
+    val worktreeCallbacks = remember(controller, hubGen) {
+        WorktreeManagerCallbacks(
+            onRefreshMachine = { machineId -> controller.refreshMachineWorktrees(machineId, expectedHubGen = hubGen) },
+            onDismissFeedback = { machineId -> controller.dismissWorktreeMachineFeedback(machineId, expectedHubGen = hubGen) },
+            onLaunchAgentInWorktree = { machineId, ws ->
+                controller.startQuickAgentSession(
+                    machineId = machineId,
+                    cwd = ws.cwd,
+                    workspaceId = ws.sourceId,
+                    host = ws.source,
+                    expectedHubGen = hubGen,
+                )
+            },
+            onOpenCreate = { target -> controller.openCreateWorktree(target, expectedHubGen = hubGen) },
+            onCloseCreate = { controller.closeCreateWorktree(expectedHubGen = hubGen) },
+            onRetryPrepare = { sourceKey -> controller.prepareCreateWorktree(sourceKey, force = true, expectedHubGen = hubGen) },
+            onUseBasicCreate = { sourceKey -> controller.switchToBasicCreateWorktree(sourceKey, expectedHubGen = hubGen) },
+            onUpdateCreateDraft = { sourceKey, transform ->
+                controller.updateCreateWorktreeDraft(sourceKey, expectedHubGen = hubGen, transform = transform)
+            },
+            onSearchSources = { sourceKey, query ->
+                controller.searchWorktreeSources(sourceKey, query, expectedHubGen = hubGen)
+            },
+            onSavePreset = { sourceKey, name, dirs ->
+                controller.saveWorktreePreset(sourceKey, name, dirs, expectedHubGen = hubGen)
+            },
+            onSubmitCreate = { sourceKey -> controller.submitCreateWorktree(sourceKey, expectedHubGen = hubGen) },
+            onResetCreated = { sourceKey -> controller.resetCreatedWorktree(sourceKey, expectedHubGen = hubGen) },
+            onOpenRename = { target -> controller.openRenameWorktree(target, expectedHubGen = hubGen) },
+            onCloseRename = { controller.closeRenameWorktree(expectedHubGen = hubGen) },
+            onConfirmRename = { target, newName -> controller.renameWorktree(target, newName, expectedHubGen = hubGen) },
+            onOpenDelete = { target -> controller.openAndPreviewDeleteWorktree(target, expectedHubGen = hubGen) },
+            onCloseDelete = { controller.closeDeleteWorktree(expectedHubGen = hubGen) },
+            onConfirmDelete = { target, discard, delBranch ->
+                controller.confirmDeleteWorktree(target, discard, delBranch, expectedHubGen = hubGen)
+            },
+            onReconcileDelete = { target -> controller.reconcileDeleteWorktree(target, expectedHubGen = hubGen) },
+        )
+    }
+    val knowledgeCallbacks = remember(controller, hubGen) {
+        KnowledgeWorkbenchCallbacks(
+            onSelectKind = { kind -> controller.selectKnowledgeKind(kind, expectedHubGen = hubGen) },
+            onSelectTag = { tag -> controller.selectKnowledgeTag(tag, expectedHubGen = hubGen) },
+            onRefresh = { controller.refreshKnowledge(expectedHubGen = hubGen) },
+            onSearchQueryChange = { q -> controller.updateKnowledgeSearch(q, expectedHubGen = hubGen) },
+            onOpenEntry = { kind, id, query -> controller.openKnowledgeEntry(kind, id, query, expectedHubGen = hubGen) },
+            onCloseEntry = { controller.closeKnowledgeEntry(expectedHubGen = hubGen) },
+            onDismissFeedback = { controller.dismissKnowledgeFeedback(expectedHubGen = hubGen) },
+            onDismissLessonConflictDraft = { controller.dismissKnowledgeLessonConflictDraft(expectedHubGen = hubGen) },
+            onSaveEntryMetadata = { kind, id, draft ->
+                controller.saveKnowledgeEntryMetadata(kind, id, draft, expectedHubGen = hubGen)
+            },
+            onMutateMilestone = { projectId, edit ->
+                controller.mutateProjectMilestone(projectId, edit, expectedHubGen = hubGen)
+            },
+            onUndoTreeEdit = { projectId -> controller.undoProjectTreeEdit(projectId, expectedHubGen = hubGen) },
+            onRemoveLink = { entryKind, entryId, linkKind, linkId, lockLists ->
+                controller.removeKnowledgeRelatedLink(entryKind, entryId, linkKind, linkId, lockLists, expectedHubGen = hubGen)
+            },
+            onRestoreLink = { entryKind, entryId, linkKind, linkId ->
+                controller.restoreKnowledgeRelatedLink(entryKind, entryId, linkKind, linkId, expectedHubGen = hubGen)
+            },
+            onReloadLessons = { projectId -> controller.reloadProjectLessons(projectId, expectedHubGen = hubGen) },
+            onEditLesson = { projectId, lessonId, text ->
+                controller.editProjectLesson(projectId, lessonId, text, expectedHubGen = hubGen)
+            },
+            onDeleteLesson = { projectId, lessonId ->
+                controller.deleteProjectLesson(projectId, lessonId, expectedHubGen = hubGen)
+            },
+            onSetTopicsCuration = { enabled ->
+                controller.setKnowledgeTopicsCurationEnabled(enabled, expectedHubGen = hubGen)
+            },
+            onOpenAgentSession = { key ->
+                controller.openHubWebDestination(null, expectedHubGen = hubGen)
+                controller.openAgentInSubwindow(key, SubwindowTab.Chat, expectedHubGen = hubGen)
+            },
+        )
+    }
+    val extensionsCallbacks = remember(controller, hubGen) {
+        ExtensionsWorkbenchCallbacks(
+            onOpenExtension = { id -> controller.openExtensionDetail(id, expectedHubGen = hubGen) },
+            onReloadExtension = { controller.reloadExtensionDetail(expectedHubGen = hubGen) },
+            onCloseExtension = { controller.closeExtensionDetail(expectedHubGen = hubGen) },
+            onDismissFeedback = { controller.dismissExtensionFeedback(expectedHubGen = hubGen) },
+            onDismissCascade = { controller.dismissExtensionCascadePrompt(expectedHubGen = hubGen) },
+            onRefreshGlobalAutoUpgrades = { controller.refreshGlobalExtensionAutoUpgrades(expectedHubGen = hubGen) },
+            onSetGlobalAutoUpgrades = { auto -> controller.setGlobalExtensionAutoUpgrades(auto, expectedHubGen = hubGen) },
+            onSetEnabled = { id, enabled, cascade, packConfirmed ->
+                controller.setExtensionEnabled(id, enabled, cascade, packConfirmed, expectedHubGen = hubGen)
+            },
+            onSetAutoUpgrade = { id, auto -> controller.setExtensionAutoUpgrade(id, auto, expectedHubGen = hubGen) },
+            onSetContribution = { id, point, contribId, enabled ->
+                controller.setExtensionContribution(id, point, contribId, enabled, expectedHubGen = hubGen)
+            },
+            onUpdateDraftField = { path, value ->
+                controller.updateExtensionDraftField(path, value, expectedHubGen = hubGen)
+            },
+            onSaveFieldImmediately = { id, path, value ->
+                controller.saveExtensionConfigFieldImmediately(id, path, value, expectedHubGen = hubGen)
+            },
+            onUpdateDraftNumber = { path, rawText, integer ->
+                controller.updateExtensionDraftNumber(path, rawText, integer, expectedHubGen = hubGen)
+            },
+            onResetDraft = { controller.resetExtensionDraft(expectedHubGen = hubGen) },
+            onSaveConfig = { id -> controller.saveExtensionConfig(id, expectedHubGen = hubGen) },
+            onDiscardConflictAndReload = { id ->
+                controller.discardExtensionConflictDraftAndReload(id, expectedHubGen = hubGen)
+            },
+            onSetSecret = { id, name, value, isRef ->
+                controller.setExtensionSecret(id, name, value, isRef, expectedHubGen = hubGen)
+            },
+            onClearSecret = { id, name -> controller.clearExtensionSecret(id, name, expectedHubGen = hubGen) },
+            onRemoveHandoffRule = { id, ruleId ->
+                controller.removeExtensionHandoffRule(id, ruleId, expectedHubGen = hubGen)
+            },
+        )
+    }
+    val extensionMarketsCallbacks = remember(controller, hubGen) {
+        ExtensionMarketsCallbacks(
+            onSelectTab = { tab -> controller.selectExtensionsTab(tab, expectedHubGen = hubGen) },
+            onSetMarketsRegistryOpen = { open -> controller.setExtensionMarketsRegistryOpen(open, expectedHubGen = hubGen) },
+            onDismissFeedback = { controller.dismissExtensionMarketFeedback(expectedHubGen = hubGen) },
+            onDismissPartialUninstall = { controller.dismissExtensionPartialUninstall(expectedHubGen = hubGen) },
+            onDismissRemovalWarnings = { controller.dismissExtensionRemovalWarnings(expectedHubGen = hubGen) },
+            onUpdateSearchQuery = { query -> controller.updateExtensionCatalogQuery(query, expectedHubGen = hubGen) },
+            onSelectMarket = { marketId -> controller.selectExtensionCatalogMarket(marketId, expectedHubGen = hubGen) },
+            onRefreshCatalog = { force -> controller.refreshExtensionCatalog(forceRefresh = force, expectedHubGen = hubGen) },
+            onAddMarket = { spec, token -> controller.addExtensionMarket(spec, token, expectedHubGen = hubGen) },
+            onRefreshMarket = { id -> controller.refreshExtensionMarket(id, expectedHubGen = hubGen) },
+            onSetMarketToken = { id, token -> controller.setExtensionMarketToken(id, token, expectedHubGen = hubGen) },
+            onRemoveMarket = { id -> controller.removeExtensionMarket(id, expectedHubGen = hubGen) },
+            onStartPreview = { market, extId, upgradeOf ->
+                controller.startExtensionMarketPreview(market, extId, upgradeOf, expectedHubGen = hubGen)
+            },
+            onConfirmPreview = { controller.confirmExtensionMarketPreview(expectedHubGen = hubGen) },
+            onDismissPreview = { controller.dismissExtensionMarketPreview(expectedHubGen = hubGen) },
+            onRetryOperation = { controller.retryExtensionMarketOperation(expectedHubGen = hubGen) },
+            onCancelOperation = { controller.cancelExtensionMarketOperation(expectedHubGen = hubGen) },
+            onOpenUninstallPrompt = { id, name, isPack ->
+                controller.openExtensionUninstallPrompt(id, name, isPack, expectedHubGen = hubGen)
+            },
+            onUpdateUninstallOptions = { keepData, includeMembers ->
+                controller.updateExtensionUninstallOptions(keepData, includeMembers, expectedHubGen = hubGen)
+            },
+            onDismissUninstallPrompt = { controller.dismissExtensionUninstallPrompt(expectedHubGen = hubGen) },
+            onConfirmUninstall = { cascade -> controller.confirmExtensionUninstall(cascade, expectedHubGen = hubGen) },
+        )
+    }
+    val terminalPaneCallbacks = remember(controller, hubGen) {
+        TerminalPaneCallbacks(
+            onRefreshPanes = { machineId -> controller.refreshMachineTerminalPanes(machineId, expectedHubGen = hubGen) },
+            onOpenHomeShell = { machineId -> controller.openMachineHomeShell(machineId, expectedHubGen = hubGen) },
+            onOpenPane = { machineId, pane, hostKind ->
+                controller.openTerminalPaneItem(machineId, pane, hostKind, expectedHubGen = hubGen)
+            },
+            onOpenNewTab = { machineId, wsId, hostKind ->
+                controller.openNewTerminalTab(machineId, wsId, hostKind, expectedHubGen = hubGen)
+            },
+            onSplitPane = { machineId, pane, dir, hostKind ->
+                controller.splitTerminalPane(machineId, pane, dir, hostKind, expectedHubGen = hubGen)
+            },
+            onRenameTab = { machineId, tabId, label, hostKind ->
+                controller.renameTerminalTab(machineId, tabId, label, hostKind, expectedHubGen = hubGen)
+            },
+            onClosePane = { machineId, pane, terminal, hostKind ->
+                controller.closeTerminalPane(machineId, pane, terminal, hostKind, expectedHubGen = hubGen)
+            },
+            onCloseTab = { machineId, tabId, hostKind, terms ->
+                controller.closeTerminalTab(machineId, tabId, hostKind, terms, expectedHubGen = hubGen)
+            },
+            onPreviewCloseFinished = { machineId -> controller.previewCloseFinishedPanes(machineId, expectedHubGen = hubGen) },
+            onConfirmCloseFinished = { machineId, paneIds ->
+                controller.confirmCloseFinishedPanes(machineId, paneIds, expectedHubGen = hubGen)
+            },
+            onDismissFinishedPreview = { machineId ->
+                controller.dismissCloseFinishedPreview(machineId, expectedHubGen = hubGen)
+            },
+            onDismissError = { machineId ->
+                controller.dismissTerminalPanesError(machineId, expectedHubGen = hubGen)
+            },
+            onTakeOverTerminal = { key -> val _ = controller.takeOverTerminal(key, expectedHubGen = hubGen) },
+        )
+    }
+    val swarmBoardActions = remember(controller) {
+        SwarmBoardActions(
+            onProbeSummary = { session, hubGen ->
+                controller.probeSwarmSummary(session, expectedHubGen = hubGen)
+            },
+            onOpenBoard = { session, hubGen ->
+                controller.openSwarmBoard(session, expectedHubGen = hubGen)
+            },
+            onCloseBoard = controller::closeSwarmBoard,
+            onRefreshBoard = controller::refreshSwarmBoard,
+            onSelectMemberFilter = controller::selectSwarmMemberFilter,
+            onSelectThreadFilter = controller::selectSwarmThreadFilter,
+            onToggleOnlyNew = controller::toggleSwarmOnlyNew,
+            onToggleGoalExpanded = controller::toggleSwarmGoalExpanded,
+            onOpenMemberSession = { member, openGen ->
+                val _ = controller.openSwarmMemberSession(member, expectedOpenGeneration = openGen)
+            },
+            onVisibilityChanged = controller::reconcileSwarmBoardVisibility,
         )
     }
     val followPoints = remember(isRtl) {
@@ -138,6 +381,7 @@ private fun CockpitContent(
     val activeSlot = when {
         state.settingsOpen -> MainContentSlot.Settings
         state.workspaceMode == WorkspaceMode.Unpaired -> MainContentSlot.Connect
+        state.subwindowMode is SubwindowMode.TerminalPane -> MainContentSlot.Session
         state.primaryDestination == PrimaryDestination.Agents && state.subwindowMode is SubwindowMode.AgentInspector -> MainContentSlot.Session
         state.primaryDestination == PrimaryDestination.Assistant && state.activeWebDestination != null ->
             MainContentSlot.WebParity
@@ -145,12 +389,34 @@ private fun CockpitContent(
         else -> MainContentSlot.Agents
     }
 
-    val terminalFocused = activeSlot == MainContentSlot.Session &&
-        (state.subwindowMode as? SubwindowMode.AgentInspector)?.tab == SubwindowTab.Terminal
+    val terminalFocused = activeSlot == MainContentSlot.Session && (
+        (state.subwindowMode as? SubwindowMode.AgentInspector)?.tab == SubwindowTab.Terminal ||
+            state.subwindowMode is SubwindowMode.TerminalPane
+        )
     val canDismissLayer = state.quickSwitcherOpen ||
+        persona.spacepro.state.SpatialSwarmBoardModel.isOpenInMainCockpit(state) ||
         state.subwindowMode != SubwindowMode.None ||
         state.settingsOpen ||
         state.activeWebDestination != null
+
+    val visibleWritableSessionKey = persona.spacepro.state.SpatialDictationShortcutPolicy
+        .resolveCockpitWritableComposerSession(state)
+    val activeShortcutCapture = remember { mutableStateOf<Triple<persona.core.contracts.SessionKey, Long, Long>?>(null) }
+    DisposableEffect(visibleWritableSessionKey, hubGen) {
+        onDispose {
+            val captured = activeShortcutCapture.value
+            if (captured != null && captured.first == visibleWritableSessionKey && captured.second == hubGen) {
+                activeShortcutCapture.value = null
+                controller.stopInlineDictation(
+                    sendNow = false,
+                    expectedSessionKey = captured.first,
+                    expectedHubGen = captured.second,
+                    expectedCaptureToken = captured.third,
+                    expectedOwner = persona.spacepro.state.SpatialDictationOwner.Cockpit,
+                )
+            }
+        }
+    }
 
     // Keep the cockpit mounted, but exclude every spatial root until the switcher finishes fading out.
     val switcher = remember { MutableTransitionState(false) }
@@ -201,12 +467,30 @@ private fun CockpitContent(
                         controller.createNewAssistantChat()
                     }
                     SpatialShortcutAction.ToggleDictation -> {
-                        if (state.activeDictationSessionKey != null) {
-                            controller.stopInlineDictation(sendNow = false)
-                        } else {
-                            state.activeConversationSession?.key?.let { key ->
-                                controller.startInlineDictation(context, key, hostView)
+                        when (val toggle = persona.spacepro.state.SpatialDictationShortcutPolicy.resolveCockpitToggleAction(state)) {
+                            is persona.spacepro.state.CockpitDictationShortcutAction.Stop -> {
+                                activeShortcutCapture.value = null
+                                controller.stopInlineDictation(
+                                    sendNow = false,
+                                    expectedSessionKey = toggle.sessionKey,
+                                    expectedHubGen = state.machineTelemetry.hubGeneration,
+                                    expectedCaptureToken = state.voiceState.captureToken.takeIf { it > 0L },
+                                    expectedOwner = persona.spacepro.state.SpatialDictationOwner.Cockpit,
+                                )
                             }
+                            is persona.spacepro.state.CockpitDictationShortcutAction.Start -> {
+                                val captureHubGen = state.machineTelemetry.hubGeneration
+                                val tok = controller.startInlineDictation(
+                                    context,
+                                    toggle.sessionKey,
+                                    hostView,
+                                    expectedHubGen = captureHubGen,
+                                )
+                                if (tok > 0L) {
+                                    activeShortcutCapture.value = Triple(toggle.sessionKey, captureHubGen, tok)
+                                }
+                            }
+                            persona.spacepro.state.CockpitDictationShortcutAction.Ignore -> Unit
                         }
                     }
                     SpatialShortcutAction.DismissTopLayer -> {
@@ -226,7 +510,13 @@ private fun CockpitContent(
                 CockpitContextPane(
                     state = state,
                     controller = controller,
-                    onOpenRemoteScreen = { machine -> controller.openRemoteScreenWindow(context, machine) },
+                    onOpenRemoteScreen = { machine ->
+                        controller.openRemoteScreenWindow(
+                            context,
+                            machine,
+                            expectedHubGen = state.machineTelemetry.hubGeneration,
+                        )
+                    },
                 )
             }
 
@@ -242,13 +532,12 @@ private fun CockpitContent(
                     state = state,
                     activeSlot = activeSlot,
                     onCloseSettings = controller::closeSettings,
-                    onCloseWebDestination = { controller.openHubWebDestination(null) },
+                    onCloseWebDestination = {
+                        controller.openHubWebDestination(null, expectedHubGen = state.machineTelemetry.hubGeneration)
+                    },
                     onExitDemo = controller::exitDemo,
                     onOpenQuickSwitcher = controller::openQuickSwitcher,
-                    onOverview = {
-                        if (state.overviewWindowOpen) PicoOsHooks.recallOverviewWindow(context)
-                        else PicoOsHooks.openOverviewWindow(context)
-                    },
+                    onOverview = { controller.openOrRecallOverviewWindow(context) },
                     onToggleSidebar = { controller.toggleSidebarCollapsed(context) },
                 )
 
@@ -266,16 +555,16 @@ private fun CockpitContent(
                     }
                 }
 
-                val liveCompat = (state.workspaceMode as? WorkspaceMode.Live)
+                val liveRecovery = (state.workspaceMode as? WorkspaceMode.Live)
                     ?.connectionState
                     ?.spatialPresentation()
-                    ?.takeIf { it.isCompatibilityBlocked }
-                if (liveCompat != null &&
+                    ?.takeIf { it.showsRecoveryBanner }
+                if (liveRecovery != null &&
                     activeSlot != MainContentSlot.Settings &&
                     activeSlot != MainContentSlot.Agents
                 ) {
                     SpatialConnectionWarningBanner(
-                        presentation = liveCompat,
+                        presentation = liveRecovery,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
                     )
                 }
@@ -288,8 +577,17 @@ private fun CockpitContent(
                     ) { slot ->
                         when (slot) {
                             MainContentSlot.Session -> {
-                                val mode = state.subwindowMode as? SubwindowMode.AgentInspector
-                                if (mode != null) CockpitDetail(state, controller, mode, photoActions, onClose = controller::closeSubwindow)
+                                val mode = state.subwindowMode
+                                if (mode is SubwindowMode.AgentInspector || mode is SubwindowMode.TerminalPane) {
+                                    CockpitDetail(
+                                        state = state,
+                                        controller = controller,
+                                        mode = mode,
+                                        photoActions = photoActions,
+                                        terminalPaneCallbacks = terminalPaneCallbacks,
+                                        onClose = controller::closeSubwindow,
+                                    )
+                                }
                             }
                             MainContentSlot.Connect -> ConnectionWelcome(
                                 state = state,
@@ -317,6 +615,93 @@ private fun CockpitContent(
                                         onDelete = controller::deleteSshTunnel,
                                     )
                                 }
+                                val deskPresetsActions = remember(controller, context) {
+                                    DeskPresetsActions(
+                                        onApplyPreset = { preset, hubGen ->
+                                            val _ = controller.applyDeskPreset(context, preset, expectedHubGen = hubGen)
+                                        },
+                                        onSaveCurrentLayout = { hubGen ->
+                                            val _ = controller.saveCurrentDeskLayout(context, expectedHubGen = hubGen)
+                                        },
+                                        onRestoreSavedLayout = { hubGen ->
+                                            val _ = controller.restoreSavedWorkspace(
+                                                context = context,
+                                                expectedHubGen = hubGen,
+                                                requireCompanionTarget = false,
+                                            )
+                                        },
+                                        onClearSavedLayout = { hubGen ->
+                                            controller.clearSavedDeskLayout(context, expectedHubGen = hubGen)
+                                        },
+                                        onSaveCustomPreset = { name, allowOverwrite, hubGen ->
+                                            controller.saveCustomDeskPreset(
+                                                context = context,
+                                                name = name,
+                                                allowOverwrite = allowOverwrite,
+                                                expectedHubGen = hubGen,
+                                            )
+                                        },
+                                        onApplyCustomPreset = { presetId, hubGen ->
+                                            controller.applyCustomDeskPreset(context, presetId, expectedHubGen = hubGen)
+                                        },
+                                        onDeleteCustomPreset = { presetId, hubGen ->
+                                            controller.deleteCustomDeskPreset(context, presetId, expectedHubGen = hubGen)
+                                        },
+                                    )
+                                }
+                                val serverSettingsActions = remember(controller) {
+                                    ServerSettingsActions(
+                                        onRefreshUpdates = { gen -> controller.refreshServerUpdates(expectedHubGen = gen) },
+                                        onCheckUpdates = { gen -> controller.checkServerUpdates(expectedHubGen = gen) },
+                                        onStopUpdateCheck = { gen -> controller.stopServerUpdateCheck(expectedHubGen = gen) },
+                                        onStartUpdate = { now, gen, candidate ->
+                                            controller.startServerUpdate(
+                                                now = now,
+                                                expectedHubGen = gen,
+                                                expectedCandidate = candidate,
+                                            )
+                                        },
+                                        onConfirmClientCompatUpdate = { gen, tok, candidate ->
+                                            controller.confirmClientCompatUpdate(
+                                                expectedConfirmToken = tok,
+                                                expectedHubGen = gen,
+                                                expectedCandidate = candidate,
+                                            )
+                                        },
+                                        onDismissClientCompatUpdate = { gen, tok, candidate ->
+                                            controller.dismissClientCompatConfirmation(
+                                                expectedHubGen = gen,
+                                                expectedConfirmToken = tok,
+                                                expectedCandidate = candidate,
+                                            )
+                                        },
+                                        onSetAutoUpdate = { enabled, gen, source ->
+                                            controller.setServerAutoUpdate(
+                                                enabled = enabled,
+                                                expectedHubGen = gen,
+                                                expectedSource = source,
+                                            )
+                                        },
+                                        onCancelUpdate = { gen, target ->
+                                            controller.cancelServerUpdate(expectedHubGen = gen, expectedTarget = target)
+                                        },
+                                        onRefreshDevices = { gen -> controller.refreshPairedDevices(expectedHubGen = gen) },
+                                        onRequestRevokeDevice = { id, gen -> controller.requestRevokePairedDevice(id, expectedHubGen = gen) },
+                                        onConfirmRevokeDevice = { id, gen -> controller.confirmRevokePairedDevice(id, expectedHubGen = gen) },
+                                        onDismissRevokeDevice = { gen -> controller.dismissRevokePairedDevice(expectedHubGen = gen) },
+                                        onRefreshNotifications = { gen -> controller.refreshServerNotifications(expectedHubGen = gen) },
+                                        onSetLowDistraction = { enabled, gen -> controller.setLowDistractionMode(enabled, expectedHubGen = gen) },
+                                        onSaveQuietHours = { enabled, start, end, gen ->
+                                            controller.saveQuietHours(enabled, start, end, expectedHubGen = gen)
+                                        },
+                                        onUpdateQuietHoursDraft = { draft, gen ->
+                                            controller.updateQuietHoursDraft(draft, expectedHubGen = gen)
+                                        },
+                                        onUpdateNotificationPrefs = { input, done, gen ->
+                                            controller.updateServerNotificationPrefs(input = input, done = done, expectedHubGen = gen)
+                                        },
+                                    )
+                                }
                                 SettingsPane(
                                 state = state,
                                 onSelectSection = controller::selectSettingsSection,
@@ -334,6 +719,7 @@ private fun CockpitContent(
                                 onExitDemo = controller::exitDemo,
                                 onSelectLanguage = { tag -> controller.setLanguageSelection(context, tag) },
                                 onSelectAppearance = { appearance -> controller.setSpatialAppearance(context, appearance) },
+                                onSelectTypographyScale = { scale -> controller.setSpatialTypographyScale(context, scale) },
                                 onLaunchSystemQr = {
                                     if (!PicoOsHooks.launchPicoSystemQrCenter(context)) {
                                         QrPairingScanActivity.launch(context)
@@ -342,6 +728,8 @@ private fun CockpitContent(
                                 onOpenVoiceOrb = { PicoOsHooks.openVoiceOrbWindow(context) },
                                 sshTunnel = sshTunnel,
                                 sshActions = sshActions,
+                                deskPresetsActions = deskPresetsActions,
+                                serverSettingsActions = serverSettingsActions,
                                 prepareWebViewSession = controller::prepareWebViewSession,
                             )
                             }
@@ -352,31 +740,26 @@ private fun CockpitContent(
                                     SpatialWorkbenchPane(
                                         destination = dest,
                                         state = state,
-                                        onRefresh = controller::refreshHubParity,
-                                        onOpenWebView = { controller.openHubWebDestination(dest, forceWeb = true) },
+                                        onRefresh = { controller.refreshHubParity() },
+                                        onOpenWebView = { controller.openHubWebDestination(dest, forceWeb = true, expectedHubGen = hubGen) },
                                         onToggleInboxDone = controller::setInboxItemDone,
                                         onCreateTodo = controller::createTodo,
                                         onToggleTodoDone = controller::setTodoDone,
                                         onRetryTodo = controller::retryTodoTask,
                                         onOpenAgentSession = { key ->
-                                            controller.openHubWebDestination(null)
-                                            controller.openAgentInSubwindow(key, SubwindowTab.Chat)
+                                            controller.openHubWebDestination(null, expectedHubGen = hubGen)
+                                            controller.openAgentInSubwindow(key, SubwindowTab.Chat, expectedHubGen = hubGen)
                                         },
                                         onOpenComputerSessions = { machineId ->
-                                            controller.openHubWebDestination(null)
-                                            controller.selectPrimaryDestination(PrimaryDestination.Agents)
-                                            controller.selectMachineFilter(machineId)
+                                            controller.openComputerSessions(machineId, expectedHubGen = hubGen)
                                         },
-                                        onOpenRemoteScreen = { machine -> controller.openRemoteScreenWindow(context, machine) },
+                                        onOpenRemoteScreen = { machine ->
+                                            controller.openRemoteScreenWindow(context, machine, expectedHubGen = hubGen)
+                                        },
                                         onStartQuickAgentOnMachine = { machineId ->
-                                            controller.openHubWebDestination(null)
-                                            controller.startQuickAgentSession(machineId = machineId)
+                                            controller.openHubWebDestination(null, expectedHubGen = hubGen)
+                                            controller.startQuickAgentSession(machineId = machineId, expectedHubGen = hubGen)
                                         },
-                                        onSelectKnowledgeKind = controller::selectKnowledgeKind,
-                                        onRefreshKnowledge = controller::refreshKnowledge,
-                                        onKnowledgeSearchChange = controller::updateKnowledgeSearch,
-                                        onOpenKnowledgeEntry = controller::openKnowledgeEntry,
-                                        onCloseKnowledgeEntry = controller::closeKnowledgeEntry,
                                         onLoadInboxThread = controller::loadInboxThread,
                                         onReplyInboxItem = controller::replyToInboxItem,
                                         onLoadInboxDoneHistory = controller::loadInboxDoneHistory,
@@ -387,13 +770,25 @@ private fun CockpitContent(
                                         onRequestSecondOpinion = { targetKey, req ->
                                             controller.requestSecondOpinion(targetKey, req)
                                         },
+                                        terminalPaneCallbacks = terminalPaneCallbacks,
+                                        worktreeCallbacks = worktreeCallbacks,
+                                        knowledgeCallbacks = knowledgeCallbacks,
+                                        extensionsCallbacks = extensionsCallbacks,
+                                        extensionMarketsCallbacks = extensionMarketsCallbacks,
+                                        onLoadMachineHistory = { machineId, range, hubGen ->
+                                            controller.loadMachineMetricsHistory(machineId, range, hubGen)
+                                        },
+                                        onAttachHistoryTrend = controller::attachMachineHistoryTrendConsumer,
+                                        onDetachHistoryTrend = controller::detachMachineHistoryTrendConsumer,
+                                        onAttachMachinesWorkbench = { controller.attachMachinesWorkbench(expectedHubGen = hubGen) },
+                                        onDetachMachinesWorkbench = controller::detachMachinesWorkbench,
                                     )
                                 } else {
                                     HubParityWebPane(
                                         destination = dest,
                                         state = state,
                                         onOpenNativeView = if (dest in NativeSpatialWorkbenchDestinations) {
-                                            { controller.openHubWebDestination(dest, forceWeb = false) }
+                                            { controller.openHubWebDestination(dest, forceWeb = false, expectedHubGen = hubGen) }
                                         } else null,
                                         onOpenConnectionSettings = {
                                             controller.openHubWebDestination(null)
@@ -404,32 +799,103 @@ private fun CockpitContent(
                                 }
                             }
 
-                            MainContentSlot.Assistant -> AssistantPane(
-                                state = state,
-                                voiceMeterFlow = controller.voiceMeter,
-                                onStartDictation = { key, view -> controller.startInlineDictation(context, key, view) },
-                                onStopDictation = controller::stopInlineDictation,
-                                onCancelDictation = controller::cancelInlineDictation,
-                                onUpdateDraft = controller::updateDraft,
-                                onSendMessage = controller::sendMessage,
-                                onSendQuickPrompt = controller::sendQuickPrompt,
-                                onToggleToolGroup = controller::toggleToolGroupExpanded,
-                                onRetryItems = controller::retrySessionItems,
-                                onLoadChatImage = controller::loadChatImage,
-                                photoActions = photoActions,
-                            )
+                            MainContentSlot.Assistant -> {
+                                val assistantKey = state.activeAssistantSession?.key
+                                val assistantHubGen = state.machineTelemetry.hubGeneration
+                                val assistantCaptureToken = state.voiceState.captureToken.takeIf { it > 0L }
+                                AssistantPane(
+                                    state = state,
+                                    voiceMeterFlow = controller.voiceMeter,
+                                    onStartDictation = { key, view ->
+                                        controller.startInlineDictation(context, key, view, expectedHubGen = assistantHubGen)
+                                    },
+                                    onStopDictation = { sendNow, explicitToken ->
+                                        if (assistantKey != null) {
+                                            controller.stopInlineDictation(
+                                                sendNow = sendNow,
+                                                expectedSessionKey = assistantKey,
+                                                expectedHubGen = assistantHubGen,
+                                                expectedCaptureToken = explicitToken ?: assistantCaptureToken,
+                                                expectedOwner = persona.spacepro.state.SpatialDictationOwner.Cockpit,
+                                            )
+                                        }
+                                    },
+                                    onCancelDictation = { explicitToken ->
+                                        if (assistantKey != null) {
+                                            controller.cancelInlineDictation(
+                                                expectedSessionKey = assistantKey,
+                                                expectedHubGen = assistantHubGen,
+                                                expectedCaptureToken = explicitToken ?: assistantCaptureToken,
+                                                expectedOwner = persona.spacepro.state.SpatialDictationOwner.Cockpit,
+                                            )
+                                        }
+                                    },
+                                    onUpdateDraft = { key, draft ->
+                                        controller.updateDraft(key, draft, expectedHubGen = assistantHubGen)
+                                    },
+                                    onSendMessage = { key, text, allowedPhotoIds, composerGen ->
+                                        controller.sendMessage(
+                                            sessionKey = key,
+                                            rawText = text,
+                                            expectedHubGen = assistantHubGen,
+                                            expectedDictationOwner = persona.spacepro.state.SpatialDictationOwner.Cockpit,
+                                            allowedPhotoIds = allowedPhotoIds,
+                                            expectedComposerGen = composerGen,
+                                        )
+                                    },
+                                    onSendQuickPrompt = { key, prompt ->
+                                        controller.sendQuickPrompt(key, prompt, expectedHubGen = assistantHubGen)
+                                    },
+                                    onToggleToolGroup = controller::toggleToolGroupExpanded,
+                                    onRetryItems = { key -> controller.retrySessionItems(key, expectedHubGen = assistantHubGen) },
+                                    onLoadChatImage = { key, itemId ->
+                                        controller.loadChatImage(key, itemId, expectedHubGen = assistantHubGen)
+                                    },
+                                    photoActions = photoActions,
+                                    savedPromptActions = remember(controller, assistantHubGen) {
+                                        SavedPromptActions(
+                                            onRefresh = { controller.refreshSavedPrompts(expectedHubGen = assistantHubGen) },
+                                            onSave = { id, name, text ->
+                                                controller.saveSavedPrompt(id, name, text, expectedHubGen = assistantHubGen)
+                                            },
+                                            onDelete = { id, expectedName, expectedText ->
+                                                controller.deleteSavedPrompt(id, expectedName, expectedText, expectedHubGen = assistantHubGen)
+                                            },
+                                            onMove = { id, delta ->
+                                                controller.moveSavedPrompt(id, delta, expectedHubGen = assistantHubGen)
+                                            },
+                                        )
+                                    },
+                                    starredActions = starredActions,
+                                    swarmBoardActions = swarmBoardActions,
+                                    onClearHighlightedMessage = controller::clearHighlightedMessage,
+                                )
+                            }
 
                             MainContentSlot.Agents -> AgentsPane(
                                 state = state,
                                 onSelectFilter = controller::selectAgentFilter,
-                                onInspectSession = { key -> controller.openAgentInSubwindow(key, SubwindowTab.Chat) },
-                                onPopOutSession = { key -> controller.popOutAgentWindow(context, key) },
-                                onOpenRemoteScreen = { machine -> controller.openRemoteScreenWindow(context, machine) },
+                                onInspectSession = { key ->
+                                    controller.openAgentInSubwindow(key, SubwindowTab.Chat, expectedHubGen = hubGen)
+                                },
+                                onPopOutSession = { key ->
+                                    controller.popOutAgentWindow(context, key, expectedHubGen = hubGen)
+                                },
+                                onOpenRemoteScreen = { machine ->
+                                    controller.openRemoteScreenWindow(context, machine, expectedHubGen = hubGen)
+                                },
                                 loadLaunchers = controller::quickAgentLaunchers,
                                 onStartQuickAgent = { machineId, launcher ->
-                                    controller.startQuickAgentSession(machineId, launcher.agentType, launcherName = launcher.name)
+                                    controller.startQuickAgentSession(
+                                        machineId = machineId,
+                                        agent = launcher.agentType,
+                                        launcherName = launcher.name,
+                                        expectedHubGen = hubGen,
+                                    )
                                 },
                                 onOpenConnectionSettings = controller::openManualPairingSettings,
+                                onRefreshArchivedSessions = { controller.refreshArchivedAgentSessions() },
+                                onRestoreArchivedSession = controller::restoreArchivedAgentSession,
                             )
                         }
                     }
@@ -443,7 +909,7 @@ private fun CockpitContent(
         val agentsTabLabel = stringResource(R.string.spacepro_nav_agents)
         val assistantSelected = !state.settingsOpen && state.primaryDestination == PrimaryDestination.Assistant
         val agentsSelected = !state.settingsOpen && state.primaryDestination == PrimaryDestination.Agents
-        val unselectedTabInk = if (isSystemInDarkTheme()) Color(0xFFF2F2F2) else Color(0xFF1A1C20)
+        val unselectedTabInk = SpatialPalettes.systemChromeInk(systemDark = isSystemInDarkTheme())
         if (state.workspaceMode != WorkspaceMode.Unpaired) TabBar(followViewpoints = followPoints) {
             item(
                 selected = assistantSelected,
@@ -513,37 +979,45 @@ private fun CockpitContent(
             enter = SpatialMotion.fadeEnter(reduceMotion, durationMillis = 150),
             exit = SpatialMotion.fadeExit(reduceMotion, durationMillis = 120),
         ) {
+            val switcherHubGen = state.machineTelemetry.hubGeneration
+            val searchChatsForHub = remember(controller, switcherHubGen) {
+                suspend { q: String -> controller.searchAssistantChats(q, expectedHubGen = switcherHubGen) }
+            }
             SpatialQuickSwitcherOverlay(
                 state = state,
                 savedWorkspace = state.savedWorkspace,
                 onDismiss = controller::closeQuickSwitcher,
-                onSearchChats = controller::searchAssistantChats,
+                onSearchChats = searchChatsForHub,
                 onSelect = { target ->
                     controller.closeQuickSwitcher()
                     when (target) {
                         is QuickSwitchTarget.RestoreWorkspace -> {
-                            val _ = controller.restoreSavedWorkspace(context)
+                            val _ = controller.restoreSavedWorkspace(context, expectedHubGen = switcherHubGen)
                         }
                         is QuickSwitchTarget.AssistantChat -> {
-                            controller.selectPrimaryDestination(PrimaryDestination.Assistant)
-                            controller.selectAssistantSession(target.session.key)
+                            controller.selectPrimaryDestination(PrimaryDestination.Assistant, expectedHubGen = switcherHubGen)
+                            controller.selectAssistantSession(target.session.key, expectedHubGen = switcherHubGen)
                         }
                         is QuickSwitchTarget.RemoteChatHit -> {
                             controller.openAssistantSearchResult(
                                 sessionKey = target.sessionKey,
                                 title = target.title,
                                 updatedAt = target.updatedAt,
+                                expectedHubGen = switcherHubGen,
                             )
                         }
                         is QuickSwitchTarget.AgentSession -> {
-                            controller.openAgentInSubwindow(target.session.key, SubwindowTab.Chat)
+                            controller.openAgentInSubwindow(target.session.key, SubwindowTab.Chat, expectedHubGen = switcherHubGen)
                         }
                         is QuickSwitchTarget.Workbench -> {
-                            controller.selectPrimaryDestination(PrimaryDestination.Assistant)
-                            controller.openHubWebDestination(target.destination)
+                            controller.selectPrimaryDestination(PrimaryDestination.Assistant, expectedHubGen = switcherHubGen)
+                            controller.openHubWebDestination(target.destination, expectedHubGen = switcherHubGen)
                         }
                         is QuickSwitchTarget.RemoteScreen -> {
-                            controller.openRemoteScreenWindow(context, target.machine)
+                            controller.openRemoteScreenWindow(context, target.machine, expectedHubGen = switcherHubGen)
+                        }
+                        is QuickSwitchTarget.StarredMessage -> {
+                            controller.openStarredSnapshot(target.snapshot, expectedHubGen = switcherHubGen)
                         }
                     }
                 },
@@ -558,39 +1032,215 @@ private fun CockpitDetail(
     controller: SpatialAppController,
     mode: SubwindowMode,
     photoActions: PhotoComposerActions,
+    terminalPaneCallbacks: TerminalPaneCallbacks = TerminalPaneCallbacks(),
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
+    val detailSessionKey = (mode as? SubwindowMode.AgentInspector)?.sessionKey ?: state.activeConversationSession?.key
+    val detailHubGen = state.machineTelemetry.hubGeneration
+    val detailCaptureToken = state.voiceState.captureToken.takeIf { it > 0L }
     CompanionSubwindowContent(
         state = state,
         voiceMeterFlow = controller.voiceMeter,
         mode = mode,
         onClose = onClose,
         onSwitchTab = controller::switchSubwindowTab,
-        onPopOutAgent = { key -> controller.popOutAgentWindow(context, key) },
-        onOpenRemoteScreen = { machine -> controller.openRemoteScreenWindow(context, machine) },
-        onInterruptSession = controller::interruptSession,
-        onSendTerminalKeys = controller::sendTerminalKeys,
-        onTerminalViewport = controller::setTerminalViewport,
-        onTerminalPanelGone = controller::releaseTerminalViewport,
-        onStartDictation = { key, view -> controller.startInlineDictation(context, key, view) },
-        onStopDictation = controller::stopInlineDictation,
-        onCancelDictation = controller::cancelInlineDictation,
-        onUpdateDraft = controller::updateDraft,
-        onSendMessage = controller::sendMessage,
-        onSendQuickPrompt = controller::sendQuickPrompt,
+        onPopOutAgent = { key -> controller.popOutAgentWindow(context, key, expectedHubGen = detailHubGen) },
+        onOpenRemoteScreen = { machine -> controller.openRemoteScreenWindow(context, machine, expectedHubGen = detailHubGen) },
+        onInterruptSession = { key -> controller.interruptSession(key, expectedHubGen = detailHubGen) },
+        onSendTerminalKeys = { key, keys, text ->
+            controller.sendTerminalKeys(key, keys, text, expectedHubGen = detailHubGen)
+        },
+        onTerminalViewport = { key, role, size ->
+            controller.setTerminalViewport(key, role, size, expectedHubGen = detailHubGen)
+        },
+        onTerminalPanelGone = { key, role ->
+            controller.releaseTerminalViewport(key, role, expectedHubGen = detailHubGen)
+        },
+        onStartDictation = { key, view ->
+            controller.startInlineDictation(context, key, view, expectedHubGen = detailHubGen)
+        },
+        onStopDictation = { sendNow, explicitToken ->
+            if (detailSessionKey != null) {
+                controller.stopInlineDictation(
+                    sendNow = sendNow,
+                    expectedSessionKey = detailSessionKey,
+                    expectedHubGen = detailHubGen,
+                    expectedCaptureToken = explicitToken ?: detailCaptureToken,
+                    expectedOwner = persona.spacepro.state.SpatialDictationOwner.Cockpit,
+                )
+            }
+        },
+        onCancelDictation = { explicitToken ->
+            if (detailSessionKey != null) {
+                controller.cancelInlineDictation(
+                    expectedSessionKey = detailSessionKey,
+                    expectedHubGen = detailHubGen,
+                    expectedCaptureToken = explicitToken ?: detailCaptureToken,
+                    expectedOwner = persona.spacepro.state.SpatialDictationOwner.Cockpit,
+                )
+            }
+        },
+        onUpdateDraft = { key, draft -> controller.updateDraft(key, draft, expectedHubGen = detailHubGen) },
+        onSendMessage = { key, text, allowedPhotoIds, composerGen ->
+            controller.sendMessage(
+                sessionKey = key,
+                rawText = text,
+                expectedHubGen = detailHubGen,
+                expectedDictationOwner = persona.spacepro.state.SpatialDictationOwner.Cockpit,
+                allowedPhotoIds = allowedPhotoIds,
+                expectedComposerGen = composerGen,
+            )
+        },
+        onSendQuickPrompt = { key, prompt -> controller.sendQuickPrompt(key, prompt, expectedHubGen = detailHubGen) },
         onToggleToolGroup = controller::toggleToolGroupExpanded,
         photoActions = photoActions,
-        onMarkPlanRead = controller::markPlanReviewed,
-        onResolveInteraction = controller::resolveInteraction,
-        onRetryItems = controller::retrySessionItems,
-        onLoadChatImage = controller::loadChatImage,
-        onToggleSessionReviewPicker = controller::toggleSessionReviewPicker,
-        onRefreshSessionReview = controller::refreshSessionReview,
-        onStartSessionReview = controller::startSessionReview,
-        onCloseSessionReviewPicker = controller::closeSessionReviewPicker,
-        onRefreshSessionFiles = controller::refreshSessionFiles,
-        onToggleSessionFileDiff = controller::toggleSessionFileDiff,
+        starredActions = remember(controller, detailHubGen) {
+            StarredMessageActions(
+                onToggleStar = { session, row, speaker ->
+                    controller.toggleMessageStar(session, row, speaker, expectedHubGen = detailHubGen)
+                },
+                onUnstarSnapshot = { snapshot ->
+                    controller.unstarSnapshot(snapshot, expectedHubGen = detailHubGen)
+                },
+                onRefreshList = { controller.refreshStarredList(expectedHubGen = detailHubGen) },
+                onRetryError = { controller.retryStarredMutationOrRefresh(expectedHubGen = detailHubGen) },
+                onOpenSnapshot = { snapshot -> controller.openStarredSnapshot(snapshot, expectedHubGen = detailHubGen) },
+            )
+        },
+        onClearHighlightedMessage = controller::clearHighlightedMessage,
+        onMarkPlanRead = { id -> controller.markPlanReviewed(id, expectedHubGen = detailHubGen) },
+        onResolveInteraction = { interaction, action, draft ->
+            controller.resolveInteraction(interaction, action, draft, expectedHubGen = detailHubGen)
+        },
+        onRetryItems = { key -> controller.retrySessionItems(key, expectedHubGen = detailHubGen) },
+        onLoadChatImage = { key, itemId -> controller.loadChatImage(key, itemId, expectedHubGen = detailHubGen) },
+        onToggleSessionReviewPicker = { key -> controller.toggleSessionReviewPicker(key, expectedHubGen = detailHubGen) },
+        onRefreshSessionReview = { key -> controller.refreshSessionReview(key, expectedHubGen = detailHubGen) },
+        onStartSessionReview = { key, req -> controller.startSessionReview(key, req, expectedHubGen = detailHubGen) },
+        onCloseSessionReviewPicker = { key -> controller.closeSessionReviewPicker(key, expectedHubGen = detailHubGen) },
+        sessionFilesActions = remember(controller, detailHubGen) {
+            SessionFilesActions(
+                onRefreshChanges = { key -> controller.refreshSessionFiles(key, expectedHubGen = detailHubGen) },
+                onToggleDiff = { key, path, staged ->
+                    controller.toggleSessionFileDiff(key, path, staged, expectedHubGen = detailHubGen)
+                },
+                onSelectTab = { key, tab ->
+                    controller.selectSessionFilesTab(key, tab, expectedHubGen = detailHubGen)
+                },
+                onBrowseDirectory = { key, path, force ->
+                    controller.browseSessionDirectory(key, path, forceRefresh = force, expectedHubGen = detailHubGen)
+                },
+                onNavigateUp = { key ->
+                    controller.navigateSessionDirectoryUp(key, expectedHubGen = detailHubGen)
+                },
+                onUpdateFileSearch = { key, query ->
+                    controller.updateSessionFileSearch(key, query, expectedHubGen = detailHubGen)
+                },
+                onOpenFilePreview = { key, path ->
+                    controller.openSessionFilePreview(key, path, expectedHubGen = detailHubGen)
+                },
+                onCloseFilePreview = { key ->
+                    controller.closeSessionFilePreview(key, expectedHubGen = detailHubGen)
+                },
+                gitWrite = SessionGitWriteActions(
+                    onDismissFeedback = { key ->
+                        controller.dismissSessionGitWriteFeedback(key, expectedHubGen = detailHubGen)
+                    },
+                    onStageFiles = { key, paths, unstage ->
+                        controller.stageSessionGitFiles(key, paths, unstage, expectedHubGen = detailHubGen)
+                    },
+                    onStageAll = { key, unstage ->
+                        controller.stageAllSessionGitFiles(key, unstage, expectedHubGen = detailHubGen)
+                    },
+                    onCommit = { key, message ->
+                        controller.commitSessionGitChanges(key, message, expectedHubGen = detailHubGen)
+                    },
+                    onPull = { key ->
+                        controller.pullSessionGitBranch(key, expectedHubGen = detailHubGen)
+                    },
+                    onPush = { key, setUpstream ->
+                        controller.pushSessionGitBranch(key, setUpstream, expectedHubGen = detailHubGen)
+                    },
+                    onLoadBranches = { key ->
+                        controller.loadSessionGitBranches(key, expectedHubGen = detailHubGen)
+                    },
+                    onSwitchOrCreateBranch = { key, branch, create ->
+                        controller.switchOrCreateSessionGitBranch(key, branch, create, expectedHubGen = detailHubGen)
+                    },
+                    onLoadStashes = { key ->
+                        controller.loadSessionGitStashes(key, expectedHubGen = detailHubGen)
+                    },
+                    onPushStash = { key, message ->
+                        controller.pushSessionGitStash(key, message, expectedHubGen = detailHubGen)
+                    },
+                    onMutateStash = { key, entry, op ->
+                        controller.mutateSessionGitStash(key, entry, op, expectedHubGen = detailHubGen)
+                    },
+                    onLoadPullRequest = { key ->
+                        controller.loadSessionGitPullRequest(key, expectedHubGen = detailHubGen)
+                    },
+                    onCreatePullRequest = { key, title, body, draft ->
+                        controller.createSessionGitPullRequest(key, title, body, draft = draft, expectedHubGen = detailHubGen)
+                    },
+                    onMergePullRequest = { key, number, method, auto, autoOff ->
+                        controller.mergeSessionGitPullRequest(key, number, method, auto, autoOff, expectedHubGen = detailHubGen)
+                    },
+                ),
+            )
+        },
+        agentLifecycleActions = remember(controller, detailHubGen) {
+            AgentLifecycleActions(
+                onTogglePin = { key -> controller.toggleAgentPin(key, expectedHubGen = detailHubGen) },
+                onToggleMute = { key -> controller.toggleAgentMute(key, expectedHubGen = detailHubGen) },
+                onRename = { key, title -> controller.renameAgentSession(key, title, expectedHubGen = detailHubGen) },
+                onFork = { key -> controller.forkAgentSession(key, expectedHubGen = detailHubGen) },
+                onArchive = { key -> controller.archiveAgentSession(key, expectedHubGen = detailHubGen) },
+                onCloseSession = { key -> controller.closeAgentSession(key, expectedHubGen = detailHubGen) },
+                onDeleteSession = { key -> controller.deleteAgentSession(key, expectedHubGen = detailHubGen) },
+                onRefreshArchived = { controller.refreshArchivedAgentSessions() },
+                onRestoreArchived = controller::restoreArchivedAgentSession,
+                onRefreshSnapshot = controller::verifyUncertainAgentSession,
+                onDismissError = controller::dismissAgentLifecycleError,
+            )
+        },
+        agentModeActions = remember(controller, detailHubGen) {
+            AgentModeActions(
+                onPrepare = controller::prepareAgentModes,
+                onSetPermissionMode = { key, m -> controller.setAgentPermissionMode(key, m, expectedHubGen = detailHubGen) },
+                onSetModelAndEffort = { key, modelId, effort ->
+                    controller.setAgentModelAndEffort(key, modelId, effort, expectedHubGen = detailHubGen)
+                },
+                onSetEffortOnly = { key, effort -> controller.setAgentEffortOnly(key, effort, expectedHubGen = detailHubGen) },
+                onSetSpeedTier = { key, speedId -> controller.setAgentSpeedTier(key, speedId, expectedHubGen = detailHubGen) },
+                onSetUltracode = { key, enabled -> controller.setAgentUltracode(key, enabled, expectedHubGen = detailHubGen) },
+                onDismissUltracodeLost = { key -> controller.dismissAgentUltracodeLost(key, expectedHubGen = detailHubGen) },
+                onAttachSession = { key -> controller.attachAgentSession(key, expectedHubGen = detailHubGen) },
+                onVerifyUncertain = controller::verifyUncertainAgentMode,
+                onDismissError = controller::dismissAgentModeError,
+            )
+        },
+        terminalPaneCallbacks = terminalPaneCallbacks,
+        swarmBoardActions = remember(controller) {
+            SwarmBoardActions(
+                onProbeSummary = { session, hubGen ->
+                    controller.probeSwarmSummary(session, expectedHubGen = hubGen)
+                },
+                onOpenBoard = { session, hubGen ->
+                    controller.openSwarmBoard(session, expectedHubGen = hubGen)
+                },
+                onCloseBoard = controller::closeSwarmBoard,
+                onRefreshBoard = controller::refreshSwarmBoard,
+                onSelectMemberFilter = controller::selectSwarmMemberFilter,
+                onSelectThreadFilter = controller::selectSwarmThreadFilter,
+                onToggleOnlyNew = controller::toggleSwarmOnlyNew,
+                onToggleGoalExpanded = controller::toggleSwarmGoalExpanded,
+                onOpenMemberSession = { member, openGen ->
+                    val _ = controller.openSwarmMemberSession(member, expectedOpenGeneration = openGen)
+                },
+                onVisibilityChanged = controller::reconcileSwarmBoardVisibility,
+            )
+        },
     )
 }
 
@@ -641,20 +1291,29 @@ private fun CockpitContextPane(
                             label = session.displayTitle,
                             detail = listOfNotNull(
                                 session.agentLabel.takeIf(String::isNotBlank),
-                                state.machines.firstOrNull { it.id == session.machineId }?.displayName,
+                                state.machineById[session.machineId]?.displayName,
                             ).joinToString(" · "),
                             selected = false,
                             leading = { SessionMark(R.drawable.ic_lucide_terminal) },
                             onClick = {
-                                controller.openAgentInSubwindow(session.key, SubwindowTab.Chat)
+                                controller.openAgentInSubwindow(
+                                    session.key,
+                                    SubwindowTab.Chat,
+                                    expectedHubGen = state.machineTelemetry.hubGeneration,
+                                )
                             },
                         )
                     }
                     item(key = "all-sessions") {
                         ContextPaneRow(stringResource(R.string.spacepro_all_sessions), selected = false,
                             leading = { SpatialLeadingIcon(R.drawable.ic_lucide_messages_square, tint = PicoTheme.colorScheme.labelSecondary) },
-                            trailing = { SpatialLeadingIcon(R.drawable.ic_spacepro_arrow_right) },
-                            onClick = { controller.selectPrimaryDestination(PrimaryDestination.Agents) })
+                            trailing = { SpatialLeadingIcon(R.drawable.ic_spacepro_arrow_right, tint = PicoTheme.colorScheme.labelTertiary) },
+                            onClick = {
+                                controller.selectPrimaryDestination(
+                                    PrimaryDestination.Agents,
+                                    expectedHubGen = state.machineTelemetry.hubGeneration,
+                                )
+                            })
                     }
                 }
                 val sessions = state.assistantSessions
@@ -696,8 +1355,9 @@ private fun CockpitContextPane(
                                 { CountPill(count = pendingCount, accent = palette.needsYouText) }
                             } else null,
                             onClick = {
-                                controller.openHubWebDestination(null)
-                                controller.selectAssistantSession(session.key)
+                                val sidebarHubGen = state.machineTelemetry.hubGeneration
+                                controller.openHubWebDestination(null, expectedHubGen = sidebarHubGen)
+                                controller.selectAssistantSession(session.key, expectedHubGen = sidebarHubGen)
                             },
                         )
                     }
@@ -707,7 +1367,7 @@ private fun CockpitContextPane(
                     ContextPaneRow(
                         label = stringResource(R.string.spacepro_section_workspace),
                         selected = false,
-                        leading = { SpatialLeadingIcon(R.drawable.ic_spacepro_folder) },
+                        leading = { SpatialLeadingIcon(R.drawable.ic_spacepro_folder, tint = PicoTheme.colorScheme.labelSecondary) },
                         trailing = {
                             val label = if (workspaceExpanded) R.string.spacepro_collapse else R.string.spacepro_expand
                             Text(stringResource(label), style = spatialMetaStyle(), color = PicoTheme.colorScheme.labelSecondary)
@@ -764,10 +1424,12 @@ private fun CockpitContextPane(
                                 )
                             }
                         } else null,
-                        onClick = { controller.selectMachineFilter(null) },
+                        onClick = {
+                            controller.selectMachineFilter(null, expectedHubGen = state.machineTelemetry.hubGeneration)
+                        },
                     )
                 }
-                items(state.machines, key = { "machine-${it.id}" }) { machine ->
+                items(state.deduplicatedMachines, key = { "machine-${it.id}" }) { machine ->
                     val machinePending = actionableByMachine[machine.id] ?: 0
                     ContextPaneRow(
                         label = machine.displayName,
@@ -788,6 +1450,7 @@ private fun CockpitContextPane(
                                 }
                                 SpatialSecondaryIconButton(
                                     onClick = { onOpenRemoteScreen(machine) },
+                                    enabled = machine.online || state.workspaceMode == WorkspaceMode.Demo,
                                     modifier = Modifier.spatialCompactHitTarget(),
                                 ) {
                                     Icon(
@@ -798,7 +1461,9 @@ private fun CockpitContextPane(
                                 }
                             }
                         },
-                        onClick = { controller.selectMachineFilter(machine.id) },
+                        onClick = {
+                            controller.selectMachineFilter(machine.id, expectedHubGen = state.machineTelemetry.hubGeneration)
+                        },
                     )
                 }
             }
@@ -904,7 +1569,7 @@ internal fun workspaceBadgeMeta(state: SpatialUiState, destination: HubWebDestin
     HubWebDestination.Inbox -> state.hubParity.openInboxCount.takeIf { it > 0 }?.toString()
     HubWebDestination.Todos -> state.hubParity.openTodosCount.takeIf { it > 0 }?.toString()
     HubWebDestination.TokenUsage -> state.hubParity.tokenUsage.todayTokens.takeIf { it > 0L }?.let(::formatCompactTokens)
-    HubWebDestination.Machines -> state.machines.count { it.online }.takeIf { it > 0 }?.toString()
+    HubWebDestination.Machines -> state.onlineMachineCount.takeIf { it > 0 }?.toString()
     HubWebDestination.Extensions -> state.hubParity.enabledExtensionsCount.takeIf { it > 0 }?.toString()
     HubWebDestination.Knowledge, HubWebDestination.Settings -> null
 }
@@ -1061,7 +1726,7 @@ private fun CockpitTitleBar(
                         )
                     }
                 }
-                OverviewWindowButton(open = state.overviewWindowOpen, onClick = onOverview)
+                OverviewWindowButton(open = state.overviewWindowOpen && !state.overviewExcludedByFocus, onClick = onOverview)
                 if (state.workspaceMode == WorkspaceMode.Demo) {
                     Button(
                         onClick = onExitDemo,

@@ -7,7 +7,7 @@ import { BUILTIN_PAGE_COLORS } from "../lib/sidebar-icons";
 import { NAV_PAGES } from "../lib/persona-nav";
 import { CORE_MODELS_PAGES } from "../views/settings/models-pages";
 import { TABS } from "../views/settings/nav";
-import { MODULES } from ".";
+import { MODULES } from "./";
 
 const src = new URL("../", import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, src), "utf8");

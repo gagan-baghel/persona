@@ -1,6 +1,7 @@
 // Pure state transitions keeping queued local sends visible across dequeue -> transcript echo handoff (#22388).
 import type { Session } from "../../lib/types";
-import { matchesQueuedEntry, type QueueEntry } from "./queue-entries";
+import { matchesQueuedEntry } from "./queue-match";
+import type { QueueEntry } from "./queue-entries";
 
 export interface HandoffTrackable extends QueueEntry {
   waits?: boolean;

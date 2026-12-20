@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"runtime"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -35,20 +37,26 @@ func init() {
 	claudeVersionRetry.Store(&w)
 }
 
+func (m *Machine) slog() *slog.Logger {
+	return causaltrace.NewLogfAdapter(m.d.logf, "devices")
+}
+
 type nodeConn struct {
-	routeMu      sync.RWMutex
-	path         *nodePath
-	via, trigger string
-	routeRev     uint64
-	routeStarted time.Time
-	switching    bool
-	pipeNow      atomic.Pointer[nodePipe]
-	ctx          context.Context
-	peer         *rpc.Peer
-	info         proto.NodeInfo
-	served       chan error
-	cancel       context.CancelFunc
-	restarting   atomic.Bool
+	routeMu       sync.RWMutex
+	path          *nodePath
+	via, trigger  string
+	routeRev      uint64
+	routeStarted  time.Time
+	switching     bool
+	pipeNow       atomic.Pointer[nodePipe]
+	ctx           context.Context
+	peer          *rpc.Peer
+	info          proto.NodeInfo
+	served        chan error
+	cancel        context.CancelFunc
+	connEpoch     uint64
+	restarting    atomic.Bool
+	resumeExpired atomic.Bool
 }
 
 func (c *nodeConn) pipe() *nodePipe            { return c.pipeNow.Load() }
@@ -190,13 +198,22 @@ func (m *Machine) run(ctx context.Context) {
 		if err != nil {
 			why = oneLineErr(err)
 		}
-		m.d.logf("[%s] connection ended: via=%s lasted=%s planned=%t restarting=%t reason=%q %s%s", m.cfg.ID, connVia,
-			lasted.Round(time.Second), planned, conn.restarting.Load(), why, conn.peer.LaneStats(), m.resumeCounts())
+		m.slog().Info(fmt.Sprintf("[%s] connection ended: via=%s lasted=%s", m.cfg.ID, connVia, lasted.Round(time.Second)),
+			slog.String("event", "connection_ended"),
+			slog.String("machine_id", m.cfg.ID),
+			slog.String("via", connVia),
+			slog.Int64("lasted_ms", lasted.Milliseconds()),
+			slog.Bool("planned", planned),
+			slog.Bool("restarting", conn.restarting.Load()),
+			slog.String("reason", why),
+			slog.String("lanes", conn.peer.LaneStats().String()),
+			slog.String("resume", strings.TrimSpace(m.resumeCounts())),
+		)
 		if errors.Is(err, rpc.ErrFrame) {
 			m.noteFrameFailure(err)
 		}
 		// Peer.Close preserves the first cause: a later reconnect cannot hide a real failure.
-		m.d.pathEnded(connPath, true, err, routeLasted, planned || conn.restarting.Load() || errors.Is(conn.peer.Err(), errReconnect))
+		m.d.pathEndedWithResume(connPath, true, err, routeLasted, planned || conn.restarting.Load() || errors.Is(conn.peer.Err(), errReconnect), conn.resumeExpired.Load())
 		conn.close()
 		m.eventRetire.Lock()
 		m.detach(err, planned)
@@ -264,13 +281,15 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 	}
 	peer := rpc.New("h", l.w)
 	peer.ReadLimit = nodeproto.RPCReadLimit
+	peer.Limits = rpc.Limits{FrameBytes: nodeproto.RPCReadLimit, ConcurrentRequests: 128, PendingCalls: 256, ControlReserve: 16,
+		Mode: rpc.LimitsModeFromEnv(), ControlMethods: []string{"node.info", "engine.use", proto.MethodDebugTraceQuery}, OnLimit: rpc.LogLimit("node:"+m.cfg.ID, m.d.logf)}
 	peer.EnableLanes(nodeproto.ControlLane, nodeproto.BulkLane)
 	peer.Cancels = map[string]bool{proto.MethodModelHTTP: true, proto.MethodModelRun: true, proto.MethodRoutineCheck: true,
-		"file.copy": true, "file.zip": true, nodeproto.StopIfIdle: true, "usage.windows.refresh": true}
+		"file.copy": true, "file.zip": true, nodeproto.StopIfIdle: true, nodeproto.RetireGuarded: true, nodeproto.SessionClose: true, nodeproto.SessionArchiveGuarded: true, "usage.windows.refresh": true}
 	for _, rm := range devicewire.ReadCallMethods() {
 		peer.Cancels[rm] = true
 	}
-	c := &nodeConn{path: p, via: via, ctx: cctx, peer: peer, served: make(chan error, 1), cancel: cancel}
+	c := &nodeConn{path: p, via: via, ctx: cctx, peer: peer, served: make(chan error, 1), cancel: cancel, connEpoch: m.connEpoch.Add(1)}
 	c.pipeNow.Store(l)
 	peer.OnClose = func(err error, inflight []string) { _, v := c.route(); m.logCutOff(v, err, inflight) }
 	peer.OnLost = func(err error) { m.resumeConn(c, err) }
@@ -297,7 +316,7 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 	}
 	peer.OnEvent = func(event string, params json.RawMessage) {
 		if event != nodeproto.EventRestarting {
-			m.dispatchPeerEvent(peer, event, params)
+			m.dispatchPeerEventWithEpoch(peer, c.connEpoch, event, params)
 			return
 		}
 		c.restarting.Store(true)
@@ -312,7 +331,8 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 	var lanesLate atomic.Int32
 	lanesLateLog := func() {
 		if lanesLate.CompareAndSwap(1, 2) {
-			m.d.logf("[%s] lanes over %s: on after all (the node's answer came after the wait)", m.cfg.ID, via)
+			m.slog().Info(fmt.Sprintf("[%s] lanes over %s: on after all (the node's answer came after the wait)", m.cfg.ID, via),
+				slog.String("event", "lanes_late"), slog.String("machine_id", m.cfg.ID), slog.String("via", via))
 		}
 	}
 	peer.OnLanes = lanesLateLog
@@ -335,7 +355,8 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 	m.mu.Unlock()
 	if err == nil && nodeHas(c.info, nodeproto.NodeLanes) {
 		if time.Now().Before(off) {
-			m.d.logf("[%s] lanes over %s: not asked until %s (frames broke this computer's connections)", m.cfg.ID, via, off.Format(time.TimeOnly))
+			m.slog().Info(fmt.Sprintf("[%s] lanes over %s: not asked until %s (frames broke this computer's connections)", m.cfg.ID, via, off.Format(time.TimeOnly)),
+				slog.String("event", "lanes_suppressed"), slog.String("machine_id", m.cfg.ID), slog.String("via", via))
 		} else {
 			if nodeHas(c.info, nodeproto.NodeResume) {
 				peer.EnableResume(resumeWindow)
@@ -343,12 +364,14 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 			lctx, lcancel := context.WithTimeout(ictx, lanesWait)
 			if lerr := peer.UpgradeLanes(lctx); lerr != nil && lctx.Err() != nil {
 				lanesLate.Store(1)
-				m.d.logf("[%s] lanes over %s: %v (lines unless the node's answer still comes)", m.cfg.ID, via, lerr)
+				m.slog().Warn(fmt.Sprintf("[%s] lanes over %s: timed out (lines unless the node's answer still comes)", m.cfg.ID, via),
+					slog.String("event", "lanes_timeout"), slog.String("machine_id", m.cfg.ID), slog.String("via", via), slog.Any("reason", lerr))
 				if peer.Framed() {
 					lanesLateLog()
 				}
 			} else if lerr != nil {
-				m.d.logf("[%s] lanes over %s: %v (staying with lines)", m.cfg.ID, via, lerr)
+				m.slog().Info(fmt.Sprintf("[%s] lanes over %s: staying with lines", m.cfg.ID, via),
+					slog.String("event", "lanes_fallback"), slog.String("machine_id", m.cfg.ID), slog.String("via", via), slog.Any("reason", lerr))
 			}
 			lcancel()
 		}
@@ -380,17 +403,37 @@ func (m *Machine) watchSessionOnce(ctx context.Context, peer *rpc.Peer, id strin
 	return err
 }
 func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
+	releaseResync, acqErr := m.d.acquireResync(ctx, c.peer)
+	if acqErr != nil {
+		if perr := c.peer.Err(); perr != nil {
+			return perr
+		}
+		return acqErr
+	}
+	resyncReleased := false
+	finishResync := func() {
+		if !resyncReleased {
+			resyncReleased = true
+			releaseResync()
+		}
+	}
+	defer finishResync()
+	m.loadRoutePins(ctx)
+	epoch := c.connEpoch
+	if epoch == 0 {
+		epoch = m.connEpoch.Add(1)
+	}
+	m.d.metrics.onConnect(m.cfg.ID, epoch)
 	c.routeMu.Lock()
 	if c.routeStarted.IsZero() {
 		c.routeStarted = time.Now()
 	}
 	p, via, rev := c.path, c.via, c.routeRev
 	m.d.pathConnected(p)
-	m.loadRoutePins(ctx)
 	launchersReady, listed, now := make(chan struct{}), make(chan struct{}), time.Now().UTC()
 	m.mu.Lock()
 	m.peer, m.info, m.online, m.err, m.lastSeen, m.connectedAt = c.peer, c.info, true, "", now, now
-	m.launchersReady, m.sessionsListed, m.sessionsReady = launchersReady, false, listed
+	m.launchersReady, m.sessionsListed, m.initialListDone, m.sessionsComplete, m.sessionsReady = launchersReady, false, false, false, listed
 	m.sessionsUnforwarded = false
 	m.reloadUntil, m.herdrAsked, m.via, m.path = time.Time{}, time.Time{}, via, ""
 	m.active, m.transport, m.uid, m.routeRev = p, via, c.info.MachineUID, rev
@@ -413,6 +456,7 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 	}
 	m.mu.Unlock()
 	c.routeMu.Unlock()
+	m.fenceCapabilityManifest(!nodeHas(c.info, nodeproto.MachineCapabilityManifest))
 	if via == "ssh" && p.src != nil && p.src != m {
 		p.src.mu.Lock()
 		p.src.directFailed = time.Time{}
@@ -423,7 +467,18 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 	if via == viaHub {
 		where = "hub " + m.d.hubNameOf(p.hub)
 	}
-	m.d.logf("[%s] connected over %s: %s %s/%s herdr %s claude %s (trigger: %s) lanes=%s%s", m.cfg.ID, where, info.Hostname, info.OS, info.Arch, info.HerdrVersion, info.ClaudeVersion, cmp.Or(c.trigger, "first"), onOff(c.peer.Framed()), resumeOn(c.peer))
+	connAttrs := []any{
+		slog.String("event", "connected"),
+		slog.String("machine_id", m.cfg.ID),
+		slog.String("via", where),
+		slog.String("os", info.OS),
+		slog.String("arch", info.Arch),
+		slog.String("lanes", onOff(c.peer.Framed())),
+	}
+	if c.peer.Framed() {
+		connAttrs = append(connAttrs, slog.String("resume", onOff(c.peer.Resumable())))
+	}
+	m.slog().Info(fmt.Sprintf("[%s] connected over %s (trigger: %s)", m.cfg.ID, where, cmp.Or(c.trigger, "first")), connAttrs...)
 	m.tellLinks(true, "")
 	compat := compatOf(info)
 	if compat.Incompatible != "" {
@@ -461,11 +516,11 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 		lcancel()
 		listedOK := err == nil
 		if listedOK {
-			m.acceptSessionsList(snap, list.Sessions, true)
+			m.acceptSessionsListWithCompleteness(snap, list.Sessions, !list.Incomplete, true)
 			m.notePersonaFilterCounts(list.PersonaFilter)
 			updates = true
 		} else if ctx.Err() == nil {
-			m.d.logf("[%s] initial sessions.list failed (will retry): %v", m.cfg.ID, err)
+			m.slog().Warn("initial sessions.list failed; will retry", slog.String("event", "initial_list_failed"), slog.String("machine_id", m.cfg.ID), slog.Any("reason", err))
 		}
 		if !configuredOK || !listedOK {
 			go m.retryInitialSessionGate(sctx, c.peer, info, now, configuredOK, listedOK)
@@ -474,8 +529,12 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 		close(launchersReady)
 		rewatch = nil
 	}
+	finishResync()
 	close(listed)
 	m.firstTried()
+	if compat.Incompatible == "" && nodeHas(info, nodeproto.MachineCapabilityManifest) {
+		m.triggerCapabilityManifestRefresh(sctx, c.peer, true)
+	}
 	if updates {
 		go func() { m.nodeUpdateConnected(ctx, c.peer, info); m.updateOnConnect(ctx) }()
 	}
@@ -583,7 +642,7 @@ func (m *Machine) retryInitialSessionGate(ctx context.Context, peer *rpc.Peer, i
 
 		m.mu.Lock()
 		samePeer := m.peer == peer
-		alreadyListed := m.sessionsListed
+		alreadyListed := m.initialListDone
 		m.mu.Unlock()
 		if !samePeer {
 			return
@@ -598,14 +657,14 @@ func (m *Machine) retryInitialSessionGate(ctx context.Context, peer *rpc.Peer, i
 		if !configuredOK {
 			if m.configureConnectedNode(ctx, peer, connectedAt, true) {
 				configuredOK = true
-				m.d.logf("[%s] retried node.configure succeeded on current connection", m.cfg.ID)
+				m.slog().Info("retried node.configure succeeded", slog.String("event", "initial_configure_retry_ok"), slog.String("machine_id", m.cfg.ID))
 			}
 		}
 
 		if !listedOK {
 			m.mu.Lock()
 			samePeer = m.peer == peer
-			alreadyListed = m.sessionsListed
+			alreadyListed = m.initialListDone
 			m.mu.Unlock()
 			if !samePeer {
 				return
@@ -618,10 +677,10 @@ func (m *Machine) retryInitialSessionGate(ctx context.Context, peer *rpc.Peer, i
 				list, err := buswire.Call(lctx, peer, devicewire.SessionsListMethod, buswire.None{})
 				lcancel()
 				if err == nil {
-					m.acceptSessionsList(snapshot, list.Sessions, true)
+					m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, !list.Incomplete, true)
 					m.notePersonaFilterCounts(list.PersonaFilter)
 					listedOK = true
-					m.d.logf("[%s] retried initial sessions.list succeeded (%d session(s))", m.cfg.ID, len(list.Sessions))
+					m.slog().Info("retried initial sessions.list succeeded", slog.String("event", "initial_list_retry_ok"), slog.String("machine_id", m.cfg.ID), slog.Int("sessions", len(list.Sessions)))
 					if !updatesTriggered {
 						updatesTriggered = true
 						go func() {
@@ -630,7 +689,7 @@ func (m *Machine) retryInitialSessionGate(ctx context.Context, peer *rpc.Peer, i
 						}()
 					}
 				} else if ctx.Err() == nil && peer.Err() == nil {
-					m.d.logf("[%s] retried initial sessions.list failed: %v", m.cfg.ID, err)
+					m.slog().Warn("retried initial sessions.list failed", slog.String("event", "initial_list_retry_failed"), slog.String("machine_id", m.cfg.ID), slog.Any("reason", err))
 				}
 			}
 		}
@@ -671,7 +730,7 @@ func (m *Machine) watchPaths(ctx, runCtx context.Context, c *nodeConn) {
 		if q == nil {
 			continue
 		}
-		m.d.logf("[%s] trying a better path: %s instead of %s", m.cfg.ID, pathName(m.d, q), pathName(m.d, p))
+		m.slog().Info("trying a better path", slog.String("event", "path_switch_try"), slog.String("machine_id", m.cfg.ID), slog.String("target", pathName(m.d, q)), slog.String("current", pathName(m.d, p)))
 		if m.d.fleetChanged() != membership {
 			continue
 		}
@@ -688,7 +747,7 @@ func (m *Machine) watchPaths(ctx, runCtx context.Context, c *nodeConn) {
 				continue
 			}
 			m.d.pathEnded(q, false, err, 0, false)
-			m.d.logf("[%s] the better path did not work: %v", m.cfg.ID, err)
+			m.slog().Info("better path attempt failed", slog.String("event", "path_switch_failed"), slog.String("machine_id", m.cfg.ID), slog.Any("reason", err))
 			delete(since, q.key)
 			continue
 		}
@@ -730,7 +789,8 @@ func (m *Machine) noteFrameFailure(err error) {
 	}
 	m.mu.Unlock()
 	if off {
-		m.d.logf("[%s] %d connections in %s ended on malformed frames (last: %v): lanes off for %s", m.cfg.ID, lanesFailLimit, lanesFailWithin, oneLineErr(err), lanesOffFor)
+		m.slog().Warn(fmt.Sprintf("[%s] %d connections in %s ended on malformed frames: lanes off for %s", m.cfg.ID, lanesFailLimit, lanesFailWithin, lanesOffFor),
+			slog.String("event", "lanes_backoff"), slog.String("machine_id", m.cfg.ID), slog.Int("failures", lanesFailLimit), slog.String("reason", oneLineErr(err)))
 	}
 }
 func onOff(on bool) string {
@@ -758,6 +818,7 @@ func (m *Machine) detach(err error, planned bool) {
 	m.forgetNetExposedLocked()
 	if quiet {
 		m.mu.Unlock()
+		m.fenceCapabilityManifest(false)
 		if stopping && m.d.machineByID(m.cfg.ID) == m {
 			m.d.noteReplay(m.cfg.ID, peer)
 		}
@@ -784,13 +845,14 @@ func (m *Machine) detach(err error, planned bool) {
 		}
 	}
 	m.mu.Unlock()
+	m.fenceCapabilityManifest(false)
 	if warm {
-		m.d.logf("[%s] disconnected: %v (shown as online for %s while it reconnects)", m.cfg.ID, err, m.reconnectGrace)
+		m.slog().Info("disconnected; holding warm grace", slog.String("event", "warm_disconnect"), slog.String("machine_id", m.cfg.ID), slog.Duration("grace", m.reconnectGrace), slog.Any("reason", err))
 		time.AfterFunc(m.reconnectGrace, func() { m.warmExpired(ch) })
 	} else if planned {
-		m.d.logf("[%s] %v", m.cfg.ID, errSwitched)
+		m.slog().Info("switched transport path", slog.String("event", "path_switched"), slog.String("machine_id", m.cfg.ID), slog.Any("reason", errSwitched))
 	} else {
-		m.d.logf("[%s] offline: %v", m.cfg.ID, err)
+		m.slog().Warn("machine offline", slog.String("event", "offline"), slog.String("machine_id", m.cfg.ID), slog.Any("reason", err))
 		if err != nil {
 			m.tellLinks(false, err.Error())
 		}

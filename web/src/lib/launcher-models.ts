@@ -7,12 +7,13 @@
 // is in lib/launcher-model-reads.ts and re-exported here.
 import { t } from "../i18n";
 import { enc } from "./api";
+import { driverEffortLevels, resolveDriver } from "./driver-descriptor";
 import { cleanModelId, validModelId } from "./model-id";
 import type { ModelBinding } from "./model-config";
 import type { PanelPrice } from "./model-panel";
 import { CODEX_EFFORT_IDS, EFFORT_IDS } from "./session-actions";
-import { launcherTitle, type Named } from "./provider-names";
-import type { Launcher, Session } from "./types";
+import { launcherTitle, type Named } from "./provider-titles";
+import type { DriverDescriptorWire, Launcher, Session } from "./types";
 import { defaultModel, LAUNCHER_DEFAULT_MODEL_ID, listedModel, modelName, readModelCatalog } from "./launcher-model-reads";
 
 export { defaultModel, effortOfModel, effortVariantBase, forgetCustomModel, LAUNCHER_DEFAULT_MODEL_ID, launcherModels, listedModel, machineLaunchers, modelName, withoutCustom, withoutEffortQualifier } from "./launcher-model-reads";
@@ -35,6 +36,8 @@ export interface ModelEffortOption {
 }
 
 export interface AgentModel {
+  /** Owner reported by the gateway, for display only. */
+  owned_by?: string;
   /** What a start sends as `model` (Claude Code's aliases too: opus, sonnet…). */
   id: string;
   name: string;
@@ -215,9 +218,12 @@ export function customModel(models: AgentModel[], query: string): string {
   return validModelId(id) && !listedModel(models, id) ? id : "";
 }
 
-/** Engines whose pickers accept a manually entered model ID (#1644). */
-export const takesTypedModel = (agent: string) =>
-  agent === "claude" || agent === "codex" || agent === "pi" || agent === "cursor" || agent === "agy";
+/** Engines whose pickers accept a manually entered model ID (#1644): descriptor runtime.managed first, else legacy list. */
+export const takesTypedModel = (agent: string, launcher?: Pick<Launcher, "driver">) => {
+  const resolved = resolveDriver({ agent, driver: launcher?.driver });
+  if (resolved.fromDescriptor && typeof resolved.runtime.managed === "boolean") return resolved.runtime.managed;
+  return agent === "claude" || agent === "codex" || agent === "pi" || agent === "cursor" || agent === "agy";
+};
 
 /** A runtime announces its own source and may provide a model catalog for its omp sessions. */
 export const terminalOmp = (agent: string, launcher?: Pick<Launcher, "source">) =>
@@ -254,17 +260,19 @@ export function pickerLauncher(chosen: string, followed: ModelBinding): string {
   return p.startsWith("launcher.") ? p.slice("launcher.".length) : "";
 }
 
-/** What the launcher runs: the list's answer, else what the launcher list says (Claude Code when it says nothing). */
+/** What the launcher runs: the list's answer, else what the launcher list or descriptor says (Claude Code when empty). */
 export function launcherAgent(name: string, launchers: Launcher[], list?: LauncherModels | null): string {
   if (list?.agent) return list.agent;
   const l = launchers.find((x) => x.name === name);
-  return l?.agent_type || l?.agent || "claude";
+  return l?.agent_type || l?.agent || l?.driver?.family || "claude";
 }
 
 /** A known terminal-compatible CLI takes text with creation. Pin its alias and host together with its kind;
  * attachments, unknown launchers and runtime/desktop starts keep their existing negotiation. */
 export function inlineTextStart(launcher: Launcher | undefined, host: string, text: string, attachments: number) {
-  if (!launcher || launcher.source || (launcher.agent_type || launcher.agent) !== "traex"
+  const resolved = launcher ? resolveDriver(launcher) : undefined;
+  const isTraex = resolved?.fromDescriptor ? resolved.knownFamily === "traex" : (launcher?.agent_type || launcher?.agent) === "traex";
+  if (!launcher || launcher.source || !isTraex
     || (host !== "herdr" && host !== "herdr-core") || !text.trim() || attachments !== 0) return undefined;
   return { launcher: launcher.name, host, agentType: "traex", inlinePrompt: true } as const;
 }
@@ -284,10 +292,16 @@ export type EffortRule = "any" | "listed" | "none";
 
 export function effortRule(
   agent: string,
-  l?: Pick<Launcher, "permission_modes">,
+  l?: Pick<Launcher, "permission_modes" | "driver">,
   list?: Pick<LauncherModels, "effort_rule"> | null,
 ): EffortRule {
   if (list?.effort_rule) return list.effort_rule;
+  const resolved = resolveDriver({ agent, driver: l?.driver });
+  if (resolved.fromDescriptor) {
+    if (resolved.effortLevels.length === 0) return listedModes(l) ? "listed" : "none";
+    if (resolved.knownFamily === "claude" || resolved.knownFamily === "agy") return "any";
+    return "listed";
+  }
   if (agent === "claude" || agent === "agy") return "any";
   return agent === "codex" || agent === "traex" || listedModes(l) ? "listed" : "none";
 }
@@ -296,7 +310,7 @@ export function effortRule(
  *  the effort its model reports (`effortRule`); the rest keep their own. */
 export const takesEffort = (
   agent: string,
-  l?: Pick<Launcher, "permission_modes">,
+  l?: Pick<Launcher, "permission_modes" | "driver">,
   list?: Pick<LauncherModels, "effort_rule"> | null,
 ) => effortRule(agent, l, list) !== "none";
 
@@ -320,12 +334,12 @@ export function matches(fields: (string | undefined)[], query: string): boolean 
   return query.toLocaleLowerCase().split(/\s+/).filter(Boolean).every((word) => text.includes(word));
 }
 
-/** What the open list shows for `query` (name, id, resolved model, folded aliases, description; every word): "Default"
+/** What the open list shows for `query` (name, id, resolved model, folded aliases, description, owner; every word): "Default"
  *  first when it matches, then the rest in the agent's order. */
 export function modelRows<M extends AgentModel>(models: M[], query: string, followed: ModelBinding = {}): { showDefault: boolean; rows: M[] } {
   const d = defaultModel(models);
-  const showDefault = !query.trim() || matches([t("lib-launcher-models.default"), LAUNCHER_DEFAULT_MODEL_ID, defaultDetail(models, followed), d && modelName(d), d?.name, d?.id, d?.resolved, d?.description], query);
-  const rows = models.filter((m) => m.id !== LAUNCHER_DEFAULT_MODEL_ID && matches([modelName(m), m.name, m.id, m.resolved, ...(m.aliases ?? []), m.description], query));
+  const showDefault = !query.trim() || matches([t("lib-launcher-models.default"), LAUNCHER_DEFAULT_MODEL_ID, defaultDetail(models, followed), followed.model ? listedModel(models, followed.model)?.owned_by : d?.owned_by, d && modelName(d), d?.name, d?.id, d?.resolved, d?.description], query);
+  const rows = models.filter((m) => m.id !== LAUNCHER_DEFAULT_MODEL_ID && matches([modelName(m), m.name, m.id, m.resolved, ...(m.aliases ?? []), m.description, m.owned_by], query));
   return { showDefault, rows };
 }
 
@@ -336,10 +350,17 @@ const CODEX_LEVELS = new Set(CODEX_EFFORT_IDS);
 /** The efforts the control offers: the picked model's, with none picked the one that runs ("Model configuration"'s, else the
  *  default entry's). No list to go by (loading, failed, older hub), or "Model configuration"'s model not in it under that id: all
  *  of them, or none under the `listed` rule (only what its model lists, #8261). */
-export function effortChoices(list: LauncherModels | null | undefined, model: string, followed: ModelBinding = {}, rule: EffortRule = "any"): string[] {
+export function effortChoices(
+  list: LauncherModels | null | undefined,
+  model: string,
+  followed: ModelBinding = {},
+  rule: EffortRule = "any",
+  driver?: DriverDescriptorWire,
+): string[] {
   const effectiveRule = list?.effort_rule ?? rule;
   if (effectiveRule === "none") return [];
-  const unknown = effectiveRule === "listed" ? [] : ALL_EFFORTS;
+  const descEfforts = list ? driverEffortLevels({ agent: list.agent, driver }) : driver ? driverEffortLevels({ driver }) : undefined;
+  const unknown = effectiveRule === "listed" ? [] : (descEfforts?.length ? descEfforts : ALL_EFFORTS);
   if (!list?.models.length) return unknown;
   const id = model || followed.model;
   const m = (id ? listedModel(list.models, id) : undefined) ?? (id ? undefined : defaultModel(list.models));
@@ -349,6 +370,10 @@ export function effortChoices(list: LauncherModels | null | undefined, model: st
   }
   // a typed ID (listed as typed before, or not at all): what it takes is not known
   const raw = m && !m.custom ? (m.efforts ?? []) : unknown;
+  if (descEfforts?.length) {
+    const allowed = new Set<string>(descEfforts);
+    return raw.filter((e) => allowed.has(e));
+  }
   return list.agent === "codex" || list.agent === "traex" ? raw.filter((e) => CODEX_LEVELS.has(e)) : raw;
 }
 
@@ -361,7 +386,7 @@ interface StartModelOptions {
   agent: string;
   list: LauncherModels | null | undefined;
   followed?: ModelBinding;
-  launcher?: Pick<Launcher, "permission_modes" | "source">;
+  launcher?: Pick<Launcher, "permission_modes" | "source" | "driver">;
   nativeOmp?: boolean;
 }
 
@@ -381,7 +406,7 @@ export function startPicks(o: StartModelOptions & { model: string; effort: strin
     out.model = o.model;
   }
   const rule = effortRule(o.agent, o.launcher, o.list);
-  if (o.effort && rule !== "none" && effortChoices(o.list, out.model ?? "", o.followed, rule).includes(o.effort)) out.effort = o.effort;
+  if (o.effort && rule !== "none" && effortChoices(o.list, out.model ?? "", o.followed, rule, o.launcher?.driver).includes(o.effort)) out.effort = o.effort;
   return out;
 }
 

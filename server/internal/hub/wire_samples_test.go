@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/sessionlist"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -255,7 +256,7 @@ func wireSamples(t *testing.T) map[string][]wireSample {
 	// carry both; a summary row keeps the pick and leaves the switch and the launcher out (the apps keep theirs).
 	switching := proto.Session{MachineID: "m1", SessionID: "s3", Title: "示例切换", Cwd: "/home/user/project", Status: proto.StatusIdle,
 		PaneID: "w1:p2", Agent: "claude", Launcher: "example", Model: "example-model", Effort: "high", UpdatedAt: now,
-		PendingSwitch: &proto.PendingSwitch{Launcher: "work", Model: "work-model", Effort: "max", At: now}}
+		SessionPending: &proto.SessionPending{PendingSwitch: &proto.PendingSwitch{Launcher: "work", Model: "work-model", Effort: "max", At: now}}}
 	picked := proto.Session{MachineID: "m1", SessionID: "a1", Title: "示例对话", Status: proto.StatusIdle, Agent: "claude",
 		Launcher: "claude", Model: "example-model", Assistant: true, UpdatedAt: now,
 		ModelPick: &proto.ModelPick{Launcher: "work", Model: "work-model", Effort: "high"}}
@@ -267,10 +268,10 @@ func wireSamples(t *testing.T) map[string][]wireSample {
 			"/sessions/1/model_pick/effort": "high", "/sessions/1/pending_switch": nil},
 		"server/internal/proto/session.go: PendingSwitch, ModelPick", "docs/protocol/protocol.md: Switching a running Agent to another provider")
 	add("sessions", "sessions_summary_model_pick", "摘要行保留 model_pick，省略启动器和等待中的切换。", "sessions",
-		httpJSON(map[string]any{"sessions": []runtimeRowSummary{runtimeSummary(switching), runtimeSummary(picked)}}),
+		httpJSON(map[string]any{"sessions": []sessionlist.RuntimeRowSummary{sessionlist.RuntimeSummary(switching), sessionlist.RuntimeSummary(picked)}}),
 		map[string]any{"/sessions/0/waiting": false, "/sessions/0/launcher": nil, "/sessions/0/pending_switch": nil, "/sessions/0/model": "example-model",
 			"/sessions/1/model_pick/launcher": "work", "/sessions/1/model_pick/effort": "high", "/sessions/1/launcher": nil},
-		"server/internal/hub/sessions_list.go: runtimeSummary", "docs/protocol/protocol.md: Summary rows")
+		"server/internal/sessionlist/runtime_summary.go: RuntimeSummary", "docs/protocol/protocol.md: Summary rows")
 
 	m := newMachine(h, MachineConfig{ID: "m1", Name: "示例电脑", Kind: "ssh", SSHHost: "example.com"})
 	m.online = true
@@ -398,7 +399,7 @@ func wireSamples(t *testing.T) map[string][]wireSample {
 		"server/internal/transcript/transcript.go: ParseLine", "server/internal/proto/item.go: TurnDuration", "apple/Shared/Models.swift: ItemKind.init")
 	durationClient := &client{out: make(chan []byte, 1), subs: map[[2]string]bool{{"m1", "s1"}: true}}
 	durationHub := &Hub{clients: map[*client]struct{}{durationClient: {}}}
-	durationHub.itemsToSubscribers("m1", "s1", durations, itemSpan{History: "history_example"}, false)
+	durationHub.itemsToSubscribers("m1", "s1", durations, itemSpan{History: "history_example"}, false, false)
 	add("item_events", "items_live_recorded_turn_duration", "轮次耗时沿用订阅 items 事件，不新增事件或顶层字段。", "event", wireReceive(t, durationClient),
 		map[string]any{"/type": "items", "/items/0/id": "duration_example#0"},
 		"server/internal/hub/http.go: Hub.itemsToSubscribers", "apple/Shared/LiveConnection.swift: ServerEvent.decode")
@@ -598,10 +599,10 @@ func wireItemEvents(t *testing.T, add wireAdder, now time.Time, items []proto.It
 	from, to := 0, 8
 	c := &client{out: make(chan []byte, 1), subs: map[[2]string]bool{{"m1", "s1"}: true}, lazy: true}
 	h := &Hub{clients: map[*client]struct{}{c: {}}}
-	h.itemsToSubscribers("m1", "s1", items, itemSpan{History: "history_example", FromSeq: &from, ToSeq: &to}, false)
+	h.itemsToSubscribers("m1", "s1", items, itemSpan{History: "history_example", FromSeq: &from, ToSeq: &to}, false, false)
 	add("item_events", "items_live_lazy", "实时事件保留起点零值，并按订阅要求移除图片数据。", "event", wireReceive(t, c), map[string]any{"/type": "items", "/from_seq": 0, "/to_seq": 8, "/backlog": false, "/has_more": nil, "/more_after": false, "/items/1/image/lazy": true, "/items/1/image/data": ""}, "server/internal/hub/http.go: Hub.itemsToSubscribers", "apple/Shared/LiveConnection.swift: ServerEvent.decode")
 	from, to = 8, 10
-	h.itemsToSubscribers("m1", "s1", nil, itemSpan{History: "history_example", FromSeq: &from, ToSeq: &to}, false)
+	h.itemsToSubscribers("m1", "s1", nil, itemSpan{History: "history_example", FromSeq: &from, ToSeq: &to}, false, false)
 	add("item_events", "items_empty_advance", "没有内容块的行仍发送空数组和连续性范围。", "event", wireReceive(t, c), map[string]any{"/items": []any{}, "/from_seq": 8, "/to_seq": 10}, "server/internal/hub/http.go: Hub.itemsToSubscribers", "docs/protocol/protocol.md: items 的连续性", "apple/Shared/LiveConnection.swift: ServerEvent.decode")
 	for _, scenario := range []string{"latest", "catchup", "capped"} {
 		calls := 0

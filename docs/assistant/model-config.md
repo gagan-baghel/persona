@@ -66,7 +66,16 @@ Builds from before each client asked by ID (web before #5082, Apple before #5083
 
 Persona's own model gateway requests use `User-Agent: Persona/<version>` by default; a provider's custom `User-Agent` takes precedence where custom headers are supported. Agent processes send their own headers.
 
-The original `/launchers` API remains. New connections have `kind` of `launcher` or `api`; omitted on legacy entries, it still means launcher. Messages-protocol API connections (`api` empty or `messages`) can also be selected for the main chat and Agents: node starts claude with their address and key (#2455; see `docs/integrations/claude-integration.md` for environment variables). Responses and Chat Completions connections support only direct calls; `FinishModel` refuses to treat them as launchers. Chat Completions can be configured manually, while extension provider declarations accept only Messages and Responses. Legacy API connections (`ai`, `inbox.*_ai`, `kb.ai`, in the manager's `manager.json` since 2026-11-06, in `hub.json` before) appear as compatibility sources; authentication-file paths and values are not returned to clients.
+The original `/launchers` API remains. New connections have `kind` of `launcher`, `api`, or `fallback`; omitted on legacy entries, it still means launcher. Messages-protocol API connections (`api` empty or `messages`) can also be selected for the main chat and Agents: node starts claude with their address and key (#2455; see `docs/integrations/claude-integration.md` for environment variables). Responses and Chat Completions connections support only direct calls; `FinishModel` refuses to treat them as launchers. Chat Completions can be configured manually, while extension provider declarations accept only Messages and Responses. Legacy API connections (`ai`, `inbox.*_ai`, `kb.ai`, in the manager's `manager.json` since 2026-11-06, in `hub.json` before) appear as compatibility sources; authentication-file paths and values are not returned to clients.
+
+### Composite fallback providers (`kind: "fallback"`)
+
+A managed provider with `kind: "fallback"` defines a reusable, ordered degradation chain (`fallbacks: [{provider, model?, effort?}, ...]`, 1–8 entries) instead of a gateway address or credentials.
+
+- **Validation and isolation**: fallback providers accept only `name`, `display_name`, and `fallbacks`, reject self-references, reference cycles, and nesting deeper than 4 levels, block deletion of referenced target providers while in use, and are never pushed to nodes in `launchers.catalog` or `launchers.managed`.
+- **Direct API purposes**: when an API purpose binds a fallback provider, the manager expands its direct-API targets in order (never silently spawning CLI `model.run`), skips targets that are actively rate-limit paused, in terminal model cooldown, circuit-open, or routed through an offline machine, and degrades sequentially within the same request on degradable failures (rate limits, upstream 5xx/401/402/403/408/529, model-unavailable errors, image-input mismatch, or transient transport errors before streaming text). Usage, circuit health, and terminal cooldowns are attributed to each attempted underlying `(provider, model)`. `review.plan` enforces per-provider repository file allowlists and binds directly to a single concrete direct-API provider.
+- **Launcher purposes**: when a launcher purpose binds a fallback provider, launch resolution selects the first compatible, healthy underlying launcher available on the target computer (preferring targets with available quota headroom) and expands remaining launcher targets into `LimitFallbackOrder` for mid-conversation quota handoffs.
+- **Testing**: `POST /api/v1/launchers/test` and `POST /api/v1/launchers/{name}/check` probe targets in order, reporting per-target results and succeeding if at least one target passes.
 
 ## Execution form
 
@@ -329,6 +338,12 @@ only the prompt and the answer travel.
   in the background (`docs/assistant/todos.md`, "To-do titles"), within 15 s on an API connection and 50 s on a
   launcher, inside that naming's one minute: agy runs that answered took 12 to 48 s in the issue's logs, so 15 s cut
   off runs that would have answered. `POST /api/v1/todos/retitle`, which its caller waits for, keeps 15 s.
+- **Background dispatch similarity checks on a launcher wait longer** (#34497): the overlap check (`inbox.judge`,
+  operation `dispatch_reuse`) resolves once and keeps 18 s on direct API connections and on synchronous foreground
+  callers (`task_plan`, `agent_start`, and plan Start) so interactive requests stay within client timeouts; background
+  open-plan overlap refreshes wait up to 50 s on a CLI launcher (inside their 2-minute refresh window). CLI launcher
+  calls request `DisableThinking` so non-suffixed models lower to optional `low` effort, direct API calls keep their
+  configured thinking behavior, and any unavailable check logs the underlying error reason.
 - **Purposes that call tools**: no API purpose uses the provider's native tool calling. Inbox event grouping
   (`inbox_group.go`) asks for its tools in its JSON answer and the manager runs them, so it works unchanged, each step
   within its 45 seconds; a step that runs out of time falls back to the rule grouping, as any failed model call does.

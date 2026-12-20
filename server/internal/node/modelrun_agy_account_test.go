@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -17,20 +18,20 @@ import (
 func warmWorkerPID(t *testing.T, fx *fakeAgyWarmFixture) int {
 	t.Helper()
 	pool := fx.node.agyPool()
-	pool.mu.Lock()
-	defer pool.mu.Unlock()
+	pool.Lock()
+	defer pool.Unlock()
 	if pool.soleWorkerLocked() == nil {
 		return 0
 	}
-	return pool.soleWorkerLocked().pid
+	return pool.soleWorkerLocked().PID()
 }
 
 func TestModelRunAgyWarmFollowsKeychainSignIn(t *testing.T) {
 	fx := setupFakeAgyWarm(t, nil)
 	stamp := "keychain:account:aaaa:bbbb"
-	prev := agyKeychainStampFn
-	agyKeychainStampFn = func() string { return stamp }
-	t.Cleanup(func() { agyKeychainStampFn = prev })
+	prev := agy.KeychainStampFn
+	agy.KeychainStampFn = func() string { return stamp }
+	t.Cleanup(func() { agy.KeychainStampFn = prev })
 
 	if _, err := runModelWithNode(t, fx.node, proto.ModelRunParams{Launcher: "agy", Prompt: "before"}); err != nil {
 		t.Fatal(err)
@@ -82,15 +83,15 @@ func TestModelRunAgyWarmReuseAcrossStorageMoves(t *testing.T) {
 	tokenJSON := func(email, refresh, access string) string {
 		return `{"token":{"access_token":"` + access + `","refresh_token":"` + refresh + `","expires_in":3599},"id_token_email":"` + email + `"}`
 	}
-	acctA := agySignInIdentity(tokenJSON("alpha@example.com", "rt-a", "at-1"))
-	acctB := agySignInIdentity(tokenJSON("beta@example.com", "rt-b", "at-1"))
+	acctA := agy.SignInIdentity(tokenJSON("alpha@example.com", "rt-a", "at-1"))
+	acctB := agy.SignInIdentity(tokenJSON("beta@example.com", "rt-b", "at-1"))
 
-	prevKC := agyKeychainStampFn
-	t.Cleanup(func() { agyKeychainStampFn = prevKC })
+	prevKC := agy.KeychainStampFn
+	t.Cleanup(func() { agy.KeychainStampFn = prevKC })
 	kc := "keychain:" + acctA
-	agyKeychainStampFn = func() string { return kc }
-	t.Setenv(agyFileSignInEnv, "")
-	if err := os.Unsetenv(agyFileSignInEnv); err != nil {
+	agy.KeychainStampFn = func() string { return kc }
+	t.Setenv(agy.FileSignInEnv, "")
+	if err := os.Unsetenv(agy.FileSignInEnv); err != nil {
 		t.Fatal(err)
 	}
 

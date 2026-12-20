@@ -14,7 +14,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
@@ -240,11 +239,7 @@ func TestNodeRepositoryAdapterErrorsDoNotVerify(t *testing.T) {
 }
 
 func TestTodoRepositoryNodeAdapterResolvesPastedLink(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, _ := repositoryService(t, database)
 	node := exampleAdapterNode(adapterHost)
 	d := &repositoryAdapterDevices{nodes: map[string]repositoryAdapterNode{"computer-a": node}}

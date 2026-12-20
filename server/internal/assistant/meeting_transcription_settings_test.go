@@ -495,7 +495,7 @@ func TestMeetingTranscriptionDefaultSettingsToolDeclined(t *testing.T) {
 
 // The reminders while a meeting records (#22603): on by default (20 minutes quiet, 180 minutes long), the auto-end off;
 // 0 turns a reminder off, minutes out of bounds are refused whole, full credentials only; the recording module reads
-// them as durations (Host.MeetingGuard).
+// them as durations (Host.MeetingPolicy).
 func TestMeetingGuardSettings(t *testing.T) {
 	s := newTestService(t, newFakeHub().withMachine())
 	get := func() map[string]any { return transcriptionSettingsRequest(t, s, "GET", "", "", 200) }
@@ -520,20 +520,20 @@ func TestMeetingGuardSettings(t *testing.T) {
 	check(get(), 30, 0, true)
 	transcriptionSettingsRequest(t, s, "PUT", "", `{"recording_days":30}`, 200) // another setting leaves them as they are
 	check(get(), 30, 0, true)
-	quiet, limit, autoEnd := recordingHost{s: s}.MeetingGuard(context.Background())
-	if quiet != 30*time.Minute || limit != 0 || !autoEnd {
-		t.Fatalf("the module reads quiet %v, limit %v, auto-end %v", quiet, limit, autoEnd)
+	policy := recordingHost{s: s}.MeetingPolicy(context.Background())
+	if policy.GuardQuiet != 30*time.Minute || policy.GuardLimit != 0 || !policy.GuardAutoEnd {
+		t.Fatalf("the module reads quiet %v, limit %v, auto-end %v", policy.GuardQuiet, policy.GuardLimit, policy.GuardAutoEnd)
 	}
 	transcriptionSettingsRequest(t, s, "PUT", "", `{"meeting_quiet_minutes":0,"meeting_quiet_auto_end":false}`, 200)
 	check(get(), 0, 0, false)
-	if out := get(); out["meeting_room_web_read"] != false || (recordingHost{s: s}).MeetingRoomWebRead(context.Background()) {
+	if out := get(); out["meeting_room_web_read"] != false || (recordingHost{s: s}).MeetingPolicy(context.Background()).RoomWebRead {
 		t.Fatalf("meeting_room_web_read default = %v, want false", out["meeting_room_web_read"])
 	}
 	if out := transcriptionSettingsRequest(t, s, "PUT", "answer", `{"meeting_room_web_read":true}`, 403); out["code"] != "forbidden" {
 		t.Fatalf("answer-only meeting_room_web_read: %v", out)
 	}
 	transcriptionSettingsRequest(t, s, "PUT", "", `{"meeting_room_web_read":true}`, 200)
-	if out := get(); out["meeting_room_web_read"] != true || !(recordingHost{s: s}).MeetingRoomWebRead(context.Background()) {
+	if out := get(); out["meeting_room_web_read"] != true || !(recordingHost{s: s}).MeetingPolicy(context.Background()).RoomWebRead {
 		t.Fatalf("meeting_room_web_read after PUT true = %v", out["meeting_room_web_read"])
 	}
 }

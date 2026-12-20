@@ -39,10 +39,16 @@ internal class ModelSwitchAllModel(
     private val mutable = MutableStateFlow(ModelSwitchAllState())
     val state = mutable.asStateFlow()
     private var requestGeneration = 0L
+    /**
+     * Its own counter, so a change to the choice (or a pin, or the cross-agent setting) while the sources load does not
+     * drop them and leave the page loading for good; only a newer load replaces an older one.
+     */
+    private var sourcesGeneration = 0L
 
     suspend fun loadSources(force: Boolean = false) {
         if (!force && state.value.sources != null) return
-        val generation = ++requestGeneration
+        requestGeneration++
+        val generation = ++sourcesGeneration
         mutable.update {
             it.copy(
                 legacyBackgroundConfirmed = false,
@@ -53,7 +59,7 @@ internal class ModelSwitchAllModel(
         }
         try {
             val response = api.switchSources()
-            if (requestGeneration != generation) return
+            if (sourcesGeneration != generation) return
             val balanced = response.balanced == true
             val backgroundOptIn = response.backgroundOptIn == true
             mutable.update {
@@ -70,7 +76,7 @@ internal class ModelSwitchAllModel(
             }
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) {
-            if (requestGeneration == generation) {
+            if (sourcesGeneration == generation) {
                 mutable.update { it.copy(error = ResText.of(R.string.settings_src_read_failed, failureReasonText(error))) }
             }
         }
@@ -147,8 +153,12 @@ internal class ModelSwitchAllModel(
         finally { mutable.update { it.copy(pinBusy = null) } }
     }
 
-    /** A change to the choice: the preview no longer answers it. */
+    /**
+     * A change to the choice: the preview no longer answers it. Ignored while Apply is in flight (the page disables
+     * those rows then): the write already carries the choice, and its result must not be dropped as stale.
+     */
     fun choose(change: (ModelSwitchAllChoice) -> ModelSwitchAllChoice) {
+        if (state.value.choiceLocked) return
         requestGeneration++
         mutable.update {
             it.copy(
@@ -163,7 +173,7 @@ internal class ModelSwitchAllModel(
 
     fun confirmLegacyBackgroundSwitch(confirmed: Boolean) {
         val now = state.value
-        if (now.sources == null || now.backgroundOptInSupported) return
+        if (now.sources == null || now.backgroundOptInSupported || now.choiceLocked) return
         requestGeneration++
         mutable.update {
             it.copy(
@@ -248,7 +258,11 @@ internal class ModelSwitchAllModel(
 
     suspend fun preview() { val _ = send(dryRun = true) }
 
-    /** True when the switch was written. */
+    /**
+     * True when the switch was written for the page's current request, so the page should close. A write that answers
+     * after the page was closed (and maybe reopened) still keeps its Undo receipt and reloads the catalog, but answers
+     * false: closing now would close the page the person reopened (#34578 review).
+     */
     suspend fun apply(): Boolean = send(dryRun = false)
 
     private suspend fun send(dryRun: Boolean): Boolean {
@@ -273,12 +287,19 @@ internal class ModelSwitchAllModel(
                         }
                         false
                     } else {
-                        if (requestGeneration != generation) return false
+                        // The hub has written the switch: keep its Undo receipt and reload the catalog even when the
+                        // page was closed meanwhile (#33872 review). Only the page's own state waits for a current request.
+                        val current = requestGeneration == generation
                         mutable.update {
-                            it.copy(preview = null, previewReplacesBalanced = false, applied = outcome.result, undone = false, busy = null)
+                            if (current) {
+                                it.copy(preview = null, previewReplacesBalanced = false, applied = outcome.result, undone = false, busy = null)
+                            } else {
+                                it.copy(applied = outcome.result, undone = false)
+                            }
                         }
                         reload()
-                        true
+                        // Checked again after the reload: the page may have been closed and reopened while it ran.
+                        requestGeneration == generation
                     }
                 ModelSwitchAllOutcome.Conflict -> {
                     if (requestGeneration != generation) return false
@@ -498,6 +519,8 @@ internal data class ModelSwitchAllState(
     }
     val efforts: List<String> get() = selectedFoldedModel?.efforts
         ?: source?.models?.firstOrNull { it.id.raw == choice.model }?.efforts.orEmpty()
+    /** Apply is in flight: the source, model, effort and option rows are disabled until it answers. */
+    val choiceLocked: Boolean get() = busy == ModelSwitchAllBusy.Apply
     val canApply: Boolean get() = busy == null && canPreview &&
         (!needsLegacyBackgroundConfirmation || legacyBackgroundConfirmed) && preview != null &&
         (preview.changes.isNotEmpty() || preview.conversations.isNotEmpty() || preview.willCreateProfile == true)

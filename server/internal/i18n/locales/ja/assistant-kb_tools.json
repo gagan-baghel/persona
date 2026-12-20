@@ -2,6 +2,7 @@
   "search_empty": "ナレッジベースに「{query}」に関連する内容はありません。",
   "search_empty_no_query": "ナレッジベースに該当する内容はありません。",
   "list_empty": "ナレッジベースにはまだ内容がありません。",
+  "domain_uncategorized": "未分類",
   "needs_review": "確認が必要",
   "moments_heading": "社内タイムラインの関連投稿（全文：moments/posts/<id>.md）："
 }

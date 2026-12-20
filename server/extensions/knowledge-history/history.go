@@ -140,6 +140,9 @@ func (d *historyDriver) droppedMentionsFor(chatID string) map[int64]bool {
 type Halt struct {
 	stop bool
 	why  historyReason
+	// fromGate marks a refusal returned by gate (or an equivalent pre-call authorization check). A turn ended by
+	// one keeps its resume note; other halts clear it before the run exits.
+	fromGate bool
 }
 
 func (h *Halt) Error() string { return h.why.String() }
@@ -147,6 +150,13 @@ func (h *Halt) Error() string { return h.why.String() }
 // halt is a Halt for the reason code, with its arguments as key, value pairs (historyReason).
 func halt(stop bool, code string, kv ...string) *Halt {
 	return &Halt{stop: stop, why: NewReason(code, kv...)}
+}
+
+// gateRefusal is a pre-call authorization/availability refusal outside gate itself, with the same resume semantics.
+func gateRefusal(code string, kv ...string) *Halt {
+	h := halt(false, code, kv...)
+	h.fromGate = true
+	return h
 }
 
 func HaltWhy(stop bool, why historyReason) *Halt { return &Halt{stop: stop, why: why} }

@@ -117,7 +117,7 @@ func (h *Hub) refuseModeScope(w http.ResponseWriter, r *http.Request, p principa
 func (h *Hub) refuseExtensionMode(w http.ResponseWriter, r *http.Request, p principal, mid, sid, mode, why string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
-	mid, sid, mode = rowText(mid, 128), rowText(sid, 128), rowText(mode, 64)
+	mid, sid, mode = proto.BoundedListText(mid, 128), proto.BoundedListText(sid, 128), proto.BoundedListText(mode, 64)
 	audit := extwire.Audit{Extension: p.Extension, Action: extwire.AuditPermissionModeRefused,
 		Detail: map[string]any{"machine_id": mid, "session_id": sid, "mode": mode, "reason": why}}
 	if err := h.extCallTo(ctx, p.Manager, extwire.HubAudit, audit, nil); err != nil {

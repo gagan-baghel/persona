@@ -131,6 +131,48 @@ func TestAddressesOwner(t *testing.T) {
 	}
 }
 
+// A message runs to its note, whatever its lines start with: a sentence that starts with 我 or quotes "@了我" before a
+// time, a quoted line, an older chat forwarded in a message with a time in front, or a colleague's line after the
+// owner's message with no note, is not the owner's message or an @ of them; the owner's own message is theirs.
+func TestAddressesOwnerTakesTheOlderFormOnlyWhereAMessageStarts(t *testing.T) {
+	header := "飞书群「Team」里的一件事：\n"
+	for _, tc := range []struct {
+		name, context, fresh string
+		want                 bool
+	}{
+		{"a sentence that starts with 我, in brackets", "[12-14 09:00] Bob：同步一下排期\n我（我们组）确认了截止时间（10-30 07:58）：明天前提交 (id=om_1)\n",
+			"[12-14 09:05] Carol：收到，辛苦了 (id=om_2, 回复 om_1)", false},
+		{"a sentence that starts with 我, a colon", "[12-14 09:00] Bob：同步一下排期\n我: 计划截止时间（10-30 07:58）：明天前提交 (id=om_1)\n",
+			"[12-14 09:05] Carol：收到，辛苦了 (id=om_2, 回复 om_1)", false},
+		{"a sentence that starts with 我, half-width brackets", "[12-14 09:00] Bob：同步一下排期\n我(Bob)确认的窗口（10-30 07:58）：明天前提交 (id=om_1)\n",
+			"[12-14 09:05] Carol：收到，辛苦了 (id=om_2, 回复 om_1)", false},
+		{"a sentence that starts with 我, the older form", "李四（10-30 07:50）：同步一下排期\n我（我们组）确认了截止时间（10-30 07:58）：明天前提交 (id=a1)\n",
+			"张三（10-30 08:01）：收到 (id=a2, 回复 a1)", false},
+		{"@了我 in a sentence", "[12-14 09:00] Bob：复盘一下昨晚的消息\n", "群里说@了我其实是在叫值班同学，记录时间（10-30 07:58）：见文档 (id=om_1)", false},
+		{"@了我 in a sentence, the older form", "李四（10-30 07:50）：复盘一下昨晚的消息\n",
+			"群里说@了我其实是在叫值班同学，记录时间（10-30 07:58）：见文档 (id=a1)", false},
+		{"@了我 in a sentence, lark-cli", "[2026-12-16T09:00:00Z] Bob: 复盘一下昨晚的消息\n", "群里说@了我其实是在叫值班同学，记录时间（12-16 09:00）：见文档", false},
+		{"a quoted @", "[12-14 09:00] Bob：引用一条旧日志\n", "> 张三（@了我）（10-30 07:58）：在吗 (id=om_1)", false},
+		{"a quoted @, the older form", "李四（10-30 07:50）：引用一条旧日志\n", "> 张三（@了我）（10-30 07:58）：在吗 (id=a1)", false},
+		{"an older chat forwarded", "[12-14 09:00] Bob：转发一下我跟客户的对话记录\n我（10-30 07:58）：明天安排发货\n客户（10-30 07:59）：好的 (id=om_1)\n",
+			"[12-14 09:05] Carol：我来跟进客户 (id=om_2, 回复 om_1)", false},
+		{"an older chat forwarded, under the chat's line", header + "[12-14 09:00] Bob：转发一下我跟客户的对话记录\n我（10-30 07:58）：明天安排发货\n" +
+			"客户（10-30 07:59）：好的 (id=om_1)\n", "[12-14 09:05] Carol：我来跟进客户 (id=om_2, 回复 om_1)", false},
+		{"someone else's message after the owner's with no note", "李四（10-30 07:50）：大家好\n我（10-30 07:55）：我也打个招呼\n王五（10-30 07:58）：今天下雨了 (id=a1)\n",
+			"张三（10-30 08:01）：是啊 (id=a2, 回复 a1)", false},
+		{"someone else's message after the owner's with no note, under the chat's line", header + "我（10-30 07:55）：我也打个招呼\n" +
+			"王五（10-30 07:55）：今天下雨了 (id=a1)\n", "张三（10-30 08:01）：是啊 (id=a2, 回复 a1)", false},
+		{"a reply to someone else's message", "李四（10-30 07:50）：大家好\n王五（10-30 07:58）：在吗 (id=a1)\n",
+			"张三（10-30 08:01）：回你 (id=a2, 回复 a1)", false},
+		{"the owner's forward of a line from the same minute", "我（10-30 09:01）：转发一下：\n王五（10-30 09:01）：今天不发布了 (id=a1)\n",
+			"张三（10-30 09:03）：收到 (id=a2, 回复 a1)", true},
+	} {
+		if got := AddressesOwner(tc.context+tc.fresh+"\n", tc.fresh); got != tc.want {
+			t.Errorf("%s: AddressesOwner = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestKnownReadErrorAndToolUnsupported(t *testing.T) {
 	if KnownReadError(assistantwire.ReadTimeout) != assistantwire.ReadTimeout || KnownReadError("brand_new") != assistantwire.ReadFailed {
 		t.Fatal("KnownReadError")

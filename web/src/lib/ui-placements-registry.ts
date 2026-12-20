@@ -95,7 +95,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   ],
   "agents.row-menu": [
     {
-      ...items("core/agents.row-menu", "core/agents.row-seen", "core/agents.row-attach", "core/agents.row-open-spatial",
+      ...items("core/agents.row-menu", "core/agents.row-seen", "core/agents.row-promote-unread", "core/agents.row-attach", "core/agents.row-open-spatial",
         "core/agents.row-open-split", "core/agents.row-pin", "core/agents.row-rename", "core/agents.row-mute",
         "core/agents.row-hand-off", "core/agents.row-link-todo", "core/agents.row-unlink-todo", "core/agents.row-move-direction",
         "core/agents.row-copy-folder", "core/agents.row-copy-resume", "core/agents.row-archive", "core/agents.row-close", "core/agents.row-delete"),
@@ -128,7 +128,6 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       "core/conversation.goal-bar",
       "core/conversation.running-status-bar",
       "core/conversation.queue-strip",
-      "core/conversation.leader-timeline",
     ),
     {
       ...items(
@@ -137,6 +136,14 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/conversation.checkpoint-fork-discard",
       ),
       migratedHosts: ["web/src/views/chat/CheckpointForkBar.tsx"],
+    },
+    {
+      ...items(
+        "core/conversation.background-drawer",
+        "core/conversation.background-mark-seen",
+        "core/conversation.background-open-routines",
+      ),
+      migratedHosts: ["web/src/views/chat/BackgroundActivity.tsx"],
     },
     items(
       "core/conversation.task-tray",
@@ -179,9 +186,9 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/composer.reference-file", "core/composer.reference-session", "core/composer.reference-skill",
         "core/composer.permission-mode", "core/composer.follow-up-mode"),
       migratedHosts: [
-        "web/src/views/chat/Composer.tsx",
-        "web/src/views/chat/ComposerPanel.tsx",
-        "web/src/views/chat/ComposerPinnedTool.tsx",
+        "web/src/views/shell/chat/Composer.tsx",
+        "web/src/views/shell/chat/ComposerPanel.tsx",
+        "web/src/views/shell/chat/ComposerPinnedTool.tsx",
         "web/src/views/chat/ContextMeter.tsx",
       ],
     },
@@ -251,7 +258,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/conversation.direction-handoff",
         "core/conversation.chat-width",
       ),
-      migratedHosts: ["web/src/views/chat/ChatHeaderActions.tsx"],
+      migratedHosts: ["web/src/views/shell/chat/ChatHeaderActions.tsx"],
     },
   ],
   "conversation.interactive-cards": [
@@ -266,8 +273,8 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/message.use-as-context", "core/message.rewind-conversation", "core/message.rewind-code",
         "core/message.rewind-fork", "core/message.delete"),
       migratedHosts: [
-        "web/src/views/chat/MessageActions.tsx",
-        "web/src/views/chat/ReplyBar.tsx",
+        "web/src/views/shell/chat/MessageActions.tsx",
+        "web/src/views/shell/chat/ReplyBar.tsx",
         "web/src/views/chat/ReplyTranslationButton.tsx",
       ],
     },
@@ -275,6 +282,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   "conversation.message-overflow": [
     items(
       "core/message.process-blocks",
+      "core/message.background-activity",
       "core/message.thinking-block",
       "core/message.work-steps",
       "core/message.answer-body",
@@ -285,7 +293,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       ...items("core/message.more",
         "core/message.read-side-threads", "core/message.send-to-parent", "core/message.promote-side-question",
         "core/message.publish-review", "core/message.pick-for-forward"),
-      migratedHosts: ["web/src/views/chat/MessageActions.tsx"],
+      migratedHosts: ["web/src/views/shell/chat/MessageActions.tsx"],
       pendingEntries: ["core/message.edit-comment", "core/message.remove-comment", "core/message.jump-to-comment"],
     },
   ],
@@ -394,7 +402,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "web/src/views/session/ChangesPanel.tsx",
         "web/src/views/session/ReviewPanel.tsx",
         "web/src/views/session/FilesPanel.tsx",
-        "web/src/views/SidePanel.tsx",
+        "web/src/views/shell/overlays/SidePanel.tsx",
         "web/src/views/WorktreeActions.tsx",
       ],
     },
@@ -402,7 +410,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   "inbox.detail-toolbar-and-reply": [
     {
       ...items("core/inbox.detail-toolbar", "core/inbox.link-task", "core/inbox.create-todo", "core/inbox.open-source",
-        "core/inbox.hand-off", "core/inbox.detail-status", "core/inbox.reply-quote"),
+        "core/inbox.hand-off", "core/inbox.detail-status", "core/inbox.reply-quote", "core/inbox.handoff-images"),
       pendingEntries: ["core/inbox.knowledge", "core/inbox.reply-attachment", "core/inbox.reply-mention"],
       migratedHosts: [
         "web/src/views/inbox/InboxBar.tsx",
@@ -445,6 +453,13 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       "module/voice/type-line", "module/voice/captions", "module/voice/picture-in-picture",
       managed("module/recording/meeting-quick-start", "settings-assistantsettings.meetings_title",
         { category: "integrations", integrationSub: "builtin_module:recording", anchor: "meetings" }, "source_manager")),
+    {
+      ...items("core/media.online-meetings", "module/recording/online-meetings"),
+      migratedHosts: [
+        "web/src/modules/recording/meetings/MeetingsPage.tsx",
+        "web/src/modules/recording/meetings/OnlineMeetings.tsx",
+      ],
+    },
     protectedSurface("core/media.live-call-and-recording"),
   ],
   "messages.workspace-toolbar": [
@@ -462,7 +477,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   "navigation.mobile-tab-bar": [
     {
       ...items("core/navigation.mobile-tab-bar", "core/navigation.phone-messages", "core/navigation.phone-external-chats"),
-      migratedHosts: ["web/src/views/PhoneTabBar.tsx"],
+      migratedHosts: ["web/src/views/shell/navigation/PhoneTabBar.tsx"],
     },
   ],
   "navigation.sidebar-conversation-content": [
@@ -488,12 +503,12 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/navigation.conversation-row-direction-badge",
       ],
       migratedHosts: [
-        "web/src/views/Sidebar.tsx",
-        "web/src/views/SidebarDerived.tsx",
+        "web/src/views/shell/navigation/Sidebar.tsx",
+        "web/src/views/shell/navigation/SidebarDerived.tsx",
         "web/src/views/SidebarDisplayControls.tsx",
-        "web/src/views/SidebarRail.tsx",
-        "web/src/views/SidebarRows.tsx",
-        "web/src/views/assistant/AllChatsPopover.tsx",
+        "web/src/views/shell/navigation/SidebarRail.tsx",
+        "web/src/views/shell/navigation/SidebarRows.tsx",
+        "web/src/views/shell/navigation/AllChatsPopover.tsx",
       ],
     },
     items(
@@ -553,10 +568,10 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/navigation.theme", "core/navigation.fullscreen"),
       migratedHosts: [
         "web/src/views/AssistantSwitcherMenu.tsx",
-        "web/src/views/Sidebar.tsx",
-        "web/src/views/SidebarDerived.tsx",
+        "web/src/views/shell/navigation/Sidebar.tsx",
+        "web/src/views/shell/navigation/SidebarDerived.tsx",
         "web/src/views/SidebarFullscreenButton.tsx",
-        "web/src/views/SidebarRail.tsx",
+        "web/src/views/shell/navigation/SidebarRail.tsx",
       ],
     },
     {
@@ -623,6 +638,20 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "web/src/views/subscriptions/SourcesGraph.tsx",
       ],
     },
+    {
+      ...items(
+        "core/schedules.attention",
+        "core/schedules.attention-open-chat",
+        "core/schedules.attention-discuss-main",
+        "core/schedules.attention-mark-handled",
+        "core/schedules.attention-mark-seen",
+        "core/schedules.attention-toggle-quiet",
+      ),
+      migratedHosts: [
+        "web/src/views/assistant/Routines.tsx",
+        "web/src/views/assistant/RoutinesAttentionSection.tsx",
+      ],
+    },
   ],
   "settings.directory-and-extension-placements": [
     protectedSurface("core/settings.directory"),
@@ -646,6 +675,10 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   ],
   "shell.overlays-panels-and-widget-surfaces": [
     surface("core/shell.side-panel"),
+    {
+      ...items("core/shell.side-workspace", "core/shell.side-workspace-new-tab"),
+      migratedHosts: ["web/src/views/WorkspaceRow.tsx"],
+    },
     surface("core/shell.split-stage"),
     surface("core/shell.assistant-tray"),
     surface("core/shell.usage-popover"),

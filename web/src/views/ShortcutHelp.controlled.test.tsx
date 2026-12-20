@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
 import type { Bindings, LabeledLocalShortcut, LabeledShortcutDef, Platform, ShortcutPrefs } from "../lib/shortcuts";
-import type { ShortcutHelpDeps } from "./ShortcutHelp";
+import type { ShortcutHelpDeps } from "./shell/overlays/ShortcutHelp";
 
 const mocks = vi.hoisted(() => ({
   helpOpen: false,
@@ -38,13 +38,17 @@ vi.mock("../lib/shortcuts", async (original) => ({
     mocks.useBindings();
     return mocks.bindings;
   },
-  useShortcutPrefs: () => {
-    mocks.useShortcutPrefs();
-    return mocks.prefs;
-  },
   currentPlatform: () => {
     mocks.currentPlatform();
     return mocks.platform;
+  },
+}));
+
+vi.mock("../lib/shortcuts-edit", async (original) => ({
+  ...(await original<typeof import("../lib/shortcuts-edit")>()),
+  useShortcutPrefs: () => {
+    mocks.useShortcutPrefs();
+    return mocks.prefs;
   },
 }));
 
@@ -53,7 +57,7 @@ vi.mock("../lib/router", async (original) => ({
   navigate: (to: unknown) => mocks.navigate(to),
 }));
 
-const { ShortcutHelp, ShortcutHelpView } = await import("./ShortcutHelp");
+const { ShortcutHelp, ShortcutHelpView } = await import("./shell/overlays/ShortcutHelp");
 
 const deferred = <T,>() => {
   let resolve!: (value: T) => void;

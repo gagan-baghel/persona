@@ -244,6 +244,11 @@ func (s *Service) resumeCodexGoalForWake(ctx context.Context, t Todo, ref Sessio
 	fresh := params.Live || !s.goalSync.wake.Resumed(wakeKey(ref), params.Generation) // else the record may answer
 	result, err := s.goalSync.wake.RecoverLive(ctx, s.wakeStore(), wakeKey(ref), params.Generation, goalResumeRetryDelay, fresh,
 		func(callCtx context.Context, attempt int) error {
+			if cur, ok := s.todoNow(t.ID); attempt > 1 && ok && !slices.ContainsFunc(cur.Agents, func(a TodoAgent) bool {
+				return a.active() && a.SessionID == ref.SessionID && s.canonical(a.MachineID) == ref.MachineID
+			}) {
+				return codexwake.ErrUnsupported // the to-do let go of this session since the first attempt (its conversation moved to another engine, #34362)
+			}
 			params.Retry = attempt > 1
 			rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(callCtx), 35*time.Second)
 			defer cancel()
@@ -271,7 +276,7 @@ func (s *Service) resumeCodexGoalForWake(ctx context.Context, t Todo, ref Sessio
 				return nil
 			}
 			failureCode = codexgoal.FailureCode(reply, callErr)
-			s.logf("task %s: Codex goal/wake recovery attempt %d/3 failed for %s (wake held=%v): %v", t.ID, attempt, ref.SessionID, held, callErr)
+			s.logf("task %s: Codex goal/wake recovery attempt %d/3 of %s failed for %s (wake held=%v): %v", t.ID, attempt, params.Generation, ref.SessionID, held, callErr)
 			if !held {
 				return nil // the live read itself failed: the send goes as it did before the barrier read anything
 			}

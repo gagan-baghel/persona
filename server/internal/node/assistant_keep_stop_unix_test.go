@@ -46,7 +46,7 @@ func keptShell(t *testing.T, k *assistantKeeper, id, script string) *assistantPr
 			t.Errorf("%s still running after SIGKILL", id)
 		}
 	})
-	k.procs[id] = p
+	k.registerSession(p)
 	return p
 }
 
@@ -120,7 +120,7 @@ func TestStopAllReturnsOnceConversationsEnd(t *testing.T) {
 			t.Fatalf("%s was killed although it ended when asked", p.id)
 		}
 	}
-	if len(k.procs) != 0 {
+	if k.sessions.Len() != 0 {
 		t.Fatal("stopAll left conversations in the keeper")
 	}
 }

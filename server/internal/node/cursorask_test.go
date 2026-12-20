@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -42,7 +43,7 @@ func TestCursorApprovalCardAndAnswer(t *testing.T) {
 		t.Fatalf("cards = %+v", cards)
 	}
 	ix := cards[0]
-	if !strings.HasPrefix(ix.ID, cursorApprovalPrefix) || ix.SessionID != id || ix.Kind != proto.IxPermission ||
+	if !strings.HasPrefix(ix.ID, cursor.ECursorApprovalPrefix) || ix.SessionID != id || ix.Kind != proto.IxPermission ||
 		ix.ToolName != "Bash" || ix.Summary != "git status" || ix.Reason != "Not in allowlist: git status" ||
 		ix.AlwaysLabel == "" || ix.Agent != cursorAgent {
 		t.Fatalf("card = %+v", ix)

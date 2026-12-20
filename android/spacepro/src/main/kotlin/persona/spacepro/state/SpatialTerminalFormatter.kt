@@ -35,6 +35,8 @@ internal object SpatialTerminalFormatter {
         grid: ScrollbackGrid,
         isLive: Boolean,
         maxScrollbackLines: Int = DEFAULT_MAX_SCROLLBACK_LINES,
+        controlState: SpatialTerminalControlState = SpatialTerminalControlState.Unknown,
+        controlError: String? = null,
     ): TerminalSnapshot {
         val scrollbackRows = grid.scrollback
         val keptScrollback = if (scrollbackRows.size > maxScrollbackLines) {
@@ -72,6 +74,44 @@ internal object SpatialTerminalFormatter {
             droppedScrollbackCount = droppedScrollback,
             cursorRow = cursor?.let { keptScrollback.size + it.row },
             cursorCol = cursor?.col,
+            controlState = controlState,
+            controlError = controlError,
+        )
+    }
+
+    /**
+     * Projects full parsed screen rows (e.g. from `TerminalGrid.rows(screen.text)`) without clamping
+     * to the current viewport height or width, preserving all captured lines for scrolling and copying.
+     */
+    fun projectRows(
+        rows: List<TermRow>,
+        isLive: Boolean,
+        controlState: SpatialTerminalControlState = SpatialTerminalControlState.Unknown,
+        controlError: String? = null,
+    ): TerminalSnapshot {
+        val shown = TerminalText.shownRows(rows)
+        val visible = rows.take(shown)
+        val plainLines = ArrayList<String>(visible.size)
+        val styledLines = ArrayList<TerminalStyledLine>(visible.size)
+        var maxCols = 0
+        for (row in visible) {
+            val styled = formatRow(row, cursorCol = null)
+            plainLines += styled.text
+            styledLines += styled
+            if (styled.text.length > maxCols) maxCols = styled.text.length
+        }
+        return TerminalSnapshot(
+            cols = maxCols.coerceAtLeast(TerminalGeometry.DEFAULT_COLS),
+            rows = visible.size.coerceAtLeast(1),
+            lines = plainLines,
+            isLive = isLive,
+            styledLines = styledLines,
+            scrollbackCount = 0,
+            droppedScrollbackCount = 0,
+            cursorRow = null,
+            cursorCol = null,
+            controlState = controlState,
+            controlError = controlError,
         )
     }
 

@@ -171,7 +171,7 @@ func (s *Service) approveParkWatch(ctx context.Context, ask parkWatchAsk, w *par
 // runParkWatchCheck executes once through the same capability and node path as polling. It never runs on the hub.
 func (s *Service) runParkWatchCheck(ctx context.Context, w *parkWatch) (proto.RoutineCheckResult, error) {
 	if s.devs != nil {
-		if err := routinecheck.RequireWatchCapabilities(w, s.physicalDevices()); err != nil {
+		if err := routinecheck.RequireWatchCapabilities(w, s.logicalHistory().PhysicalDevices()); err != nil {
 			return proto.RoutineCheckResult{}, err
 		}
 		return routinecheck.RunWatch(ctx, w, s.nodeCall)
@@ -468,7 +468,7 @@ func (s *Service) parkAgentWatch(ctx context.Context, t Todo, machine, session s
 	if !changed {
 		return "", errors.New("task changed or consecutive parking limit reached")
 	}
-	return parkedAnswer(t.ID, p, s.location(ctx)), nil
+	return parkedAnswerForPolicy(t.ID, p, s.location(ctx), false), nil
 }
 
 type parkWatchPermission = assistantwire.WatchPermission

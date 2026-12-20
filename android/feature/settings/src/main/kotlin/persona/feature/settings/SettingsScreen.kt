@@ -163,6 +163,7 @@ private fun SettingsContent(
         services.hubAddress?.let { stringResource(R.string.settings_update_source, it) },
     ).joinToString("\n").ifEmpty { null }
     val updateIncompatibility = when (updateStatus.result) {
+        AppUpdateState.Result.NoApk -> R.string.settings_update_no_apk_detail
         AppUpdateState.Result.PackageMismatch -> R.string.settings_update_package_mismatch_detail
         AppUpdateState.Result.SignatureMismatch -> R.string.settings_update_signature_mismatch_detail
         else -> null
@@ -238,7 +239,15 @@ private fun SettingsContent(
         hubUpdateStatus = try { hubUpdates.status() }
         catch (error: CancellationException) { throw error } catch (_: Exception) { hubUpdateStatus }
     }
-    LaunchedEffect(hubUpdates) { hubUpdates?.events?.collect { hubUpdateStatus = it } }
+    LaunchedEffect(hubUpdates) {
+        hubUpdates?.pushes?.collect { push ->
+            hubUpdateStatus = if (push.redacted && hubUpdateStatus != null) {
+                hubUpdateStatus!!.mergingRedactedEvent(push.status)
+            } else {
+                push.status
+            }
+        }
+    }
     LaunchedEffect(connectorsService, page, connection, larkChats, mailAccess, assistant.id) {
         if (connectorsService == null || page != "connectors" || connection != ConnectionState.Online) return@LaunchedEffect
         try {
@@ -825,7 +834,13 @@ private fun SettingsPageContent(
         "translate" -> TranslationSettingsPage(services.translation.takeUnless { services.demo }, services.models.takeUnless { services.demo },
             services.connectors.takeUnless { services.demo }, onBack = back, pickingAtStart = TranslationPreview.take(),
             onModel = { onNavigate?.invoke(persona.core.navigation.ModelPurposeRoute("translate")) ?: run { purposeManager = null; purpose = "translate"; page = "models" } })
-        "standing-authorizations" -> StandingAuthorizationsPage(mine.standing.takeUnless { services.demo }, machines, back)
+        "standing-authorizations" -> StandingAuthorizationsPage(
+            source = mine.standing.takeUnless { services.demo },
+            machines = machines,
+            onBack = back,
+            models = mine.models.takeUnless { services.demo },
+            assistantManagement = mine.assistantManagement.takeUnless { services.demo },
+        )
         "triage" -> TriageSettingsPage(mine.triage.takeUnless { services.demo }, mine.models.takeUnless { services.demo }, onBack = back,
             onModel = { onNavigate?.invoke(persona.core.navigation.ModelPurposeRoute("agent.triage", owner)) ?: run {
                 purposeManager = owner; purpose = "agent.triage"; page = "models" } })

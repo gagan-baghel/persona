@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/extterminal"
@@ -236,14 +237,14 @@ func desktopEqual(a, b *proto.Desktop) bool {
 	return a.VNC == b.VNC &&
 		a.Port == b.Port &&
 		a.Version == b.Version &&
-		slices.Equal(a.SecurityTypes, b.SecurityTypes) &&
+		slices.Equal(a.SecurityTypes, b.SecurityTypes) && a.ScreenVideo.Equal(b.ScreenVideo) &&
 		a.Checked.Equal(b.Checked)
 }
 
 // features are the hub's features with those of the extensions serving part of the API.
 func (h *Hub) features() []string {
 	out := append(slices.Clone(proto.Features), featureSnapshotPages, featureSessionsList, featureSessionsLookup, featureSessionsPaneSource, featureSessionsManager, featureSessionsPageCounts,
-		featureSessionsSearch, featureAgentsPageCounts, featureAgentsProviderOR, featureSessionsHierarchy, featureSessionsCrossMachineHierarchy, featureSessionsCatalog, featureSessionsTodo, featureSessionsQuickFilters, featureSessionsJustFinished, featureSessionsAgentIntroduced, featureSessionsAgentsOnly, featureMachineRename, featureMachineRemove, featureDesktopUnregister, nodeproto.MCPWait, "starred_messages", extwire.FeatureExtTerminal)
+		featureSessionsSearch, featureAgentsPageCounts, featureAgentsProviderOR, featureSessionsHierarchy, featureSessionsCrossMachineHierarchy, featureSessionsCatalog, featureSessionsTodo, featureSessionsQuickFilters, featureSessionsJustFinished, featureSessionsAgentIntroduced, featureSessionsBackgroundUnread, featureSessionsAgentsOnly, featureMachineRename, featureMachineRemove, featureDesktopUnregister, nodeproto.MCPWait, "starred_messages", extwire.FeatureExtTerminal)
 	out = append(out, "hub_changelog")
 	if terminalLocalOutputEnabled() {
 		out = append(out, devicewire.CapabilityTerminalOutput, featureTerminalReplay)
@@ -284,7 +285,7 @@ func (h *Hub) features() []string {
 	if h.defaultManagerNames(assistantwire.CapabilityHealthIntake) {
 		out = append(out, assistantwire.CapabilityHealthIntake)
 	}
-	for _, capability := range []string{assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear, assistantwire.CapabilityExecutionPools} {
+	for _, capability := range []string{assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear, assistantwire.CapabilityExecutionPools, assistantwire.CapabilityFeatureChannels} {
 		if h.defaultManagerNames(capability) {
 			out = append(out, capability)
 		}
@@ -310,9 +311,11 @@ func (h *Hub) features() []string {
 	out = append(out, h.todoListNotesFeatures()...)
 	out = append(out, h.todoRelatedConversationFeatures()...)
 	out = append(out, h.todoDecisionLaterFeatures()...)
+	out = append(out, h.allManagersFeature(assistantwire.CapabilityPlanPermissionPreview)...)
 	out = append(out, h.todoAsksFeatures()...)
 	out = append(out, h.todoTimelineFeatures()...)
 	out = append(out, h.todoImageFeatures()...)
+	out = append(out, h.allManagersFeature(assistantwire.CapabilityHandoffImages)...)
 	out = append(out, h.previewOriginFeatures()...)
 	out = append(out, h.sandboxOriginFeatures()...)
 	// The assistant's card interfaces, always on (docs/assistant/assistant-views.md, #5509): assistant_views is declarative
@@ -328,7 +331,7 @@ func (h *Hub) features() []string {
 			continue // only the Hub's opt-in enables the local terminal protocol
 		case assistantwire.CapabilityUIPlacementsV1, assistantwire.CapabilityUIPlacementsEntryPresentationV1:
 			continue // only the public owner's current Manager capability enables the Hub contract
-		case assistantwire.CapabilityNavigationSidebarVisibilityV1, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTodoListNotes, assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles:
+		case assistantwire.CapabilityNavigationSidebarVisibilityV1, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTaskSummaryV2, assistantwire.CapabilityTaskRounds, assistantwire.CapabilityTaskWriteAckV2, assistantwire.CapabilityTodoListNotes, assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles, assistantwire.CapabilityHandoffImages, assistantwire.CapabilityFeatureChannels:
 			continue // reserved for negotiation with the live managers
 		case assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks,
 			assistantwire.CapabilityHealthTell, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear, featureAgentSessionArchives, featureAgentSessionArchiveClose, featureAgentSessionIdleArchive, featureAgentAutoname, featureMeetingAttendance, featureMeetingConversation,
@@ -376,7 +379,7 @@ func (h *Hub) appendDefaultManagerFeatures(out []string) []string {
 				continue // keep the Hub's opt-in authoritative
 			case assistantwire.CapabilityUIPlacementsV1, assistantwire.CapabilityUIPlacementsEntryPresentationV1:
 				continue // the default Manager does not determine the public layout capability
-			case assistantwire.CapabilityNavigationSidebarVisibilityV1, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTodoListNotes, assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles:
+			case assistantwire.CapabilityNavigationSidebarVisibilityV1, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTaskSummaryV2, assistantwire.CapabilityTaskRounds, assistantwire.CapabilityTaskWriteAckV2, assistantwire.CapabilityTodoListNotes, assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles, assistantwire.CapabilityHandoffImages, assistantwire.CapabilityFeatureChannels:
 				continue // publish these from negotiated manager capabilities
 			}
 			if !slices.Contains(out, f) {
@@ -708,6 +711,22 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 	if h.fromThisMachine(r) {
 		set(extwire.HeaderOwner, "1")
 	}
+	if r.Method == http.MethodPost && (strings.HasSuffix(r.URL.Path, "/login") || strings.HasSuffix(r.URL.Path, "/-/auth/step")) {
+		fwd, forwarded := forwardedOf(r)
+		secure := r.TLS != nil
+		if forwarded {
+			secure = fwd.tls
+		}
+		scheme := "https://"
+		if !secure {
+			scheme = "http://"
+		}
+		if secure || (!forwarded && h.sourceOf(r) == sourceLoopback) {
+			if origin, ok := extwire.OAuthOrigin(scheme + r.Host); ok {
+				set(extwire.HeaderOAuthOrigin, origin)
+			}
+		}
+	}
 	if isExtensionLoopbackAuthStartRequest(r) {
 		if _, fwd := forwardedOf(r); !fwd && h.sourceOf(r) == sourceLoopback && r.TLS == nil {
 			if origin, ok := extwire.LoopbackOriginFromHost(r.Host); ok {
@@ -866,7 +885,7 @@ func (h *Hub) writeKept(w http.ResponseWriter, key string) bool {
 		return false
 	}
 	for name, v := range k.header {
-		if http.CanonicalHeaderKey(name) == "X-Request-Id" {
+		if ch := http.CanonicalHeaderKey(name); ch == "X-Request-Id" || ch == causaltrace.HeaderTraceID {
 			continue
 		}
 		w.Header()[name] = slices.Clone(v)
@@ -894,6 +913,7 @@ func (k *keptRecorder) captureHeader(code int) {
 	k.status = code
 	k.header = k.Header().Clone()
 	k.header.Del("X-Request-Id")
+	k.header.Del(causaltrace.HeaderTraceID)
 }
 
 func (k *keptRecorder) WriteHeader(code int) {

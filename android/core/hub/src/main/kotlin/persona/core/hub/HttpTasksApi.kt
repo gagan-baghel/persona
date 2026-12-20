@@ -685,9 +685,15 @@ class HttpTasksApi internal constructor(
             persisted.any { saved -> saved.id == wanted.id && saved.mime == wanted.mime }
         }
         if (!matches) {
-            val cleanupHeaders = managerHeaders(made.manager ?: owner)
+            // The owner stamp is only recorded on success below, so the compensating delete must carry the explicit
+            // owner resolved from the created record/request rather than the recorded-item selector.
             try {
-                call(path("todos", made.id), "DELETE", headers = cleanupHeaders)
+                callTasksTwin(
+                    listOf("tasks", made.id),
+                    listOf("todos", made.id),
+                    method = "DELETE",
+                    manager = made.manager ?: owner,
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -1022,6 +1028,31 @@ class HttpTasksApi internal constructor(
             put("remember", remember)
         }))
 
+    override suspend fun previewPlanPermissions(
+        id: String,
+        tasks: List<PlanTask>?,
+    ): persona.core.contracts.PlanPermissionReview =
+        JsonCodec.decodeFromJsonElement(
+            persona.core.contracts.PlanPermissionReview.serializer(),
+            call(path("task-plans", id, "permission-preview"), "POST", buildJsonObject {
+                tasks?.let { put("tasks", JsonCodec.encodeToJsonElement(ListSerializer(PlanTask.serializer()), it)) }
+            }),
+        )
+
+    override suspend fun startPlanWithPermissions(
+        id: String,
+        remember: Boolean,
+        tasks: List<PlanTask>?,
+        permissions: List<persona.core.contracts.TaskPermissionPreview>,
+        startReadyOnly: Boolean,
+    ): TaskPlan =
+        plan(call(path("task-plans", id, "permission-start"), "POST", buildJsonObject {
+            tasks?.let { put("tasks", JsonCodec.encodeToJsonElement(ListSerializer(PlanTask.serializer()), it)) }
+            put("remember", remember)
+            put("permissions", JsonCodec.encodeToJsonElement(ListSerializer(persona.core.contracts.TaskPermissionPreview.serializer()), permissions))
+            if (startReadyOnly) put("start_ready_only", true)
+        }))
+
     override suspend fun dismissPlan(id: String): TaskPlan = plan(call(path("task-plans", id, "dismiss"), "POST", JsonObject(emptyMap())))
 
     override suspend fun retryTask(todoId: String): Todo =
@@ -1156,7 +1187,11 @@ class HttpTasksApi internal constructor(
             body = buildJsonObject {
                 put("asked_at", askedAt)
                 when (answer) {
-                    is persona.core.contracts.api.AskAnswer.Option -> put("option", answer.label)
+                    is persona.core.contracts.api.AskAnswer.Option -> {
+                        put("option", answer.label)
+                        answer.executionMode?.takeIf(String::isNotBlank)?.let { put("execution_mode", it) }
+                        answer.executionRevision?.takeIf(String::isNotBlank)?.let { put("execution_revision", it) }
+                    }
                     is persona.core.contracts.api.AskAnswer.Response -> put("response", answer.code)
                 }
             },

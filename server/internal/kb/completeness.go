@@ -8,16 +8,22 @@ import (
 )
 
 func (it *Item) normalizeBody() {
-	if !kbwire.ValidBodyState(it.BodyState) || it.BodyState == kbwire.BodyComplete && it.Content == "" {
+	it.normalizeBodyLen(it.Content != "", len(it.Content))
+}
+
+// normalizeBodyLen is normalizeBody for a metadata-only decode, which knows whether the stored content was non-empty
+// and its decoded length without holding the content string.
+func (it *Item) normalizeBodyLen(present bool, contentLen int) {
+	if !kbwire.ValidBodyState(it.BodyState) || it.BodyState == kbwire.BodyComplete && !present {
 		it.BodyState = ""
 	}
 	it.BodyBytes = max(0, it.BodyBytes)
-	if it.Content != "" {
+	if present {
 		if it.BodyState == "" {
 			it.BodyState = kbwire.BodyComplete
 		}
 		if it.BodyBytes == 0 {
-			it.BodyBytes = len(it.Content)
+			it.BodyBytes = contentLen
 		}
 	}
 }
@@ -68,7 +74,12 @@ func (it *Item) inheritBody(old *Item) {
 }
 
 func (it Item) taggingChanged(old *Item) bool {
-	return it.Title != old.Title || it.Content != old.Content || it.BodyState != old.BodyState || !it.At.Equal(old.At)
+	contentChanged := it.Content != old.Content
+	if old.contentOmitted {
+		// The list copy never carried Content; compare a fingerprint of the decoded body and the body metadata.
+		contentChanged = it.contentSum != old.contentSum || it.BodyHash != old.BodyHash || it.BodyBytes != old.BodyBytes
+	}
+	return it.Title != old.Title || contentChanged || it.BodyState != old.BodyState || !it.At.Equal(old.At)
 }
 
 func (it Item) bodyChanged(old *Item) bool {
@@ -124,7 +135,14 @@ func (c *searchCoverage) match(rel, raw string) {
 }
 
 func (e *Engine) SearchCoverageText(query, kind string, messages bool, limit int, skipPath func(string) bool, skip ...func(string) bool) (string, int, []string, bool) {
+	text, total, ids, truncated, _ := e.SearchCoverage(query, kind, messages, limit, skipPath, skip...)
+	return text, total, ids, truncated
+}
+
+// SearchCoverage runs one search and returns its rendered text, coverage counters, truncation state and whether
+// alias OR groups were active. The multiple return values avoid adding an exported legacy-package record type.
+func (e *Engine) SearchCoverage(query, kind string, messages bool, limit int, skipPath func(string) bool, skip ...func(string) bool) (string, int, []string, bool, bool) {
 	c := &searchCoverage{maxCount: max(10*limit, 500), ids: []string{}}
 	report := e.searchTieredCovered(c, query, kind, messages, limit, skipPath, skip...)
-	return formatScopedSearch(report, kind), c.total, c.ids, c.full() || c.total > len(report.Hits)
+	return formatScopedSearch(report, kind), c.total, c.ids, c.full() || c.total > len(report.Hits), report.AliasExpanded
 }

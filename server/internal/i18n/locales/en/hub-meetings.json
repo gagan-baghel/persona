@@ -14,6 +14,7 @@
   "err_unavailable": "The Persona server can’t read or keep your bookings right now, or the meeting account is changing. Nothing was changed. Try again in a moment.",
   "err_changed": "This booking has changed since it was shown. Look at it again before cancelling it.",
   "err_limit": "Too many bookings, or skipped meetings of one series, are kept. Cancel some first.",
+  "err_owner_turn": "Persona joins meetings and books or cancels them only when you ask it yourself in your own chat with it. Nothing was changed.",
   "join_busy": "Persona is already waiting for or in another meeting, and can be in only one at a time. Stop that one first.",
   "booking_skipped_busy": "Persona skipped {meeting}: it was already in {other} then, and can be in only one meeting at a time.",
   "booking_passcode_unreadable": "Persona didn’t join {meeting}: the passcode saved for it can no longer be read. Book it again with its passcode.",

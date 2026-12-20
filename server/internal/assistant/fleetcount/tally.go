@@ -100,7 +100,13 @@ func AgentsNeedsYou(on Surface, agents Agents, cards Cards) Tally {
 // PersonaCards is one row per pending card for the owner on a Persona conversation or a quiet task's agent (D9/D11).
 // The manager can supply the quiet agents it keeps out of the other surfaces as a second list. Each card follows the
 // session that asked it, including when the session folds under another row. Forms count too, and a terminal wait
-// contributes only through its pending card. Sessionless cards belong to the Agents badge.
+// contributes only through its pending card.
+//
+// A card with no asking session (an unattributed connector/MCP call or a `personad ask` outside a terminal) is an
+// owner decision with no conversation to hang it on. It stays in the Agents badge and is additionally homed to the
+// main Persona conversation's Needs-you entry, so the owner sees it where they work; the two surfaces are separate
+// counts and the card is counted once on each (D9/D18). Only owner-held, standing cards qualify: a card the assistant
+// or a supervisor still holds is not yet the owner's.
 func PersonaCards(agents, quiet Agents, cards Cards) Tally {
 	on := SurfacePersonaCards()
 	if len(cards.cards) == 0 {
@@ -115,9 +121,6 @@ func PersonaCards(agents, quiet Agents, cards Cards) Tally {
 			}
 		}
 	}
-	if len(eligible) == 0 {
-		return Tally{on: on}
-	}
 	var rows []row
 	for i := range cards.cards {
 		c := &cards.cards[i]
@@ -128,7 +131,11 @@ func PersonaCards(agents, quiet Agents, cards Cards) Tally {
 			if _, ok := eligible[ref]; ok {
 				rows = append(rows, row{kind: cardRow(), card: c.at, why: WhyNeedsYou()})
 			}
-		}, func() {})
+		}, func() {
+			// No asker: home the owner's sessionless decision to the main Persona conversation. This does not need
+			// an eligible Persona agent in the supplied list, because the card itself is the owner's global item.
+			rows = append(rows, row{kind: cardRow(), card: c.at, why: WhyNeedsYou()})
+		})
 	}
 	return Tally{tally: rows, total: RowCount{rowCount: len(rows)}, on: on}
 }

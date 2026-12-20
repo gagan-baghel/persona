@@ -31,7 +31,7 @@
   "scratch_path": "Persona on that computer returned no absolute managed scratch directory path; no agent was started",
   "space_cross": "A task in one Space cannot use another Space's directory. Choose this Space's folder or an external project directory; no agent was started",
   "space_dir_unknown": "Persona could not find this Space's directory on its host computer; no agent was started",
-  "space_host_required": "This Space task cannot use the selected computer. Sensitive Spaces and Health stay on their own computer; another target must be online, confirmed, and outside the legacy work-machine designation. Choose an available computer or use workspace \"scratch\".",
+  "space_host_required": "This Space task cannot use the selected computer. Sensitive Spaces and Health stay on their own computer; another target must be online, confirmed, capable of Space document sync, and outside the legacy work-machine designation. Choose an available computer or use workspace \"scratch\".",
   "space_workdir_required": "Choose this Space’s working folder (work by default) or a folder inside it on the selected computer. The agent did not start.",
   "space_system_path": "A Space task cannot start in or write to its assistant control files (.space, .claude, CLAUDE.md or AGENTS.md). Choose a user project subdirectory; no agent was started",
   "worktree_in_use_task": "Workspace {path} on {machine} is occupied by task {id} ({title}); wait for that task to finish, cancel it, or start in a different workspace.",

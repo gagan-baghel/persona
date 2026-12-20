@@ -1,5 +1,5 @@
 // Which order the Agents list's rows take (#18750): By status keeps its own, the stable structural order; every other
-// grouping the sort chosen in Settings › Agents. One rule for the sidebar's complete list (views/Sidebar.tsx) and for
+// grouping the sort chosen in Settings › Agents. One rule for the sidebar's complete list (views/shell/navigation/Sidebar.tsx) and for
 // Forward to's Agents while the sidebar has drawn none (lib/forward-targets.ts, #28723).
 import type { AgentSort } from "./agents-display";
 import type { Session } from "./types";

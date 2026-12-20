@@ -6,7 +6,7 @@
 // trailing control; the arrow keys, Home and End move along it and choose, as in a radio group.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEventHandler, type RefObject } from "react";
 import { t } from "../../i18n";
-import { TIERS } from "../../lib/inbox";
+import { TIERS } from "../../lib/inbox-list";
 import { type BarChoice, type BarEntry } from "../../lib/inbox-bar";
 import type { Grouping } from "../../lib/inbox-groups";
 import { cx, Menu, useMenu } from "../../ui/atoms";

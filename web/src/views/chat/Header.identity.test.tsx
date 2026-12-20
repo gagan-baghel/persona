@@ -7,7 +7,7 @@ const viewport = vi.hoisted(() => ({ narrow: false }));
 vi.mock("../../lib/viewport", async (orig) => ({ ...(await orig<typeof import("../../lib/viewport")>()), useMedia: (q: string) => q === "(max-width: 1023px)" && viewport.narrow }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Chosen look", mochi: true }), PersonaDot: () => <span data-test-face /> }));
 vi.mock("../../lib/api", async (orig) => ({ ...(await orig<typeof import("../../lib/api")>()), api: () => Promise.resolve({}) }));
-import { Header } from "./ChatView";
+import { Header } from "../shell/chat/ChatView";
 import { useAssistantTitle } from "../ManagerParts";
 import { setRoster, resetRoster } from "../../lib/managers";
 import { resetManagerChoice } from "../../lib/manager-choice";

@@ -221,10 +221,7 @@ func TestSupervisedTasksQuietUnreadDefaultAndOptIn(t *testing.T) {
 func TestSupervisedTasksQuietUnreadSettingsTool(t *testing.T) {
 	ctx := context.Background()
 	s := newTestService(t, newFakeHub().withMachine())
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	if got, isErr := tool(`{"action":"get","key":"assistant.supervised_tasks_quiet_unread"}`); isErr || got != "false" {
 		t.Fatalf("default get = %q err=%v, want false", got, isErr)
 	}

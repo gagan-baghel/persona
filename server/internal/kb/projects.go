@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/kb/kblexicon"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -16,16 +17,6 @@ var (
 	conventionalCommitRe = lazyre.New(`(?i)^(?:feat|fix|chore|refactor|test|docs|ci|build|perf|style|revert)(?:\([^)]+\))?!?:\s+`)
 )
 
-func isCasualTag(tag string) bool {
-	switch strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(tag), "#"))) {
-	case "闲聊", "小聊", "杂谈", "水群", "吹水", "八卦",
-		"casual", "small talk", "smalltalk", "banter", "off-topic", "offtopic", "chit-chat", "chitchat",
-		"雑談":
-		return true
-	}
-	return false
-}
-
 func isCasualChat(c *Chat) bool {
 	if c == nil {
 		return false
@@ -34,7 +25,7 @@ func isCasualChat(c *Chat) bool {
 		return true
 	}
 	for _, tag := range c.Tags {
-		if isCasualTag(tag) {
+		if kblexicon.IsCasualTag(tag) {
 			return true
 		}
 	}
@@ -291,7 +282,7 @@ func (e *Engine) takenProjectNames(skip ...string) map[string]bool {
 // every project has.
 func tooGenericAlias(n string) bool {
 	r := []rune(n)
-	if len(r) < 2 || genericWord[n] {
+	if len(r) < 2 || kblexicon.IsGenericWord(n) {
 		return true
 	}
 	return len(r) <= 2 && len(n) == len(r) // ASCII only: "ss", "ai"
@@ -458,7 +449,7 @@ func (e *Engine) evolveProject(name, kind string, aliases []string, myRole strin
 		}
 	}
 	addProjectAliases(p, aliases, e.takenProjectNames(p.Slug))
-	if myRole != "" {
+	if p.MyRole == "" && myRole != "" && !taggingFieldLocked(&p.Tagging, "my_role") && e.chatHasOwnerSpeech(c) {
 		p.MyRole = oneLine(myRole)
 	}
 	var people []string
@@ -471,7 +462,7 @@ func (e *Engine) evolveProject(name, kind string, aliases []string, myRole strin
 		if err := e.Store.AppendLog(p.Slug, now, c.Name, update); err != nil {
 			e.logf("project %s: %v", p.Slug, err)
 		} else {
-			p.Dirty = true
+			p.markDirty()
 			if p.Status == "done" {
 				p.Status = "active"
 			}
@@ -489,6 +480,23 @@ func (e *Engine) evolveProject(name, kind string, aliases []string, myRole strin
 		})
 	}
 	return p.Slug
+}
+
+// chatHasOwnerSpeech reports whether this chat contains an owner-authored message. Legacy metadata may only identify
+// the sender as the self person; newer chats set Mine directly.
+func (e *Engine) chatHasOwnerSpeech(c *Chat) bool {
+	if c == nil {
+		return false
+	}
+	if c.Mine {
+		return true
+	}
+	for _, pid := range c.People {
+		if p, ok := e.Store.Person(pid); ok && p.Status == "self" {
+			return true
+		}
+	}
+	return false
 }
 
 // heldOffProjects reports whether the user holds chat c to no project (Chat.HeldOffProjects, its projects still

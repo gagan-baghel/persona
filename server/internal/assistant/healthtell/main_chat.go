@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
+	"github.com/nwverse/persona/server/internal/assistant/featurechannel/featurechanneladapt"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -19,17 +21,23 @@ const mainChatKey = "health.main_chat"
 // tests can shrink it deterministically.
 var keepMainChatTimeout = 5 * time.Second
 
+// mainChatEnabled says whether the ongoing Health conversation is on for this manager: the owner's choice, or else
+// its feature channel (featurechannel), with the Health module running since this component is its.
 func (c *Component) mainChatEnabled(ctx context.Context) bool {
-	var labs assistantwire.UILabs
+	var stored struct {
+		assistantwire.UILabs
+		featurechanneladapt.Record
+	}
 	st := c.host.Store()
 	if st == nil {
 		return false
 	}
-	if _, err := st.Setting(ctx, settings.ProfileKey, &labs); err != nil {
+	if _, err := st.Setting(ctx, settings.ProfileKey, &stored); err != nil {
 		c.host.Logf("health: read ongoing conversation preference: %v", err)
 		return false
 	}
-	return labs.HealthMainChat == assistantwire.LabOn
+	return featurechanneladapt.FromSettings(stored.Channel(), stored.UILabs, stored.Record, featurechannel.ModuleHealth()).
+		On(featurechannel.FeatureHealthMainChat())
 }
 
 // MainChat returns the logical conversation's public identity. The normal send path

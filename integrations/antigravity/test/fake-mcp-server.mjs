@@ -9,6 +9,8 @@ const catalog = process.argv[2] ? JSON.parse(readFileSync(process.argv[2], 'utf8
 ]
 const toolList = Array.isArray(catalog) ? { tools: catalog } : catalog
 const { tools } = toolList
+// A loaded box can still be inside tools/list when the companion's first confirmation window expires.
+const listDelayMs = Number(toolList.listDelayMs || 0)
 const send = (msg) => process.stdout.write(JSON.stringify(msg) + '\n')
 let pendingList
 createInterface({ input: process.stdin }).on('line', (line) => {
@@ -19,6 +21,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       : { result: msg.params?.fixtureList ?? toolList }
     const reply = { jsonrpc: '2.0', id: msg.id, ...response }
     if (msg.params?.hold) pendingList = reply
+    else if (listDelayMs > 0) setTimeout(() => send(reply), listDelayMs)
     else send(reply)
   }
   else if (msg.method === 'test/echo') send({ jsonrpc: '2.0', id: msg.id, result: msg.params })

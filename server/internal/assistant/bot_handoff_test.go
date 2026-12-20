@@ -104,17 +104,7 @@ func TestHandoffDecisionIsTheBotsOwn(t *testing.T) {
 
 func sessionToolNames(t *testing.T, s *Service, machine, session string) []string {
 	t.Helper()
-	raw, _ := json.Marshal(map[string]any{"assistant": true, "session_id": session})
-	out, handled, err := s.NodeRequest(context.Background(), machine, "mcp.tools", raw)
-	if err != nil || !handled {
-		t.Fatal(err, handled)
-	}
-	tools, _ := out.(map[string]any)["tools"].([]proto.Tool)
-	var got []string
-	for _, tool := range tools {
-		got = append(got, tool.Name)
-	}
-	return got
+	return privacyTools(t, s, machine, session, true)
 }
 
 func botHandoffCall(session, name string) []byte {
@@ -136,12 +126,9 @@ func TestHandoffGuestDroppedWhenTheStartFails(t *testing.T) {
 		t.Fatalf("a failed start left a guest: %v %v", ok, err)
 	}
 	// No guest of the handoff kind remains.
-	b := &s.guests
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for id, g := range b.m {
-		if g.Kind == guestKindBotHandoff {
-			t.Errorf("guest %s left behind: %+v", id, g)
+	for id, kind := range storedGuestKinds(t, s, context.Background()) {
+		if kind == guestKindBotHandoff {
+			t.Errorf("guest %s left behind", id)
 		}
 	}
 }
@@ -155,14 +142,11 @@ func TestHandoffGuestAbsentWithoutLarkModule(t *testing.T) {
 		if _, _, err := s.StartHandoffGuest(ctx, "bh_off", "answer this", ""); !errors.Is(err, larkhost.ErrNoChannel) {
 			t.Fatalf("StartHandoffGuest error = %v, want %v", err, larkhost.ErrNoChannel)
 		}
-		b := &s.guests
-		b.mu.Lock()
-		for id, g := range b.m {
-			if g.Kind == guestKindBotHandoff {
-				t.Errorf("unexpected handoff guest %s created: %+v", id, g)
+		for id, kind := range storedGuestKinds(t, s, ctx) {
+			if kind == guestKindBotHandoff {
+				t.Errorf("unexpected handoff guest %s created", id)
 			}
 		}
-		b.mu.Unlock()
 		f.mu.Lock()
 		sends := len(f.sends)
 		f.mu.Unlock()

@@ -1,33 +1,29 @@
-// Package outboundhook defines the domain-neutral seam through which Core
-// asks independent providers to prepare outbound text and to observe delivery.
+// Package outboundhook is the bounded, fail-open dispatcher for the neutral
+// outbound hook contract defined in internal/outboundhookwire.
 //
-// The seam is deliberately small and carries no channel, vendor or
-// product-specific vocabulary. Independent providers supply candidate text and
-// delivery observations through it; Core owns the send path and the
-// authoritative visible-write airlock, while providers only return candidates.
+// Core asks independent providers (registered through the wire Provider
+// interface) to prepare outbound text and to observe delivery. This package
+// owns the orchestration around those calls: registration, per-provider
+// budgets, worker isolation, panic recovery and sanitized fault logging. The
+// DTOs, enumerations and Provider interface themselves live in
+// outboundhookwire (contract layer) so Core and extensions can depend on them
+// without pulling in goroutines, timers or logging.
 //
 // Invariants:
 //
 //   - A hook never blocks a send. Every provider call runs under an independent
-//     bounded timeout and any timeout, error or panic is logged and bypassed.
+//     bounded timeout and any timeout, error or panic is logged (as a fixed
+//     classification only) and bypassed.
 //   - Prepare returns candidates only. The caller decides whether a candidate
 //     is adopted through the existing visible-write validation; this package
 //     never writes, sends or mutates anything itself.
 //   - Observe is best effort and asynchronous. A failing observer never affects
 //     the caller or another provider.
 //
-// This package is a contract layer: it holds types, constants and the thin
-// fail-open dispatcher. It imports only the standard library so both Core and
-// extensions can depend on it.
+// The provider identity is resolved once at registration and cached; failure
+// and timeout paths never re-enter provider code to read it. Fault logs carry
+// only the cached provider id and a bounded type classification, never the
+// untrusted error or panic text, which can echo outbound content.
 //
-// # Design note on the layer
-//
-// The contract deliberately exposes exported record fields (the strongly typed
-// request and result DTOs above). The domain ratchets count exported-field
-// records and named primitives only for application/library/seam packages,
-// where a new package starts at a zero baseline that cannot be raised. The
-// contract layer is the repository's designated home for these wire-facing
-// records and is listed in archguard/testdata/contracts.txt.
-//
-//persona:layer contract
+//persona:layer application
 package outboundhook

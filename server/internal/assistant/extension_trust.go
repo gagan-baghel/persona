@@ -2,11 +2,9 @@ package assistant
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/infoaccess"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -80,7 +78,7 @@ type conversationReader struct {
 
 func (reader conversationReader) hides(ctx context.Context, c proto.Session) bool {
 	s := reader.service
-	space, known := s.conversationRowSpace(ctx, c)
+	space, known := s.logicalHistory().ConversationRowSpace(ctx, c)
 	if !known || reader.excludeSensitive && (space == SpaceHealth || runSpace(c) == SpaceHealth) {
 		return true
 	}
@@ -134,11 +132,7 @@ func (s *Service) extensionReaderRequest(r *http.Request) *http.Request {
 // userOnly answers 403 unless r is the user's own (a full-access client): an extension's token, a scoped device or
 // an agent never changes who reads what (#13246).
 func userOnly(w http.ResponseWriter, r *http.Request) bool {
-	if !fullRole(r) {
-		apierr.Write(w, http.StatusForbidden, errors.New("only the user changes this, in the app"))
-		return false
-	}
-	return true
+	return infoaccess.UserOnly(w, r)
 }
 
 // The extension trust's routes, the owners cache and a conversation's category routes are internal/assistant/infoaccess

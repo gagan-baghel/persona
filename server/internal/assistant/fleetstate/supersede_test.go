@@ -114,3 +114,47 @@ func TestDowngradeStateLeavesNeedsYou(t *testing.T) {
 		t.Fatalf("stale blocked downgrade = %q, want idle", got)
 	}
 }
+
+func TestOwnedTimesAreSnapshots(t *testing.T) {
+	at := time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC)
+	closed, released, dismissed := at, at.Add(time.Minute), at.Add(2*time.Minute)
+	tasks := []OwnedTask{
+		NewOwnedTaskAt(true, &closed, []OwnedAgent{NewOwnedAgentAt("m", "done", nil, nil)}),
+		NewOwnedTaskAt(false, &closed, []OwnedAgent{NewOwnedAgentAt("m", "retry", nil, nil)}),
+		NewOwnedTaskAt(false, nil, []OwnedAgent{
+			NewOwnedAgentAt("m", "released", &released, &dismissed),
+			NewOwnedAgentAt("m", "dismissed", nil, &dismissed),
+			NewOwnedAgentAt("m", "successor", nil, nil),
+		}),
+	}
+	closed, released, dismissed = time.Time{}, time.Time{}, time.Time{}
+	got := SupersededCutoffs(tasks)
+	if len(got) != 3 || got[[2]string{"m", "done"}] != at ||
+		got[[2]string{"m", "released"}] != at.Add(time.Minute) ||
+		got[[2]string{"m", "dismissed"}] != at.Add(2*time.Minute) {
+		t.Fatalf("task changes affected snapshot: %v", got)
+	}
+}
+
+func TestVisiblePendingCardsAtCutoff(t *testing.T) {
+	at := time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC)
+	cutoffs := map[[2]string]time.Time{{"m", "s"}: at}
+	cards := []proto.Interaction{
+		{ID: "old", MachineID: "alias", SessionID: "s", CreatedAt: at},
+		{ID: "new", MachineID: "alias", SessionID: "s", CreatedAt: at.Add(time.Second)},
+		{ID: "hidden", MachineID: "alias", SessionID: "private", CreatedAt: at},
+		{ID: "other", MachineID: "other", SessionID: "s", CreatedAt: at},
+	}
+	told := map[string]bool{"old": true, "new": true, "hidden": true}
+	canonical := func(machine string) string {
+		if machine == "alias" {
+			return "m"
+		}
+		return machine
+	}
+	hidden := func(machine, session string) bool { return machine == "alias" && session == "private" }
+	got, visible := VisiblePendingCards(cards, told, cutoffs, nil, canonical, hidden)
+	if len(got) != 2 || got[0].ID != "new" || got[1].ID != "other" || len(visible) != 1 || !visible["new"] {
+		t.Fatalf("visible cards %v and told IDs %v", got, visible)
+	}
+}

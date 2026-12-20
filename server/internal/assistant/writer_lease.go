@@ -239,6 +239,8 @@ func (s *Service) drainInflight(timeout time.Duration) bool {
 		wg.Go(s.agentWaitWg.Wait)
 		wg.Go(s.notifs.deliveryWG.Wait)
 		wg.Go(s.waitInboxTaskTerminal)
+		wg.Go(s.tasks.turns.judging.Wait) // the turn ends being judged: none writes after the next service has read the store
+		wg.Go(s.tasks.turns.recover.Wait)
 		wg.Wait()
 		close(done)
 	}()

@@ -31,7 +31,7 @@ func (n *Node) launcherRepair(ctx context.Context, name, action string) (proto.L
 	}
 	agent := "claude"
 	if _, managed := n.managedLauncher(name); !managed && name != "claude" {
-		if d := n.launcherProbeCached(ctx, name); d.Agent != "" {
+		if d, _ := n.launcherProbeCached(ctx, name); d.Agent != "" {
 			agent = d.Agent
 		}
 	}

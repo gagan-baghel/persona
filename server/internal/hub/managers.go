@@ -101,7 +101,9 @@ type managerInfo struct {
 	// InboxNeedsYou: how many open items of its inbox are in "Needs you", as it last said on this connection
 	// (inbox.needs_you). Absent: not known (it is away or being installed, a build from before it reported one, or
 	// its stored items could not be read).
-	InboxNeedsYou *int `json:"inbox_needs_you,omitempty"`
+	InboxNeedsYou        *int  `json:"inbox_needs_you,omitempty"`
+	InboxUnreadNeedsYou  *int  `json:"inbox_unread_needs_you,omitempty"`
+	InboxHasOpenHandoffs *bool `json:"inbox_has_open_handoffs,omitempty"`
 	// Main and MainMachineID identify the main conversation and its routing machine from the manager's latest
 	// manager.snapshot, which the hub keeps across reconnects by that manager until its next snapshot.
 	// These are cold-start hints. GET /api/v1/assistant is authoritative.
@@ -129,13 +131,19 @@ type managerInfo struct {
 	TasksDecisionLaterV1 bool `json:"tasks_decision_later_v1,omitempty"`
 	// TasksSearchV1: this manager's Task list takes `q` (assistantwire.CapabilityTaskSearch).
 	TasksSearchV1 bool `json:"tasks_search_v1,omitempty"`
+	// TasksSummaryV2: this manager's TaskSummary carries the quiet and priority scalars (assistantwire.CapabilityTaskSummaryV2).
+	TasksSummaryV2 bool `json:"tasks_summary_v2,omitempty"`
+	// TasksRoundsV1: this manager serves GET /api/v1/tasks/{id}/rounds (assistantwire.CapabilityTaskRounds).
+	TasksRoundsV1 bool `json:"tasks_rounds_v1,omitempty"`
+	// TasksWriteAckV2: this manager's TaskWritten receipt carries the v2 scalars due_at/priority/project/cancelled_at
+	// (assistantwire.CapabilityTaskWriteAckV2), so a mixed-version fleet can be negotiated per manager (#34745, W2-S2).
+	TasksWriteAckV2 bool `json:"tasks_write_ack_v2,omitempty"`
 	// ExtensionInfoAccessScoped signals support for per-Assistant extension trust on the live connection.
 	ExtensionInfoAccessScoped bool `json:"extension_info_access_scoped,omitempty"`
 	// ModuleFeatures lists the connected assistant's "modules" marker and active "module.<id>" flags.
 	ModuleFeatures []string `json:"module_features,omitempty"`
-	// SessionsContentSearch: it is online and named devicewire.ContentSearchCapability in its hello, so
-	// GET /api/v1/sessions/content-search sent to this manager (named, or as the default) fans sessions.search out
-	// to its own computers (#757 step 2 PR D). Absent while it is offline or from before this PR.
+	// SessionsContentSearch: online and named devicewire.ContentSearchCapability, so this manager's
+	// GET /api/v1/sessions/content-search fans sessions.search out to its own computers (#757 step 2 PR D).
 	SessionsContentSearch bool `json:"sessions_content_search,omitempty"`
 }
 
@@ -194,8 +202,7 @@ func (h *Hub) managerList(ctx context.Context) ([]managerInfo, error) {
 			continue
 		}
 		builtin := h.builtinManager(b.ID)
-		// The built-in assistant's untouched seeded default follows the request language; an owner-chosen name
-		// (including an explicit choice of the seed literal, recorded by the rename marker) is kept.
+		// The built-in assistant's seeded default follows request language; an owner-chosen name (even the seed literal, recorded by the rename marker) is kept.
 		m := managerInfo{ID: b.ID, Name: managerDisplayName(h.contextLang(ctx), builtin, b.Name, builtinNameCustom), Default: b.ID == def, Builtin: builtin,
 			Host: b.Host, MachineUID: b.MachineUID, OS: b.OS, Arch: b.Arch, Deploy: b.Deploy, Version: b.Version, LastSeen: b.LastSeen}
 		if p, ok := live[b.ID]; ok {
@@ -208,7 +215,8 @@ func (h *Hub) managerList(ctx context.Context) ([]managerInfo, error) {
 				m.Switch = &sw
 			}
 			m.NeedsUpdate = !slices.Contains(p.Capabilities, assistantwire.CapabilityConfigOwn)
-			m.InboxNeedsYou = needsYou[b.ID]
+			m.InboxNeedsYou, m.InboxUnreadNeedsYou = needsYou[b.ID].Count, needsYou[b.ID].Unread
+			m.InboxHasOpenHandoffs = needsYou[b.ID].HasOpenHandoffs
 			m.Main, m.MainMachineID = h.rosterMainConversation(b.ID)
 			m.CountsView = slices.Contains(p.Capabilities, assistantwire.CapabilityCountsView)
 			m.IntegrationsProjectionV1 = slices.Contains(p.Capabilities, assistantwire.CapabilityIntegrationsProjection)
@@ -219,6 +227,9 @@ func (h *Hub) managerList(ctx context.Context) ([]managerInfo, error) {
 			m.TasksInboxV1 = p.offersTaskInbox()
 			m.TasksDecisionLaterV1 = p.offersTaskDecisionLater()
 			m.TasksSearchV1 = p.offersTaskSearch()
+			m.TasksSummaryV2 = p.offersTaskSummaryV2()
+			m.TasksRoundsV1 = p.offersTaskRounds()
+			m.TasksWriteAckV2 = p.offersTaskWriteAckV2()
 			m.ExtensionInfoAccessScoped = slices.Contains(p.Capabilities, assistantwire.CapabilityExtensionInfoAccessScoped)
 			m.AssistantNewSegment = slices.Contains(p.Capabilities, assistantwire.CapabilityAssistantNewSegment)
 			m.AssistantSegments = slices.Contains(p.Capabilities, assistantwire.CapabilityAssistantSegments)
@@ -354,15 +365,17 @@ func (h *Hub) tellManagers() {
 // triaged one by one move the count a step each, and the apps reload more than the roster on that push.
 func init() {
 	handleBusEvent(assistantwire.EventInboxNeedsYou, func(h *Hub, c *busConn, params json.RawMessage) {
-		var p struct {
-			Count *int `json:"count"` // absent is no count, not 0
-		}
+		var p inboxCounts
 		if json.Unmarshal(params, &p) != nil || p.Count == nil || *p.Count < 0 || c.ident.Role != bus.RoleManager {
 			return
 		}
+		if p.Unread != nil && (*p.Unread < 0 || *p.Unread > *p.Count) {
+			return
+		}
 		h.bus.mu.Lock()
-		same := c.inboxNeedsYou != nil && *c.inboxNeedsYou == *p.Count
-		c.inboxNeedsYou = p.Count
+		old := c.inboxNeedsYou
+		same := sameInboxValue(old.Count, p.Count) && sameInboxValue(old.Unread, p.Unread) && sameInboxValue(old.HasOpenHandoffs, p.HasOpenHandoffs)
+		c.inboxNeedsYou = p
 		push := !same && !h.bus.needsYouPush
 		if push {
 			h.bus.needsYouPush = true
@@ -427,15 +440,23 @@ func (h *Hub) updateManagerStatus(c *busConn, status assistantwire.ManagerStatus
 // are one push, and the roster they then read has the newest numbers.
 const inboxNeedsYouPushDelay = time.Second
 
+// A missing count differs from zero. Each event replaces this immutable snapshot.
+type inboxCounts struct {
+	Count           *int  `json:"count"`
+	Unread          *int  `json:"unread"`
+	HasOpenHandoffs *bool `json:"has_open_handoffs"`
+}
+
+func sameInboxValue[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
+
 // inboxNeedsYou is the count each connected manager reported on its connection, by id; none for one that has not.
-func (h *Hub) inboxNeedsYou() map[string]*int {
-	out := map[string]*int{}
+func (h *Hub) inboxNeedsYou() map[string]inboxCounts {
+	out := map[string]inboxCounts{}
 	h.bus.mu.Lock()
 	defer h.bus.mu.Unlock()
 	for id, c := range h.bus.current {
-		if c.inboxNeedsYou != nil {
-			n := *c.inboxNeedsYou
-			out[id] = &n
+		if c.inboxNeedsYou.Count != nil {
+			out[id] = c.inboxNeedsYou
 		}
 	}
 	return out

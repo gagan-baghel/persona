@@ -1,4 +1,8 @@
 {
+  "background_unread_hidden_one": "已隐藏 {count} 个后台任务",
+  "background_unread_hidden_other": "已隐藏 {count} 个后台任务",
+  "background_unread_shown_one": "已显示 {count} 个后台任务",
+  "background_unread_shown_other": "已显示 {count} 个后台任务",
   "agent_introduced_unread_hidden_one": "已隐藏 {count} 个 Agent 引入会话",
   "agent_introduced_unread_hidden_other": "已隐藏 {count} 个 Agent 引入会话",
   "agent_introduced_unread_shown_one": "已显示 {count} 个 Agent 引入会话",

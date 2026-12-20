@@ -194,23 +194,51 @@ interface PromptImage { type: "image"; mimeType: string; data: string }
 type PromptBlock = PromptImage | { type: "text"; text: string } |
   { type: "resource"; resource: { uri: string; mimeType: string; text: string } };
 
+// Only durable user-request and provenance records stay in persona-context:///typed.txt, which agy
+// copies into USER_REQUEST and future checkpoints. Ephemeral per-turn or one-shot context blocks
+// (compaction-recovery, skill-instructions, file-instructions, pinned-shared-skills, transient
+// context/connector envelopes, live snapshots) travel in file:///.persona-snapshot so agy delivers
+// them to the current turn in ADDITIONAL_METADATA without replaying them into every CHECKPOINT.
+const DURABLE_REQUEST_CONTEXT_KINDS = [
+  "forward",
+  "quote",
+  "quoted-message",
+  "message-source",
+  "owner-request",
+  "side-conversation",
+  "engine-switch",
+  "meeting-speech",
+  "selection",
+  "file",
+  "skill",
+  "workspace",
+] as const;
+
 export function buildPromptBlocks({ context, text }: PromptSource, images: readonly ImageInput[]): PromptBlock[] {
   const blocks: PromptBlock[] = [];
   if (typeof context === "string" && context.trim()) {
     const resource = (uri: string, text: string) => blocks.push({ type: "resource", resource: { uri, mimeType: "text/plain", text } });
-    // Keep typed records such as recovery in the request, separate from the live snapshot.
-    let snapshot = context.trim(), start = 0, live = "";
+    // Keep only durable request/provenance records in USER_REQUEST; keep ephemeral typed context
+    // alongside the live snapshot in the virtual whole-file buffer.
+    const remaining: string[] = [];
+    let snapshot = context.trim(), start = 0;
     for (const block of findLeadingContextBlocks(snapshot).blocks) {
-      if (!block.attrs.trim()) continue;
+      if (!block.attrs.trim() || block.name !== block.closeName ||
+          !hasContextKind(block.attrs, DURABLE_REQUEST_CONTEXT_KINDS, true)) continue;
       resource("persona-context:///typed.txt", snapshot.slice(block.start, block.end));
-      live += snapshot.slice(start, block.start);
+      const gap = snapshot.slice(start, block.start).trim();
+      if (gap) remaining.push(gap);
       start = block.end;
     }
-    snapshot = (live + snapshot.slice(start)).trim();
+    const tail = snapshot.slice(start).trim();
+    if (tail) remaining.push(tail);
+    snapshot = remaining.join("\n\n");
     // agy copies non-file resources into USER_REQUEST and then into every checkpoint.
     // A whole-file URI puts the supplied editor buffer in ADDITIONAL_METADATA. No file is written.
-    if (snapshot) resource("file:///.persona-snapshot",
-      contextWrapped(snapshot) ? snapshot : `<persona-context>\n${snapshot}\n</persona-context>`);
+    if (snapshot) {
+      const wrapped = contextWrapped(snapshot) || findLeadingContextBlocks(snapshot).end === snapshot.length;
+      resource("file:///.persona-snapshot", wrapped ? snapshot : `<persona-context>\n${snapshot}\n</persona-context>`);
+    }
   }
   if (text) {
     if (typeof text === "string" && !text.trimStart().startsWith("/")) {

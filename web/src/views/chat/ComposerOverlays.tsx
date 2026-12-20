@@ -8,7 +8,9 @@ import { addFiles, MAX_FILES } from "../../lib/composer-files";
 import { setCommentImages, type CommentImagePicker, type DraftImage } from "../../lib/drafts";
 import { composerEntryDrop, parseEntry } from "../../lib/entry-drag";
 import { uuid } from "../../lib/format";
+import type { SlicedImage } from "../../lib/composer-images";
 import { MAX_PICTURE_SOURCE, type ImageLimits } from "../../lib/image-limits";
+import { fittingPrefix, type SliceRoom } from "../../lib/image-slices";
 import { enterSends, hasFinePointer, NARROW, useMedia } from "../../lib/viewport";
 import { useComposition } from "../../lib/ime";
 import { editorText, type InlineDocument, type InlineSelection } from "../../lib/inline-mentions";
@@ -32,6 +34,21 @@ export async function fitDraftImage(
   const { fitPicture } = await (scale ?? import("../../lib/image-scale"));
   const fit = await fitPicture(file, limits);
   return fit && { ...fit, name: file.name || "image.png" };
+}
+
+/** fitDraftImage for the chat's composer, given the room its message has left: a long picture comes back as its slices
+ *  (lib/image-slices.ts, #35106), or as the overflow when not even its first slice fits. */
+export async function fitComposerImage(
+  file: File,
+  limits: ImageLimits,
+  room: SliceRoom,
+  scale?: Promise<typeof import("../../lib/image-scale")>,
+): Promise<(SlicedImage | { overflow: ImageOverflow; sliceTotal: number }) | null> {
+  if (file.size > MAX_PICTURE_SOURCE) return null;
+  const { fitPicture } = await (scale ?? import("../../lib/image-scale"));
+  const fit = await fitPicture(file, limits, undefined, room);
+  if (!fit || "overflow" in fit) return fit;
+  return { ...fit, name: file.name || "image.png" };
 }
 
 export async function readImage(file: File, limits: ImageLimits, scale?: Promise<typeof import("../../lib/image-scale")>) {
@@ -98,15 +115,18 @@ export async function addPickedFiles(picked: readonly (File | PickedEntry)[], ta
   preparingKey,
   resolveKey,
   imageScale,
+  sliceRoom,
 }: {
   current: () => boolean;
   roomForImage: (size: number, excludePreparing?: number, key?: string) => "ok" | ImageOverflow;
   startPreparing: (file: File, key?: string) => { id: string } | null;
-  attachPreparing: (id: string, image: DraftImage, original: File) => boolean;
+  attachPreparing: (id: string, image: SlicedImage, original: File) => boolean;
   cancelPreparing: (id: string) => void;
   preparingKey: (id: string) => string | undefined;
   resolveKey?: () => string;
   imageScale?: Promise<typeof import("../../lib/image-scale")>;
+  /** The room a message has left, as roomForImage counts it: given, a long picture is cut into slices (#35106). */
+  sliceRoom?: (excludePreparing: number, key: string) => SliceRoom;
 }) {
   const { draftKey, machineId, uploadDest, limits } = target;
   let activeKey = draftKey;
@@ -163,9 +183,11 @@ export async function addPickedFiles(picked: readonly (File | PickedEntry)[], ta
     const beforeKey = preparingKey(activePreparingId);
     if (!beforeKey) continue;
     activeKey = beforeKey;
-    let image: DraftImage | null = null;
+    let image: SlicedImage | { overflow: ImageOverflow; sliceTotal: number } | null = null;
     try {
-      image = await fitDraftImage(file, limits(), imageScale);
+      image = sliceRoom
+        ? await fitComposerImage(file, limits(), sliceRoom(1, beforeKey), imageScale)
+        : await fitDraftImage(file, limits(), imageScale);
     } catch {
       image = null;
     }
@@ -181,6 +203,28 @@ export async function addPickedFiles(picked: readonly (File | PickedEntry)[], ta
       cancelPreparing(activePreparingId);
       if (machineId) pushOther(key, file);
       else showImageAttachmentError(file);
+      continue;
+    }
+    if ("overflow" in image) {
+      // not even the first slice of a long picture fits: it goes as a picture past the limits does
+      cancelPreparing(activePreparingId);
+      pushSpill(key, image.overflow, file);
+      continue;
+    }
+    if (image.slices && sliceRoom) {
+      // the room was taken before the slices were made; a picture added meanwhile can leave less of it
+      const left = sliceRoom(1, key);
+      const kept = fittingPrefix(image.slices.map((slice) => slice.data.length), left);
+      if (!kept) {
+        cancelPreparing(activePreparingId);
+        pushSpill(key, left.count < 1 ? "count" : "bytes", file);
+        continue;
+      }
+      const slices = image.slices.slice(0, kept);
+      const total = image.sliceTotal ?? slices.length;
+      if (attachPreparing(activePreparingId, { ...image, ...slices[0], slices }, file) && kept < total) {
+        toast(t("chat-composeroverlays.long_image_partial", { count: kept, total }));
+      }
       continue;
     }
     const room = roomForImage(image.data.length, 1, key);

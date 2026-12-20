@@ -1,0 +1,58 @@
+{
+  "title": "服务健康看板",
+  "fallback": "三个核心服务中 API 网关与订单服务健康，支付服务错误率升至 1.8% 并已触发告警；今日 P95 延迟 240ms，整体可用性 99.95%。",
+  "sections": [
+    {
+      "title": "总览",
+      "items": [
+        {
+          "type": "stat_grid",
+          "stats": [
+            {"label": "可用性", "value": "99.95%", "tone": "positive"},
+            {"label": "P95 延迟", "value": "240ms", "detail": "环比 +12ms", "tone": "caution"},
+            {"label": "错误率", "value": "0.42%", "detail": "支付服务 1.8%", "tone": "danger"}
+          ]
+        }
+      ]
+    },
+    {
+      "title": "六小时错误率",
+      "items": [
+        {
+          "type": "chart",
+          "kind": "line",
+          "unit": "%",
+          "series": [
+            {"name": "错误率", "points": [
+              {"label": "00:00", "value": 0.18},
+              {"label": "02:00", "value": 0.22},
+              {"label": "04:00", "value": 0.31},
+              {"label": "06:00", "value": 0.55},
+              {"label": "08:00", "value": 0.92},
+              {"label": "10:00", "value": 0.42}
+            ]}
+          ]
+        }
+      ]
+    },
+    {
+      "title": "服务状态",
+      "items": [
+        {
+          "type": "table",
+          "columns": [
+            {"title": "服务"},
+            {"title": "状态"},
+            {"title": "错误率"},
+            {"title": "P95"}
+          ],
+          "rows": [
+            ["API 网关", "正常", "0.11%", "120ms"],
+            ["订单服务", "正常", "0.24%", "210ms"],
+            ["支付服务", "告警", "1.80%", "480ms"]
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -19,7 +19,7 @@ const transcript = vi.hoisted(() => ({ items: [] as Item[], loading: false, erro
 vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
 vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/panel")>(), usePanel: () => null }));
 
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { getState, reset, upsertSession } = await import("../../lib/store");
 // the stretches' own module, in before the clock is faked (the chat loads it lazily)
 await import("./EarlierStretches");

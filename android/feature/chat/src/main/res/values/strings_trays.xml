@@ -51,6 +51,11 @@
     <string name="chat_tray_done">Completed</string>
     <string name="chat_tray_finished_empty">Nothing finished in the last 24 hours</string>
     <string name="chat_tray_finished_done">Done</string>
+    <string name="chat_tray_finished_clear_seen">Clear seen</string>
+    <string name="chat_tray_finished_cleared_seen">Seen tasks cleared from Finished</string>
+    <string name="chat_tray_finished_remove">Remove \"%1$s\" from Finished</string>
+    <string name="chat_tray_finished_removed">Removed \"%1$s\" from Finished. The task is kept in To-dos.</string>
+    <string name="chat_tray_finished_undo">Undo</string>
     <string name="chat_tray_accepted">Accepted</string>
     <string name="chat_tray_in_progress">In progress</string>
     <string name="chat_tasks_dismiss_draft">Don\'t handle</string>

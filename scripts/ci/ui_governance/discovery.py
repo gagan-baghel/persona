@@ -65,10 +65,26 @@ def go_ui_host(path):
             and not TEST.search(path))
 
 
+def _without_go_rules(text):
+    """Blank Go classification lines for client-only ownership.
+
+    Ownership only classifies client units (web/apple/gradle/harmony paths; desktop and browser-extension prefixes carry
+    no rules yet), so Go rules are irrelevant to it. `classification.parse` rejects a duplicate `go` line, and an
+    unrelated Go PR temporarily landing one would otherwise make every UI governance run fail closed. Drop those lines
+    while preserving line numbers, so malformed or duplicate client lines still report the original file location.
+    The strict whole-repo check in scripts/test/module_classification.py keeps validating every Go line unchanged.
+    """
+    lines = text.splitlines()
+    for index, raw in enumerate(lines):
+        if raw.split("#", 1)[0].strip().split()[:1] == ["go"]:
+            lines[index] = ""
+    return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+
+
 class Ownership:
     def __init__(self, text, pages=()):
         self.pages = pages
-        self.modules, self.rules = classification.parse(text)
+        self.modules, self.rules = classification.parse(_without_go_rules(text))
 
     def internal(self, path):
         """Identify cross-owner mounts and moves. Never skip a source based on ownership."""

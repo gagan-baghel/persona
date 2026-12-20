@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -70,13 +71,13 @@ type orphanAgent struct {
 // foreground Agent disappears. A live pane or an unsupported status is not
 // evidence that the Agent stopped.
 func orphanSessionClosed(c proto.Session) bool {
-	return sessionClosed(c) || c.PaneID == "" && !c.Starting &&
+	return archiveread.SessionClosed(c) || c.PaneID == "" && !c.Starting &&
 		(c.Status == proto.StatusInterrupted || c.Status == proto.StatusOffline) &&
 		c.Capabilities != nil && c.Capabilities.Read && c.Capabilities.Terminal && !c.Capabilities.Send
 }
 
 func agentGone(a orphanAgent, now time.Time) string {
-	return taskapp.EvaluateAgentGone(a.reachable, a.listed, a.connected, orphanReconnectWait, a.c, orphanSessionClosed(a.c), wakePending(a.c), now)
+	return taskapp.EvaluateAgentGone(a.reachable, a.listed, a.connected, orphanReconnectWait, a.c, orphanSessionClosed(a.c), archiveread.WakePending(a.c), now)
 }
 
 func taskOrphan(t Todo, agents []orphanAgent, now time.Time) (TodoOrphan, bool) {

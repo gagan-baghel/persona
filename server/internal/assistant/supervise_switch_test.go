@@ -522,7 +522,7 @@ func TestAutoSupervisionOffKeepsLedgerReviewAndApprovals(t *testing.T) {
 	// An approval card is raised and answered as always, on an assistant that has the switch off too.
 	approver := newTestService(t, newFakeHub().withMachine())
 	putAutoSupervision(t, approver, false)
-	go func() {
+	testGo(t, func() {
 		q, ok := awaitCard(approver)
 		if !ok {
 			return
@@ -532,7 +532,7 @@ func TestAutoSupervisionOffKeepsLedgerReviewAndApprovals(t *testing.T) {
 		if _, err := approver.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 			t.Errorf("approve: %v", err)
 		}
-	}()
+	})
 	res := approver.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(`{"action":"set","key":"assistant.supervision_batch_minutes","value":45}`), MachineID: "server", SessionID: "conv1"})
 	failSupervisionIf(t, res.IsError || !strings.Contains(res.Content[0].Text, "45"), "an approval card while off: %+v", res)
 }
@@ -574,12 +574,9 @@ func TestAutoSupervisionPersonaSettingsToolSwitchesAtOnce(t *testing.T) {
 	g := superviseSignal{Todo: task.ID, Kind: sigInterrupted, Key: "queued", Detail: "cut off"}
 	s.updateSupervisePending(func(p map[string]superviseSignal) { p[g.id()] = g })
 	failSupervisionIf(t, !s.deliverDigest(ctx, s.settings(ctx), "conv1", []superviseSignal{g}, "", time.Now(), time.Time{}), "not queued")
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	decide := func(allow bool, wantCard string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				return
@@ -591,7 +588,7 @@ func TestAutoSupervisionPersonaSettingsToolSwitchesAtOnce(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 				t.Errorf("answer: %v", err)
 			}
-		}()
+		})
 	}
 	if got, isErr := tool(`{"action":"get","key":"assistant.auto_supervision_messages"}`); isErr || got != "true" {
 		t.Fatalf("default read: %q error=%v", got, isErr)
@@ -691,13 +688,13 @@ func TestSupervisionSignalAllowedByMode(t *testing.T) {
 		{Kind: sigParkedDue}, {Kind: sigRecheck}, {Kind: sigOwnerPresent}, {Kind: sigOutageRecovery}, {Kind: sigTodoReady},
 		{Kind: sigBlockersUnblocked}, {Kind: sigMergeTrainTurn}, {Kind: sigWriteConflict}, {Kind: sigOwnerWords}, {Kind: sigBgJobAlert}, {Kind: sigBgJobEscalated}, {Kind: sigBgJobCompleted},
 		{Kind: sigReport, Report: upReportDone}, {Kind: sigReport, Report: upReportBlocked},
-		{Kind: sigReport, Report: upReportQuestion}, {Kind: sigCheck, Report: checkDecidedReport},
+		{Kind: sigReport, Report: upReportQuestion}, {Kind: sigCheck, Report: checkDecidedReport}, {Kind: sigLeaderDown}, {Kind: sigCoveredByDone, CoveredByDone: &coveredByDoneSignal{TargetID: "t", Outcome: "done"}},
 	}
 	routine := []superviseSignal{
 		{Kind: sigStalled}, {Kind: sigNoProgress}, {Kind: sigLeaderStuck}, {Kind: sigEstimateDue}, {Kind: sigOverdue},
 		{Kind: sigReviewNudge}, {Kind: sigStarted}, {Kind: sigParkedSummary}, {Kind: sigPRConflict}, {Kind: sigDraftPR},
 		{Kind: sigPREvent}, {Kind: sigInbox}, {Kind: sigReport, Report: upReportProgress}, {Kind: sigReport},
-		{Kind: sigCheck, Report: checkNoProgressReport}, {Kind: sigCheck, Report: checkErrorReport},
+		{Kind: sigCheck, Report: checkNoProgressReport}, {Kind: sigCheck, Report: checkErrorReport}, {Kind: sigCoveredByDone, CoveredByDone: &coveredByDoneSignal{TargetID: "t", HealthReason: "long_park", HealthHours: 5}},
 	}
 	for _, g := range outcomes {
 		if !supervisionSignalAllowed(supervisionModeOutcomes, g) {
@@ -1006,12 +1003,9 @@ func TestAutoSupervisionOutcomesLeaderRouting(t *testing.T) {
 func TestAutoSupervisionModePersonaSettingsTool(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newQuietServiceOn(t, &memStore{})
-	tool := func(args string) (string, bool) {
-		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: "c1"})
-		return r.Content[0].Text, r.IsError
-	}
+	tool := settingsToolAs(ctx, s, "c1")
 	approve := func(wantCard string) {
-		go func() {
+		testGo(t, func() {
 			q, ok := awaitCard(s)
 			if !ok {
 				return
@@ -1024,7 +1018,7 @@ func TestAutoSupervisionModePersonaSettingsTool(t *testing.T) {
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
 				t.Errorf("answer: %v", err)
 			}
-		}()
+		})
 	}
 	if got, isErr := tool(`{"action":"get","key":"assistant.auto_supervision_mode"}`); isErr || got != "all" {
 		t.Fatalf("default read: %q error=%v", got, isErr)

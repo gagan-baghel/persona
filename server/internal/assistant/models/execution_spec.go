@@ -89,15 +89,19 @@ type ExecDecl struct {
 	channelNotLoggedIn map[string]map[string]bool
 	// unhealthyPairs tracks (machine -> [][2]{runtime, channel}) from the same failing health source as machines_list.
 	// unhealthyPairKinds stores the corresponding LauncherHealth.Kind for each entry in unhealthyPairs[machine].
-	unhealthyPairs       map[string][][2]string
-	unhealthyPairKinds   map[string][]string
-	readonlyUnsupported  map[string][]string
-	modelAliases         map[execModelScope]execModelAliases
-	agyCatalogs          map[execModelScope][]proto.AgentModel
-	noAliasContextMarker map[string]bool
-	machineChannels      map[string]map[string]proto.ChannelSupply
-	unhydratedChannels   map[string]proto.ChannelSupply
-	skippedOwnService    map[execModelScope]bool
+	unhealthyPairs           map[string][][2]string
+	unhealthyPairKinds       map[string][]string
+	readonlyUnsupported      map[string][]string
+	enforcedReadonlyRuntimes map[string][]string
+	modelAliases             map[execModelScope]execModelAliases
+	agyCatalogs              map[execModelScope][]proto.AgentModel
+	noAliasContextMarker     map[string]bool
+	machineChannels          map[string]map[string]proto.ChannelSupply
+	unhydratedChannels       map[string]proto.ChannelSupply
+	skippedOwnService        map[execModelScope]bool
+	// unhealthyPairRoutes holds, for each entry in unhealthyPairs[machine], its record when that fails only on one
+	// model (LauncherHealth.RouteModelOnly), else the zero record: a start asking for another model skips it.
+	unhealthyPairRoutes map[string][]LauncherHealth
 }
 
 func (d ExecDecl) channelOn(channel, machine string) proto.ChannelSupply {

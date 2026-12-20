@@ -121,12 +121,20 @@ func TestPlanLinksAndDeduplication(t *testing.T) {
 }
 
 func TestWaitClaims(t *testing.T) {
-	for _, s := range []string{"Waiting for the user: none", "Not waiting on user approval", "Waiting on owner:\n- None", "等用户：待核实", "等用户确认：无", "Waiting for user input: none", "~~~\nWaiting for the user: approval\n~~~", "ユーザー待ち：なし", "用户待确认：无", "等用户", "We were waiting for user approval."} {
+	for _, s := range []string{"Waiting for the user: none", "Not waiting on user approval", "Waiting on owner:\n- None", "等用户：待核实", "等用户确认：无", "Waiting for user input: none", "~~~\nWaiting for the user: approval\n~~~", "ユーザー待ち：なし", "用户待确认：无", "等用户", "We were waiting for user approval.",
+		"## 等用户\n- 核对某配置，卡片 ID 待核实（只在聊天里问过）。", "等用户：任务不确定", "等用户：卡片未确认", "等用户：任务暂未确认",
+		"Waiting for user:\n- Check config (card ID unverified)", "Waiting on owner: card ID unknown",
+		"Waiting for user: approval TBD", "Waiting for user: approval not verified",
+		"ユーザー待ち：カード未確認", "ユーザー待ち：設定は要確認",
+	} {
 		if ClaimsWait(s) {
 			t.Error(s)
 		}
 	}
-	for _, s := range []string{"Waiting for the user: approval", "## 等用户\n- todo_one", "ユーザー待ち：承認"} {
+	for _, s := range []string{"Waiting for the user: approval", "## 等用户\n- todo_one", "ユーザー待ち：承認",
+		"Waiting for user: approval for no-op mode", "Waiting for user: confirm none of the changes are lost",
+		"Waiting on owner: unknowns review", "等用户：确认无障碍模式", "ユーザー待ち：設定の承認",
+	} {
 		if !ClaimsWait(s) {
 			t.Error(s)
 		}

@@ -14,17 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// reportOwnershipDB is a database of the test's own with the manager's migrations, closed when the test ends.
-func reportOwnershipDB(t *testing.T) *db.DB {
-	t.Helper()
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
-	return database
-}
-
 // releasedAtEnd is a slow provider's release, closed when the test ends unless the test closed it.
 func releasedAtEnd(t *testing.T) chan struct{} {
 	release := make(chan struct{})
@@ -41,7 +30,7 @@ func releasedAtEnd(t *testing.T) chan struct{} {
 func TestReportedProviderResolutionKeepsEachCallersKind(t *testing.T) {
 	for _, pending := range []bool{false, true} {
 		t.Run(map[bool]string{false: "cached", true: "in flight"}[pending], func(t *testing.T) {
-			database := reportOwnershipDB(t)
+			database := managerDB(t)
 			s, provider, _ := acmeService(t, database)
 			release := releasedAtEnd(t)
 			if pending {
@@ -109,7 +98,7 @@ func repositoryReportTask(t *testing.T, s *Service, id string) Todo {
 func TestRepositoryProviderOwnershipIsRecheckedAfterResolution(t *testing.T) {
 	for _, pending := range []bool{false, true} {
 		t.Run(map[bool]string{false: "cached", true: "in flight"}[pending], func(t *testing.T) {
-			database := reportOwnershipDB(t)
+			database := managerDB(t)
 			s, provider, _ := acmeService(t, database)
 			release := releasedAtEnd(t)
 			if pending {
@@ -143,7 +132,7 @@ func TestRepositoryProviderOwnershipIsRecheckedAfterResolution(t *testing.T) {
 func TestRepositoryProviderPendingReportsKeepLatestOwnership(t *testing.T) {
 	for _, owned := range []bool{false, true} {
 		t.Run(map[bool]string{false: "reference replaces proof", true: "fresh proof"}[owned], func(t *testing.T) {
-			database := reportOwnershipDB(t)
+			database := managerDB(t)
 			s, provider, _ := acmeService(t, database)
 			release := releasedAtEnd(t)
 			s.repoExt = slowAcme{provider, release}
@@ -198,7 +187,7 @@ func (p slowAliasedReportProvider) RepositoryParse(ctx context.Context, provider
 func TestRepositoryProviderCanonicalAddressKeepsOriginalOwnership(t *testing.T) {
 	for _, entry := range []string{"report", "artifacts"} {
 		t.Run(entry, func(t *testing.T) {
-			database := reportOwnershipDB(t)
+			database := managerDB(t)
 			s, provider, _ := acmeService(t, database)
 			s.repoExt = aliasedReportProvider{provider}
 			todo, err := s.createPlainTodo(t.Context(), "Repository work", "", db.TodoEdit{})
@@ -232,7 +221,7 @@ func TestRepositoryProviderCanonicalAddressKeepsOriginalOwnership(t *testing.T) 
 func TestRepositoryProviderCompletionAppliesTaskProgress(t *testing.T) {
 	for _, mode := range []string{"first report", "latest pending report", "stale report"} {
 		t.Run(mode, func(t *testing.T) {
-			database := reportOwnershipDB(t)
+			database := managerDB(t)
 			s, provider, _ := acmeService(t, database)
 			release := releasedAtEnd(t)
 			s.repoExt = slowAliasedReportProvider{aliasedReportProvider{provider}, release}
@@ -296,7 +285,7 @@ func TestRepositoryProviderReportsRequireTurnOwnership(t *testing.T) {
 	for _, entry := range []string{"report", "artifacts"} {
 		for _, evidence := range []string{"created in turn", "reference only", "earlier turn", "another open task"} {
 			t.Run(entry+"/"+evidence, func(t *testing.T) {
-				database := reportOwnershipDB(t)
+				database := managerDB(t)
 				s, provider, _ := acmeService(t, database)
 				todo, err := s.createPlainTodo(t.Context(), "Deployment evidence", "", db.TodoEdit{})
 				if err != nil {

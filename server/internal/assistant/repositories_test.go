@@ -79,11 +79,7 @@ func TestRepositoryReferenceCatalog(t *testing.T) {
 		testRepositoryReferenceCatalog(t, ruleStore{&memStore{}})
 	})
 	t.Run("postgres", func(t *testing.T) {
-		database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(database.Close)
+		database := managerDB(t)
 		testRepositoryReferenceCatalog(t, database)
 	})
 }

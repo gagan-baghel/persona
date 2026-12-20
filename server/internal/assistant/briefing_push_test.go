@@ -13,8 +13,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The push of a routine with facts says the counts Persona worked out, not the first words of the model's answer
-// (briefing.go): the same numbers as the card. A conversation that is on no such run is pushed as ever.
+// The push of a routine with facts says the counts Persona worked out (briefing.go) and is marked as the briefing, so
+// push grading does not silence it as a P2 finished turn. A conversation that is on no such run is pushed as ever.
 func TestBriefRoutinePushSaysTheCounts(t *testing.T) {
 	needsBriefingModule(t)
 	ft := newFleetTestNoStore(t)
@@ -34,14 +34,14 @@ func TestBriefRoutinePushSaysTheCounts(t *testing.T) {
 	ft.s.noteReportTurn("s1")
 	turn("s1", "今天先看登录崩溃的验收，其余都不急。")
 	got := ft.pushesOf(assistantwire.NotifyDone, 1, 2*time.Second)
-	if len(got) != 1 || got[0].Body != "等你 3 · 没成 1 · 待验收 2" {
+	if len(got) != 1 || got[0].Body != "等你 3 · 没成 1 · 待验收 2" || !got[0].ScheduledBriefing {
 		t.Fatalf("the push of the routine: %+v", got)
 	}
 
 	ft.s.noteReportTurn("s2")
 	turn("s2", "另一个对话的总述")
 	got = ft.pushesOf(assistantwire.NotifyDone, 2, 2*time.Second)
-	if len(got) != 2 || got[1].Body != "另一个对话的总述" {
+	if len(got) != 2 || got[1].Body != "另一个对话的总述" || got[1].ScheduledBriefing {
 		t.Fatalf("a conversation on no run is pushed as before: %+v", got)
 	}
 }
@@ -62,14 +62,14 @@ func TestBriefRoutinePushLeavesOtherTurnsAlone(t *testing.T) {
 
 	turn("第二条是什么意思？这是我自己问的。", false) // no run was sent into it: not a report turn
 	got := ft.pushesOf(assistantwire.NotifyDone, 1, 2*time.Second)
-	if len(got) != 1 || got[0].Body != "第二条是什么意思？这是我自己问的。" {
+	if len(got) != 1 || got[0].Body != "第二条是什么意思？这是我自己问的。" || got[0].ScheduledBriefing {
 		t.Fatalf("the owner's own turn is pushed as ever: %+v", got)
 	}
 
 	ft.s.noteReportTurn("s1")
 	turn("要我先发预发还是直接上线？", true)
 	got = ft.pushesOf(assistantwire.NotifyDone, 2, 2*time.Second)
-	if len(got) != 2 || got[1].Body != "要我先发预发还是直接上线？" {
+	if len(got) != 2 || got[1].Body != "要我先发预发还是直接上线？" || got[1].ScheduledBriefing {
 		t.Fatalf("a question was replaced by the counts: %+v", got)
 	}
 }

@@ -140,6 +140,10 @@ type PluginNodeStart struct {
 	Env       map[string]string     `json:"env,omitempty"`
 	RPC       bool                  `json:"rpc"`
 	HTTP      bool                  `json:"http,omitempty"`
+	// AgentRuntimes asks the node to expose a private runtime.sock relay to this
+	// program (node.permissions.agent_runtimes): the node creates the 0600 relay
+	// socket, injects PERSONA_RUNTIME_SOCKET and signs a run relay ticket.
+	AgentRuntimes bool `json:"agent_runtimes,omitempty"`
 	// Keep: "lease" (stopped once Lease runs out without a renewal) or "always".
 	Keep         string                `json:"keep"`
 	LeaseSeconds int                   `json:"lease_seconds,omitempty"`

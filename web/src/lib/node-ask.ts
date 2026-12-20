@@ -1,5 +1,5 @@
 // The small questions the interface asks: a name for a rename, a yes before a close, or a choice between two safe
-// destinations. views/NodePrompt.tsx draws them from the app shell, so this store is on every first screen; the commands
+// destinations. views/shell/overlays/NodePrompt.tsx draws them from the app shell, so this store is on every first screen; the commands
 // that ask load with the palette.
 
 export type NodeAsk =

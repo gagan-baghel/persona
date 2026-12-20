@@ -60,7 +60,7 @@ func (n *Node) rewindRuntimeAssistant(ctx context.Context, id string, o rewindOp
 		var label string
 		h, label, _ = n.runtimes.belongs(id)
 		if h == nil {
-			return nil, errRuntimeAway(label)
+			return nil, n.runtimeAway(ctx, label)
 		}
 	}
 	h.mu.Lock()
@@ -71,7 +71,7 @@ func (n *Node) rewindRuntimeAssistant(ctx context.Context, id string, o rewindOp
 		return nil, rewindError(rewindUnsupported, "This assistant launcher does not support rewinding.")
 	}
 	// A connected runtime can load and rewind an at-rest (offline-listed) Assistant conversation on demand;
-	// disconnected runtimes already returned errRuntimeAway above (#22457).
+	// disconnected runtimes already returned runtimeAway above (#22457).
 	if s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked {
 		return nil, rewindError(rewindBusy, "Wait for the session to become idle before rewinding.")
 	}
@@ -109,21 +109,13 @@ func (n *Node) rewindRuntimeAssistant(ctx context.Context, id string, o rewindOp
 	}
 	cctx, cancel := context.WithTimeout(ctx, rewindTotalLimit)
 	defer cancel()
-	if h.agent() == agyAgent && st.Launcher != "" {
-		ch, err := n.agyChannelForRuntime(cctx, h, st.Launcher)
-		if err != nil {
-			return nil, err
-		}
-		if ch != nil {
-			params["channel"] = ch
-		}
+	if err := n.applyAgySessionParams(cctx, h, id, st.Launcher, params, false, true); err != nil {
+		return nil, err
 	}
 	if h.agent() == agyAgent && st.IsMain && st.RuntimeAssistant && st.Origin != originInbox && st.Guest == nil {
-		profile, err := n.runtimeWriteBoundary(cctx, h, cwd, true)
-		if err != nil {
+		if err := n.applyRuntimeWriteProfile(cctx, h, id, cwd, st, params); err != nil {
 			return nil, err
 		}
-		profile.apply(params, h)
 	}
 	var res map[string]any
 	n.invalidateRuntimeReadFlights(id)
@@ -163,7 +155,7 @@ func (n *Node) rewindClaudeAssistant(ctx context.Context, id string, o rewindOpt
 
 	n.mu.Lock()
 	p := n.processes.Session(id)
-	_, recovering := n.recoveries[id]
+	_, recovering := n.recoveryReg().Get(id)
 	n.mu.Unlock()
 	if recovering {
 		return nil, rewindError(rewindBusy, "Wait for the session to become idle before rewinding.")

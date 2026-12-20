@@ -8,11 +8,12 @@ vi.hoisted(() => {
 });
 import { refresh, reset } from "../lib/store";
 import { credentialOwner, setToken } from "../lib/api";
-import { workspaceTarget, type HostWorkspace } from "../lib/workspace-catalog";
+import { type HostWorkspace } from "../lib/workspace-catalog";
+import { workspaceTarget } from "../lib/workspace-catalog-more";
 import { defaultManager } from "../lib/manager-choice";
 import type { Machine, Session } from "../lib/types";
 import { Icon } from "../ui/icons";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { t } from "../i18n";
 import type { WorkspaceTreeActions } from "./SidebarTree";
 

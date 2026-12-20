@@ -10,13 +10,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/agentexec/agy/profile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-const agyPoolModeFile = "pool-mode.json"
+const agyPoolModeFile = profile.PoolModeFile
 
 func init() {
 	for _, method := range []string{assistantwire.AgyProfilesListRPC, assistantwire.AgyProfilesAddRPC, assistantwire.AgyProfilesPatchRPC, assistantwire.AgyProfilesDeleteRPC} {
@@ -75,28 +76,7 @@ func (n *Node) changeAgyProfiles(method string, change assistantwire.AgyProfileC
 }
 
 func clearAgyProfileSignInAndIndex(root *os.Root, id string) error {
-	home, err := openAgyVirtualHome(root, id, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer home.Close()
-	data, err := openAgyProfileData(home, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer data.Close()
-	for _, name := range []string{agyProfileToken, agyUnifiedTokenFile, agyUnifiedSessionFile, "conversations", "conversation_summaries.db", "conversation_summaries.db-shm", "conversation_summaries.db-wal", "conversation_summaries.db-journal"} {
-		if err := data.RemoveAll(name); err != nil {
-			return err
-		}
-	}
-	return nil
+	return profile.ClearSignIn(root, id)
 }
 
 func patchAgyProfiles(home string, change assistantwire.AgyProfileChange, drain func(string) error) error {
@@ -139,10 +119,10 @@ func (n *Node) agyProfilesView() (assistantwire.AgyProfiles, error) {
 	out := assistantwire.AgyProfiles{PoolMode: mode}
 	seen := map[string]string{}
 	dataDir, _ := n.agyDataRootForEnv(nil)
-	identity, signedIn, _ := readAgyTokenFileState(filepath.Join(dataDir, agyProfileToken))
+	identity, signedIn, _ := agy.ReadTokenFileState(filepath.Join(dataDir, agyProfileToken))
 	isolation := "file"
 	if !signedIn {
-		if keychain, ok := strings.CutPrefix(agyKeychainStampFn(), "keychain:"); ok && keychain != "none" && keychain != "" {
+		if keychain, ok := strings.CutPrefix(agy.KeychainStampFn(), "keychain:"); ok && keychain != "none" && keychain != "" {
 			identity, signedIn, isolation = keychain, true, "keychain"
 		}
 	}
@@ -176,14 +156,5 @@ func (n *Node) agyProfilesView() (assistantwire.AgyProfiles, error) {
 }
 
 func readAgyPoolMode(home string) assistantwire.AgyPoolMode {
-	if root, err := openAgyProfileRegistry(home, false); err == nil {
-		defer root.Close()
-		if info, err := root.Lstat(agyPoolModeFile); err == nil && info.Mode().IsRegular() && info.Size() <= 64 {
-			var mode assistantwire.AgyPoolMode
-			if data, err := root.ReadFile(agyPoolModeFile); err == nil && json.Unmarshal(data, &mode) == nil && mode.CrossAccount() {
-				return mode
-			}
-		}
-	}
-	return assistantwire.AgyPoolExplicit
+	return profile.ReadPoolMode(home)
 }

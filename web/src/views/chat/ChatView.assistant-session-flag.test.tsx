@@ -60,7 +60,7 @@ import { applyCompleteSessions, reset } from "../../lib/store";
 import { resetRoster } from "../../lib/managers";
 import { resetManagerChoice } from "../../lib/manager-choice";
 import type { Session } from "../../lib/types";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

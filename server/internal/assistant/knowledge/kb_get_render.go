@@ -3,8 +3,6 @@ package knowledge
 import (
 	"bytes"
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/nwverse/persona/server/internal/entityref"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -93,6 +90,7 @@ func renderSection(
 	recapActions func(id string, rc *kb.DayRecap) string,
 	recordingsAt func(kind, id string) string,
 	restricted bool,
+	priority ...[]string,
 ) string {
 	prefix := ""
 	switch section {
@@ -103,7 +101,7 @@ func renderSection(
 	}
 	switch section {
 	case "meta":
-		return FitKBGet(prefix+renderKBGetMeta(e, kind, d, reviewText), d.Path)
+		return FitKBGet(prefix+renderKBGetMeta(e, kind, d, reviewText, restricted, priority...), d.Path)
 	case "summary":
 		return FitKBGet(prefix+renderKBGetSummary(e, kind, d, limit, offset, minutesActions, recapActions), d.Path)
 	case "log":
@@ -113,16 +111,70 @@ func renderSection(
 	case "messages":
 		return FitKBGet(prefix+renderKBGetMessages(kind, d, limit, offset, loc), d.Path)
 	case "compact":
-		return FitKBGet(prefix+renderKBGetCompact(e, kind, d, limit, reviewText, minutesActions, recapActions), d.Path)
+		return FitKBGet(prefix+renderKBGetCompact(e, kind, d, limit, loc, reviewText, minutesActions, recapActions, restricted, priority...), d.Path)
 	default:
-		return FitKBGet(renderKBGetFullRaw(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, restricted), d.Path)
+		return FitKBGet(renderKBGetFullRaw(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, restricted, priority...), d.Path)
 	}
 }
 
-func formatMetaJSON(kind string, d *kb.Detail) (meta []byte, folded string) {
+func projectTreeTextFor(e *kb.Engine, kind, id string, restricted bool) string {
+	if kind != kb.KindProject {
+		return ""
+	}
+	t, ok := e.ProjectTreeOf(id)
+	if !ok {
+		return ""
+	}
+	if restricted {
+		t = kb.FilterProjectTree(t, hideForGrant(e, nil))
+	}
+	return ProjectTreeText(t)
+}
+
+func stripOrFoldChatReactionRefs(raw []byte, kind string, restricted, fold bool) ([]byte, string) {
+	if kind != kb.KindChat || !json.Valid(raw) {
+		return raw, ""
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil {
+		return raw, ""
+	}
+	rr, has := obj["reaction_refs"]
+	if !has {
+		return raw, ""
+	}
+	if restricted {
+		delete(obj, "reaction_refs")
+		out, err := json.Marshal(obj)
+		if err != nil {
+			return raw, ""
+		}
+		return out, ""
+	}
+	if !fold {
+		return raw, ""
+	}
+	var refs []kb.ReactionRef
+	if json.Unmarshal(rr, &refs) != nil || len(refs) == 0 {
+		return raw, ""
+	}
+	delete(obj, "reaction_refs")
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return raw, ""
+	}
+	return out, fmt.Sprintf("[reaction_refs: %d shown below in References; pass section=\"meta\" for full JSON]\n", len(refs))
+}
+
+func formatMetaJSON(kind string, d *kb.Detail, restricted, foldReactionRefs bool, priority ...[]string) (meta []byte, folded string) {
 	meta = []byte(d.Meta)
 	if kind == kb.KindProject {
-		meta, folded = FoldPeople(meta, d.Links, filepath.Join(d.Path, "meta.json"))
+		meta, folded = FoldPeople(meta, d.Links, filepath.Join(d.Path, "meta.json"), priority...)
+	}
+	if kind == kb.KindChat {
+		var rrNote string
+		meta, rrNote = stripOrFoldChatReactionRefs(meta, kind, restricted, foldReactionRefs)
+		folded += rrNote
 	}
 	var indented bytes.Buffer
 	if json.Valid(meta) && json.Indent(&indented, bytes.TrimSpace(meta), "", "  ") == nil {
@@ -187,19 +239,20 @@ func renderKBGetBoundedWithPath(
 	recapActions func(id string, rc *kb.DayRecap) string,
 	recordingsAt func(kind, id string) string,
 	hideLocalPath bool,
+	priority ...[]string,
 ) string {
 	displayPath := d.Path
 	if hideLocalPath {
 		displayPath = ""
 	}
 	if (section == "" || section == "all") && limit == 0 {
-		raw := renderKBGetFullRaw(e, kind, d, 0, 0, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, hideLocalPath)
+		raw := renderKBGetFullRaw(e, kind, d, 0, 0, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, hideLocalPath, priority...)
 		if hideLocalPath {
 			raw = stripKBGetPathHeader(raw, d.Path)
 		}
 		return FitKBGetBounded(raw, displayPath, maxBytes, offset)
 	}
-	out := renderSection(e, kind, d, section, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, hideLocalPath)
+	out := renderSection(e, kind, d, section, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, hideLocalPath, priority...)
 	if hideLocalPath {
 		out = stripKBGetPathHeader(out, d.Path)
 	}
@@ -232,8 +285,9 @@ func renderKBGetFullRaw(
 	recapActions func(id string, rc *kb.DayRecap) string,
 	recordingsAt func(kind, id string) string,
 	restricted bool,
+	priority ...[]string,
 ) string {
-	meta, folded := formatMetaJSON(kind, d)
+	meta, folded := formatMetaJSON(kind, d, restricted, true, priority...)
 	var b strings.Builder
 	if info := detailBody(e, kind, d, restricted); info != "" {
 		b.WriteString(info + "\n")
@@ -245,11 +299,7 @@ func renderKBGetFullRaw(
 		review = ""
 	}
 	fmt.Fprintf(&b, "Path: %s\n\nmeta.json:\n%s%s\n", d.Path, meta, folded)
-	if kind == kb.KindProject {
-		if t, ok := e.ProjectTreeOf(d.ID); ok {
-			b.WriteString(ProjectTreeText(t))
-		}
-	}
+	b.WriteString(projectTreeTextFor(e, kind, d.ID, restricted))
 	if d.Summary != "" {
 		fmt.Fprintf(&b, "\nsummary.md:\n%s\n", d.Summary)
 	}
@@ -297,6 +347,7 @@ func renderKBGetFullRaw(
 		b.WriteString(recordingsAt(kind, d.ID))
 	}
 	writeTrimmedRecordingNote(&b, kind, d, loc)
+	writeChatReactionRefs(&b, kind, d.Meta, restricted, loc, 0)
 	recent := d.Recent
 	if recent != "" && (limit > 0 || offset > 0) {
 		recent, _ = paginateTextLines(recent, limit, offset)
@@ -310,15 +361,11 @@ func renderKBGetFullRaw(
 	return b.String()
 }
 
-func renderKBGetMeta(e *kb.Engine, kind string, d *kb.Detail, reviewText string) string {
-	meta, folded := formatMetaJSON(kind, d)
+func renderKBGetMeta(e *kb.Engine, kind string, d *kb.Detail, reviewText string, restricted bool, priority ...[]string) string {
+	meta, folded := formatMetaJSON(kind, d, restricted, false, priority...)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Path: %s\n\nmeta.json:\n%s%s\n", d.Path, meta, folded)
-	if kind == kb.KindProject {
-		if t, ok := e.ProjectTreeOf(d.ID); ok {
-			b.WriteString(ProjectTreeText(t))
-		}
-	}
+	b.WriteString(projectTreeTextFor(e, kind, d.ID, restricted))
 	if reviewText != "" {
 		fmt.Fprintf(&b, "\n%s\n", reviewText)
 	}
@@ -530,27 +577,67 @@ func renderKBGetMessages(kind string, d *kb.Detail, limit, offset int, loc *time
 	return b.String()
 }
 
+func writeChatReactionRefs(b *strings.Builder, kind string, meta []byte, restricted bool, loc *time.Location, maxItems int) {
+	if restricted || kind != kb.KindChat || len(meta) == 0 {
+		return
+	}
+	var chatRefs struct {
+		ReactionRefs []kb.ReactionRef `json:"reaction_refs"`
+	}
+	if json.Unmarshal(meta, &chatRefs) != nil || len(chatRefs.ReactionRefs) == 0 {
+		return
+	}
+	refs := chatRefs.ReactionRefs
+	truncated := 0
+	if maxItems > 0 && len(refs) > maxItems {
+		truncated = len(refs) - maxItems
+		refs = refs[:maxItems]
+	}
+	b.WriteString("\nReferences (owner reactions):\n")
+	for _, ref := range refs {
+		stamp := ""
+		if !ref.At.IsZero() {
+			at := ref.At
+			if loc != nil {
+				at = at.In(loc)
+			}
+			stamp = at.Format("2006-01-02 15:04")
+		}
+		rx := strings.Join(ref.Reactions, ", ")
+		switch {
+		case ref.Sender != "" && ref.Snippet != "":
+			fmt.Fprintf(b, "- %s [%s] %s: %s\n", stamp, rx, ref.Sender, ref.Snippet)
+		case ref.Snippet != "":
+			fmt.Fprintf(b, "- %s [%s] %s\n", stamp, rx, ref.Snippet)
+		default:
+			fmt.Fprintf(b, "- %s [%s]\n", stamp, rx)
+		}
+	}
+	if truncated > 0 {
+		fmt.Fprintf(b, "[%d more owner-reaction references; pass section=\"all\" or section=\"meta\" for full list]\n", truncated)
+	}
+}
+
 func renderKBGetCompact(
 	e *kb.Engine,
 	kind string,
 	d *kb.Detail,
 	limit int,
+	loc *time.Location,
 	reviewText string,
 	minutesActions func(id string, m *kb.Minutes) string,
 	recapActions func(id string, rc *kb.DayRecap) string,
+	restricted bool,
+	priority ...[]string,
 ) string {
-	meta, foldNotes := compactMetaJSON(d.Meta, d.Links)
+	meta, foldNotes := compactMetaJSON(d.Meta, kind, restricted, d.Links, priority...)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Path: %s\n\nmeta.json (compact):\n%s", d.Path, meta)
 	if foldNotes != "" {
 		b.WriteString(foldNotes)
 	}
 	b.WriteByte('\n')
-	if kind == kb.KindProject {
-		if t, ok := e.ProjectTreeOf(d.ID); ok {
-			b.WriteString(ProjectTreeText(t))
-		}
-	}
+	b.WriteString(projectTreeTextFor(e, kind, d.ID, restricted))
 	if reviewText != "" {
 		fmt.Fprintf(&b, "\n%s\n", reviewText)
 	}
@@ -598,16 +685,30 @@ func renderKBGetCompact(
 		}
 		fmt.Fprintf(&b, "\nlog.md (latest %d):\n%s\n", len(tail), strings.Join(tail, "\n"))
 	}
+	writeChatReactionRefs(&b, kind, d.Meta, restricted, loc, kbGetCompactListCap)
 	b.WriteString("\n[compact view; pass section=meta|summary|log|messages|all for full sections]\n")
 	return b.String()
 }
 
-func compactMetaJSON(raw []byte, links []kb.Entry) ([]byte, string) {
+func compactMetaJSON(raw []byte, kind string, restricted bool, links []kb.Entry, priority ...[]string) ([]byte, string) {
 	if !json.Valid(raw) {
 		return raw, ""
 	}
-	out := raw
+	out, rrNote := stripOrFoldChatReactionRefs(raw, kind, restricted, true)
+	keyIDs, selfIDs := peoplePriority(priority)
+	if len(keyIDs) == 0 {
+		selfIDs = nil
+	}
+	var identity struct {
+		Slug string `json:"slug"`
+		ID   string `json:"id"`
+	}
+	_ = json.Unmarshal(out, &identity)
+	relationKeyShown := 0
 	var notes []string
+	if rrNote != "" {
+		notes = append(notes, strings.TrimSuffix(rrNote, "\n"))
+	}
 	// Fold bulky string-array fields (people, chats, items, projects, keywords) to keep compact view small.
 	foldList := func(key string, capN int, preferLinksKind string) {
 		var obj map[string]json.RawMessage
@@ -629,6 +730,27 @@ func compactMetaJSON(raw []byte, links []kb.Entry) ([]byte, string) {
 				listed[id] = true
 			}
 			taken := map[string]bool{}
+			if key == "people" && len(keyIDs) > 0 {
+				for _, id := range keyIDs {
+					if relationKeyShown >= 5 || len(shown) >= capN {
+						break
+					}
+					if listed[id] && !taken[id] {
+						shown = append(shown, id)
+						taken[id] = true
+						relationKeyShown++
+					}
+				}
+				for _, id := range selfIDs {
+					if len(shown) >= capN {
+						break
+					}
+					if listed[id] && !taken[id] {
+						shown = append(shown, id)
+						taken[id] = true
+					}
+				}
+			}
 			for _, l := range links {
 				if l.Kind == preferLinksKind && listed[l.ID] && !taken[l.ID] && len(shown) < capN {
 					shown = append(shown, l.ID)
@@ -650,7 +772,16 @@ func compactMetaJSON(raw []byte, links []kb.Entry) ([]byte, string) {
 		}
 		if replaced, ok := replaceTopKey(out, key, short); ok {
 			out = replaced
-			notes = append(notes, fmt.Sprintf("[%s folded: %d of %d shown; pass section=\"meta\" for full metadata]", key, len(shown), len(list)))
+			note := fmt.Sprintf("[%s folded: %d of %d shown; pass section=\"meta\" for full metadata]", key, len(shown), len(list))
+			if key == "people" && relationKeyShown > 0 {
+				projectID := identity.Slug
+				if projectID == "" {
+					projectID = identity.ID
+				}
+				note = fmt.Sprintf("[people folded: %d of %d shown; %d relation-priority first; kb_graph entity=projects/%s reads edges; pass section=\"meta\" for full metadata]",
+					len(shown), len(list), relationKeyShown, projectID)
+			}
+			notes = append(notes, note)
 		}
 	}
 	foldList("people", kbGetCompactPeopleCap, kb.KindPerson)
@@ -742,7 +873,7 @@ func ProjectKBEntityRef(kbKind, name, rawURL, machineKey, scope string) (entityr
 	key := strings.TrimSpace(machineKey)
 	refAlias := ""
 	if key != "" {
-		refAlias = kind.String() + ":" + opaqueEntityHandle(key)
+		refAlias = kind.String() + ":" + kb.OpaqueEntityHandle(key)
 	}
 	opts := []entityref.RefOption{
 		entityref.WithProvenance(entityref.SourceKB(), scope),
@@ -779,7 +910,7 @@ func ProjectKBDetailEntityRef(kbKind string, d *kb.Detail, scope string) (entity
 	candidates := make([]string, 0, 2+len(meta.SourceURLs))
 	candidates = append(candidates, meta.URL, meta.SourceURL)
 	candidates = append(candidates, meta.SourceURLs...)
-	displayURL, err := selectKBDisplayURL(candidates)
+	displayURL, err := kb.SelectDisplayURL(candidates)
 	if err != nil {
 		return entityref.Ref{}, err
 	}
@@ -812,54 +943,4 @@ func mapKBEntityKind(kbKind string) (entityref.EntityKind, bool) {
 	default:
 		return entityref.ParseEntityKind(kbKind)
 	}
-}
-
-func opaqueEntityHandle(rawKey string) string {
-	sum := sha256.Sum256([]byte(rawKey))
-	return hex.EncodeToString(sum[:4])
-}
-
-func selectKBDisplayURL(candidates []string) (string, error) {
-	selected := ""
-	for _, raw := range candidates {
-		for _, r := range raw {
-			if unicode.IsControl(r) {
-				return "", errors.New("knowledge: stored entity URL contains control characters")
-			}
-		}
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" {
-			continue
-		}
-		switch extractKBURIScheme(trimmed) {
-		case "javascript", "data", "vbscript":
-			return "", fmt.Errorf("knowledge: stored entity URL uses unsafe scheme %q", extractKBURIScheme(trimmed))
-		case "http", "https":
-			if selected == "" {
-				selected = trimmed
-			}
-		}
-	}
-	return selected, nil
-}
-
-func extractKBURIScheme(s string) string {
-	colon := strings.IndexByte(s, ':')
-	if colon <= 0 {
-		return ""
-	}
-	cand := s[:colon]
-	for i := 0; i < len(cand); i++ {
-		c := cand[i]
-		isAlpha := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-		isDigit := c >= '0' && c <= '9'
-		if i == 0 {
-			if !isAlpha {
-				return ""
-			}
-		} else if !isAlpha && !isDigit && c != '+' && c != '-' && c != '.' {
-			return ""
-		}
-	}
-	return strings.ToLower(cand)
 }

@@ -140,11 +140,12 @@ func (n *Node) markSide(id, parent string) {
 	if _, ok := n.state.get(id); !ok {
 		cwd = n.sessionCwd(id)
 	}
-	n.state.updateOrCreate(id, sessionState{Cwd: cwd, StartedAt: time.Now().UTC()}, func(st *sessionState) bool {
-		if st.SideOf == parent {
+	ro := n.isDispatchReadonly(parent)
+	n.state.updateOrCreate(id, sessionState{Cwd: cwd, DispatchReadonly: ro, StartedAt: time.Now().UTC()}, func(st *sessionState) bool {
+		if st.SideOf == parent && (!ro || st.DispatchReadonly) {
 			return false
 		}
-		st.SideOf = parent
+		st.SideOf, st.DispatchReadonly = parent, st.DispatchReadonly || ro
 		return true
 	})
 	n.notifySessions()
@@ -218,6 +219,9 @@ func (n *Node) sideStartParams(parent proto.Session, prompt, clientMsgID string)
 	}
 	if parent.Host != "" && n.checkStartHost(parent.Host) == nil {
 		params["host"] = parent.Host
+	}
+	if st.DispatchReadonly {
+		params["enforce_readonly"] = true
 	}
 	if clientMsgID != "" {
 		params["client_msg_id"] = clientMsgID

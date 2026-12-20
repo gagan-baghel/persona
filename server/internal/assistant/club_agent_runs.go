@@ -243,6 +243,7 @@ func (s *Service) clubAgentRunLoop(ctx context.Context) {
 		case <-t.C:
 			s.pollClubAgentRuns(ctx, time.Now())
 			s.pollPersonalStages(ctx)
+			s.pollRoleDeliveries(ctx)
 		}
 	}
 }

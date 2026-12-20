@@ -236,6 +236,8 @@
   "module_briefing_desc": "Summarizes your schedule, unread messages, and to-dos into a daily digest.",
   "module_cache_monitor_title": "Cache Diagnostics",
   "module_cache_monitor_desc": "Inspect cache efficiency and resource usage across assistants to diagnose performance.",
+  "module_computer_use_title": "Computer Use",
+  "module_computer_use_desc": "Let your assistant operate the browser and computer apps on your computers to get tasks done.",
   "module_engines_extra_title": "Extra Terminal Engines",
   "module_engines_extra_desc": "Enable additional terminal and command-line collaboration engines on connected computers.",
   "module_execution_pools_title": "Execution Pools",

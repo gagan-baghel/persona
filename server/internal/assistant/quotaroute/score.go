@@ -42,7 +42,8 @@ type Params struct {
 	coolFrom, hotAbove, coolFloor float64
 	// hotPullShort: a bucket whose shortest window pulls less than this is hot.
 	hotPullShort float64
-	// base is the score of a window used exactly at an even pace, and of a bucket with no usable reading.
+	// base is the score of a known window used exactly at an even pace. It is not the score of a missing reading:
+	// unknownScore is.
 	base float64
 	// lambda is how strongly the routing score weighs on a candidate's efficiency.
 	lambda float64
@@ -77,6 +78,11 @@ const (
 	dayMinutes     = 24 * 60
 	underburnAbove = 1.2
 	overburnBelow  = 0.8
+	// unknownScore is the routing score of a stale or missing reading. It is deliberately not base: base=25 is the
+	// score of a known on-pace window, and giving it to unknown candidates let them outrank healthy pools whose fresh
+	// reading scored below 25. Zero is the bottom score; Rank also puts unknown ok candidates in their own layer,
+	// after every known ok one and before hot ones.
+	unknownScore = 0.0
 )
 
 // Query is what a bucket or a pool is scored for.
@@ -207,9 +213,10 @@ func cool(used float64, p Params) float64 {
 type BucketScore struct {
 	bucket string
 	state  string
-	// unknown: no usable reading (stale, or no window that can be judged). r is then the base score.
+	// unknown: no usable reading (stale, or no window that can be judged). r is then unknownScore.
 	unknown bool
-	// r is the routing score, 0 to 100: the base score on pace, higher with room to catch up.
+	// r is the routing score, 0 to 100: the base score on pace, higher with room to catch up, and unknownScore when
+	// there is no usable reading.
 	r       float64
 	reasons []string
 	// pullLong, pullShort and cool are the terms r was made of; meaningful when windows is not empty.
@@ -254,7 +261,7 @@ func ScoreBucket(b AccountBucket, q Query) BucketScore {
 	p := q.params
 	out := BucketScore{bucket: b.id, state: StateOK}
 	if q.stale {
-		out.unknown, out.r, out.reasons = true, p.base, []string{ReasonStale}
+		out.unknown, out.r, out.reasons = true, unknownScore, []string{ReasonStale}
 		return out
 	}
 	if !b.schedulable {
@@ -273,7 +280,7 @@ func ScoreBucket(b AccountBucket, q Query) BucketScore {
 	slices.SortStableFunc(out.windows, func(a, b WindowScore) int { return a.minutes - b.minutes })
 	if len(out.windows) == 0 {
 		if out.state != StateBlocked {
-			out.unknown, out.r = true, capScore(p.base, ext)
+			out.unknown, out.r = true, unknownScore
 		}
 		return out
 	}
@@ -360,7 +367,7 @@ type PoolScore struct {
 //   - unknown: the worst schedulable bucket.
 //
 // A pool is blocked when the source reports it unhealthy or when none of its buckets can be scheduled. An unlimited
-// pool has a fixed score by the tier's class. A stale snapshot makes every pool unknown at the base score, an unlimited
+// pool has a fixed score by the tier's class. A stale snapshot makes every pool unknown at unknownScore, an unlimited
 // one too, and stops it from being added automatically.
 func ScorePool(pool Pool, q Query) PoolScore {
 	p := q.params
@@ -369,7 +376,7 @@ func ScorePool(pool Pool, q Query) PoolScore {
 		out.buckets = append(out.buckets, ScoreBucket(b, q))
 	}
 	if q.stale {
-		out.unknown, out.r, out.reasons = true, p.base, []string{ReasonStale}
+		out.unknown, out.r, out.reasons = true, unknownScore, []string{ReasonStale}
 		return out
 	}
 	if !pool.healthy {
@@ -407,7 +414,7 @@ func ScorePool(pool Pool, q Query) PoolScore {
 		return out
 	}
 	if len(sched) == 0 { // a pool that lists no bucket: nothing to read
-		out.unknown, out.r = true, capScore(p.base, pool.routingScore)
+		out.unknown, out.r = true, unknownScore
 		return out
 	}
 	policy := pool.routePolicy
@@ -452,10 +459,14 @@ func ScorePool(pool Pool, q Query) PoolScore {
 	return out
 }
 
-// better: a is the bucket to prefer over b (an ok one before a hot one, then the higher score).
+// better: a is the bucket to prefer over b (a known ok one before an unknown ok one, an ok one before a hot one, then
+// the higher score).
 func better(a, b BucketScore) bool {
 	if (a.state == StateOK) != (b.state == StateOK) {
 		return a.state == StateOK
+	}
+	if a.state == StateOK && a.unknown != b.unknown {
+		return !a.unknown
 	}
 	return a.r > b.r
 }
@@ -540,10 +551,10 @@ func (s PoolScore) Held() PoolScore {
 	return s
 }
 
-// UnreadScore is the score of a candidate with no pool to read: it competes at the base score. stale says that
-// readings exist and are too old.
-func UnreadScore(p Params, stale bool) PoolScore {
-	s := PoolScore{state: StateOK, unknown: true, r: p.base}
+// UnreadScore is the score of a candidate with no pool to read: unknown at unknownScore. stale says that readings
+// exist and are too old.
+func UnreadScore(_ Params, stale bool) PoolScore {
+	s := PoolScore{state: StateOK, unknown: true, r: unknownScore}
 	if stale {
 		s.reasons = []string{ReasonStale}
 	}

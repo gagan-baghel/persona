@@ -4,7 +4,7 @@
 import type { PublicPlacements } from "../../lib/ui-placements-client";
 import { effectiveUIPlacements, orderPlacementGroup } from "../../lib/ui-placements-effective";
 import { webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
-import type { MessageActionID, MessageActionRegion } from "./message-action-model";
+import type { MessageActionID, MessageActionRegion } from "../shell/chat/message-action-model";
 import { uIPlacementRegionID, type UIPlacementVisibility } from "../../lib/ui-placements-wire";
 
 export type TurnUsageVariant = "summary" | "compact";

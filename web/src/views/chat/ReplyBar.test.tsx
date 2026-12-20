@@ -16,7 +16,7 @@ import type { ReplyModel } from "../../lib/model-change";
 import { REPLY_BAR_LINGER_MS } from "../../ui/motion";
 import { Icon } from "../../ui/icons";
 import { ChatActionsContext, type ChatActions } from "./chat-actions";
-import { MessageActions } from "./MessageActions";
+import { MessageActions } from "../shell/chat/MessageActions";
 import { LatestReplyId } from "./latest-message-time";
 import { forgetPrices } from "../../lib/turn-cost";
 import { Answer, SegmentView } from "./SegmentView";

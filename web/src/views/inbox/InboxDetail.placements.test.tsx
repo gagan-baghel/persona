@@ -58,6 +58,7 @@ import {
   INBOX_DETAIL_STATUS,
   INBOX_DETAIL_TOOLBAR_REGION,
   INBOX_HAND_OFF,
+  INBOX_HANDOFF_IMAGES,
   INBOX_LINK_TASK,
   INBOX_OPEN_SOURCE,
   INBOX_REPLY_QUOTE,
@@ -89,6 +90,7 @@ const defaultGlobalBucket: UIPlacementBucket = {
     webEntry(INBOX_HAND_OFF, "more"),
     webEntry(INBOX_DETAIL_STATUS, "pinned"),
     webEntry(INBOX_REPLY_QUOTE, "pinned"),
+    webEntry(INBOX_HANDOFF_IMAGES, "hidden"),
   ],
 };
 
@@ -140,6 +142,7 @@ describe("projectInboxDetailToolbar", () => {
     expect(regularBundled.moreHeader).toEqual([INBOX_OPEN_SOURCE, INBOX_HAND_OFF]);
     expect(regularBundled.showDetailStatus).toBe(true);
     expect(regularBundled.showReplyQuote).toBe(true);
+    expect(regularBundled.showHandoffImages).toBe(false);
 
     const compactBundled = projectInboxDetailToolbar(undefined, "compact");
     expect(compactBundled.pinnedHeader).toEqual([]);
@@ -154,6 +157,7 @@ describe("projectInboxDetailToolbar", () => {
           { id: uIPlacementID(INBOX_HAND_OFF), visibility: "pinned" },
           { id: uIPlacementID(INBOX_DETAIL_STATUS), visibility: "hidden" },
           { id: uIPlacementID(INBOX_REPLY_QUOTE), visibility: "hidden" },
+          { id: uIPlacementID(INBOX_HANDOFF_IMAGES), visibility: "pinned" },
         ],
       },
     ]);
@@ -163,6 +167,7 @@ describe("projectInboxDetailToolbar", () => {
     expect(projected.moreHeader).toEqual([]);
     expect(projected.showDetailStatus).toBe(false);
     expect(projected.showReplyQuote).toBe(false);
+    expect(projected.showHandoffImages).toBe(true);
   });
 });
 

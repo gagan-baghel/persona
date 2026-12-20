@@ -52,6 +52,8 @@ import {
 } from "../../lib/settings-href";
 import { useStore } from "../../lib/store";
 import { useInboxSourcesShown } from "../../lib/subscriptions";
+import { subscribeLocalUILab } from "../../lib/ui-lab-preferences";
+import { localUILabChoice } from "../../lib/labs-catalog";
 import { Button, cx, EASE, IconButton, Loading } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
 import { NoticeDot } from "../../ui/NoticeDot";
@@ -94,6 +96,8 @@ const ContinuousScrollStream = lazyPage(() =>
 
 /** Minimum scroller width (px) to show the Settings v2 right-rail TOC without cramping forms or clipping labels. */
 export const SETTINGS_V2_TOC_RAIL_MIN_WIDTH = 840;
+
+const subscribeSidebarKeepPlaceLocal = (cb: () => void) => subscribeLocalUILab("sidebar_keep_place", cb);
 
 function readLoc(restored: URL | null = null) {
   const current = restored ?? location;
@@ -157,8 +161,8 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
   const namedManager = integration && integrationManager(integration.scope);
   const hasWebShells = useWebShells(integrationUnavailable).length > 0;
   const searchResults = useMemo(
-    () => searchV2Settings(query, hasInboxSources, hasWebShells, taskWorkspace),
-    [query, hasInboxSources, hasWebShells, taskWorkspace, moduleStates],
+    () => searchV2Settings(query, hasInboxSources, hasWebShells, taskWorkspace, assistantStore?.features),
+    [query, hasInboxSources, hasWebShells, taskWorkspace, moduleStates, assistantStore?.features],
   );
   const scroller = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -468,9 +472,14 @@ export function SettingsV2Shell({ onToggleSidebar }: { onToggleSidebar: () => vo
 
   // Lazy computation: only scan localStorage / assistant fields when the "Modified only" filter is turned ON.
   const hasHiddenModules = useSyncExternalStore(subscribeModuleSwitches, () => modifiedOnly && readModuleSwitches().some(Boolean));
+  const sidebarKeepPlaceLocal = useSyncExternalStore(
+    subscribeSidebarKeepPlaceLocal,
+    () => (modifiedOnly ? localUILabChoice("sidebar_keep_place") : null),
+    () => null,
+  );
   const modifiedSet = useMemo(
     () => (modifiedOnly ? detectModifiedCategories(assistantStore as unknown as Record<string, unknown> | null, hasHiddenModules) : null),
-    [modifiedOnly, assistantStore, hasHiddenModules, loc.search, scrollMode],
+    [modifiedOnly, assistantStore, hasHiddenModules, sidebarKeepPlaceLocal, loc.search, scrollMode],
   );
 
   // Integrations owns its detail routes and keeps their shared host mounted as the address changes.

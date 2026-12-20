@@ -334,10 +334,22 @@ type AgentExternalOriginParams struct {
 	SessionID wireids.SessionID       `json:"session_id"`
 	Role      AgentExternalOriginRole `json:"role"`
 	Extension wireids.ExtensionID     `json:"extension,omitempty"`
+	Origin    string                  `json:"origin,omitempty"`
+	OriginRef string                  `json:"origin_ref,omitempty"`
+	Create    bool                    `json:"create,omitempty"`
+	Resume    bool                    `json:"resume,omitempty"`
+}
+
+// AgentExternalOriginResult carries the authoritative persisted creation provenance for an externally
+// initiated session (empty on older managers or when resuming a pre-existing owner session).
+type AgentExternalOriginResult struct {
+	Origin    string `json:"origin,omitempty"`
+	OriginRef string `json:"origin_ref,omitempty"`
+	OpenedBy  string `json:"opened_by,omitempty"`
 }
 
 // AgentExternalOriginMethod records an externally initiated Agent session with its manager.
-var AgentExternalOriginMethod = buswire.Method[AgentExternalOriginParams, buswire.None]{Name: MethodAgentExternalOrigin}
+var AgentExternalOriginMethod = buswire.Method[AgentExternalOriginParams, AgentExternalOriginResult]{Name: MethodAgentExternalOrigin}
 
 // AgentManualTitleResult carries the user-set title, or an empty string when there is none.
 type AgentManualTitleResult struct {
@@ -498,6 +510,8 @@ var agentRoutes = []string{
 	"POST /api/v1/tabs/autoname",
 	"POST /api/v1/sessions/{mid}/{sid}/review",
 	"GET /api/v1/sessions/{mid}/{sid}/review",
+	"POST /api/v1/sessions/{mid}/{sid}/unread-delivery",
+	"POST /api/v1/sessions/{mid}/{sid}/unread-promote",
 }
 
 func init() { Routes = append(Routes, agentRoutes...) }

@@ -8,6 +8,7 @@ import (
 
 func cloneTagging(t Tagging) Tagging {
 	t.Tags = slices.Clone(t.Tags)
+	t.SensitiveCategories = slices.Clone(t.SensitiveCategories)
 	t.LockedFields = slices.Clone(t.LockedFields)
 	if t.Provenance != nil {
 		out := make(map[string]kbwire.Provenance, len(t.Provenance))
@@ -36,6 +37,14 @@ func cloneChat(c Chat) Chat {
 	c.People = slices.Clone(c.People)
 	c.Projects = slices.Clone(c.Projects)
 	c.Tagging = cloneTagging(c.Tagging)
+	if c.ReactionRefs != nil {
+		refs := make([]ReactionRef, len(c.ReactionRefs))
+		for i, ref := range c.ReactionRefs {
+			ref.Reactions = slices.Clone(ref.Reactions)
+			refs[i] = ref
+		}
+		c.ReactionRefs = refs
+	}
 	return c
 }
 

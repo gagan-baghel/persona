@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -45,6 +46,9 @@ type deltaResult struct {
 	end            int
 	page           Page
 	summaryPending bool
+	// commitPending reports that the source page ended in live projections above committed_to_seq, so only the
+	// committed prefix was persisted and the conversation must stay dirty pending a later sync.
+	commitPending bool
 }
 
 // newestHistoryRead says whether p asks for the newest page of a conversation (the folded transcript view), which
@@ -104,6 +108,7 @@ func (c *Component) runHistoryDelta(ctx context.Context, st PageStore, machine, 
 	after := tail
 	through := tail
 	var items []proto.Item
+	var sourcePages []Page
 	finished := false
 	for pageIndex := 0; pageIndex < historyDeltaMaxPages; pageIndex++ {
 		page, err := c.SharedRead(ctx, machine, map[string]any{
@@ -115,6 +120,7 @@ func (c *Component) runHistoryDelta(ctx context.Context, st PageStore, machine, 
 			}
 			return deltaResult{kind: deltaSourceError, err: err}
 		}
+		sourcePages = append(sourcePages, page)
 		if page.History != h.History || page.ClearFloorSeq != nil {
 			return deltaResult{kind: deltaFallback}
 		}
@@ -150,19 +156,28 @@ func (c *Component) runHistoryDelta(ctx context.Context, st PageStore, machine, 
 	if !finished {
 		return deltaResult{kind: deltaFallback} // more than bounded delta pages remain
 	}
-	fromSeq, toSeq := tail, through
-	merged := Page{Items: items, History: h.History, FromSeq: &fromSeq, ToSeq: &toSeq}
-	updated, kind, summaryPending, err := c.persistHistoryDelta(ctx, st, machine, sid, h, merged, revision)
+	// Bound the delta to the committed contiguous prefix. Projection items above the watermark are kept out of the
+	// write and the logical end; the live reader still gets them from the source answer.
+	commit := maxCommittedWatermark(sourcePages...)
+	kept, capThrough, fullyCommitted := committedPersistPrefix(items, commit, through)
+	commitPending := commit != nil && !fullyCommitted
+	fromSeq, toSeq := tail, capThrough
+	if commit != nil && (len(kept) == 0 || capThrough <= tail) {
+		// Nothing newly committed in this catch-up: do not write, and leave the conversation pending.
+		return deltaResult{kind: deltaPersisted, end: tail, commitPending: true}
+	}
+	merged := Page{Items: kept, History: h.History, FromSeq: &fromSeq, ToSeq: &toSeq, CommittedToSeq: commit}
+	updated, kind, summaryPending, err := c.persistHistoryDelta(ctx, st, machine, sid, h, merged, revision, fullyCommitted)
 	if kind != deltaPersisted {
 		return deltaResult{kind: kind, err: err}
 	}
-	return deltaResult{kind: deltaPersisted, updated: updated, change: change, revision: revision, end: through,
-		page: merged, summaryPending: summaryPending}
+	return deltaResult{kind: deltaPersisted, updated: updated, change: change, revision: revision, end: capThrough,
+		page: merged, summaryPending: summaryPending, commitPending: commitPending}
 }
 
 // persistHistoryDelta stores the small forward delta as it arrived, without the full-text item upgrades of a full
 // page store: a newest-page reader gets its folded page from Postgres promptly, and truncated items upgrade behind it.
-func (c *Component) persistHistoryDelta(ctx context.Context, st PageStore, machine, sid string, h *db.ConversationHistory, page Page, revision int64) (*db.ConversationHistory, int, bool, error) {
+func (c *Component) persistHistoryDelta(ctx context.Context, st PageStore, machine, sid string, h *db.ConversationHistory, page Page, revision int64, tail bool) (*db.ConversationHistory, int, bool, error) {
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), historyPersistTimeout)
 	defer cancel()
 	if run := c.host.RunCtx(); run != nil && run.Done() != nil {
@@ -203,7 +218,7 @@ func (c *Component) persistHistoryDelta(ctx context.Context, st PageStore, machi
 	}
 	err = st.PutConversationPage(persistCtx, db.ConversationPage{
 		MachineID: machine, SessionID: sid, History: h.History, ExpectedHistory: h.History,
-		Revision: revision, FromSeq: from, ThroughSeq: through, Tail: true, Items: items,
+		Revision: revision, FromSeq: from, ThroughSeq: through, Tail: tail, Items: items,
 	})
 	if err != nil {
 		if errors.Is(err, db.ErrConversationHistoryChanged) {
@@ -217,8 +232,20 @@ func (c *Component) persistHistoryDelta(ctx context.Context, st PageStore, machi
 		c.host.Logf("assistant: read durable history after delta: %v", err)
 		return nil, deltaFallback, false, err
 	}
-	if updated == nil || updated.History != h.History || updated.TailSeq == nil || updated.Revision != revision {
+	if updated == nil || updated.History != h.History || updated.Revision != revision {
 		return nil, deltaFallback, false, nil
+	}
+	// A delta that claims the full tail must still observe a non-nil tail_seq. A partial (non-tail) delta at a
+	// higher revision is reconciled by the store: the revision advance clears the old tail proof, so TailSeq is
+	// nil even though the write landed. Accept that only when the committed span this delta added is continuously
+	// covered; otherwise the delta did not establish a trustworthy prefix and the caller falls back.
+	if updated.TailSeq == nil {
+		if tail {
+			return nil, deltaFallback, false, nil
+		}
+		if page.FromSeq == nil || page.ToSeq == nil || !logread.Covers(updated.Coverage, *page.FromSeq, *page.ToSeq) {
+			return nil, deltaFallback, false, nil
+		}
 	}
 	summaryPending := false
 	if err := c.refreshDeltaSummary(persistCtx, st, machine, sid, page); err != nil {
@@ -476,16 +503,22 @@ func (c *Component) syncActiveConversationDelta(k searchKey) {
 			c.Wake()
 			return
 		}
-		if res.summaryPending {
-			c.Wake()
-		} else {
-			c.noteDeltaSynced(k, res.change, res.revision)
-		}
 		c.startDeltaUpgrade(ctx, st, k.machine, k.session, res.updated, res)
 		if hook, ok := c.host.(interface {
 			AfterHistorySync(context.Context, PageStore, string, proto.Session)
 		}); ok {
 			hook.AfterHistorySync(ctx, st, k.machine, listed)
+		}
+		if res.commitPending {
+			// Only the committed prefix landed; the live projection tail is not yet exported. Do not clear the
+			// change as synced: wake the sweep so a later pass settles the replacement.
+			c.Wake()
+			return
+		}
+		if res.summaryPending {
+			c.Wake()
+		} else {
+			c.noteDeltaSynced(k, res.change, res.revision)
 		}
 	case deltaFallback:
 		c.Wake()

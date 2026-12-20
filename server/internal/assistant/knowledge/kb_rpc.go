@@ -155,13 +155,6 @@ func (c *Component) RPCRequest(ctx context.Context, method string, raw json.RawM
 	}
 }
 
-func entryTime(en kb.Entry, byModified bool) time.Time {
-	if byModified && !en.ModifiedAt.IsZero() {
-		return en.ModifiedAt
-	}
-	return en.Updated
-}
-
 // kbDayOwnRPC is kb.day: a chat's messages of one day as the knowledge base keeps them.
 func (c *Component) kbDayOwnRPC(ctx context.Context, p assistantwire.KBDayParams) (*assistantwire.KBDayResult, error) {
 	return c.kbDayRPC(ctx, p, false)
@@ -201,11 +194,35 @@ func (c *Component) kbListRPC(ctx context.Context, list assistantwire.KBListPara
 	if !kbwire.ValidBodyFilter(list.BodyState) {
 		return nil, kbInvalidParams(method, "invalid body_state filter")
 	}
-	if !list.Kind.Valid() || list.Limit < 0 || list.Limit > 200 || list.Offset < 0 {
-		return nil, kbInvalidParams(method, "kind must name an entity kind; limit must be between 0 and 200; offset must be nonnegative")
+	maxLimit := 200
+	if list.BodylessOnly {
+		maxLimit = 2000
+	}
+	if list.Limit < 0 || list.Limit > maxLimit || list.Offset < 0 {
+		return nil, kbInvalidParams(method, "limit must be between 0 and 200 (2000 with bodyless_only); offset must be nonnegative")
+	}
+	var bodylessKinds []string
+	if list.BodylessOnly {
+		var ok bool
+		if bodylessKinds, ok = kb.BodylessKinds(list.Kind.String()); !ok {
+			return nil, kbInvalidParams(method, "bodyless_only kind must be docs, meetings or events, or empty for docs and meetings")
+		}
+	} else if !list.Kind.Valid() {
+		return nil, kbInvalidParams(method, "kind must name an entity kind")
+	}
+	if list.BodylessOnly && (len(list.BodyState) > 0 || strings.TrimSpace(list.Tag) != "" || strings.TrimSpace(list.Since) != "") ||
+		!list.BodylessOnly && strings.TrimSpace(list.ExcludeSource) != "" {
+		return nil, kbInvalidParams(method, "body_state, tag and since require ordinary list; exclude_source requires bodyless_only")
 	}
 	if list.Limit == 0 {
 		list.Limit = 30
+		if list.BodylessOnly {
+			list.Limit = 500
+		}
+	}
+	observedSince, observedErr := time.Parse(time.RFC3339, list.ObservedSince)
+	if list.ObservedSince != "" && observedErr != nil {
+		return nil, kbInvalidParams(method, "observed_since must be an RFC 3339 time")
 	}
 	var since time.Time
 	if list.Since != "" {
@@ -218,36 +235,22 @@ func (c *Component) kbListRPC(ctx context.Context, list assistantwire.KBListPara
 	if err != nil {
 		return nil, kbRPCError(err)
 	}
-	all := e.ListByBodyState(list.Kind.String(), "", list.IncludeUntitled, list.BodyState)
-	items := kb.Tagged(all, list.Tag)
-	if list.Kind == kb.KindDoc {
-		grant := c.kbRPCReaderGrant(ctx)
-		all = slices.DeleteFunc(slices.Clone(all), func(en kb.Entry) bool {
-			return kbDocHiddenForGrant(grant, en.Sensitive, en.Category)
-		})
-		items = slices.DeleteFunc(slices.Clone(items), func(en kb.Entry) bool {
-			return kbDocHiddenForGrant(grant, en.Sensitive, en.Category)
-		})
+	hider := &grantHider{e: e, grant: c.kbRPCReaderGrant(ctx)}
+	if list.BodylessOnly {
+		page, total, listErr := e.BodylessEntriesPage(ctx, bodylessKinds, strings.TrimSpace(list.ExcludeSource), observedSince,
+			hider.entryHidden, list.Offset, list.Limit)
+		if listErr != nil {
+			return nil, kbRPCError(listErr)
+		}
+		_, _, next := kb.Page(total, list.Offset, list.Limit)
+		return &assistantwire.KBListResult{Items: page, Tags: []string{}, Total: total, NextOffset: next, BodylessOnly: true}, nil
 	}
-	if list.Since != "" {
-		items = slices.DeleteFunc(slices.Clone(items), func(en kb.Entry) bool { return en.Updated.Before(since) })
+	page, tags, total, err := e.ListPage(ctx, list.Kind.String(), list.Tag, list.IncludeUntitled, list.BodyState, since, observedSince, list.Offset, list.Limit, hider.entryHidden)
+	if err != nil {
+		return nil, kbRPCError(err)
 	}
-	if items == nil {
-		items = []kb.Entry{}
-	}
-	total := len(items)
-	start := min(list.Offset, total)
-	end := start + min(total-start, list.Limit)
-	items = items[start:end]
-	var next *int
-	if end < total {
-		next = &end
-	}
-	tags := kb.KindTags(all, 30)
-	if tags == nil {
-		tags = []string{}
-	}
-	return &assistantwire.KBListResult{Items: items, Tags: tags, Total: total, NextOffset: next}, nil
+	_, _, next := kb.Page(total, list.Offset, list.Limit)
+	return &assistantwire.KBListResult{Items: kb.ScrubEntryEvidence(page, hider.hidden), Tags: tags, Total: total, NextOffset: next}, nil
 }
 
 func (c *Component) kbBodylessItemsRPC(ctx context.Context, p assistantwire.KBBodylessItemsParams) (*assistantwire.KBBodylessItemsResult, error) {
@@ -273,11 +276,23 @@ func (c *Component) kbBodylessItemsRPC(ctx context.Context, p assistantwire.KBBo
 			}
 		}
 	}
+	observedSince, parseErr := time.Parse(time.RFC3339, p.ObservedSince)
+	if p.ObservedSince != "" && parseErr != nil {
+		return nil, kbInvalidParams(method, "observed_since must be an RFC 3339 time")
+	}
 	e, err := c.Get(ctx)
 	if err != nil {
 		return nil, kbRPCError(err)
 	}
-	found := e.BodylessItems(kinds, strings.TrimSpace(p.ExcludeSource), p.Limit)
+	// Host backfill has no extension reader and must discover sensitive stubs too.
+	var hide func(bool, string) bool
+	if assistantwire.EntriesReader(ctx) != "" {
+		hide = (&grantHider{grant: c.kbRPCReaderGrant(ctx)}).entryHidden
+	}
+	found, err := e.BodylessItemsFiltered(ctx, kinds, strings.TrimSpace(p.ExcludeSource), p.Limit, observedSince, hide)
+	if err != nil {
+		return nil, kbRPCError(err)
+	}
 	out := make([]assistantwire.KBBodylessItem, 0, len(found))
 	for _, it := range found {
 		row := assistantwire.KBBodylessItem{
@@ -292,6 +307,9 @@ func (c *Component) kbBodylessItemsRPC(ctx context.Context, p assistantwire.KBBo
 		}
 		if !at.IsZero() {
 			row.At = at.UTC().Format(time.RFC3339)
+		}
+		if !it.Seen.IsZero() {
+			row.Seen = it.Seen.UTC().Format(time.RFC3339)
 		}
 		out = append(out, row)
 	}
@@ -328,65 +346,51 @@ func (s *Component) kbRecentRPC(ctx context.Context, recent assistantwire.KBRece
 	if err != nil {
 		return nil, kbRPCError(err)
 	}
-	var grant DocGrant
-	grantLoaded := false
+	hider := &grantHider{e: e, grant: s.kbRPCReaderGrant(ctx)}
 	items := []kb.Entry{}
 	for _, k := range slices.Compact(slices.Sorted(slices.Values(recent.Kinds))) {
-		for _, en := range e.List(k, "") {
-			if k == kb.KindDoc && DocSensitive(en.Sensitive, en.Category) {
-				if !grantLoaded {
-					grant, grantLoaded = s.kbRPCReaderGrant(ctx), true
-				}
-				if kbDocHiddenForGrant(grant, en.Sensitive, en.Category) {
-					continue
-				}
-			}
-			ts := entryTime(en, recent.ByModified)
+		entries, listErr := e.ListContext(ctx, k, "")
+		if listErr != nil {
+			return nil, kbRPCError(listErr)
+		}
+		for _, en := range kb.FilterVisibleSensitive(entries, hider.entryHidden) {
+			ts := kb.EntryTime(en, recent.ByModified)
 			if !ts.Before(since) && (until.IsZero() || ts.Before(until)) {
 				items = append(items, en)
 			}
 		}
 	}
 	slices.SortStableFunc(items, func(a, b kb.Entry) int {
-		if c := entryTime(b, recent.ByModified).Compare(entryTime(a, recent.ByModified)); c != 0 {
+		if c := kb.EntryTime(b, recent.ByModified).Compare(kb.EntryTime(a, recent.ByModified)); c != 0 {
 			return c
 		}
 		return b.Updated.Compare(a.Updated)
 	})
 	total := len(items)
-	start := min(recent.Offset, total)
-	end := start + min(total-start, recent.Limit)
-	var next *int
-	if end < total {
-		next = &end
-	}
-	return &assistantwire.KBRecentResult{Items: items[start:end], Total: total, NextOffset: next}, nil
+	start, end, next := kb.Page(total, recent.Offset, recent.Limit)
+	return &assistantwire.KBRecentResult{Items: kb.ScrubEntryEvidence(items[start:end], hider.hidden), Total: total, NextOffset: next}, nil
 }
 
 func (c *Component) kbGetRPC(ctx context.Context, get assistantwire.KBGetParams) (*assistantwire.KBGetResult, error) {
 	const method = assistantwire.MethodKBGet
-	if !get.Kind.Valid() || strings.TrimSpace(get.ID.String()) == "" {
-		return nil, kbInvalidParams(method, "kind and id are required")
-	}
-	if get.RecentChars == nil {
-		n := 12000
-		get.RecentChars = &n
-	}
-	if *get.RecentChars < 0 || *get.RecentChars > 20000 {
-		return nil, kbInvalidParams(method, "recent_chars must be between 0 and 20000")
+	if problem := get.Validate(); problem != "" {
+		return nil, kbInvalidParams(method, problem)
 	}
 	e, err := c.Get(ctx)
 	if err != nil {
 		return nil, kbRPCError(err)
 	}
-	if get.Kind == kb.KindDoc {
-		if it, ok := e.Store.Item(kb.KindDoc, get.ID.String()); ok && DocSensitive(it.Sensitive, it.Category) {
-			if kbDocHiddenForGrant(c.kbRPCReaderGrant(ctx), it.Sensitive, it.Category) {
-				return nil, kbRPCError(kb.ErrNotFound)
-			}
-		}
+	grant := c.kbRPCReaderGrant(ctx)
+	if get.IDs != nil {
+		return e.Store.GetDocuments(ctx, get, (&grantHider{grant: grant}).entryHidden)
+	}
+	if kbEntityHiddenForGrant(e, grant, get.Kind.String(), get.ID.String()) {
+		return nil, kbRPCError(kb.ErrNotFound)
 	}
 	detail, err := e.Get(get.Kind.String(), get.ID.String(), *get.RecentChars)
+	if err == nil {
+		kb.FilterDetail(detail, hideForGrant(e, grant))
+	}
 	return &assistantwire.KBGetResult{Detail: detail}, kbRPCError(err)
 }
 
@@ -401,6 +405,9 @@ func (c *Component) kbDayRPC(ctx context.Context, day assistantwire.KBDayParams,
 	e, err := c.Get(ctx)
 	if err != nil {
 		return nil, kbRPCError(err)
+	}
+	if kbEntityHiddenForGrant(e, c.kbRPCReaderGrant(ctx), kb.KindChat, day.ID.String()) {
+		return nil, kbRPCError(kb.ErrNotFound)
 	}
 	if sentOrigin { // the marks are the core's (assistant/kbsent), with or without the knowledge-history module
 		out, err := c.host.DaySent(ctx, e, day)
@@ -426,7 +433,7 @@ func (c *Component) kbSearchRPC(ctx context.Context, search assistantwire.KBSear
 		return nil, kbRPCError(err)
 	}
 	grant := c.kbRPCReaderGrant(ctx)
-	skipPath := DocSkipPath(e, func(sensitive bool, category string) bool {
+	skipPath := kb.DocSkipPath(e, func(sensitive bool, category string) bool {
 		return kbDocHiddenForGrant(grant, sensitive, category)
 	})
 	hits := e.SearchFiltered(search.Query, search.Messages == nil || *search.Messages, search.Limit, skipPath)
@@ -447,15 +454,13 @@ func (c *Component) kbExtensionUpdateRPC(ctx context.Context, env assistantwire.
 	if err := DecodeParams(assistantwire.MethodKBUpdate, env.Params, &update); err != nil {
 		return nil, err
 	}
-	if update.Kind == kb.KindDoc && strings.TrimSpace(update.ID.String()) != "" {
+	if strings.TrimSpace(update.ID.String()) != "" {
 		e, err := c.Get(ctx)
 		if err != nil {
 			return nil, kbRPCError(err)
 		}
-		if it, ok := e.Store.Item(kb.KindDoc, update.ID.String()); ok && DocSensitive(it.Sensitive, it.Category) {
-			if kbDocHiddenForGrant(c.host.ExtensionGrant(ctx, env.Extension), it.Sensitive, it.Category) {
-				return nil, kbRPCError(kb.ErrNotFound)
-			}
+		if kbEntityHiddenForGrant(e, c.host.ExtensionGrant(ctx, env.Extension), update.Kind.String(), update.ID.String()) {
+			return nil, kbRPCError(kb.ErrNotFound)
 		}
 	}
 	return c.kbUpdateRPC(ctx, update, env.StorageKey())

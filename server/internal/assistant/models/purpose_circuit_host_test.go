@@ -235,6 +235,189 @@ func TestPurposeCircuitDefersProbeWhenPrimaryIsAIHeld(t *testing.T) {
 	}
 }
 
+func TestPurposeCircuitRoutesImmediatelyToFallbackWhilePrimaryAIHeld(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeHub().withMachine()
+	f.ownModels = true
+	s := newServiceOn(t, f, newMemStoreL3())
+
+	var (
+		clockMu sync.Mutex
+		now     = time.Now().UTC()
+	)
+	s.PurposeHealthState().Now = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+
+	var returnOK atomic.Bool
+	var primaryHits, backupHits atomic.Int32
+	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		primaryHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		if returnOK.Load() {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"model": "m-held-closed", "stop_reason": "end_turn",
+				"content": []map[string]string{{"type": "text", "text": "from-primary-recovered"}},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"account_quota_exhausted","message":"quota exhausted"}}`))
+	}))
+	defer primarySrv.Close()
+
+	backupSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		backupHits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "backup-model", "stop_reason": "end_turn",
+			"content": []map[string]string{{"type": "text", "text": "from-backup-immediately"}},
+		})
+	}))
+	defer backupSrv.Close()
+
+	kp, _ := s.SealKey("closed-held-primary-" + t.Name())
+	kb, _ := s.SealKey("closed-held-backup-" + t.Name())
+	putLaunchers(t, s,
+		StoredLauncher{KeySealed: kp, ManagedLauncher: proto.ManagedLauncher{
+			Name: "held-closed-primary", Kind: "api", BaseURL: primarySrv.URL, Model: "m-held-closed",
+		}},
+		StoredLauncher{KeySealed: kb, ManagedLauncher: proto.ManagedLauncher{
+			Name: "held-closed-backup", Kind: "api", BaseURL: backupSrv.URL, Model: "backup-model",
+		}},
+	)
+	if err := s.SaveModelRecord(ctx, "kb", 0, assistantwire.ModelBinding{Provider: "launcher.held-closed-primary", Model: "m-held-closed"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.host.Store().PutSetting(ctx, PurposeFallbacksKey, map[string][]assistantwire.PurposeFallbackBinding{
+		"kb": {{Provider: "launcher.held-closed-backup", Model: "backup-model"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	client := s.PurposeModel("kb")
+	// Call #1 triggers HTTP 429 quota hold on primary while circuit is still closed (0 recorded failures).
+	if _, err := client.Complete(ctx, "", "x", 16); !ai.IsPaused(err) {
+		t.Fatalf("first call err = %v, want PausedError", err)
+	}
+	// Calls #2..#4 while hold is active MUST immediately route to healthy configured fallback without hitting primary.
+	for i := range 3 {
+		got, err := client.Complete(ctx, "", "x", 16)
+		if err != nil || got != "from-backup-immediately" {
+			t.Fatalf("fallback call #%d = %q, %v, want from-backup-immediately", i, got, err)
+		}
+	}
+	if primaryHits.Load() != 1 || backupHits.Load() != 3 {
+		t.Fatalf("hits primary=%d backup=%d, want 1 and 3", primaryHits.Load(), backupHits.Load())
+	}
+	findSnap := func(provider string) *assistantwire.PurposeModelHealth {
+		for _, sn := range s.PurposeHealthState().Snapshots("kb") {
+			if sn.Provider == provider {
+				c := sn
+				return &c
+			}
+		}
+		return nil
+	}
+	if snap := findSnap("launcher.held-closed-primary"); snap == nil || snap.ActiveFallback != "launcher.held-closed-backup/backup-model" || snap.FallbackRoutes != 3 {
+		t.Fatalf("unexpected primary health snapshot during hold: %+v", snap)
+	}
+	if snap := s.PurposeHealthState().PurposeSnapshot("kb", "launcher.held-closed-primary", "m-held-closed"); snap == nil || snap.ActiveFallback != "launcher.held-closed-backup/backup-model" {
+		t.Fatalf("PurposeSnapshot missing route-only held fallback: %+v", snap)
+	}
+
+	// Once the hold expires, the next call probes primary directly instead of staying on fallback forever.
+	cfg, err := s.ApiConfig(ctx, assistantwire.ModelBinding{Provider: "launcher.held-closed-primary", Model: "m-held-closed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ai.EndQuotaPauseForTest(t, cfg, 31*time.Minute)
+	returnOK.Store(true)
+	clockMu.Lock()
+	now = now.Add(35 * time.Minute)
+	clockMu.Unlock()
+	got, err := client.Complete(ctx, "", "x", 16)
+	if err != nil || got != "from-primary-recovered" {
+		t.Fatalf("post-hold recovery call = %q, %v, want from-primary-recovered", got, err)
+	}
+	if primaryHits.Load() != 2 {
+		t.Fatalf("primary hits after hold expiry = %d, want 2", primaryHits.Load())
+	}
+	if snap := findSnap("launcher.held-closed-primary"); snap == nil || snap.ActiveFallback != "" {
+		t.Fatalf("expected activeFallback cleared after primary recovery: %+v", snap)
+	}
+}
+
+func TestExpiredFallbackHoldBecomesEligibleAgain(t *testing.T) {
+	ctx := context.Background()
+	f := newFakeHub().withMachine()
+	f.ownModels = true
+	s := newServiceOn(t, f, newMemStoreL3())
+
+	var backupOK atomic.Bool
+	primarySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"type":"error","error":{"type":"account_quota_exhausted","message":"quota exhausted"}}`))
+	}))
+	defer primarySrv.Close()
+
+	backupSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !backupOK.Load() {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"type":"error","error":{"type":"account_quota_exhausted","message":"short quota hold"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "m-fb-recover", "stop_reason": "end_turn",
+			"content": []map[string]string{{"type": "text", "text": "backup-recovered-after-hold"}},
+		})
+	}))
+	defer backupSrv.Close()
+
+	kp, _ := s.SealKey("fb-exp-primary-" + t.Name())
+	kb, _ := s.SealKey("fb-exp-backup-" + t.Name())
+	putLaunchers(t, s,
+		StoredLauncher{KeySealed: kp, ManagedLauncher: proto.ManagedLauncher{
+			Name: "fb-exp-primary", Kind: "api", BaseURL: primarySrv.URL, Model: "m-prim",
+		}},
+		StoredLauncher{KeySealed: kb, ManagedLauncher: proto.ManagedLauncher{
+			Name: "fb-exp-backup", Kind: "api", BaseURL: backupSrv.URL, Model: "m-fb-recover",
+		}},
+	)
+	if err := s.SaveModelRecord(ctx, "kb", 0, assistantwire.ModelBinding{Provider: "launcher.fb-exp-primary", Model: "m-prim"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.host.Store().PutSetting(ctx, PurposeFallbacksKey, map[string][]assistantwire.PurposeFallbackBinding{
+		"kb": {{Provider: "launcher.fb-exp-backup", Model: "m-fb-recover"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	client := s.PurposeModel("kb")
+	// 1. Primary gets 30m quota hold.
+	if _, err := client.Complete(ctx, "", "x", 16); !ai.IsPaused(err) {
+		t.Fatalf("primary hold = %v, want paused", err)
+	}
+	// 2. Fallback is tried and also gets a quota hold.
+	if _, err := client.Complete(ctx, "", "x", 16); !ai.IsPaused(err) {
+		t.Fatalf("fallback hold = %v, want paused", err)
+	}
+	// 3. Fallback's hold expires while primary is STILL held; fallback MUST become eligible again to probe and serve.
+	fbCfg, err := s.ApiConfig(ctx, assistantwire.ModelBinding{Provider: "launcher.fb-exp-backup", Model: "m-fb-recover"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ai.EndQuotaPauseForTest(t, fbCfg, 31*time.Minute)
+	backupOK.Store(true)
+	got, err := client.Complete(ctx, "", "x", 16)
+	if err != nil || got != "backup-recovered-after-hold" {
+		t.Fatalf("call after fallback hold expiry = %q, %v, want backup-recovered-after-hold", got, err)
+	}
+}
+
 func TestPurposeHealthMapCapAndFallbackValidationAndViaMachine(t *testing.T) {
 	// Subtest A: bounded entries map evicts oldest Closed entries first while preserving Open entries.
 	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)

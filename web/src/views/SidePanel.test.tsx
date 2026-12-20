@@ -39,7 +39,7 @@ import { closePanel, getPanel, getPanelHistory, openPanel, useSidePanelHost, typ
 import { readConversation } from "../lib/extension-conversation";
 import { getState } from "../lib/store";
 import { useExtensionConversation } from "./settings/use-extension-conversation";
-import { CHAT_MIN, panelWidth, SidePanel, type SidePanelDeps } from "./SidePanel";
+import { CHAT_MIN, panelWidth, SidePanel, type SidePanelDeps } from "./shell/overlays/SidePanel";
 import { BackHeader } from "./session/files/parts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

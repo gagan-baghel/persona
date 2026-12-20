@@ -1,0 +1,264 @@
+{
+  "string": [
+    {
+      "name": "meetings_rules_section_title",
+      "value": "自動参加ルール"
+    },
+    {
+      "name": "meetings_rules_summary",
+      "value": "すべてのルールは初期状態でオフです。辞退した会議には参加しません"
+    },
+    {
+      "name": "meetings_rule_organizer",
+      "value": "自分が主催する会議"
+    },
+    {
+      "name": "meetings_rule_title",
+      "value": "タイトルにキーワードを含む会議"
+    },
+    {
+      "name": "meetings_rule_accepted",
+      "value": "承諾したすべての会議"
+    },
+    {
+      "name": "meetings_rule_keywords_placeholder",
+      "value": "タイトルキーワード（カンマ区切り・最大20件）"
+    },
+    {
+      "name": "meetings_rule_save_keywords",
+      "value": "キーワードを保存"
+    },
+    {
+      "name": "meetings_rule_exclude_placeholder",
+      "value": "除外キーワード（カンマ区切り）"
+    },
+    {
+      "name": "meetings_rule_save_exclusions",
+      "value": "除外を保存"
+    },
+    {
+      "name": "meetings_rule_skip_private",
+      "value": "非公開会議をスキップ"
+    },
+    {
+      "name": "meetings_rule_skip_unanswered",
+      "value": "未回答の会議をスキップ"
+    },
+    {
+      "name": "meetings_rule_coming_up",
+      "value": "自動予約済み"
+    },
+    {
+      "name": "meetings_rule_none_matched",
+      "value": "有効なルールに一致する予定の会議はまだありません"
+    },
+    {
+      "name": "meetings_rule_matched_label",
+      "value": "ルール: {rule}"
+    },
+    {
+      "name": "meetings_rule_skip_once",
+      "value": "スキップ"
+    },
+    {
+      "name": "meetings_validation_link_required",
+      "value": "会議リンクまたはIDを入力してください"
+    },
+    {
+      "name": "meetings_validation_start_required",
+      "value": "事前予約には開始時刻を入力してください"
+    },
+    {
+      "name": "meetings_provider_settings_hint",
+      "value": "Persona のプロバイダー設定で権限を有効にしてから、もう一度お試しください"
+    },
+    {
+      "name": "meetings_rule_err_title_required",
+      "value": "このルールを有効にするにはタイトルキーワードを1つ以上入力してください"
+    },
+    {
+      "name": "meetings_rule_err_too_many",
+      "value": "キーワードは1リストあたり最大20件まで登録できます"
+    },
+    {
+      "name": "meetings_rule_err_too_long",
+      "value": "各キーワードは40文字以内で入力してください"
+    },
+    {
+      "name": "meetings_rule_err_unsupported_kind",
+      "value": "このプロバイダーには現在のバージョンで編集できない新しい自動参加ルールが含まれています。変更するには Persona を更新してください。"
+    },
+    {
+      "name": "meetings_generic_failed",
+      "value": "会議操作を完了できませんでした。もう一度お試しください。"
+    },
+    {
+      "name": "meetings_err_booking_changed",
+      "value": "この予約はサーバー側で変更されました。一覧を更新しましたのでもう一度お試しください。"
+    },
+    {
+      "name": "meetings_err_booking_unconfirmed",
+      "value": "会議の予約変更が反映されたか確認できませんでした。予約一覧を確認してからもう一度お試しください。"
+    },
+    {
+      "name": "meetings_err_join_unconfirmed",
+      "value": "アシスタントの参加が開始されたか確認できませんでした。会議一覧を更新して確認してからもう一度お試しください。"
+    },
+    {
+      "name": "meetings_err_limit_reached",
+      "value": "予約数の上限に達しました。他の予約をキャンセルしてから追加してください。"
+    },
+    {
+      "name": "meetings_err_skip_limit_reached",
+      "value": "この定期会議でスキップできる回数の上限に達しました。不要な場合はシリーズ予約をキャンセルしてください。"
+    },
+    {
+      "name": "meetings_err_calendar_failed",
+      "value": "カレンダーサービスに接続できませんでした。しばらくしてからお試しください。"
+    },
+    {
+      "name": "meetings_err_grant_unavailable",
+      "value": "現在このプロバイダーのカレンダー認可を利用できません。"
+    },
+    {
+      "name": "meetings_err_invalid_request",
+      "value": "会議リンク、開始時刻、またはパスコードを確認してください。"
+    },
+    {
+      "name": "meetings_err_unavailable",
+      "value": "会議サービスが一時的に利用できません。しばらくしてからお試しください。"
+    },
+    {
+      "name": "meetings_state_selected",
+      "value": "選択済み"
+    },
+    {
+      "name": "meetings_state_unselected",
+      "value": "未選択"
+    },
+    {
+      "name": "swarm_board_title",
+      "value": "Swarm ボード"
+    },
+    {
+      "name": "swarm_workers_tally",
+      "value": "{working}/{total} 稼働中"
+    },
+    {
+      "name": "swarm_roster_heading",
+      "value": "メンバー"
+    },
+    {
+      "name": "swarm_messages_heading",
+      "value": "ボード更新"
+    },
+    {
+      "name": "swarm_state_working",
+      "value": "稼働中"
+    },
+    {
+      "name": "swarm_state_waiting",
+      "value": "待機中"
+    },
+    {
+      "name": "swarm_state_stopped",
+      "value": "停止"
+    },
+    {
+      "name": "swarm_state_unknown",
+      "value": "不明"
+    },
+    {
+      "name": "swarm_load_failed",
+      "value": "Swarm ボードを更新できませんでした"
+    },
+    {
+      "name": "swarm_threads_heading",
+      "value": "スレッド"
+    },
+    {
+      "name": "swarm_role_coordinator",
+      "value": "コーディネーター"
+    },
+    {
+      "name": "swarm_truncated_notice",
+      "value": "最新のメッセージを表示中"
+    },
+    {
+      "name": "swarm_fleet_active_tally",
+      "value": "{count} 件のアクティブ Swarm · {working}/{total} ワーカー"
+    },
+    {
+      "name": "meetings_rule_title_pending",
+      "value": "未保存 — キーワードを追加して保存すると有効になります"
+    },
+    {
+      "name": "meetings_rule_cancel_edit",
+      "value": "キャンセル"
+    },
+    {
+      "name": "meetings_booking_skip_this_occurrence",
+      "value": "この回をスキップ"
+    },
+    {
+      "name": "meetings_rule_draft_conflicted",
+      "value": "ルールが他端末で更新されました。下書きを破棄して最新の一覧を編集してください"
+    },
+    {
+      "name": "meetings_rule_discard_draft",
+      "value": "下書きを破棄"
+    },
+    {
+      "name": "meetings_rule_err_invalid_quoting",
+      "value": "キーワードの引用符が正しく閉じられているか確認して再度お試しください"
+    },
+    {
+      "name": "meetings_join_state_requested",
+      "value": "参加をリクエスト済み"
+    },
+    {
+      "name": "meetings_join_typed_fallback_label",
+      "value": "会議リンク"
+    },
+    {
+      "name": "meetings_rule_err_changed",
+      "value": "自動参加ルールが別の端末で変更されました。最新の設定を再読み込みしました。内容を確認してもう一度お試しください。"
+    },
+    {
+      "name": "meetings_cancel_late",
+      "value": "会議はすでに始まっていたため、取り消せませんでした。Persona は参加中です。"
+    },
+    {
+      "name": "meetings_booking_passcode_repair_guidance",
+      "value": "パスコードを入力してこの予約を更新します。他の端末で取り消された場合はこの予定を再予約します。"
+    },
+    {
+      "name": "meetings_join_unlock_other_providers",
+      "value": "他の会議を続ける"
+    },
+    {
+      "name": "meetings_booking_series_passcode_repair_guidance",
+      "value": "パスコードを入力してこのシリーズ予約を更新します。他の端末で取り消された場合は再予約されます（含まれる単発予約は統合されます）。"
+    },
+    {
+      "name": "meetings_rule_save_exclusions_first",
+      "value": "自動参加ルールを広げる前に、除外キーワードの下書きを保存または破棄してください"
+    },
+    {
+      "name": "meetings_upcoming_truncated",
+      "value": "一部の予定されている会議を読み込めませんでした。更新して最新のスケジュールを確認してください。"
+    },
+    {
+      "name": "meetings_booking_repair_passcode",
+      "value": "パスコードで再予約"
+    },
+    {
+      "name": "meetings_booking_save_passcode",
+      "value": "再予約を確定"
+    },
+    {
+      "name": "meetings_err_booking_rebooked",
+      "value": "予約が変更され、新しい予約として再作成されました。更新された予約一覧を確認してください。"
+    }
+  ]
+}

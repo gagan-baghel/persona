@@ -58,7 +58,7 @@ func (s *Service) codeHostFor(ctx context.Context, url string) (codeHost, string
 
 // otherReviewCandidate also admits plain web links so a Node adapter can confirm their kind.
 func otherReviewCandidate(url string) bool {
-	return otherReviewLink(url) || repository.CheckLinkInput(repository.LinkInput{URL: url}) == nil
+	return repository.OtherReviewLink(url) || repository.CheckLinkInput(repository.LinkInput{URL: url}) == nil
 }
 
 // githubHost is built-in GitHub: the deploy check's forge, read the way it always was (one merge read per check).

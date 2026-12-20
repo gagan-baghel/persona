@@ -108,7 +108,7 @@ struct ReplySpeechObserver: View {
         guard enabled, active, scene == .active, model.visibleSession == key else { return false }
         guard model.isLive(key.group), !model.connection.catchingUp,
               context?.allows(settingsOpen: model.shellSettings) == true else { return false }
-        return RecordingMicrophone.shared.isFree && RecordingCapture.shared.state == .idle && (model.drafts[key] ?? "").isEmpty
+        return RecordingMicrophone.shared.isFree && RecordingCapture.shared.state == .idle && model.draftState(key).isEmpty
     }
 
     var body: some View {
@@ -161,7 +161,8 @@ private struct ReplySpeechTurnObserver: View {
                 if !turns.matchesPreview(pending) {
                     // The completed session row can precede the final pushed item. Read the hub's
                     // current turn only when its preview does not uniquely name one complete body.
-                    let page = try? await model.api(key.group)?.items(key, beforeSeq: nil, turns: 1)
+                    let page = try? await model.api(key.group)?.items(key, beforeSeq: nil, turns: 1,
+                                                                       foldBackground: model.requestsBackgroundFolds(key))
                     confirmed = page?.items.last(where: { $0.role == "assistant" && $0.kind == .text && $0.narration != true })?.id
                     guard !Task.isCancelled, model.replySpeech === turns, confirmed == pending.id else { return }
                 }
@@ -196,7 +197,7 @@ private struct ReplySpeechTurnObserver: View {
             guard !Task.isCancelled, enabled, UIApplication.shared.applicationState == .active,
                   model.replySpeech === turns, model.visibleSession == key,
                   context?.allows(settingsOpen: model.shellSettings) == true,
-                  (model.drafts[key] ?? "").isEmpty, RecordingMicrophone.shared.isFree else { return }
+                  model.draftState(key).isEmpty, RecordingMicrophone.shared.isFree else { return }
             let player = playback ?? ReplySpeechPlayback()
             playback = player
             player.speak(body, engine: engine, rate: rate, voice: voice, full: full)

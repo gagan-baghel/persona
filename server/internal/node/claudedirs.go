@@ -13,7 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/claudediscovery"
+	"github.com/nwverse/persona/server/internal/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
@@ -63,23 +64,9 @@ type claudeDirs struct {
 
 // procEnv is what the scan keeps from a running claude's environment: its config directory, and the API endpoint
 // and model a launcher function exported (used to tell which launcher started a claude Persona did not start).
-type procEnv struct {
-	ConfigDir       string // CLAUDE_CONFIG_DIR
-	BaseURL         string // ANTHROPIC_BASE_URL
-	Model           string // ANTHROPIC_MODEL
-	FastUnavailable bool   // disabled by the environment or by a provider without fast mode
-	Vertex          bool
-	// From its command line, not its environment (offlauncher.go): Cmd says it was kept (not on Windows, scanClaudeProcesses), MCPConfig
-	// is then each --mcp-config value it was started with, NUL-separated ("" for none).
-	Cmd       bool
-	MCPConfig string
-	// Settings is the last file-path --settings argument on the command line, resolved against the process's cwd when
-	// relative and canonicalized ("" for none or inline JSON). Used by inferLauncher to attribute PATH wrappers.
-	Settings string
-	// SessionID is the session UUID named by --session-id / --resume on the command line (empty for -p one-shots).
-	// Used only as a fallback when sessions/<pid>.json is not available.
-	SessionID string
-}
+// The parser and its typed record live in the agentexec/claude core; the node aliases the same shape so scan and
+// fan-out code keeps reading its exported fields.
+type procEnv = claude.ProcEnv
 
 func newClaudeDirs() *claudeDirs {
 	return &claudeDirs{byPID: map[int]string{}, defaultPIDs: map[int]bool{}, bySession: map[string]procEnv{}, runs: map[string]claudeRun{},
@@ -97,7 +84,7 @@ func (n *Node) defaultClaudeDir() string {
 // claudeDirOf is the node's own default Claude Code directory for home: $CLAUDE_CONFIG_DIR, else ~/.claude.
 func claudeDirOf(home string) string { return nodeclient.ClaudeDir(home) }
 
-func claudeDirHasParent(dir string) bool { return claudediscovery.DirHasParent(dir) }
+func claudeDirHasParent(dir string) bool { return mcpcatalog.DirHasParent(dir) }
 
 func (n *Node) expandClaudeDir(dir string) string {
 	return usagemeterlocal.ExpandClaudeDir(n.home, dir)
@@ -268,11 +255,11 @@ func (n *Node) discoverClaudeDirState(resolve func(string) (string, error)) clau
 	}
 	n.refreshClaudeDirs()
 	snapshot := n.claudeDirCandidates()
-	memoResolve := claudediscovery.MemoizeResolver(resolve)
+	memoResolve := mcpcatalog.MemoizeResolver(resolve)
 	for attempts := 0; attempts < 2 && !snapshot.fresh && n.needsFreshClaudeDirScan(snapshot, memoResolve); attempts++ {
 		n.refreshClaudeDirsForExpiration(snapshot.generation)
 		snapshot = n.claudeDirCandidates()
-		memoResolve = claudediscovery.MemoizeResolver(resolve)
+		memoResolve = mcpcatalog.MemoizeResolver(resolve)
 	}
 
 	var out []string
@@ -350,10 +337,10 @@ func (n *Node) claudeDirTemporary(dir, real string) bool {
 		(real != "" && usageTempDir(filepath.Clean(real)))
 }
 
-type claudeLiveIndex = claudediscovery.LiveIndex
+type claudeLiveIndex = mcpcatalog.LiveIndex
 
 func (n *Node) newClaudeLiveIndex(byPID map[int]string) *claudeLiveIndex {
-	return claudediscovery.NewLiveIndex(byPID, n.expandClaudeDir)
+	return mcpcatalog.NewLiveIndex(byPID, n.expandClaudeDir)
 }
 
 // projectDirs: the projects directory of each config directory. Two config directories may share one through a
@@ -596,14 +583,14 @@ func (n *Node) claudeSessionSearchDirs() []string {
 	return n.claudeSessionSearchIndex().Dirs()
 }
 
-func (n *Node) claudeSessionSearchIndex() *claudediscovery.SessionFileIndex {
+func (n *Node) claudeSessionSearchIndex() *mcpcatalog.SessionFileIndex {
 	if n.sessionScope != nil {
-		return claudediscovery.NewRawSessionFileIndex([]string{n.sessionScope.claude})
+		return mcpcatalog.NewRawSessionFileIndex([]string{n.sessionScope.claude})
 	}
 	if idx := n.cachedClaudeSearchIndex(); idx != nil {
 		return idx
 	}
-	idx := claudediscovery.BuildSessionFileIndex(n.claudeSessionSearchDirsUncached(), n.cfiles.jsonNamesSettled)
+	idx := mcpcatalog.BuildSessionFileIndex(n.claudeSessionSearchDirsUncached(), n.cfiles.jsonNamesSettled)
 	n.storeClaudeSearchIndex(idx)
 	return idx
 }
@@ -612,7 +599,7 @@ func (n *Node) cachedClaudeSearchDirs() []string {
 	return n.cachedClaudeSearchIndex().Dirs()
 }
 
-func (n *Node) cachedClaudeSearchIndex() *claudediscovery.SessionFileIndex {
+func (n *Node) cachedClaudeSearchIndex() *mcpcatalog.SessionFileIndex {
 	if n == nil || n.cdirs == nil {
 		return nil
 	}
@@ -630,10 +617,10 @@ func (n *Node) cachedClaudeSearchIndex() *claudediscovery.SessionFileIndex {
 }
 
 func (n *Node) storeClaudeSearchDirs(dirs []string) {
-	n.storeClaudeSearchIndex(claudediscovery.NewRawSessionFileIndex(dirs))
+	n.storeClaudeSearchIndex(mcpcatalog.NewRawSessionFileIndex(dirs))
 }
 
-func (n *Node) storeClaudeSearchIndex(idx *claudediscovery.SessionFileIndex) {
+func (n *Node) storeClaudeSearchIndex(idx *mcpcatalog.SessionFileIndex) {
 	if n == nil {
 		return
 	}
@@ -869,42 +856,38 @@ func (n *Node) setBlockedClaudeDirs(patterns []string) {
 // claudeScanGOOS is the platform refreshClaudeDirs reads running claudes' directories on (tests set it).
 var claudeScanGOOS = runtime.GOOS
 
-func scannedConfigDir(goos, dir string) string { return claudediscovery.ScannedConfigDir(goos, dir) }
+func scannedConfigDir(goos, dir string) string { return mcpcatalog.ScannedConfigDir(goos, dir) }
 
-// setKnownClaudeDirs takes the hub's mixed list without explicit-source metadata, as an older hub sends it.
-func (n *Node) setKnownClaudeDirs(dirs []string) {
-	n.setKnownClaudeDirsWithExplicit(dirs, nil)
-}
+func (n *Node) setKnownClaudeDirs(dirs []string) { n.setKnownClaudeDirsWithExplicit(dirs, nil) }
 
-// setKnownClaudeDirsWithExplicit takes the hub's mixed list (node.configure claude_dirs) and, when the hub supplies it,
-// the explicit configured subset (claude_config_dirs). A nil subset means an older hub: the mixed list is ambiguous and
-// temporary roots in it stay conservative.
+// setKnownClaudeDirsWithExplicit applies node.configure claude_dirs and optional explicit subset,
+// re-reporting previously found directories missing from the manager's list after reconnect.
 func (n *Node) setKnownClaudeDirsWithExplicit(dirs []string, explicit *[]string) {
 	if n.cdirs == nil {
 		return
 	}
+	missing := n.resident.StateDirty().MissingClaudeDirs(dirs)
 	n.cdirs.mu.Lock()
-	n.cdirs.known = slices.Clone(dirs)
-	n.cdirs.explicit = nil
-	n.cdirs.explicitKnown = false
+	n.cdirs.known, n.cdirs.explicit, n.cdirs.explicitKnown = slices.Clone(dirs), nil, false
 	if explicit != nil {
-		n.cdirs.explicit = slices.Clone(*explicit)
-		n.cdirs.explicitKnown = true
+		n.cdirs.explicit, n.cdirs.explicitKnown = slices.Clone(*explicit), true
 	}
+	for _, d := range missing {
+		if !slices.Contains(n.cdirs.found, d) {
+			n.cdirs.found = append(n.cdirs.found, d)
+		}
+	}
+	blocked, report := n.cdirs.blocked, n.cdirs.report
 	n.cdirs.mu.Unlock()
 	n.invalidateClaudeSearchDirsCache()
+	if report != nil {
+		if resend := n.reportableDirs(missing, blocked); len(resend) > 0 {
+			report(resend)
+		}
+	}
 }
 
-// refreshClaudeDirs rescans running claudes when the last scan is old; new directories are reported to the hub.
-// scanned reports whether this call performed a scan, so discovery can reuse it rather than immediately refresh again.
-func (n *Node) refreshClaudeDirs() bool {
-	return n.refreshClaudeDirsOnce(false, nil)
-}
-
-// refreshClaudeDirsForExpiration bypasses the Claude refresh TTL and the shared Linux process snapshot before
-// discovery hides a temporary root. generation makes concurrent callers coalesce: a scan that completed after the
-// caller's snapshot already answers the question. A recursive refresh from claudeSessionFile returns at once instead
-// of waiting on the scan its own caller holds.
+func (n *Node) refreshClaudeDirs() bool { return n.refreshClaudeDirsOnce(false, nil) }
 func (n *Node) refreshClaudeDirsForExpiration(generation uint64) {
 	n.refreshClaudeDirsOnce(true, &generation)
 }
@@ -1054,15 +1037,11 @@ func (n *Node) refreshClaudeDirsOnce(force bool, afterGeneration *uint64) (scann
 		}
 	}
 	found, report := slices.Clone(d.found), d.report
+	blocked := d.blocked
 	d.mu.Unlock()
-	// A blocked directory is kept in found (unblocking it lists it again at once) but never reported.
-	if report != nil {
-		d.mu.Lock()
-		blocked := d.blocked
-		d.mu.Unlock()
-		if len(n.reportableDirs(added, blocked)) > 0 {
-			report(n.reportableDirs(found, blocked))
-		}
+	n.resident.StateDirty().RecordFoundClaudeDirs(found)
+	if report != nil && len(n.reportableDirs(added, blocked)) > 0 {
+		report(n.reportableDirs(found, blocked))
 	}
 	return true
 }
@@ -1095,40 +1074,15 @@ func (n *Node) sessionRun(id string) (claudeRun, bool) {
 	return r, ok
 }
 
-var (
-	claudeConfigEnvRe = envVarRe("CLAUDE_CONFIG_DIR")
-	anthropicBaseRe   = envVarRe("ANTHROPIC_BASE_URL")
-	anthropicModelRe  = envVarRe("ANTHROPIC_MODEL")
-)
-
 // envVarRe matches NAME=value in a NUL- (/proc/<pid>/environ) or space-separated (ps -E) environment.
 func envVarRe(name string) *regexp.Regexp {
 	return regexp.MustCompile(`(?:^|[\x00\s])` + name + `=([^\x00\s]+)`)
 }
 
-// parseProcEnv picks the variables procEnv keeps out of an environment listing.
-var (
-	disableFastRe = envVarRe("CLAUDE_CODE_DISABLE_FAST_MODE")
-	bedrockRe     = envVarRe("CLAUDE_CODE_USE_BEDROCK")
-	foundryRe     = envVarRe("CLAUDE_CODE_USE_FOUNDRY")
-	vertexRe      = envVarRe("CLAUDE_CODE_USE_VERTEX")
-)
+func claudeEnvFlag(value string) bool { return mcpcatalog.EnvFlag(value) }
 
-func claudeEnvFlag(value string) bool { return claudediscovery.EnvFlag(value) }
-
-func parseProcEnv(env string) procEnv {
-	get := func(re *regexp.Regexp) string {
-		if m := re.FindStringSubmatch(env); m != nil {
-			return m[1]
-		}
-		return ""
-	}
-	return procEnv{
-		ConfigDir: get(claudeConfigEnvRe), BaseURL: get(anthropicBaseRe), Model: get(anthropicModelRe),
-		FastUnavailable: claudeEnvFlag(get(disableFastRe)) || claudeEnvFlag(get(bedrockRe)) || claudeEnvFlag(get(foundryRe)),
-		Vertex:          claudeEnvFlag(get(vertexRe)),
-	}
-}
+// parseProcEnv is the node symbol the scan and white-box tests call; the parser core lives in agentexec/claude.
+func parseProcEnv(env string) procEnv { return claude.ParseProcEnv(env) }
 
 // scanClaudeProcesses maps this user's running claude processes to the variables procEnv keeps from their
 // environment and command line. Linux and macOS read the environment of the claudes in the shared walk of this user's
@@ -1203,7 +1157,8 @@ func scanClaudeProcessesPS() (map[int]procEnv, bool) {
 	return parsePSEnvChecked(string(b))
 }
 
-// parsePSEnv reads `ps -E -o pid=,command=` output: the command line is followed by the environment.
+// parsePSEnv reads `ps -E -o pid=,command=` output: the command line is followed by the environment. The pure parse
+// lives in agentexec/claude; this wrapper keeps the node's per-pid cwd resolution of a relative --settings value.
 func parsePSEnv(s string) map[int]procEnv {
 	out, _ := parsePSEnvChecked(s)
 	return out
@@ -1212,52 +1167,24 @@ func parsePSEnv(s string) map[int]procEnv {
 // parsePSEnvChecked is parsePSEnv and whether every non-empty line was a process line. A line ps printed but this
 // parser could not identify may have been a claude, so the caller must keep roots rather than omit them.
 func parsePSEnvChecked(s string) (map[int]procEnv, bool) {
-	out := map[int]procEnv{}
-	complete := true
-	for _, line := range strings.Split(s, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
+	out, complete := claude.ParsePSEnvChecked(s)
+	for pid, pe := range out {
+		if pe.Settings != "" {
+			pe.Settings = resolveProcSettingsPath(pe.Settings, procCwd(pid))
+			out[pid] = pe
 		}
-		f := strings.Fields(line)
-		if len(f) < 2 {
-			complete = false
-			continue
-		}
-		pid, err := strconv.Atoi(f[0])
-		if err != nil {
-			complete = false
-			continue
-		}
-		if !isClaudeCmd(f[1:]) {
-			continue
-		}
-		pe := parseProcEnv(line)
-		pe.Cmd, pe.MCPConfig = true, psMCPConfigs(line)
-		if s := psSettingsFlag(line); s != "" {
-			pe.Settings = resolveProcSettingsPath(s, procCwd(pid))
-		}
-		out[pid] = pe
 	}
 	return out, complete
 }
 
-// isClaudeCmd: the command line runs Claude Code — its native binary, or its script under node / bun.
-func isClaudeCmd(argv []string) bool {
-	if len(argv) == 0 {
-		return false
-	}
-	switch progName(argv[0]) {
-	case "claude":
-		return true
-	case "node", "bun":
-		return len(argv) > 1 && strings.Contains(argv[1], "claude")
-	}
-	return false
-}
+// isClaudeCmd: the command line runs Claude Code — its native binary, or its script under node / bun. The classifier
+// lives in the agentexec/claude core; the node keeps the symbol as a thin wrapper because process scans across
+// platform files call it.
+func isClaudeCmd(argv []string) bool { return claude.IsClaudeCmd(argv) }
 
-func claudeSettingsFlag(argv []string) string { return claudediscovery.SettingsFlag(argv) }
+func claudeSettingsFlag(argv []string) string { return mcpcatalog.SettingsFlag(argv) }
 
-func psSettingsFlag(line string) string { return claudediscovery.PSSettingsFlag(line) }
+func psSettingsFlag(line string) string { return mcpcatalog.PSSettingsFlag(line) }
 
 // procCwd returns the live process's working directory on Linux via /proc/<pid>/cwd, or "" when unavailable.
 func procCwd(pid int) string {
@@ -1272,7 +1199,7 @@ func procCwd(pid int) string {
 }
 
 func resolveProcSettingsPath(path, cwd string) string {
-	return claudediscovery.ResolveProcSettingsPath(path, cwd)
+	return mcpcatalog.ResolveProcSettingsPath(path, cwd)
 }
 
 func resolveSessionSettingsPath(path, cwd, home string) string {

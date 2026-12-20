@@ -38,7 +38,7 @@ import { refresh, reset } from "../lib/store";
 import { href } from "../lib/router";
 import type { Machine, Session } from "../lib/types";
 import { Toasts } from "../ui/atoms";
-import { Sidebar, SidebarRail, useNavPages } from "./Sidebar";
+import { Sidebar, SidebarRail, useNavPages } from "./shell/navigation/Sidebar";
 import { SidebarNavVisibilityGroup } from "./settings/SidebarNavVisibility";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

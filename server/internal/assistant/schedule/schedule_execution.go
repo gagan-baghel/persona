@@ -528,6 +528,7 @@ func taskEditConfig(t Task) Task {
 	t.LastPhase, t.LastPhaseAt = "", time.Time{}
 	t.LastSessionID, t.LastStatus, t.LastError = "", "", ""
 	t.TodoProgress, t.StateNote = nil, nil
+	t.RadarFailureAck, t.RadarMissedAck = nil, nil // acknowledgement is runtime state, not edit configuration
 	// A run recorded while the edit is validated may extend the empty-answer streak; MergeTaskEditRuntime keeps it.
 	t.EmptyAnswerFails, t.EmptyAnswerUntil, t.EmptyAnswerInput = 0, time.Time{}, ""
 	t.clearSkip() // a skip can be armed or consumed while a configuration edit is being validated
@@ -569,12 +570,15 @@ func MergeTaskEditRuntime(task *Task, before, current Task) error {
 	} else if !reflect.DeepEqual(before.StateNote, current.StateNote) {
 		return errTaskStateChanged
 	}
-	task.RunMachineID, task.RunSessionID = current.RunMachineID, current.RunSessionID
-	task.RunLauncher, task.RunExecution = current.RunLauncher, current.RunExecution
+	if before.Visitor == task.Visitor { // else a conversation not the owner's changed it, which let go of them (markNotOwner)
+		task.RunMachineID, task.RunSessionID = current.RunMachineID, current.RunSessionID
+		task.RunLauncher, task.RunExecution = current.RunLauncher, current.RunExecution
+	}
 	task.LastRun, task.StatusRun = current.LastRun, current.StatusRun
 	task.LastPhase, task.LastPhaseAt = current.LastPhase, time.Time{}
 	task.LastSessionID, task.LastStatus, task.LastError = current.LastSessionID, current.LastStatus, current.LastError
 	task.TodoProgress = current.TodoProgress
+	task.RadarFailureAck, task.RadarMissedAck = current.RadarFailureAck, current.RadarMissedAck
 	if task.EmptyAnswerFails == before.EmptyAnswerFails && task.EmptyAnswerUntil.Equal(before.EmptyAnswerUntil) {
 		// Runs recorded while the edit was validated keep their empty-answer streak; an edit that reset it (switched
 		// back on) keeps the reset (#26235).

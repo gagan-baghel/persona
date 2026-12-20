@@ -196,6 +196,26 @@ func TestTodoSupervision(t *testing.T) {
 	if list, _ = d.ListTodoSupervision(ctx); len(list) != 1 || list[0].ResumedAt != nil {
 		t.Fatalf("after resumed_at cleared: %+v", list)
 	}
+	// An Agent-declared bounded quiet window (#33589): kept, then NULL again once it ends or is cleared.
+	quietUntil := now.Add(40 * time.Minute)
+	quietSince := now.Add(-10 * time.Minute)
+	r.QuietUntil = &quietUntil
+	r.QuietSince = &quietSince
+	if err := d.PutTodoSupervision(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = d.ListTodoSupervision(ctx); len(list) != 1 || list[0].QuietUntil == nil || !list[0].QuietUntil.Equal(quietUntil) ||
+		list[0].QuietSince == nil || !list[0].QuietSince.Equal(quietSince) {
+		t.Fatalf("quiet window = %+v, want until %v since %v", list, quietUntil, quietSince)
+	}
+	r.QuietUntil = nil
+	r.QuietSince = nil
+	if err := d.PutTodoSupervision(ctx, r); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = d.ListTodoSupervision(ctx); len(list) != 1 || list[0].QuietUntil != nil || list[0].QuietSince != nil {
+		t.Fatalf("after quiet cleared: %+v", list)
+	}
 	if err := d.PutTodoSupervision(ctx, TodoSupervisionRow{TodoID: "nope", Supervisor: "main", UpdatedAt: now}); !errors.Is(err, ErrTodoNotFound) {
 		t.Fatalf("missing todo: %v", err)
 	}

@@ -329,12 +329,12 @@ func checkWorkbenchTransientSendRechecksPolicyAfterMutexWait(t *testing.T, v rep
 				t.Fatal("test setup unexpectedly has a mirror")
 			}
 			entered := make(chan struct{})
-			once := &inboxReply{beforeLock: func() { close(entered) }}
-			once.mu.Lock()
+			once := newInboxReply(func() { close(entered) })
+			once.Lock()
 			unlocked := false
 			defer func() {
 				if !unlocked {
-					once.mu.Unlock()
+					once.Unlock()
 				}
 			}()
 			h.Service.inbox.replies.Store(it.ID, once)
@@ -351,7 +351,7 @@ func checkWorkbenchTransientSendRechecksPolicyAfterMutexWait(t *testing.T, v rep
 			if tc.activate {
 				h.setConfig(func(cfg *assistantwire.InboxConfig) { cfg.ReplyPolicy = v.config() })
 			}
-			once.mu.Unlock()
+			once.Unlock()
 			unlocked = true
 			var err error
 			select {

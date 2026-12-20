@@ -25,6 +25,16 @@ type InboxItem struct {
 	AtMe, AtAll bool
 	// MomentNotice is a Moments item's notice kind: comment | reply | atInPost | atInComment; "" when not known.
 	MomentNotice string
+	// ContentCoverage classifies how much of the newest message's visible content was extracted
+	// ("full", "partial", "opaque"; empty means unspecified).
+	ContentCoverage string
+	// ContentCoverageReason gives a short machine code when ContentCoverage is partial or opaque.
+	ContentCoverageReason string
+	// AlertSeverity, AlertTicketRef, and AlertAssigned carry source-verified structured alert
+	// metadata when present on the current item.
+	AlertSeverity  string
+	AlertTicketRef string
+	AlertAssigned  bool
 }
 
 func RenderInboxItem(it InboxItem) string { return render("inbox/item", it) }
@@ -185,6 +195,7 @@ type InboxDraftContext struct {
 	Projects     []InboxDraftProject // Relevant KB projects with summary and recent timeline lines
 	Tasks        []InboxDraftTask    // Relevant active or recently completed tasks (internal IDs stripped)
 	ExtraHistory string              // Earlier same-chat messages from KB beyond the connector window
+	Coordination string              // Read-only recent send/approval/binding metadata for this chat (no other-session bodies)
 	OwnerStyle   []string            // Owner's own recent messages in this chat as tone/style samples
 }
 
@@ -388,6 +399,7 @@ type InboxAgentRichContext struct {
 	Projects     []InboxAgentRichProject // relevant project updates / recent logs
 	Tasks        []InboxAgentRichTask    // active & recently completed relevant tasks (internal IDs stripped)
 	ExtraHistory string                  // bounded earlier messages from the same conversation only
+	Coordination string                  // read-only recent send/approval/binding metadata for this chat (no other-session bodies)
 }
 
 // InboxAgentRichProject is one relevant project update for the automatic Inbox AI twin.

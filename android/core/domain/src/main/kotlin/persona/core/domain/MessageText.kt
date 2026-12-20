@@ -19,6 +19,14 @@ data class FilePathRef(val start: Int, val end: Int, val path: String)
 private val pastedTags = Regex("</?pasted_content[^>]*>")
 private val imagePlaceholders = Regex("\\[Image #\\d+]\\s*")
 
+// A hub-escaped attachment wrapper in block-outer guest text (server GuestQuestionBody): it must stay out of
+// image extraction and be restored to literal words only after the real bare-tag blocks are processed.
+private val escapedAttachedImagesTag = Regex("&lt;(\\s*/?\\s*attached_images\\b)", RegexOption.IGNORE_CASE)
+
+/** Restores `<attached_images>` wrappers the hub escaped for a block-outer guest question, losslessly. */
+fun unescapeAttachedImagesTags(value: String): String =
+    escapedAttachedImagesTag.replace(value, "<$1")
+
 /** `<attached_images>` and the plain-text notes older builds appended (iOS `UserBubble.notePatterns`). */
 private val imageNotes = listOf(
     Regex("\\s*<attached_images>[\\s\\S]*?</attached_images>\\s*"),
@@ -34,10 +42,13 @@ private val noteWords = listOf("<attached_images>", "</attached_images>", "ç›¸å…
  */
 fun messageText(raw: String, files: Boolean = true): MessageText {
     val unwrapped = pastedTags.replace(raw, "")
+    // Only bare tags are real attachments; hub-escaped forgeries stay out of image extraction.
     val images = imagePaths(unwrapped)
     var shown = unwrapped
     for (note in imageNotes) shown = note.replace(shown, "\n")
     shown = imagePlaceholders.replace(shown, "").trim()
+    // Restore escaped wrappers after the real bare-tag blocks are removed, so typed text is shown verbatim.
+    shown = unescapeAttachedImagesTags(shown)
     val paths = if (files) FilePaths.find(shown).filterNot { it in images } else emptyList()
     return MessageText(shown, images, paths)
 }

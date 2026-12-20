@@ -26,7 +26,7 @@ import {
 import { clearCheckpointSession, registerCheckpointSession } from "../../lib/rewind-checkpoints";
 import { ChatActionsContext, liveValue, type ChatActions } from "./chat-actions";
 import { LatestReplyId } from "./latest-message-time";
-import { MessageActions } from "./MessageActions";
+import { MessageActions } from "../shell/chat/MessageActions";
 import {
   MESSAGE_FOOTER_DEFAULTS,
   MESSAGE_FOOTER_ENTRY_IDS,
@@ -319,7 +319,7 @@ describe("MessageActions + ReplyBar live `core/message.footer` integration", () 
   const menuLabels = () => [...document.querySelectorAll('[role="menuitem"]')].map(el => el.textContent?.trim());
 
   it.each([false, true])("shares live forward and image choices with the pick bar (compact %s)", async compact => {
-    const { PickBar } = await import("./Picking");
+    const { PickBar } = await import("../shell/chat/Picking");
     setViewport({ phone: compact, touch: compact });
     let current = makePublicSnapshot({ adopted: false });
     installPlacementsFetch(() => current);
@@ -355,7 +355,7 @@ describe("MessageActions + ReplyBar live `core/message.footer` integration", () 
 
   it("keeps Select messages governed in the forward picker and the image preview", async () => {
     const { ForwardDialog } = await import("./ForwardDialog");
-    const { ExportImage } = await import("./ExportImage");
+    const { ExportImage } = await import("../shell/chat/ExportImage");
     const first = { itemId: "a1#0", text: "Summary", isUser: false };
     const from = { mid: "m", sid: "s", title: "Chat", assistant: true, items: [] };
     const start = vi.fn();

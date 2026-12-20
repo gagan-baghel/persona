@@ -204,7 +204,7 @@ func TestInboxTaskLinkCacheDerivesFromSavedInputs(t *testing.T) {
 		t.Errorf("saved scope = (%q, %d), want example/tagged#40", repo, number)
 	}
 	match := entry.MatchItem()
-	if match.pr != "github.com/example/project#40" || match.thread != "github.com/example/tagged#40" {
+	if !slices.Equal(match.prs, []string{"github.com/example/project#40"}) || match.thread != "github.com/example/tagged#40" {
 		t.Errorf("match derived from saved inputs = %+v", match)
 	}
 	if got := entry.closingIssues(); !slices.Equal(got, []string{"github.com/example/tagged#7"}) {

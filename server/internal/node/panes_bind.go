@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
@@ -174,7 +175,7 @@ func (n *Node) processSession(pane string) string {
 
 // bindPane records which session runs in a pane (from start() and from hook events).
 func (n *Node) bindPane(pane, id string) {
-	if pane == "" || (!validID(id) && !isCursorSessionID(id)) {
+	if pane == "" || (!validID(id) && !cursor.EIsCursorSessionID(id)) {
 		return
 	}
 	n.mu.Lock()

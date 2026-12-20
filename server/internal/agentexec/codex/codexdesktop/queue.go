@@ -5,12 +5,15 @@ package codexdesktop
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/agentexec/codex"
 )
 
 // HasFlag recognizes a complete option in the bundled CLI help.
@@ -135,24 +138,30 @@ func CheckSettings(found bool, model, effort, savedModel, savedEffort string) er
 type queueInputItem struct {
 	Type string `json:"type"`
 	Text string `json:"text"`
+	Path string `json:"path"`
 }
 
 // QueueEntry is one entry of a Codex app-server thread's persistent queue (`thread/queue/list`).
 type QueueEntry struct {
-	id    string
-	input []queueInputItem
+	id                  string
+	clientUserMessageID string
+	clientID            string
+	input               []queueInputItem
 }
 
 // UnmarshalJSON decodes a single `thread/queue/list` entry.
 func (e *QueueEntry) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		ID    string           `json:"id"`
-		Input []queueInputItem `json:"input"`
+		ID                  string           `json:"id"`
+		ClientUserMessageID string           `json:"clientUserMessageId"`
+		ClientID            string           `json:"client_id"`
+		Input               []queueInputItem `json:"input"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	e.id, e.input = raw.ID, raw.Input
+	e.clientUserMessageID, e.clientID = raw.ClientUserMessageID, raw.ClientID
 	return nil
 }
 
@@ -161,6 +170,11 @@ func (e QueueEntry) ID() string { return e.id }
 
 // HasID reports whether the entry carries a submission ID.
 func (e QueueEntry) HasID() bool { return e.id != "" }
+
+// ClientMsgID returns the trimmed Persona client message id carried by the entry.
+func (e QueueEntry) ClientMsgID() string {
+	return FirstTrimmedNonEmpty(e.clientUserMessageID, e.clientID)
+}
 
 // Text returns the concatenated text inputs of the entry.
 func (e QueueEntry) Text() string {
@@ -191,12 +205,7 @@ func (e QueueEntry) TextOnly() bool {
 
 // QueueEntryTexts extracts non-empty text projections from queue entries.
 func QueueEntryTexts(entries []QueueEntry) []string {
-	texts := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if tx := e.Text(); tx != "" {
-			texts = append(texts, tx)
-		}
-	}
+	texts, _ := ExtractSnapshot(entries)
 	return texts
 }
 
@@ -217,4 +226,56 @@ func (s SteerTextInput) MarshalJSON() ([]byte, error) {
 // SteerInput builds a single-text app-server turn input slice.
 func SteerInput(text string) []SteerTextInput {
 	return []SteerTextInput{{text: text}}
+}
+
+// AddSubmission requires a matching native receipt before reporting success.
+func AddSubmission[T any](ctx context.Context, call codex.ModelCall, thread, id string, input []T) error {
+	params := struct {
+		ClientID string `json:"clientUserMessageId"`
+		Input    []T    `json:"input"`
+		ThreadID string `json:"threadId"`
+	}{id, input, thread}
+	var ack struct {
+		QueuedSubmission struct {
+			ID                  string `json:"id"`
+			ClientUserMessageID string `json:"clientUserMessageId"`
+		} `json:"queuedSubmission"`
+	}
+	if err := call(ctx, "thread/queue/add", params, &ack); err != nil {
+		return err
+	}
+	if ack.QueuedSubmission.ID == "" || ack.QueuedSubmission.ClientUserMessageID != id {
+		return errors.New("Codex returned no matching message receipt")
+	}
+	return nil
+}
+
+type queueListParams struct {
+	Cursor   string `json:"cursor,omitempty"`
+	ThreadID string `json:"threadId"`
+}
+
+// SubmissionPending searches all pages for an earlier submission with this ID.
+func SubmissionPending(ctx context.Context, call codex.ModelCall, thread, id string) (bool, error) {
+	params := queueListParams{ThreadID: thread}
+	for {
+		var page struct {
+			Data []struct {
+				ClientID string `json:"clientUserMessageId"`
+			} `json:"data"`
+			Next string `json:"nextCursor"`
+		}
+		if err := call(ctx, "thread/queue/list", params, &page); err != nil {
+			return false, err
+		}
+		for _, message := range page.Data {
+			if message.ClientID == id {
+				return true, nil
+			}
+		}
+		if page.Next == "" {
+			return false, nil
+		}
+		params.Cursor = page.Next
+	}
 }

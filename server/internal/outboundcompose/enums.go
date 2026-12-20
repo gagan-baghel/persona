@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"unicode/utf8"
 )
 
 func marshalClosedEnum(typeName string, valid bool, wire string) ([]byte, error) {
@@ -267,80 +266,6 @@ func (r *FallbackReason) UnmarshalJSON(data []byte) error {
 	return unmarshalClosedEnum("FallbackReason", data, ParseFallbackReason, r)
 }
 
-// --- LengthStratum ---
-
-const (
-	stratumInvalid uint8 = iota
-	stratumShort
-	stratumMedium
-	stratumLong
-)
-
-// LengthStratum stratifies draft length for Intent-to-Treat (ITT) reliability and quality metrics:
-// short (< 80 runes), medium (80..240 runes), and long (> 240 runes).
-type LengthStratum struct{ value uint8 }
-
-var (
-	StratumShort  = LengthStratum{value: stratumShort}
-	StratumMedium = LengthStratum{value: stratumMedium}
-	StratumLong   = LengthStratum{value: stratumLong}
-)
-
-var lengthStratumNames = [...]string{
-	stratumShort:  "short",
-	stratumMedium: "medium",
-	stratumLong:   "long",
-}
-
-const (
-	stratumShortMaxRunes  = 79
-	stratumMediumMaxRunes = 240
-)
-
-func AllLengthStrata() []LengthStratum {
-	return []LengthStratum{StratumShort, StratumMedium, StratumLong}
-}
-
-func ParseLengthStratum(raw string) (LengthStratum, bool) {
-	norm := strings.ToLower(strings.TrimSpace(raw))
-	for i := stratumShort; i <= stratumLong; i++ {
-		if lengthStratumNames[i] == norm {
-			return LengthStratum{value: i}, true
-		}
-	}
-	return LengthStratum{}, false
-}
-
-// ClassifyLengthStratum maps text to StratumShort (< 80 runes), StratumMedium (80..240 runes),
-// or StratumLong (> 240 runes) using LF-normalized trimmed rune count.
-func ClassifyLengthStratum(text string) LengthStratum {
-	n := utf8.RuneCountInString(strings.TrimSpace(normalizeLF(text)))
-	switch {
-	case n <= stratumShortMaxRunes:
-		return StratumShort
-	case n <= stratumMediumMaxRunes:
-		return StratumMedium
-	default:
-		return StratumLong
-	}
-}
-
-func (s LengthStratum) Valid() bool {
-	return s.value >= stratumShort && s.value <= stratumLong
-}
-func (s LengthStratum) String() string {
-	if !s.Valid() {
-		return ""
-	}
-	return lengthStratumNames[s.value]
-}
-func (s LengthStratum) MarshalJSON() ([]byte, error) {
-	return marshalClosedEnum("LengthStratum", s.Valid(), s.String())
-}
-func (s *LengthStratum) UnmarshalJSON(data []byte) error {
-	return unmarshalClosedEnum("LengthStratum", data, ParseLengthStratum, s)
-}
-
 // --- SnippetSource ---
 
 const (
@@ -410,4 +335,78 @@ func (s *SnippetSource) UnmarshalJSON(data []byte) error {
 func normalizeLF(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	return strings.ReplaceAll(s, "\r", "\n")
+}
+
+// --- DocOperation ---
+
+const (
+	docOpInvalid uint8 = iota
+	docOpNew
+	docOpFullDraft
+	docOpPartialEdit
+	docOpBlockReplace
+	docOpMeetingNotes
+	docOpTable
+	docOpRawDump
+)
+
+// DocOperation classifies the document write operation so Decision Brief insertion activates ONLY
+// for explicit new documents or full-draft writes and 100% bypasses partial edits, block replaces,
+// meeting notes, tables, and raw dumps.
+type DocOperation struct{ value uint8 }
+
+var (
+	DocOpNew          = DocOperation{value: docOpNew}
+	DocOpFullDraft    = DocOperation{value: docOpFullDraft}
+	DocOpPartialEdit  = DocOperation{value: docOpPartialEdit}
+	DocOpBlockReplace = DocOperation{value: docOpBlockReplace}
+	DocOpMeetingNotes = DocOperation{value: docOpMeetingNotes}
+	DocOpTable        = DocOperation{value: docOpTable}
+	DocOpRawDump      = DocOperation{value: docOpRawDump}
+)
+
+var docOperationNames = [...]string{
+	docOpNew:          "new",
+	docOpFullDraft:    "full_draft",
+	docOpPartialEdit:  "partial_edit",
+	docOpBlockReplace: "block_replace",
+	docOpMeetingNotes: "meeting_notes",
+	docOpTable:        "table",
+	docOpRawDump:      "raw_dump",
+}
+
+func AllDocOperations() []DocOperation {
+	return []DocOperation{
+		DocOpNew,
+		DocOpFullDraft,
+		DocOpPartialEdit,
+		DocOpBlockReplace,
+		DocOpMeetingNotes,
+		DocOpTable,
+		DocOpRawDump,
+	}
+}
+
+func ParseDocOperation(raw string) (DocOperation, bool) {
+	norm := asciiLower(strings.TrimSpace(raw))
+	for i := docOpNew; i <= docOpRawDump; i++ {
+		if docOperationNames[i] == norm {
+			return DocOperation{value: i}, true
+		}
+	}
+	return DocOperation{}, false
+}
+
+func (o DocOperation) Valid() bool { return o.value >= docOpNew && o.value <= docOpRawDump }
+func (o DocOperation) String() string {
+	if !o.Valid() {
+		return ""
+	}
+	return docOperationNames[o.value]
+}
+func (o DocOperation) MarshalJSON() ([]byte, error) {
+	return marshalClosedEnum("DocOperation", o.Valid(), o.String())
+}
+func (o *DocOperation) UnmarshalJSON(data []byte) error {
+	return unmarshalClosedEnum("DocOperation", data, ParseDocOperation, o)
 }

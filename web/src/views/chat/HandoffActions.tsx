@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { t } from "../../i18n";
-import { api, enc, errorText } from "../../lib/api";
+import { enc, errorText } from "../../lib/api";
 import { managerHeaderFor } from "../../lib/manager-choice";
+import { apiTaskTwin, taskOwnerHeaders } from "../../lib/task-twin";
 import { resolveCollaborationRole, roleMention } from "../../lib/collaboration-roles";
 import { useReadOnlyFile } from "../../lib/panel";
 import { Button, cx, toast } from "../../ui/atoms";
@@ -61,13 +62,17 @@ export function HandoffActions({ todo, machine }: { todo: string; machine?: stri
     if (!target || !choice || busy) return;
     setBusy(true);
     setError("");
-    const id = operation || crypto.randomUUID();
-    setOperation(id);
+    const operationId = operation || crypto.randomUUID();
+    setOperation(operationId);
     try {
-      const result = await api<{ handoff?: { summary?: string; delivery_status?: string } }>(`/todos/${enc(todo)}/handoff`, {
+      const todoId = enc(todo);
+      // The Core twin is the plural /handoffs (same handler as the legacy singular /handoff). Stamp the noted owner
+      // explicitly because /tasks writes select the manager from the request only.
+      const result = await apiTaskTwin<{ handoff?: { summary?: string; delivery_status?: string } }>(`/tasks/${todoId}/handoffs`, `/todos/${todoId}/handoff`, {
         method: "POST",
+        headers: taskOwnerHeaders(todoId),
         json: {
-          operation_id: id, [choice]: target,
+          operation_id: operationId, [choice]: target,
           ...(rerun ? { rerun: true } : machine && { machine }),
           ...(!preview && { preview: true }),
         },

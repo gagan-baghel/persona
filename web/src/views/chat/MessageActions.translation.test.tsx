@@ -16,7 +16,7 @@ import { initI18n, t } from "../../i18n";
 import { ApiError, setToken } from "../../lib/api";
 import { LinkManager } from "../../lib/manager-choice";
 import { ChatActionsContext, type ChatActions } from "./chat-actions";
-import { MessageActions } from "./MessageActions";
+import { MessageActions } from "../shell/chat/MessageActions";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -196,7 +196,7 @@ describe("a reply already in the interface language", () => {
   const openMore = async (selector: string) => {
     await settle(async () => {
       host.querySelector(selector)!.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!.click();
-      await import("./ReplyBar");
+      await import("../shell/chat/ReplyBar");
     });
   };
 
@@ -219,7 +219,7 @@ describe("a reply already in the interface language", () => {
     await draw({ text: "中文回复", textLang: "zh" });
     await settle(async () => {
       host.querySelector("[data-original]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
-      await import("./ReplyBar");
+      await import("../shell/chat/ReplyBar");
     });
     expect(menuItem(t("chat-messageactions.translate"))).toBeTruthy();
   });

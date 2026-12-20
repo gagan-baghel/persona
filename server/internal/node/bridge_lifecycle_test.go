@@ -82,16 +82,20 @@ func waitBridgeCond(t *testing.T, timeout time.Duration, desc string, cond func(
 	t.Fatalf("timed out waiting for %s", desc)
 }
 
+func bridgeCancelClear(mu *sync.Mutex, cancel *context.CancelFunc) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	return *cancel == nil
+}
+
 func TestSetAgyBridgeStartConcurrentStopAndRestart(t *testing.T) {
-	oldFindAgy := findAgyExecutable
-	findAgyExecutable = func() string { return "" }
-	t.Cleanup(func() { findAgyExecutable = oldFindAgy })
+	swap(t, &findAgyExecutable, func() string { return "" })
 
 	rh := testRuntimeHost(t, "test", filepath.Join(t.TempDir(), "runtime.sock"))
 	t.Cleanup(func() { rh.waitDone() })
 
 	// Hold runnerHandover so setAgyBridge(true) blocks inside expectAgyCompanion()
-	// after releasing rh.agy.mu.
+	// after releasing rh.agy().mu.
 	runnerHandover.Lock()
 	unlocked := false
 	unlock := func() {
@@ -109,13 +113,13 @@ func TestSetAgyBridgeStartConcurrentStopAndRestart(t *testing.T) {
 	}()
 
 	waitBridgeCond(t, 5*time.Second, "setAgyBridge(true) to enter expectAgyCompanion", func() bool {
-		rh.agy.mu.Lock()
-		defer rh.agy.mu.Unlock()
-		return rh.agy.cancel != nil
+		rh.agy().mu.Lock()
+		defer rh.agy().mu.Unlock()
+		return rh.agy().cancel != nil
 	})
-	rh.agy.mu.Lock()
-	firstDone := rh.agy.done
-	rh.agy.mu.Unlock()
+	rh.agy().mu.Lock()
+	firstDone := rh.agy().done
+	rh.agy().mu.Unlock()
 
 	stopDone := make(chan struct{})
 	go func() {
@@ -123,12 +127,12 @@ func TestSetAgyBridgeStartConcurrentStopAndRestart(t *testing.T) {
 		rh.setAgyBridge(false)
 	}()
 
-	// Give the concurrent stop a brief window to race into rh.agy.mu if not serialized.
+	// Give the concurrent stop a brief window to race into rh.agy().mu if not serialized.
 	raceDeadline := time.Now().Add(25 * time.Millisecond)
 	for time.Now().Before(raceDeadline) {
-		rh.agy.mu.Lock()
-		cleared := rh.agy.cancel == nil
-		rh.agy.mu.Unlock()
+		rh.agy().mu.Lock()
+		cleared := rh.agy().cancel == nil
+		rh.agy().mu.Unlock()
 		if cleared {
 			break
 		}
@@ -143,9 +147,9 @@ func TestSetAgyBridgeStartConcurrentStopAndRestart(t *testing.T) {
 
 	raceDeadline = time.Now().Add(25 * time.Millisecond)
 	for time.Now().Before(raceDeadline) {
-		rh.agy.mu.Lock()
-		replaced := rh.agy.done != firstDone
-		rh.agy.mu.Unlock()
+		rh.agy().mu.Lock()
+		replaced := rh.agy().done != firstDone
+		rh.agy().mu.Unlock()
 		if replaced {
 			break
 		}
@@ -168,9 +172,9 @@ func TestSetAgyBridgeStartConcurrentStopAndRestart(t *testing.T) {
 
 	// Final stop must exit cleanly without panicking on a double-closed done channel.
 	rh.setAgyBridge(false)
-	rh.agy.mu.Lock()
-	cancel, adopted := rh.agy.cancel, rh.agy.adopted
-	rh.agy.mu.Unlock()
+	rh.agy().mu.Lock()
+	cancel, adopted := rh.agy().cancel, rh.agy().adopted
+	rh.agy().mu.Unlock()
 	if cancel != nil || adopted != nil {
 		t.Fatalf("after final stop: cancel=%v adopted=%v, want nil/nil", cancel != nil, adopted != nil)
 	}
@@ -212,9 +216,7 @@ func TestSetAgyBridgeStopDoesNotWipeRestartedAdopted(t *testing.T) {
 	}()
 
 	waitBridgeCond(t, 5*time.Second, "setAgyBridge(false) to clear cancel", func() bool {
-		rh.agy.mu.Lock()
-		defer rh.agy.mu.Unlock()
-		return rh.agy.cancel == nil
+		return bridgeCancelClear(&rh.agy().mu, &rh.agy().cancel)
 	})
 
 	restartDone := make(chan struct{})
@@ -246,10 +248,10 @@ func TestSetAgyBridgeStopDoesNotWipeRestartedAdopted(t *testing.T) {
 		t.Fatal("second agy bridge run did not start after first stopped")
 	}
 
-	rh.agy.mu.Lock()
-	adopted := rh.agy.adopted
-	cancel := rh.agy.cancel
-	rh.agy.mu.Unlock()
+	rh.agy().mu.Lock()
+	adopted := rh.agy().adopted
+	cancel := rh.agy().cancel
+	rh.agy().mu.Unlock()
 	if cancel == nil || adopted == nil {
 		t.Fatalf("restarted agy bridge state corrupted by finishing stop: cancel=%v adopted=%v", cancel != nil, adopted != nil)
 	}
@@ -271,131 +273,81 @@ func TestBridgeLifecycleConcurrentStopAndToggle(t *testing.T) {
 		{
 			name: "agy",
 			setup: func(t *testing.T, gate *bridgeGate) *RuntimeHost {
-				oldFind := findAgyExecutable
-				oldCmd := agyBridgeCommand
-				findAgyExecutable = func() string { return "/bin/true" }
-				agyBridgeCommand = func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
+				swap(t, &findAgyExecutable, func() string { return "/bin/true" })
+				swap(t, &agyBridgeCommand, func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
 					gate.hold()
 					return nil, errors.New("test stop")
-				}
-				t.Cleanup(func() {
-					gate.releaseAll()
-					findAgyExecutable = oldFind
-					agyBridgeCommand = oldCmd
 				})
+				t.Cleanup(gate.releaseAll)
 				return testRuntimeHost(t, "test", filepath.Join(t.TempDir(), "runtime.sock"))
 			},
-			start: func(rh *RuntimeHost) { rh.setAgyBridge(true) },
-			stop:  func(rh *RuntimeHost) { rh.setAgyBridge(false) },
-			cancelCleared: func(rh *RuntimeHost) bool {
-				rh.agy.mu.Lock()
-				defer rh.agy.mu.Unlock()
-				return rh.agy.cancel == nil
-			},
+			start:         func(rh *RuntimeHost) { rh.setAgyBridge(true) },
+			stop:          func(rh *RuntimeHost) { rh.setAgyBridge(false) },
+			cancelCleared: func(rh *RuntimeHost) bool { return bridgeCancelClear(&rh.agy().mu, &rh.agy().cancel) },
 		},
 		{
 			name: "agy_desktop",
 			setup: func(t *testing.T, gate *bridgeGate) *RuntimeHost {
-				oldPlatform := agyDesktopBridgePlatform
-				oldSettle := agyDesktopBridgeStartSettle
-				oldFind := findAgyDesktopHub
-				oldCmd := agyDesktopBridgeCommand
 				dir := t.TempDir()
-				agyDesktopBridgePlatform = "darwin"
-				agyDesktopBridgeStartSettle = 0
-				findAgyDesktopHub = func() (agyDesktopHub, bool) {
+				swap(t, &agyDesktopBridgePlatform, "darwin")
+				swap(t, &agyDesktopBridgeStartSettle, time.Duration(0))
+				swap(t, &findAgyDesktopHub, func() (agyDesktopHub, bool) {
 					return agyDesktopHub{Dir: dir, PID: os.Getpid(), HTTPPort: 1}, true
-				}
-				agyDesktopBridgeCommand = func(context.Context, *RuntimeHost, agyDesktopHub, string) (*exec.Cmd, error) {
+				})
+				swap(t, &agyDesktopBridgeCommand, func(context.Context, *RuntimeHost, agyDesktopHub, string) (*exec.Cmd, error) {
 					gate.hold()
 					return nil, errors.New("test stop")
-				}
-				t.Cleanup(func() {
-					gate.releaseAll()
-					agyDesktopBridgePlatform = oldPlatform
-					agyDesktopBridgeStartSettle = oldSettle
-					findAgyDesktopHub = oldFind
-					agyDesktopBridgeCommand = oldCmd
 				})
+				t.Cleanup(gate.releaseAll)
 				return testRuntimeHost(t, "test", filepath.Join(t.TempDir(), "runtime.sock"))
 			},
-			start: func(rh *RuntimeHost) { rh.setAgyDesktopBridge(true) },
-			stop:  func(rh *RuntimeHost) { rh.setAgyDesktopBridge(false) },
-			cancelCleared: func(rh *RuntimeHost) bool {
-				rh.agyDesktop.mu.Lock()
-				defer rh.agyDesktop.mu.Unlock()
-				return rh.agyDesktop.cancel == nil
-			},
+			start:         func(rh *RuntimeHost) { rh.setAgyDesktopBridge(true) },
+			stop:          func(rh *RuntimeHost) { rh.setAgyDesktopBridge(false) },
+			cancelCleared: func(rh *RuntimeHost) bool { return bridgeCancelClear(&rh.agyDesktop().mu, &rh.agyDesktop().cancel) },
 		},
 		{
 			name: "opencode",
 			setup: func(t *testing.T, gate *bridgeGate) *RuntimeHost {
-				oldFind := findOpencodeExecutable
-				oldCmd := opencodeBridgeCommand
-				findOpencodeExecutable = func() string { return "/bin/true" }
-				opencodeBridgeCommand = func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
+				swap(t, &findOpencodeExecutable, func() string { return "/bin/true" })
+				swap(t, &opencodeBridgeCommand, func(context.Context, *RuntimeHost, string, string) (*exec.Cmd, error) {
 					gate.hold()
 					return nil, errors.New("test stop")
-				}
-				t.Cleanup(func() {
-					gate.releaseAll()
-					findOpencodeExecutable = oldFind
-					opencodeBridgeCommand = oldCmd
 				})
+				t.Cleanup(gate.releaseAll)
 				return testRuntimeHost(t, "test", filepath.Join(t.TempDir(), "runtime.sock"))
 			},
-			start: func(rh *RuntimeHost) { rh.setOpencodeBridge(true) },
-			stop:  func(rh *RuntimeHost) { rh.setOpencodeBridge(false) },
-			cancelCleared: func(rh *RuntimeHost) bool {
-				rh.opencode.mu.Lock()
-				defer rh.opencode.mu.Unlock()
-				return rh.opencode.cancel == nil
-			},
+			start:         func(rh *RuntimeHost) { rh.setOpencodeBridge(true) },
+			stop:          func(rh *RuntimeHost) { rh.setOpencodeBridge(false) },
+			cancelCleared: func(rh *RuntimeHost) bool { return bridgeCancelClear(&rh.opencode().mu, &rh.opencode().cancel) },
 		},
 		{
 			name: "paseo",
 			setup: func(t *testing.T, gate *bridgeGate) *RuntimeHost {
-				oldCmd := paseoBridgeCommand
-				paseoBridgeCommand = func(context.Context, *RuntimeHost) (*exec.Cmd, error) {
+				swap(t, &paseoBridgeCommand, func(context.Context, *RuntimeHost) (*exec.Cmd, error) {
 					gate.hold()
 					return nil, errors.New("test stop")
-				}
-				t.Cleanup(func() {
-					gate.releaseAll()
-					paseoBridgeCommand = oldCmd
 				})
+				t.Cleanup(gate.releaseAll)
 				return testRuntimeHost(t, "test", filepath.Join(t.TempDir(), "runtime.sock"))
 			},
-			start: func(rh *RuntimeHost) { rh.setPaseoBridge(true) },
-			stop:  func(rh *RuntimeHost) { rh.stopPaseoBridge("test stop") },
-			cancelCleared: func(rh *RuntimeHost) bool {
-				rh.paseo.mu.Lock()
-				defer rh.paseo.mu.Unlock()
-				return rh.paseo.cancel == nil
-			},
+			start:         func(rh *RuntimeHost) { rh.setPaseoBridge(true) },
+			stop:          func(rh *RuntimeHost) { rh.stopPaseoBridge("test stop") },
+			cancelCleared: func(rh *RuntimeHost) bool { return bridgeCancelClear(&rh.paseo().mu, &rh.paseo().cancel) },
 		},
 		{
 			name: "orca",
 			setup: func(t *testing.T, gate *bridgeGate) *RuntimeHost {
-				oldClient := orcaClient
 				missing := filepath.Join(t.TempDir(), "missing-orca-meta.json")
-				orcaClient = func() *orcart.Client {
+				swap(t, &orcaClient, func() *orcart.Client {
 					gate.hold()
 					return &orcart.Client{MetaPath: missing}
-				}
-				t.Cleanup(func() {
-					gate.releaseAll()
-					orcaClient = oldClient
 				})
+				t.Cleanup(gate.releaseAll)
 				return testRuntimeHost(t, "test", filepath.Join(t.TempDir(), "runtime.sock"))
 			},
-			start: func(rh *RuntimeHost) { rh.setOrcaBridge(true) },
-			stop:  func(rh *RuntimeHost) { rh.stopOrcaBridge("test stop") },
-			cancelCleared: func(rh *RuntimeHost) bool {
-				rh.orca.mu.Lock()
-				defer rh.orca.mu.Unlock()
-				return rh.orca.cancel == nil
-			},
+			start:         func(rh *RuntimeHost) { rh.setOrcaBridge(true) },
+			stop:          func(rh *RuntimeHost) { rh.stopOrcaBridge("test stop") },
+			cancelCleared: func(rh *RuntimeHost) bool { return bridgeCancelClear(&rh.orca().mu, &rh.orca().cancel) },
 		},
 		{
 			name: "cindy",
@@ -415,24 +367,16 @@ func TestBridgeLifecycleConcurrentStopAndToggle(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(home, "host-endpoint.json"), epBytes, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				oldBin := cindyBin
-				cindyBin = func() string {
+				swap(t, &cindyBin, func() string {
 					gate.hold()
 					return ""
-				}
-				t.Cleanup(func() {
-					gate.releaseAll()
-					cindyBin = oldBin
 				})
+				t.Cleanup(gate.releaseAll)
 				return testRuntimeHost(t, "test", filepath.Join(t.TempDir(), "runtime.sock"))
 			},
-			start: func(rh *RuntimeHost) { rh.setCindyBridge(true) },
-			stop:  func(rh *RuntimeHost) { rh.stopCindyBridge("test stop") },
-			cancelCleared: func(rh *RuntimeHost) bool {
-				rh.cindy.mu.Lock()
-				defer rh.cindy.mu.Unlock()
-				return rh.cindy.cancel == nil
-			},
+			start:         func(rh *RuntimeHost) { rh.setCindyBridge(true) },
+			stop:          func(rh *RuntimeHost) { rh.stopCindyBridge("test stop") },
+			cancelCleared: func(rh *RuntimeHost) bool { return bridgeCancelClear(&rh.cindy().mu, &rh.cindy().cancel) },
 		},
 		{
 			name: "t3code",
@@ -452,26 +396,17 @@ func TestBridgeLifecycleConcurrentStopAndToggle(t *testing.T) {
 				if err := os.WriteFile(filepath.Join(userDir, "server-runtime.json"), stateBytes, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				oldAlive := t3code.Alive
-				oldRun := t3code.Run
-				t3code.Alive = func(int) bool { return true }
-				t3code.Run = func(context.Context, string, ...string) ([]byte, error) {
+				swap(t, &t3code.Alive, func(int) bool { return true })
+				swap(t, &t3code.Run, func(context.Context, string, ...string) ([]byte, error) {
 					gate.hold()
 					return nil, errors.New("test stop")
-				}
-				t.Cleanup(func() {
-					gate.releaseAll()
-					t3code.Alive, t3code.Run = oldAlive, oldRun
 				})
+				t.Cleanup(gate.releaseAll)
 				return testRuntimeHost(t, "test", filepath.Join(t.TempDir(), "runtime.sock"))
 			},
-			start: func(rh *RuntimeHost) { rh.setT3CodeBridge(true) },
-			stop:  func(rh *RuntimeHost) { rh.stopT3CodeBridge("test stop") },
-			cancelCleared: func(rh *RuntimeHost) bool {
-				rh.t3code.mu.Lock()
-				defer rh.t3code.mu.Unlock()
-				return rh.t3code.cancel == nil
-			},
+			start:         func(rh *RuntimeHost) { rh.setT3CodeBridge(true) },
+			stop:          func(rh *RuntimeHost) { rh.stopT3CodeBridge("test stop") },
+			cancelCleared: func(rh *RuntimeHost) bool { return bridgeCancelClear(&rh.t3code().mu, &rh.t3code().cancel) },
 		},
 	}
 

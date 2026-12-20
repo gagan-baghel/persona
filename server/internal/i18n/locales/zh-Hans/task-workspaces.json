@@ -1,4 +1,10 @@
 {
   "local_objects_missing": "本地仓库缺少此提交所需的 Git 对象。请从可信的远端补齐缺失对象，或使用完整克隆后重试。",
+  "local_objects_missing_partial_filter": "部分克隆（{mode}）缺少 {ref} 所需的本地对象（自动准备离线执行，非仓库损坏）。一次性批量补齐：{hydrate_cmd}；后续如需完整拉取：{unset_cmd}；完成后重试。",
+  "local_objects_missing_partial": "部分克隆（{mode}）缺少 {ref} 所需的本地对象（自动准备离线执行，非仓库损坏）。一次性批量补齐：{hydrate_cmd}；完成后重试。",
+  "local_objects_missing_partial_manual_filter": "位于 {repo} 的部分克隆（{mode}）缺少 {ref} 所需的本地对象（自动准备离线执行，非仓库损坏）。请从 promisor 远端批量补齐该提交缺失的对象；后续如需完整拉取：{unset_cmd}；完成后重试。",
+  "local_objects_missing_partial_manual": "位于 {repo} 的部分克隆（{mode}）缺少 {ref} 所需的本地对象（自动准备离线执行，非仓库损坏）。请从 promisor 远端批量补齐该提交缺失的对象，完成后重试。",
+  "local_objects_missing_corrupt": "本地仓库缺少 {ref} 所需的 Git 对象（未配置 partialclonefilter/promisor，本地对象库可能损坏或不完整）。请运行 git -C {repo} fsck 检查，从可信远端修复或重新完整克隆后重试。",
+  "local_objects_missing_target_commit": "目标提交",
   "invalid": "工作区暂时无法准备，请检查其状态和可用的恢复操作。"
 }

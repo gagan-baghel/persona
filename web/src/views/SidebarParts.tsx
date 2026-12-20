@@ -16,7 +16,7 @@ import { useHiddenNavPages, useSyncedSidebarVisibility } from "../lib/sidebar-di
 import { useStartPageCheck } from "../lib/start-page";
 import { useExtensionSlot } from "../lib/extension-slots";
 import type { UIPlace } from "../lib/extension-ui-slots";
-import { toneOf } from "../lib/extension-ui-presentation";
+import { toneOf } from "../lib/extension-tone";
 import { colorOf, hue, type UIColor } from "../lib/extension-ui-colors";
 import { BUILTIN_PAGE_COLORS, useSidebarIconMode } from "../lib/sidebar-icons";
 import { BADGE_TONE, navIcon, pageRoute } from "./extensions/ExtensionSlots";
@@ -32,7 +32,7 @@ import { connPhase } from "../lib/connection";
 import { useStarredCount } from "../lib/starred-summary";
 import { useArtifactsEnabled } from "../lib/artifacts-availability";
 import { useReviewsUnread } from "../sharing/review-unread";
-import { useWorkspaceBoardSetting } from "../lib/workspace-board-setting";
+import { useWorkspaceBoardSetting } from "../lib/workspace-board-read";
 import type { Session } from "../lib/types";
 import { EASE, type MenuItem } from "../ui/atoms";
 import { agentsFoldAction, setAgentsFolded, sidebarScrollHeld, type SidebarLocateRequest } from "../lib/sidebar-api";
@@ -199,7 +199,7 @@ export function buildSidebarPages({
 }
 
 /** The sidebar's pages ("Overview" … "Settings", the extensions' pages) and the connection, shared by the sidebar and its rail. */
-export function useNavPages() {
+export function useNavPages(readInboxBadge = true) {
   const phase = connPhase(useStore((s) => s.conn), useStore((s) => s.link));
   // the counts on the pages are the current assistant's (docs/assistant/managers.md "Clients"); the other assistants' are in
   // the switcher at the sidebar's head. Numbers, not the computers: a push of a computer's load or memory leaves them
@@ -214,7 +214,7 @@ export function useNavPages() {
   const legacyNeeds = useOwnerNeeds(layout !== null && !todoBoard);
   const todosBadge = todoBoard?.counts.needs_you ?? legacyNeeds.size;
   const counts = useScopedCounts();
-  const inbox = useInboxBadge();
+  const inbox = useInboxBadge(readInboxBadge);
   const slotManager = useChosenManager() ?? undefined;
   const shown = useShownManager();
   const extensionPages = useExtensionSlot("nav_page", slotManager);
@@ -374,7 +374,17 @@ function glideStore() {
 
 function GlideHighlight({ box }: { box: ReturnType<typeof glideStore> }) {
   const { at, on, snap } = useSyncExternalStore(box.subscribe, box.get, box.get);
-  return <span aria-hidden data-glide className="pointer-events-none absolute rounded-row bg-hover" style={glideStyle(at, on, EASE, snap)} />;
+  return (
+    <span
+      aria-hidden
+      data-glide
+      className="pointer-events-none absolute rounded-row bg-hover"
+      style={glideStyle(at, on, EASE, snap)}
+      onTransitionEnd={(e) => {
+        if (e.propertyName === "opacity") box.set((b) => (!b.on && b.at ? { at: null, on: false } : b));
+      }}
+    />
+  );
 }
 
 /** Shared gliding highlight + row registration + scroll-to-row coordination for both Sidebar and SidebarDerived.
@@ -431,7 +441,8 @@ export function useSidebarGlide(
       next = glideBox(el.getBoundingClientRect(), clips, host.getBoundingClientRect(), host.scrollTop);
     }
     // only a real move updates; snap into position when revealing from hidden instead of sliding from a stale row
-    box.set((b) => (next ? (b.on && sameBox(b.at, next) ? b : { at: next, on: true, snap: !b.on }) : b.on ? { at: b.at, on: false } : b));
+    // clear stale horizontal bounds once hidden so narrowing the sidebar never leaves an invisible wide box behind
+    box.set((b) => (next ? (b.on && sameBox(b.at, next) ? b : { at: next, on: true, snap: !b.on }) : b.on ? { at: b.at, on: false } : b.at ? { at: null, on: false } : b));
   };
 
   const tryReveal = useRef(() => {});

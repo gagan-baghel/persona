@@ -2,3 +2,8 @@
 # Declaration_file capability consumer_file_A consumer_file_B (repository-relative paths).
 # Each consumer is a production call or the declaring manifest under server/extensions/<id>
 # or server/internal/modules/<id>. The root manifest supplies the domain ID.
+schema/extension/manifest.schema.json Contributes.outbound server/extensions/outbound-style/manifest.json server/extensions/proposal-brief/manifest.json
+schema/extension/outbound.schema.json rpc:hub.outbound.observe server/extensions/outbound-style/main.go server/extensions/proposal-brief/main.go
+schema/extension/outbound.schema.json rpc:hub.outbound.prepare server/extensions/outbound-style/main.go server/extensions/proposal-brief/main.go
+sdk/go/ext/tasks.go sdk:ext.HubHTTPClient.ListTasks server/extensions/weekly-review/schedule.go server/internal/modules/voice/hub.go
+sdk/go/ext/personal_todos.go sdk:ext.HubHTTPClient.ListPersonalTodoItems server/extensions/weekly-review/schedule.go server/internal/modules/voice/hub.go

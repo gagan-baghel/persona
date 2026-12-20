@@ -322,14 +322,14 @@ export default function wave30FlagshipE2ETests(): void {
         'conversation': 'demo-main',
         'items': [acceptItem1, acceptItem2]
       };
-      const acceptResp = await repo.call('/api/v1/todos/accept-verifications', 'POST', acceptBody);
+      const acceptResp = await repo.call('/api/v1/tasks/accept-verifications', 'POST', acceptBody);
       expect(Wire.number(acceptResp, 'accepted')).assertEqual(1);
       expect(Wire.number(acceptResp, 'skipped')).assertEqual(1);
       expect(Wire.number(acceptResp, 'failed')).assertEqual(0);
       let nonMainRejected = false;
       try {
         const badBody: Record<string, Object> = { 'conversation': 'demo-recent-review', 'items': [acceptItem1] };
-        await repo.call('/api/v1/todos/accept-verifications', 'POST', badBody);
+        await repo.call('/api/v1/tasks/accept-verifications', 'POST', badBody);
       } catch (err) {
         const failure = err as HttpFailure;
         nonMainRejected = failure.status === 403 && failure.code === 'not_main_conversation';

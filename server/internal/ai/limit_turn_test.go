@@ -64,7 +64,7 @@ func TestAPanicGivesItsSlotBack(t *testing.T) {
 	u := newUpstream(t, ok)
 	tr := &panicking{next: http.DefaultTransport}
 	c := NewWith(Config{BaseURL: u.srv.URL, APIKey: "panic-slot", Model: "m"}, tr)
-	g := gateFor(u.srv.URL, "panic-slot")
+	g := gateForModel(u.srv.URL, "panic-slot", "m")
 
 	tr.armed.Store(true)
 	if !recovering(func() { _ = call(c) }) {
@@ -104,7 +104,7 @@ func TestAPanicInTheRequestFindingOutLetsTheNextFindOut(t *testing.T) {
 	u := newUpstream(t, answer(503, busyBody))
 	tr := &panicking{next: http.DefaultTransport}
 	c := NewWith(Config{BaseURL: u.srv.URL, APIKey: "panic-probe", Model: "m"}, tr)
-	g := gateFor(u.srv.URL, "panic-probe")
+	g := gateForModel(u.srv.URL, "panic-probe", "m")
 	heldGate(t, clk, c)
 	u.set(ok)
 
@@ -166,7 +166,7 @@ func TestRequestsPutOffForWantOfATurnAreInTheLog(t *testing.T) {
 	t.Cleanup(end) // before the server's Close, so a failed test does not hang it
 	c := New(Config{BaseURL: srv.URL, APIKey: "no-turn", Model: "m"})
 	heldGate(t, clk, c)
-	g := gateFor(srv.URL, "no-turn")
+	g := gateForModel(srv.URL, "no-turn", "m")
 
 	long := make(chan error, 1)
 	go func() { long <- callWithin(c, 3*time.Minute) }()

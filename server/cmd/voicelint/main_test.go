@@ -129,6 +129,10 @@ func TestCLIErrorCases(t *testing.T) {
 		{"selftest_and_stdin", []string{"--selftest", "--stdin"}},
 		{"empty_file_flag", []string{"--file", ""}},
 		{"missing_file", []string{"--file", filepath.Join(t.TempDir(), "does-not-exist.txt")}},
+		{"mutually_exclusive_modes", []string{"--prepare-markdown", "--check-ratios"}},
+		{"verify_without_remote", []string{"--verify-readback"}},
+		{"verify_invalid_format", []string{"--verify-readback", "--remote", "x.txt", "--remote-format", "html"}},
+		{"remote_without_verify", []string{"--remote", "x.txt"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -137,5 +141,108 @@ func TestCLIErrorCases(t *testing.T) {
 				t.Fatalf("%s: exit=%d, want 1 (stderr=%q)", tc.name, code, errBuf.String())
 			}
 		})
+	}
+}
+
+func TestCLIPrepareMarkdown(t *testing.T) {
+	// Plain output prints normalized text verbatim (no added trailing newline).
+	var out, errBuf bytes.Buffer
+	code := run([]string{"--prepare-markdown"}, strings.NewReader("Latency 8~9ms and ~100ms ~200ms"), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("without --strict expected exit 0, got %d stderr=%s", code, errBuf.String())
+	}
+	if out.String() != "Latency 8–9ms and ~100ms ~200ms" {
+		t.Fatalf("plain output = %q", out.String())
+	}
+
+	// JSON output + --strict exits 1 when warnings exist.
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"--prepare-markdown", "--json", "--strict"}, strings.NewReader("15722/16570 >= 95% and 8~9ms"), &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("with --strict and warning expected exit 1, got %d", code)
+	}
+	var res cliPrepareMarkdownResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal: %v (raw=%q)", err, out.String())
+	}
+	if !res.Changed || res.TildeRangeFixes != 1 || res.RatioChecked != 1 || len(res.RatioWarnings) != 1 || len(res.WarningCodes) != 1 {
+		t.Fatalf("unexpected json result: %+v", res)
+	}
+
+	// Clean with --strict exits 0.
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"--prepare-markdown", "--strict"}, strings.NewReader("8~9ms"), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("clean --strict expected exit 0, got %d", code)
+	}
+}
+
+func TestCLICheckRatios(t *testing.T) {
+	var out, errBuf bytes.Buffer
+	code := run([]string{"--check-ratios", "--json"}, strings.NewReader("15,722/16,570 >= 95%"), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("without --strict expected exit 0, got %d", code)
+	}
+	var res cliRatioCheckResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if res.Clean || res.CheckedCount != 1 || res.HitCount != 1 {
+		t.Fatalf("unexpected ratio result: %+v", res)
+	}
+
+	out.Reset()
+	code = run([]string{"--check-ratios", "--strict"}, strings.NewReader("15,722/16,570 >= 95%"), &out, &errBuf)
+	if code != 1 || !strings.Contains(out.String(), voicelint.WarningCodeRatioThresholdMismatch) {
+		t.Fatalf("strict output = (code=%d, %q)", code, out.String())
+	}
+
+	out.Reset()
+	code = run([]string{"--check-ratios", "--strict"}, strings.NewReader("19/20 >= 95%"), &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "CLEAN") {
+		t.Fatalf("clean strict output = (code=%d, %q)", code, out.String())
+	}
+}
+
+func TestCLIVerifyReadback(t *testing.T) {
+	dir := t.TempDir()
+	localPath := filepath.Join(dir, "local.md")
+	remoteBad := filepath.Join(dir, "remote_bad.xml")
+	remoteOK := filepath.Join(dir, "remote_ok.xml")
+	if err := os.WriteFile(localPath, []byte("# Title\n\nSee https://example.com/a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(remoteBad, []byte("<p><del>oops</del> https://example.com/a</p>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(remoteOK, []byte("<p>See https://example.com/a</p>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	code := run([]string{"--verify-readback", "--file", localPath, "--remote", remoteBad, "--remote-format", "xml", "--json"}, strings.NewReader(""), &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("without --strict expected exit 0, got %d stderr=%s", code, errBuf.String())
+	}
+	var res cliReadbackResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if res.OK || res.WarningCount < 2 {
+		t.Fatalf("expected >= 2 warnings, got %+v", res)
+	}
+
+	out.Reset()
+	code = run([]string{"--verify-readback", "--file", localPath, "--remote", remoteBad, "--remote-format", "xml", "--strict"}, strings.NewReader(""), &out, &errBuf)
+	if code != 1 {
+		t.Fatalf("with --strict expected exit 1, got %d", code)
+	}
+
+	out.Reset()
+	code = run([]string{"--verify-readback", "--file", localPath, "--remote", remoteOK, "--remote-format", "xml", "--title", "Title", "--strict"}, strings.NewReader(""), &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "OK") {
+		t.Fatalf("matching title --strict = (code=%d, %q, stderr=%q)", code, out.String(), errBuf.String())
 	}
 }

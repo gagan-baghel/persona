@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/managerupdate"
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -129,6 +131,10 @@ func (e *env) runManager(ctx context.Context, build update.Build, dir string) er
 }
 
 func (e *env) runBoundManager(ctx context.Context, build update.Build, dir, hostDataDir string, env []string, out io.Writer) error {
+	// OTLP export when the environment (or the host's hub.json) names a Collector, as the hub's own manager does
+	// (managercli.Assistant), from the process that runs the manager, not a development run's supervisor; the
+	// computers' names are added once its extensions know them (extmgr.Manager.Run).
+	defer telemetry.Start("persona-manager", build.Version, telemetry.HubBlock(hostDataDir), nil, log.Printf).Stop()
 	var watch *binaryWatch
 	supervised, worker := shouldWatchBinary(e.getenv), managerupdate.IsUpdateWorker(dir, build)
 	if (runtime.GOOS == "linux" || runtime.GOOS == "darwin") && build.Channel != update.Docker &&
@@ -225,15 +231,21 @@ func (e *env) runBoundManager(ctx context.Context, build update.Build, dir, host
 			}
 			continue
 		}
-		if !errors.Is(err, bus.ErrRevoked) {
-			return err
-		}
 		id := ""
 		if before != nil {
 			id = before.ID
 		}
-		fmt.Fprint(out, i18n.T(e.l(), "manager-cli.run_token_revoked", i18n.Args{"id": id, "retry": revokedRetry, "directory": shellQuote(dir)}))
-		if err := awaitRestartLang(ctx, e.l(), dir, before, out); err != nil {
+		switch {
+		case errors.Is(err, bus.ErrSuperseded):
+			if err := awaitSupersededStandby(ctx, id, before, managerToken(dir), out); err != nil {
+				return err
+			}
+		case errors.Is(err, bus.ErrRevoked):
+			fmt.Fprint(out, i18n.T(e.l(), "manager-cli.run_token_revoked", i18n.Args{"id": id, "retry": revokedRetry, "directory": shellQuote(dir)}))
+			if err := awaitRestartLang(ctx, e.l(), dir, before, out); err != nil {
+				return err
+			}
+		default:
 			return err
 		}
 		if restart != nil {
@@ -377,14 +389,20 @@ func runBuiltinBound(ctx context.Context, build update.Build, out io.Writer, hom
 		if errors.Is(err, managerconf.ErrNotBound) {
 			return ConfigError{err}
 		}
-		if !errors.Is(err, bus.ErrRevoked) {
-			return err
-		}
-		fmt.Fprintf(out, "assistant: the hub no longer takes the built-in manager's token (bound again, or the hub "+
-			"starts it itself again): not connecting, trying the same token every %s. To bind it again: persona-hub "+
-			"manager-code on the hub's machine, then persona-manager join --builtin <hub address> <code>\n", revokedRetry)
 		c := &assistant.ManagerConfig{ID: assistantwire.AssistantID, Hub: before.Hub, Token: before.Token, Fingerprint: before.Fingerprint}
-		if err := awaitRestartWithLang(ctx, l, c, builtinToken(home), out); err != nil {
+		switch {
+		case errors.Is(err, bus.ErrSuperseded):
+			if err := awaitSupersededStandby(ctx, assistantwire.AssistantID, c, builtinToken(home), out); err != nil {
+				return err
+			}
+		case errors.Is(err, bus.ErrRevoked):
+			fmt.Fprintf(out, "assistant: the hub no longer takes the built-in manager's token (bound again, or the hub "+
+				"starts it itself again): not connecting, trying the same token every %s. To bind it again: persona-hub "+
+				"manager-code on the hub's machine, then persona-manager join --builtin <hub address> <code>\n", revokedRetry)
+			if err := awaitRestartWithLang(ctx, l, c, builtinToken(home), out); err != nil {
+				return err
+			}
+		default:
 			return err
 		}
 		if restart != nil {

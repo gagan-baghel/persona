@@ -41,11 +41,18 @@ vi.mock("../lib/hubs", async (original) => {
       mocks.hubListeners.add(fn);
       return () => { mocks.hubListeners.delete(fn); };
     },
+    switchURL: (target: string, list: SavedHub[]) => mocks.switchURL(target, list),
+  };
+});
+
+vi.mock("../lib/hubs-manage", async (original) => {
+  const real = await original<typeof import("../lib/hubs-manage")>();
+  return {
+    ...real,
     addHub: (url: string, label?: string) => mocks.addHub(url, label),
     renameHub: (url: string, label: string) => mocks.renameHub(url, label),
     removeHub: (url: string) => mocks.removeHub(url),
     restoreHub: (hub: SavedHub, index: number) => mocks.restoreHub(hub, index),
-    switchURL: (target: string, list: SavedHub[]) => mocks.switchURL(target, list),
   };
 });
 

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -179,8 +180,7 @@ func (s *Service) inboxTodoRoutes() {
 			apierr.Write(w, http.StatusForbidden, i18n.ErrEnglish("inbox-errors.todo_read_only"))
 			return
 		}
-		if err := s.ensureTodosLoaded(r.Context()); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(r.Context(), w) {
 			return
 		}
 		var in struct {
@@ -211,12 +211,13 @@ func (s *Service) inboxTodoRoutes() {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		out, err := s.addInboxTodos(r.Context(), in.Items, plan, fields, time.Now())
-		if err != nil {
-			apierr.Write(w, http.StatusInternalServerError, err)
-			return
-		}
-		apierr.WriteJSON(w, out)
+		inboxcontext.ServeBulk(inboxVisGate(s), w, r, false, in.Items,
+			func(t inboxTodoTarget) string { return t.ID },
+			func(ctx context.Context, kept []inboxTodoTarget) (inboxTodoReply, error) {
+				return s.addInboxTodos(ctx, kept, plan, fields, time.Now())
+			}, func(out *inboxTodoReply, hidden []string, ord map[string]int) {
+				appendMissingSkips(&out.Skipped, hidden, ord)
+			})
 	})
 	s.handle("POST /api/v1/inbox/todo/undo", func(w http.ResponseWriter, r *http.Request) {
 		if !s.inboxUp(w, r) {
@@ -226,8 +227,7 @@ func (s *Service) inboxTodoRoutes() {
 			apierr.Write(w, http.StatusForbidden, i18n.ErrEnglish("inbox-errors.todo_read_only"))
 			return
 		}
-		if err := s.ensureTodosLoaded(r.Context()); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(r.Context(), w) {
 			return
 		}
 		var in inboxTodoUndo
@@ -239,7 +239,13 @@ func (s *Service) inboxTodoRoutes() {
 			apierr.Write(w, http.StatusRequestEntityTooLarge, errBulkTooMany)
 			return
 		}
-		apierr.WriteJSON(w, s.undoInboxTodos(r.Context(), in.Items, time.Now()))
+		inboxcontext.ServeBulk(inboxVisGate(s), w, r, false, in.Items,
+			func(t inboxTodoUndoItem) string { return t.ID },
+			func(ctx context.Context, kept []inboxTodoUndoItem) (inboxBulkResult, error) {
+				return s.undoInboxTodos(ctx, kept, time.Now()), nil
+			}, func(out *inboxBulkResult, hidden []string, ord map[string]int) {
+				appendMissingSkips(&out.Skipped, hidden, ord)
+			})
 	})
 }
 

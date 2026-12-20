@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -90,7 +90,7 @@ func asksForInput(ix proto.Interaction) bool {
 	return false
 }
 
-// delegatedAsk is a question the assistant answered (or is deciding on) for the user: its text as delegateText has it,
+// delegatedAsk is a question the assistant answered (or is deciding on) for the user: its text as cardpolicy.AskText has it,
 // when, and the interaction it was (empty for one read back from the events).
 type delegatedAsk struct {
 	text string
@@ -102,53 +102,14 @@ type delegatedAsk struct {
 // agent again.
 const delegateRepeatFor = 24 * time.Hour
 
-// delegateText is what ix asks, for telling the same question again apart: its questions' words, without spaces,
-// punctuation or case.
-func delegateText(ix proto.Interaction) string {
-	var b strings.Builder
-	for _, q := range ix.Questions {
-		for _, r := range strings.ToLower(q.Question) {
-			if unicode.IsLetter(r) || unicode.IsDigit(r) {
-				b.WriteRune(r)
-			}
-		}
-	}
-	return b.String()
-}
-
-// sameAsk: a and b (delegateText's) ask the same thing, word for word or nearly (an agent saying its line again
-// rewords a little: "wait for the runner + release", "wait for the runner and release").
-func sameAsk(a, b string) bool {
-	if a == b {
-		return true
-	}
-	pairs := func(s string) map[[2]rune]int {
-		r := []rune(s)
-		out := map[[2]rune]int{}
-		for i := 0; i+1 < len(r); i++ {
-			out[[2]rune{r[i], r[i+1]}]++
-		}
-		return out
-	}
-	pa, pb := pairs(a), pairs(b)
-	na, nb, both := 0, 0, 0
-	for k, n := range pa {
-		na += n
-		both += min(n, pb[k])
-	}
-	for _, n := range pb {
-		nb += n
-	}
-	return na+nb > 0 && float64(2*both)/float64(na+nb) >= 0.8
-}
-
 // claimDelegate: unless the assistant answered (or is deciding on) the same question of ix's agent within
 // delegateRepeatFor, notes ix as the assistant's, in the same lock as the check, so two of the same question never both
 // go to it. It does not answer one again: the agent asking once more means the answer did not settle it, and the user
-// should see it. forget takes the note back.
+// should see it. forget takes the note back. routeAsk keeps the same record for a statement work card its supervisor
+// gets, so the same statement again goes to the owner; the same card announced again is no repeat.
 func (s *Service) claimDelegate(ctx context.Context, ix proto.Interaction) (forget func(), ok bool) {
 	s.loadDelegated(ctx)
-	text := delegateText(ix)
+	text := cardpolicy.AskText(ix.Questions)
 	if text == "" {
 		return func() {}, true
 	}
@@ -158,7 +119,7 @@ func (s *Service) claimDelegate(ctx context.Context, ix proto.Interaction) (forg
 	s.work.mu.Lock()
 	defer s.work.mu.Unlock()
 	for _, o := range s.work.delegated[k] {
-		if o.at.After(cutoff) && sameAsk(o.text, text) {
+		if o.at.After(cutoff) && o.id != ix.ID && cardpolicy.SameAsk(o.text, text) {
 			return nil, false
 		}
 	}
@@ -178,8 +139,8 @@ func (s *Service) claimDelegate(ctx context.Context, ix proto.Interaction) (forg
 
 // rememberDelegated keeps the answer the assistant gave for ix (claimDelegate's) in the events, so a restart keeps it.
 func (s *Service) rememberDelegated(ix proto.Interaction) {
-	if text := delegateText(ix); text != "" {
-		s.workEvent(ix.MachineID, ix.SessionID, "delegated", map[string]any{"text": text})
+	if text := cardpolicy.AskText(ix.Questions); text != "" {
+		s.workEvent(ix.MachineID, ix.SessionID, "delegated", map[string]any{"text": text, "id": ix.ID}) // the id: the same card announced again after a restart is no repeat
 	}
 }
 
@@ -227,7 +188,8 @@ func (s *Service) loadDelegated(ctx context.Context) {
 	s.work.mu.Unlock()
 	for _, e := range events {
 		if text, _ := e.Detail["text"].(string); e.Kind == "delegated" && text != "" {
-			s.addDelegated([2]string{e.MachineID, e.SessionID}, delegatedAsk{text: text, at: e.At})
+			id, _ := e.Detail["id"].(string)
+			s.addDelegated([2]string{e.MachineID, e.SessionID}, delegatedAsk{text: text, at: e.At, id: id})
 		}
 	}
 }

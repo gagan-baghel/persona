@@ -23,11 +23,7 @@ func TestTodoRepositoryBrowserHarness(t *testing.T) {
 	if os.Getenv("TODO_REPOSITORY_QA") != "1" {
 		t.Skip("opt-in isolated browser fixture")
 	}
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	s, _ := repositoryService(t, database)
 	for _, raw := range []string{`{"url":"https://github.com/example/web","name":"Example Web"}`, `{"url":"https://gitlab.example.com/example/subgroup/api","provider":"gitlab","name":"Example API"}`} {
 		var in repositoryInput

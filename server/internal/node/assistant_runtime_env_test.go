@@ -800,9 +800,9 @@ func TestRuntimeAssistantEnvironmentPersistentWorkerCloseAndResume(t *testing.T)
 	}
 
 	// 5. Overlapping different-instance preemption (external agy taking over from built-in agy) revokes the preempted instance's URLs.
-	n.runtimeHost.agy.mu.Lock()
-	n.runtimeHost.agy.instance = "agy-inst-2"
-	n.runtimeHost.agy.mu.Unlock()
+	n.runtimeHost.agy().mu.Lock()
+	n.runtimeHost.agy().instance = "agy-inst-2"
+	n.runtimeHost.agy().mu.Unlock()
 	workerMu.Lock()
 	workerEnv = nil
 	workerMu.Unlock()
@@ -857,7 +857,7 @@ func TestRuntimeAssistantEnvironmentDisconnectBetweenHubConnectionsReleasesKeepe
 	}
 
 	n, hub := runtimeNodeOn(t, shared)
-	n.keeper = keeper
+	n.keeperState = keeper
 	t.Cleanup(func() { n.gates().close() })
 	assistantHub(hub)
 	_ = prepareRuntimeAssistantEnvironment(t, n, true)

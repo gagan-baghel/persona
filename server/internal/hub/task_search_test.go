@@ -15,9 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// The Task list's search (#24893): each manager's roster entry says whether its list takes `q`, the hello lists
-// tasks_search_v1 only while every connected manager's does, a merged read passes `q` on to each as it came, and a
-// search a manager it would ask cannot serve is refused rather than answered half searched.
+// The Task list's search (#24893) and rounds (#34745): a roster entry advertises each manager's own support and the hello lists a feature only while every connected manager serves it; a merged read passes `q` through.
 func TestCoreTaskSearchNeedsEveryManager(t *testing.T) {
 	h := newTestHub(t)
 	h.bus.idents = newMemManagerStore()
@@ -55,12 +53,15 @@ func TestCoreTaskSearchNeedsEveryManager(t *testing.T) {
 			return assistantwire.HTTPResponse{Status: http.StatusOK, Body: body}, err
 		}
 	}
-	connect := func(id, token, epoch string, search bool) {
+	connect := func(id, token, epoch string, search, rounds bool) {
 		t.Helper()
 		r := dialRawBusWith(t, srv, token, answer(id))
-		caps := []string{assistantwire.CapabilityConfigOwn, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskReadRoutes}
+		caps := []string{assistantwire.CapabilityConfigOwn, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskReadRoutes, assistantwire.CapabilityTaskWriteRoutes}
 		if search {
 			caps = append(caps, assistantwire.CapabilityTaskSearch)
+		}
+		if rounds {
+			caps = append(caps, assistantwire.CapabilityTaskRounds, assistantwire.CapabilityTaskWriteAckV2)
 		}
 		if err := r.call(assistantwire.MethodHello, map[string]any{"id": id, "capabilities": caps}, nil); err != nil {
 			t.Fatal(err)
@@ -81,14 +82,37 @@ func TestCoreTaskSearchNeedsEveryManager(t *testing.T) {
 		}
 		return out
 	}
+	// roundsRoster reads GET /api/v1/managers as raw maps so an omitempty'd false is distinct from an explicit one.
+	roundsRoster := func() []map[string]any {
+		t.Helper()
+		var envelope struct {
+			Managers []map[string]any `json:"managers"`
+		}
+		raw := taskHTTP(t, mux, http.MethodGet, "/api/v1/managers", h.cfg.Token, "", "", "", http.StatusOK)
+		if err := json.Unmarshal([]byte(raw), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		return envelope.Managers
+	}
 
-	connect(personal, personalToken, "personal", true)
-	connect(team, teamToken, "older", false)
+	connect(personal, personalToken, "personal", true, true)
+	connect(team, teamToken, "older", false, false)
 	if got := searching(); !got[personal] || got[team] {
 		t.Fatalf("roster search flags %v, want only %s", got, personal)
 	}
-	if slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskSearch) {
-		t.Fatal("tasks_search_v1 listed while a connected manager does not search")
+	for _, m := range roundsRoster() {
+		upgraded := m["id"] == personal
+		for _, key := range []string{"tasks_rounds_v1", "tasks_write_ack_v2"} {
+			_, present := m[key]
+			if present != upgraded || (upgraded && m[key] != true) {
+				t.Fatalf("roster %v: %s present=%v value=%v, want upgraded=%v", m, key, present, m[key], upgraded)
+			}
+		}
+	}
+	if slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskSearch) ||
+		slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskRounds) ||
+		slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskWriteAckV2) {
+		t.Fatal("a fleet feature was listed while a connected manager lacks it")
 	}
 	for _, manager := range []string{"", team} {
 		out := taskHTTP(t, mux, http.MethodGet, "/api/v1/tasks?q=release", h.cfg.Token, manager, "", "", http.StatusConflict)
@@ -110,12 +134,12 @@ func TestCoreTaskSearchNeedsEveryManager(t *testing.T) {
 	}
 	clear(asked)
 	mu.Unlock()
-	connect(team, teamToken, "newer", true)
+	connect(team, teamToken, "newer", true, true)
 	if got := searching(); !got[personal] || !got[team] {
 		t.Fatalf("roster search flags %v, want both", got)
 	}
-	if !slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskSearch) {
-		t.Fatal("tasks_search_v1 missing with every manager searching")
+	if !slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskSearch) || !slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskRounds) || !slices.Contains(h.taskContractsFeatures(), assistantwire.CapabilityTaskWriteAckV2) {
+		t.Fatal("tasks_search_v1/tasks_rounds_v1/tasks_write_ack_v2 missing with every manager capable")
 	}
 	taskHTTP(t, mux, http.MethodGet, "/api/v1/tasks?filter=closed&q=Release+notes", h.cfg.Token, "", "", "", http.StatusOK)
 	mu.Lock()

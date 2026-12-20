@@ -425,7 +425,7 @@ func TestSetModelHonorsContextCancel(t *testing.T) {
 
 		errCh := make(chan error, 1)
 		go func() {
-			errCh <- n.setModel(ctx, sidA, "opus")
+			errCh <- n.setModel(ctx, sidA, "opus", nil)
 		}()
 
 		waitFor(t, "prompt typed before poll wait", func() bool {
@@ -492,7 +492,7 @@ func TestSetModelHonorsContextCancel(t *testing.T) {
 			return herdrFail{Code: "read_failed", Message: "read interrupted"}
 		})
 
-		err := n.setModel(ctx, sidA, "opus")
+		err := n.setModel(ctx, sidA, "opus", nil)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("err = %v, want context.Canceled", err)
 		}
@@ -510,17 +510,17 @@ func TestCCPluginSetSettingsHonorsContextCancel(t *testing.T) {
 	t.Cleanup(func() { ccPluginPickupWait = oldPick })
 
 	writeOutsideClaude(t, home, sidA, "claude-desktop", "idle", nil, nil)
-	n.ccPlugins.mu.Lock()
-	if n.ccPlugins.sessions == nil {
-		n.ccPlugins.sessions = map[string]*ccPluginSession{}
+	n.ccPlugins.Mu.Lock()
+	if n.ccPlugins.Sessions == nil {
+		n.ccPlugins.Sessions = map[string]*ccPluginSession{}
 	}
-	n.ccPlugins.sessions[sidA] = &ccPluginSession{
-		pid:  os.Getpid(),
-		caps: ccPluginCaps{settings: true},
-		seen: time.Now(),
-		acks: map[string]chan ccPluginAck{},
+	n.ccPlugins.Sessions[sidA] = &ccPluginSession{
+		Pid:  os.Getpid(),
+		Caps: ccPluginCaps{Settings: true},
+		Seen: time.Now(),
+		Acks: map[string]chan ccPluginAck{},
 	}
-	n.ccPlugins.mu.Unlock()
+	n.ccPlugins.Mu.Unlock()
 
 	t.Run("already canceled context does not queue settings", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -529,9 +529,9 @@ func TestCCPluginSetSettingsHonorsContextCancel(t *testing.T) {
 		if !handled || !errors.Is(err, context.Canceled) {
 			t.Fatalf("ccPluginSetSettings = (%v, %v), want (true, context.Canceled)", handled, err)
 		}
-		n.ccPlugins.mu.Lock()
-		_, queued := n.ccPlugins.queued[sidA]
-		n.ccPlugins.mu.Unlock()
+		n.ccPlugins.Mu.Lock()
+		_, queued := n.ccPlugins.Queued[sidA]
+		n.ccPlugins.Mu.Unlock()
 		if queued {
 			t.Fatal("canceled ccPluginSetSettings queued settings for later delivery")
 		}
@@ -552,10 +552,10 @@ func TestCCPluginSetSettingsHonorsContextCancel(t *testing.T) {
 		}()
 
 		waitFor(t, "ccPluginSetSettings entered handOver", func() bool {
-			n.ccPlugins.mu.Lock()
-			defer n.ccPlugins.mu.Unlock()
-			s := n.ccPlugins.sessions[sidA]
-			return s != nil && len(s.acks) > 0
+			n.ccPlugins.Mu.Lock()
+			defer n.ccPlugins.Mu.Unlock()
+			s := n.ccPlugins.Sessions[sidA]
+			return s != nil && len(s.Acks) > 0
 		})
 		cancel()
 
@@ -563,9 +563,9 @@ func TestCCPluginSetSettingsHonorsContextCancel(t *testing.T) {
 		if !res.handled || !errors.Is(res.err, context.Canceled) {
 			t.Fatalf("ccPluginSetSettings = (%v, %v), want (true, context.Canceled)", res.handled, res.err)
 		}
-		n.ccPlugins.mu.Lock()
-		_, queued := n.ccPlugins.queued[sidA]
-		n.ccPlugins.mu.Unlock()
+		n.ccPlugins.Mu.Lock()
+		_, queued := n.ccPlugins.Queued[sidA]
+		n.ccPlugins.Mu.Unlock()
 		if queued {
 			t.Fatal("canceled handOver queued settings for later delivery")
 		}
@@ -578,28 +578,28 @@ func TestSetModelAndModesRefusesPluginDuringSwitch(t *testing.T) {
 	shortPluginWaits(t)
 
 	writeOutsideClaude(t, home, sidA, "claude-desktop", "idle", nil, nil)
-	n.ccPlugins.mu.Lock()
-	if n.ccPlugins.sessions == nil {
-		n.ccPlugins.sessions = map[string]*ccPluginSession{}
+	n.ccPlugins.Mu.Lock()
+	if n.ccPlugins.Sessions == nil {
+		n.ccPlugins.Sessions = map[string]*ccPluginSession{}
 	}
-	n.ccPlugins.sessions[sidA] = &ccPluginSession{
-		pid:  os.Getpid(),
-		caps: ccPluginCaps{settings: true},
-		seen: time.Now(),
-		acks: map[string]chan ccPluginAck{},
+	n.ccPlugins.Sessions[sidA] = &ccPluginSession{
+		Pid:  os.Getpid(),
+		Caps: ccPluginCaps{Settings: true},
+		Seen: time.Now(),
+		Acks: map[string]chan ccPluginAck{},
 	}
-	n.ccPlugins.mu.Unlock()
+	n.ccPlugins.Mu.Unlock()
 
 	done := n.markSwitching(sidA)
 	defer done()
 
-	_, _, _, err := n.setModelAndModes(context.Background(), sidA, "opus", "", "high", false)
+	_, _, _, err := n.setModelAndModes(context.Background(), sidA, "opus", "", "high", false, nil)
 	if code, _ := refusalOf(t, err); code != proto.CodeSwitchUnderWay {
 		t.Fatalf("setModelAndModes during switch err = %v (code %q), want %s", err, code, proto.CodeSwitchUnderWay)
 	}
-	n.ccPlugins.mu.Lock()
-	_, queued := n.ccPlugins.queued[sidA]
-	n.ccPlugins.mu.Unlock()
+	n.ccPlugins.Mu.Lock()
+	_, queued := n.ccPlugins.Queued[sidA]
+	n.ccPlugins.Mu.Unlock()
 	if queued {
 		t.Fatal("plugin settings were queued while session was switching launchers")
 	}

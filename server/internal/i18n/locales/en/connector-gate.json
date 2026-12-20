@@ -1,3 +1,4 @@
 {
-  "batch_notice": "Allowing this also covers further {action} writes to “{resource}” in this conversation for the next {minutes} minutes (at most {most}). They can be undone. Sending, paying, deleting and credentials are always asked one by one."
+  "batch_notice": "Allowing this also covers further {action} writes to “{resource}” in this conversation for the next {minutes} minutes (at most {most}). They can be undone. Sending, paying, deleting and credentials are always asked one by one.",
+  "same_source_reply": "This turn's final reply is posted back to this same Feishu chat automatically, as you. Write the answer as your final reply and do not call larkx_send or larkx_send_dm to this conversation again; otherwise the recipient gets it twice and another phone approval is needed. Use a send tool only for a different chat or person."
 }

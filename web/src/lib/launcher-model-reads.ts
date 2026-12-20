@@ -6,6 +6,7 @@
 // lib/launcher-models.ts re-exports what it exported before; the wire types stay there.
 import { MANAGER_HEADER } from "./manager-choice";
 import { api, ApiError, enc, pastHub } from "./api";
+import { ingestLauncherDrivers } from "./driver-store";
 import { modelDisplayName, withoutContextQualifier } from "./model-display";
 import type { AgentModel, LauncherModels, MachineLaunchers } from "./launcher-models";
 
@@ -26,7 +27,10 @@ export function machineLaunchers(mid: string, opts: { purpose?: string; host?: s
   if (opts.purpose) query.set("purpose", opts.purpose);
   if (opts.host) query.set("host", opts.host);
   const q = query.size ? `?${query}` : "";
-  return api<MachineLaunchers>(`/machines/${enc(mid)}/launchers${q}`, { signal: opts.signal, headers: opts.manager ? { [MANAGER_HEADER]: opts.manager } : undefined });
+  return api<MachineLaunchers>(`/machines/${enc(mid)}/launchers${q}`, { signal: opts.signal, headers: opts.manager ? { [MANAGER_HEADER]: opts.manager } : undefined }).then((r) => {
+    ingestLauncherDrivers(mid, r.launchers);
+    return r;
+  });
 }
 
 // The hub gives a model list 70 s (assistant/models/models_launchers.go): the node may have to start the CLI to ask its /model.

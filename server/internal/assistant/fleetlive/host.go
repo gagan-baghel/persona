@@ -30,9 +30,8 @@ type Host interface {
 	// Computers is the manager's own connections to the computers: they take Persona Link's summary and give the
 	// usage the island's numbers come from; nil when the manager has none.
 	Computers() ports.Devices
-	// DecoratedInto is machine's sessions as its node lists them, decorated as the apps get them, with the rows copied
-	// into buf's array instead of a new one; a machine whose list cannot be read is left out of the round.
-	DecoratedInto(machine string, buf []proto.Session) []proto.Session
+	// ReadRound takes one view of to-do ownership for all session lists and visible cards in this round.
+	ReadRound() RoundReader
 	// FleetMachines are the machines the fleet publishes and shows, in their order.
 	FleetMachines() []Machine
 	// FleetOn is whether the manager carries the machines (its process has the devices; unit tests without them have
@@ -61,6 +60,13 @@ type Host interface {
 	// TurnStarts says when the turn in progress of a "machine/session" started (zero: unknown), from one look at the
 	// fleet's turns for a whole round.
 	TurnStarts() func(key string) time.Time
+}
+
+// RoundReader reads a round's rows and visible cards. The caller must start a new read each round,
+// even when reusing the previous round's row buffers.
+type RoundReader interface {
+	// DecoratedInto copies machine's decorated sessions into buf's array. An unreadable list is left out of the round.
+	DecoratedInto(machine string, buf []proto.Session) []proto.Session
 	// VisiblePendingCards are the pending cards as the apps see them (not the authoritative inventory the nodes are
 	// told), oldest first, and which of them are the user's.
 	VisiblePendingCards() ([]proto.Interaction, map[string]bool)

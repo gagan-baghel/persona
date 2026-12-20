@@ -18,7 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/modelhttp"
-	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
+	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -574,10 +574,10 @@ func TestDiscoverMCPSnapshotInvalidationWatchAndBounds(t *testing.T) {
 	watchReply.Store(assistantwire.MCPToolsReply{Revision: "r4", ToolVisibility: &assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityFailClosed}})
 	check(watch, "r4", 1)
 	check(q, "r3", 1)
-	advance(mcpcatalog.TTL + time.Second)
+	advance(localext.TTL + time.Second)
 	check(q, "r3", 1)
 	invalidateDiscovery(t, ctx, hub)
-	for i := range mcpcatalog.MaxEntries + 5 {
+	for i := range localext.MaxEntries + 5 {
 		advance(time.Millisecond)
 		q.SessionID = wireids.SessionID(fmt.Sprintf("cap-%d", i))
 		check(q, "r3", 1)
@@ -585,7 +585,7 @@ func TestDiscoverMCPSnapshotInvalidationWatchAndBounds(t *testing.T) {
 	n.toolVisibility.Mu.Lock()
 	size := n.toolVisibility.Snapshots.Len()
 	n.toolVisibility.Mu.Unlock()
-	if size != mcpcatalog.MaxEntries {
+	if size != localext.MaxEntries {
 		t.Fatalf("cache size = %d", size)
 	}
 	check(q, "r3", 0)

@@ -195,6 +195,76 @@
           "wake_at": "2026-01-12T09:30:00Z"
         }
       }
+    },
+    {
+      "name": "priorities cover the closed high/normal/low set and omit the default (#34745)",
+      "schema": "task-core",
+      "expected": {
+        "definition": "TaskList",
+        "value": {
+          "tasks": [
+            {
+              "id": "task-p1",
+              "manager": "assistant",
+              "title": "Ship the review hotfix",
+              "phase": "waiting",
+              "updated_at": "2026-01-12T10:00:00Z",
+              "priority": "high",
+              "wait": {"kind": "dependency", "reason": "Waiting for the review"}
+            },
+            {
+              "id": "task-p2",
+              "manager": "assistant",
+              "title": "Tidy the settings screen",
+              "phase": "idle",
+              "updated_at": "2026-01-12T09:30:00Z",
+              "idle": {"reason": "not_started"},
+              "priority": "normal"
+            },
+            {
+              "id": "task-p3",
+              "manager": "assistant",
+              "title": "Archive last quarter's reports",
+              "phase": "idle",
+              "updated_at": "2026-01-12T08:00:00Z",
+              "idle": {"reason": "stopped"},
+              "priority": "low"
+            },
+            {
+              "id": "task-p4",
+              "manager": "assistant",
+              "title": "Review the backlog",
+              "phase": "needs_you",
+              "updated_at": "2026-01-12T07:00:00Z"
+            }
+          ],
+          "counts": {"open": 4, "closed": 0, "needs_you": 1}
+        }
+      }
+    }
+    ,
+    {
+      "name": "committed scalar write receipt carries the closed priority and v2 scalars (#34745)",
+      "schema": "task-core",
+      "expected": {
+        "definition": "TaskWritten",
+        "value": {
+          "id": "task-written-1",
+          "manager": "assistant",
+          "title": "Write the migration",
+          "notes": "Notes body",
+          "created_at": "2026-01-01T00:00:00Z",
+          "updated_at": "2026-01-02T00:00:00Z",
+          "done_at": "2026-01-03T00:00:00Z",
+          "reopened_at": "2026-01-04T00:00:00Z",
+          "seen_at": "2026-01-05T00:00:00Z",
+          "cancelled_at": "2026-01-06T00:00:00Z",
+          "due_at": "2026-02-01T00:00:00Z",
+          "project": "proj-x",
+          "priority": "high",
+          "quiet": true
+        }
+      }
     }
   ]
 }

@@ -480,6 +480,11 @@ launcher ran on another account, and a provider added in Persona never applied i
   - Tool calls: the call uses its start row; the result uses its completion row.
   - Text being written is delivered only as streaming text, becoming an item once complete.
   - If Paseo rewrites history (rewind), `history` changes and the App refetches the whole page.
+  - Timelines are read in bounded pages (#35026): a whole read takes the tail and then pages before it, a watch catches up with
+    pages after its cursor until Paseo has nothing newer, and a cursor Paseo no longer takes (another epoch, a gap) is read whole
+    again the same way. Paseo checks a message's size (100 MiB) before it splits frames, so an unbounded read of a long conversation
+    fails with `Logical message too large`; such a page is asked again from the same cursor with half the entries, and an entry too
+    large even alone ends the read with an error at that point: a watch keeps what it read before it and starts there next time.
   - The bridge's own words are Chinese, as node's own lines are, and the hub rewrites them in the reader's language (#8133, `docs/protocol/i18n.md`
     "Follow-up work"): an error's notice and the last words of an Agent that stopped on one (`出错了：` and the cause, `出错了` alone when Paseo says
     nothing more), a failed command's exit code after its output, and a call cancelled before it gave anything back. A compaction is node's own
@@ -626,6 +631,8 @@ launcher ran on another account, and a provider added in Persona never applied i
   streaming, sending, cards, creation, takeover, mode changes, workspaces and worktrees, Paseo restart, and disconnection. The fake loads an Agent it let
   go when its timeline is read, as Paseo does, and keeps which (`loads`). It holds a new subscription's updates while it builds the first page and sends
   them right after it, as Paseo 0.15 does, so a test can change things while a page is read (`duringPage`) and see what a reconnect leaves (#8129).
+  Its timeline pages follow Paseo 0.21's selection (tail, before, after, cursors, resets), and `messageLimit` makes it refuse a larger answer as
+  Paseo refuses one past its limit (#35026).
 - End to end: first `cd server && go generate ./internal/runtimepkg && go build -o /tmp/personad ./cmd/personad`, then run
   `PERSONAD=/tmp/personad CLAUDE_BIN=<a Claude Code executable> [PASEO_BIN=<a Paseo executable>] node integrations/paseo/e2e/run.mjs`. There are 65 checks;
   without `PASEO_BIN`, `paseo` must be installed locally. Its temporary directories go under `$TMPDIR` when it is set. A check waits, with a

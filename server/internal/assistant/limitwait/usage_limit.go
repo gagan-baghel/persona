@@ -84,6 +84,18 @@ func DecorateLimit(sess *proto.Session) {
 	}
 }
 
+// DecorateFetched is DecorateLimit for one session a node returned on request (the assistant's session fetch,
+// #34726): a row with no kind or a usage limit is decorated as DecorateLimit does, while a kind the node gave other
+// than a usage limit keeps the recovery time and marks the node reported with it, such as a transient error's
+// advertised recovery that a failed scheduled run is retried at (#34892). Session lists still go through
+// DecorateLimit, whose readers take any reset for a usage limit's.
+func DecorateFetched(sess *proto.Session) {
+	if sess.TurnErrorKind != "" && sess.TurnErrorKind != proto.TurnErrorUsageLimit {
+		return
+	}
+	DecorateLimit(sess)
+}
+
 // UsageLimitReset is when the usage limit that ended sess's turn resets: sess (decorated) stopped on a subscription's
 // usage limit whose reset is known.
 func UsageLimitReset(sess proto.Session) (time.Time, bool) { return usagelimit.Reset(sess) }

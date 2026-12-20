@@ -33,7 +33,7 @@ import { revealSidebarRow } from "../lib/sidebar-locate";
 import { getState, refreshAssistant, reset, upsertSession } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
 import { Toasts } from "../ui/atoms";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

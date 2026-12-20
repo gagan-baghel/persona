@@ -58,6 +58,9 @@ const RAIL_SCROLL_OFFSET = 24;
 const PILLS_SCROLL_OFFSET = 56;
 const BOTTOM_FALLBACK_PX = 24;
 
+/** Local request from a TOC destination to reveal its collapsed settings group before measuring the scroll target. */
+export const SETTINGS_TOC_REVEAL_EVENT = "settings-toc-reveal";
+
 function compareDomOrder(a: TocChapter, b: TocChapter): number {
   if (a.element === b.element) return 0;
   const pos = a.element.compareDocumentPosition(b.element);
@@ -271,16 +274,23 @@ export function SettingsTocProvider({
 
     const scroller = scrollerRef.current;
     const behavior = scrollBehavior();
-    if (scroller && typeof scroller.scrollTo === "function") {
-      const offset = mode === "pills" ? PILLS_SCROLL_OFFSET : RAIL_SCROLL_OFFSET;
-      const top = Math.max(
-        0,
-        scroller.scrollTop + (target.element.getBoundingClientRect().top - scroller.getBoundingClientRect().top) - offset,
-      );
-      scroller.scrollTo({ top, behavior });
-    } else {
-      target.element.scrollIntoView?.({ block: "start", behavior });
-    }
+    const needsReveal = target.element.hasAttribute("data-settings-advanced") &&
+      target.element.querySelector('[data-group-title] button[aria-expanded="false"]') !== null;
+    target.element.dispatchEvent(new Event(SETTINGS_TOC_REVEAL_EVENT));
+    const scroll = () => {
+      if (scroller && typeof scroller.scrollTo === "function") {
+        const offset = mode === "pills" ? PILLS_SCROLL_OFFSET : RAIL_SCROLL_OFFSET;
+        const top = Math.max(
+          0,
+          scroller.scrollTop + (target.element.getBoundingClientRect().top - scroller.getBoundingClientRect().top) - offset,
+        );
+        scroller.scrollTo({ top, behavior });
+      } else {
+        target.element.scrollIntoView?.({ block: "start", behavior });
+      }
+    };
+    if (needsReveal) requestAnimationFrame(scroll);
+    else scroll();
   }, [mode, scrollerRef]);
 
   const value = useMemo<TocContextValue>(

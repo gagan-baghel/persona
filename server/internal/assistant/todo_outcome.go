@@ -909,7 +909,7 @@ func (s *Service) renderProjectMemory(ctx context.Context, e *kb.Engine, p *kb.P
 	if !ok {
 		return ""
 	}
-	d := prompts.TodoProjectMemory{Language: language, Name: contextText(oneLine(p.Name)),
+	d := prompts.TodoProjectMemory{Language: language, Name: contextText(oneLine(p.Name)), Owner: e.Owner,
 		Summary: e.Store.ProjectSummary(p.Slug, projectSummaryRunes(p)), Extensions: extensions}
 	if strings.TrimSpace(d.Summary) == "" {
 		d.Summary = contextText(oneLine(p.OneLine))

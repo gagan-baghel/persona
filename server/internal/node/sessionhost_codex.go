@@ -37,18 +37,16 @@ import (
 //   - Inputs go on numbered above what the runner already wrote (runnerInputs, keyed by the runner name), so nothing
 //     the handover replays reaches the app-server twice.
 
-// Runtime names of runner-hosted app-server conversations (runnerProcess.runtime, the runner's metadata).
-const (
-	runnerRuntimeCodex = "codex"
-	runnerRuntimeTraex = traexAgent
-)
+// Runtime name of a runner-hosted Codex app-server conversation (runnerProcess.runtime, the runner's metadata).
+const runnerRuntimeCodex = "codex"
 
 // codexHandoverVersion is the version of codexHandover; a node refuses adapter state of a version it does not know.
 const codexHandoverVersion = 1
 
 func init() {
 	runnerRuntimes[runnerRuntimeCodex] = codexRunner{agent: runnerRuntimeCodex}
-	runnerRuntimes[runnerRuntimeTraex] = codexRunner{agent: runnerRuntimeTraex}
+	// traex: hand over old live sessions only; assistant_start.go and assistant_codex_spawn.go still refuse new starts.
+	runnerRuntimes[traexAgent] = codexRunner{agent: traexAgent}
 }
 
 // codexPendingAsk is one request of the app-server's own (an approval, a question) the node has not answered yet.
@@ -258,7 +256,7 @@ func runnerEntrySession(e sessionhost.Hosted) string {
 	return string(e.Conv)
 }
 
-// codexRunner hands a runner-hosted app-server conversation (Codex, or the TRAE CLI) over.
+// codexRunner hands a runner-hosted Codex app-server conversation over.
 type codexRunner struct {
 	agent string
 }
@@ -401,7 +399,7 @@ func (r codexRunner) restore(ctx context.Context, n *Node, entry sessionhost.Hos
 		n.pathsAt[id] = time.Now()
 		n.mu.Unlock()
 	}
-	p.owner.Bind(n)
+	n.bindOwner(p)
 	liveAssistants.Store(p, struct{}{})
 	go n.watchCodexStderr(p, r.agent, h.Key, runner.stderr)
 	go c.read(runner.stdout)

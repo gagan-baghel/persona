@@ -8,8 +8,10 @@ import persona.core.contracts.generated.UIPlacementConfirmation
 import persona.core.contracts.generated.UIPlacementLeaf
 import persona.core.contracts.generated.UIPlacementOp
 import persona.core.contracts.generated.UIPlacementPatch
+import persona.core.contracts.generated.UIPlacementRevision
 import persona.core.contracts.generated.UIPlacementSetVisibility
 import persona.core.contracts.generated.UIPlacementTarget
+import persona.core.contracts.generated.UIPlacementUndoGroupedAdoption
 import persona.core.contracts.generated.UIPlacementVisibility
 
 enum class UIPlacementAccess { Loading, Ready, Saving, Unsupported, ReadOnly, Unavailable }
@@ -67,4 +69,21 @@ data class UIPlacementVisibilityEdit(
         }
         return UIPlacementPatch(preview.layout.owner, preview.layout.revision, operations)
     }
+}
+
+/**
+ * Restore the exact pre-image of the latest explicit grouped adoption. The server accepts it only while the patch
+ * revision and the operation revision both equal the marker's committed revision; any concurrent edit answers
+ * revision_conflict with reread, after which the reader reloads the newest snapshot without replaying the undo.
+ *
+ * [revision] is the marker revision exposed by [UIPlacementSnapshot.protectedUndo]. It equals the preview layout
+ * revision whenever the marker is currently available, but is carried separately so a stale preview still produces
+ * the contract request and receives the authoritative reread conflict.
+ */
+data class UIPlacementGroupedUndoEdit(val revision: UIPlacementRevision) : UIPlacementEdit {
+    override fun patch(preview: UIPlacementSnapshot): UIPlacementPatch = UIPlacementPatch(
+        owner = preview.layout.owner,
+        revision = preview.layout.revision,
+        operations = listOf(UIPlacementUndoGroupedAdoption(revision = revision)),
+    )
 }

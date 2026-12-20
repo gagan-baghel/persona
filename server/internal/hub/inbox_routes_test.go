@@ -23,8 +23,7 @@ import (
 
 // The inbox's routes while the manager is away: 503 assistant_offline.
 func TestInboxRoutesWithoutTheManager(t *testing.T) {
-	h := newTestHub(t)
-	store := newPairStore()
+	h, store := newTestHub(t), newPairStore()
 	h.store = store
 	if err := store.CreateDeviceToken(t.Context(), db.DeviceToken{ID: "dev_phone", Name: "Phone", Role: roleFull}, hashToken("synthetic-phone")); err != nil {
 		t.Fatal(err)
@@ -141,13 +140,7 @@ func (m *inboxFakeManager) handle(ctx context.Context, method string, params jso
 func TestInboxReplyFromTheWatchIsTextOnly(t *testing.T) {
 	h := newTestHub(t)
 	fm, _ := connectInboxManager(t, h)
-	var relayed atomic.Int32
-	fm.mu.Lock()
-	fm.http = func(context.Context, assistantwire.HTTPRequest) (any, error) {
-		relayed.Add(1)
-		return assistantwire.HTTPResponse{Status: http.StatusOK, Body: []byte(`{"id":"x"}`)}, nil
-	}
-	fm.mu.Unlock()
+	relayed := fm.setHTTPOK(`{"id":"x"}`)
 	api := http.NewServeMux()
 	h.inboxRoutesRelayed(api)
 	reply := func(body string) int {
@@ -172,8 +165,7 @@ func TestInboxReplyFromTheWatchIsTextOnly(t *testing.T) {
 // devices: hub master token, unredeemed pairing code (jp_...), and answer-only
 // devices are refused 403 before reaching the manager.
 func TestInboxSelectedSenderRequiresRegisteredUserDevice(t *testing.T) {
-	h := newTestHub(t)
-	store := newPairStore()
+	h, store := newTestHub(t), newPairStore()
 	h.store = store
 	h.cfg.Token = "synthetic-master"
 	ctx := t.Context()
@@ -187,18 +179,10 @@ func TestInboxSelectedSenderRequiresRegisteredUserDevice(t *testing.T) {
 		t.Fatal(err)
 	}
 	fm, _ := connectInboxManager(t, h)
-	var relayed atomic.Int32
-	fm.mu.Lock()
-	fm.http = func(context.Context, assistantwire.HTTPRequest) (any, error) {
-		relayed.Add(1)
-		return assistantwire.HTTPResponse{Status: http.StatusOK, Body: []byte(`{"id":"x","options":[]}`)}, nil
-	}
-	fm.mu.Unlock()
+	relayed := fm.setHTTPOK(`{"id":"x","options":[]}`)
 	mux := h.routes()
 
-	blocked := []struct {
-		name, method, path, body string
-	}{
+	blocked := []struct{ name, method, path, body string }{
 		{"senders", "GET", "/api/v1/inbox/x/senders", ""},
 		{"reply with selected_sender", "POST", "/api/v1/inbox/x/reply", `{"text":"ok","selected_sender":"larkcli:user"}`},
 		{"reply with whitespace selected_sender", "POST", "/api/v1/inbox/x/reply", `{"text":"ok","selected_sender":"   "}`},
@@ -232,6 +216,34 @@ type receiptStore struct {
 	ops *clientOpsStore
 }
 
+func (m *inboxFakeManager) setHTTP(fn func(context.Context, assistantwire.HTTPRequest) (any, error)) {
+	m.mu.Lock()
+	m.http = fn
+	m.mu.Unlock()
+}
+
+func (m *inboxFakeManager) setHTTPOK(body string) *atomic.Int32 {
+	var n atomic.Int32
+	m.setHTTP(func(context.Context, assistantwire.HTTPRequest) (any, error) {
+		n.Add(1)
+		return assistantwire.HTTPResponse{Status: http.StatusOK, Body: []byte(body)}, nil
+	})
+	return &n
+}
+
+func newReceiptHub(t *testing.T) (*Hub, *receiptStore, http.Handler) {
+	t.Helper()
+	h, s := newTestHub(t), &receiptStore{memStore: newMemStore(), ops: &clientOpsStore{ops: map[string]db.ClientOp{}}}
+	h.store = s
+	return h, s, h.routes()
+}
+
+func (s *receiptStore) count() int {
+	s.ops.mu.Lock()
+	defer s.ops.mu.Unlock()
+	return len(s.ops.ops)
+}
+
 func (s *receiptStore) BeginClientOp(ctx context.Context, op db.ClientOp) (*db.ClientOp, bool, error) {
 	return s.ops.BeginClientOp(ctx, op)
 }
@@ -251,99 +263,58 @@ func (s *receiptStore) ForgetClientOp(_ context.Context, id string) error {
 	return nil
 }
 
-// The link to the manager dropping while a reply is with it: the reply may have gone out, so the app is told so
-// (assistant_in_doubt, delivered unknown), not that the assistant is offline; the receipt is not kept, so the same
-// reply asked again reaches the manager (whose send id has the hub send it once) instead of the stored answer.
-func TestInboxReplyCutOffIsInDoubt(t *testing.T) {
-	h := newTestHub(t)
-	store := &receiptStore{memStore: newMemStore(), ops: &clientOpsStore{ops: map[string]db.ClientOp{}}}
-	h.store = store
+func cutOffManager(t *testing.T, h *Hub) {
+	t.Helper()
 	fm, link := connectInboxManager(t, h)
 	got := make(chan struct{}, 1)
-	fm.mu.Lock()
-	fm.http = func(ctx context.Context, r assistantwire.HTTPRequest) (any, error) {
+	fm.setHTTP(func(ctx context.Context, _ assistantwire.HTTPRequest) (any, error) {
 		got <- struct{}{}
 		<-ctx.Done()
 		return nil, ctx.Err()
-	}
-	fm.mu.Unlock()
-	go func() {
-		<-got
-		_ = link.ws.CloseNow()
-	}()
-	mux := h.routes()
+	})
+	go func() { <-got; _ = link.ws.CloseNow() }()
+}
+
+func TestInboxReplyCutOffIsInDoubt(t *testing.T) {
+	h, store, mux := newReceiptHub(t)
+	cutOffManager(t, h)
 	body := `{"text":"好的","client_id":"c1"}`
-	code, out := call(t, mux, "POST", "/api/v1/inbox/x/reply", h.cfg.Token, body)
-	if code != http.StatusBadGateway || out["code"] != assistantwire.CodeAssistantInDoubt || out["delivered"] != "unknown" {
+	if code, out := call(t, mux, "POST", "/api/v1/inbox/x/reply", h.cfg.Token, body); code != http.StatusBadGateway || out["code"] != assistantwire.CodeAssistantInDoubt || out["delivered"] != "unknown" {
 		t.Fatalf("a reply cut off: %d %v", code, out)
 	}
-	store.ops.mu.Lock()
-	kept := len(store.ops.ops)
-	store.ops.mu.Unlock()
-	if kept != 0 {
+	if store.count() != 0 {
 		t.Fatal("the receipt of a reply in doubt was kept")
 	}
 	fm2, _ := connectInboxManager(t, h)
-	fm2.mu.Lock()
-	fm2.http = func(context.Context, assistantwire.HTTPRequest) (any, error) {
-		return assistantwire.HTTPResponse{Status: http.StatusOK, Body: []byte(`{"id":"x","done_by":"replied"}`)}, nil
-	}
-	fm2.mu.Unlock()
+	fm2.setHTTPOK(`{"id":"x","done_by":"replied"}`)
 	if code, out := call(t, mux, "POST", "/api/v1/inbox/x/reply", h.cfg.Token, body); code != http.StatusOK || out["done_by"] != "replied" {
 		t.Fatalf("the same reply asked again: %d %v", code, out)
 	}
-	// Answered: the receipt is kept now, and a repeat gets the answer without the manager.
-	fm2.mu.Lock()
-	fm2.http = func(context.Context, assistantwire.HTTPRequest) (any, error) { return nil, errors.New("asked twice") }
-	fm2.mu.Unlock()
+	fm2.setHTTP(func(context.Context, assistantwire.HTTPRequest) (any, error) { return nil, errors.New("asked twice") })
 	if code, out := call(t, mux, "POST", "/api/v1/inbox/x/reply", h.cfg.Token, body); code != http.StatusOK || out["done_by"] != "replied" {
 		t.Fatalf("a repeat after the answer: %d %v", code, out)
 	}
 }
 
-// A hand-off keeps its receipt by the body's client_id, as a reply does: cut off on the way it is in doubt and keeps
-// none, so asked again it reaches the manager (whose session.send_once drops a repeat); answered, the same request
-// again gets the answer without the manager, and another client_id is another hand-off.
 func TestInboxHandoffReceipt(t *testing.T) {
-	h := newTestHub(t)
-	store := &receiptStore{memStore: newMemStore(), ops: &clientOpsStore{ops: map[string]db.ClientOp{}}}
-	h.store = store
-	fm, link := connectInboxManager(t, h)
-	got := make(chan struct{}, 1)
-	fm.mu.Lock()
-	fm.http = func(ctx context.Context, r assistantwire.HTTPRequest) (any, error) {
-		got <- struct{}{}
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-	fm.mu.Unlock()
-	go func() {
-		<-got
-		_ = link.ws.CloseNow()
-	}()
-	mux := h.routes()
+	h, store, mux := newReceiptHub(t)
+	cutOffManager(t, h)
 	body := `{"text":"看下这件事","client_id":"6f1c2b9e-4d3a-4c5b-8e7f-0a1b2c3d4e5f"}`
-	code, out := call(t, mux, "POST", "/api/v1/inbox/x/handoff", h.cfg.Token, body)
-	if code != http.StatusBadGateway || out["code"] != assistantwire.CodeAssistantInDoubt || out["delivered"] != "unknown" {
+	if code, out := call(t, mux, "POST", "/api/v1/inbox/x/handoff", h.cfg.Token, body); code != http.StatusBadGateway || out["code"] != assistantwire.CodeAssistantInDoubt || out["delivered"] != "unknown" {
 		t.Fatalf("a hand-off cut off: %d %v", code, out)
 	}
-	store.ops.mu.Lock()
-	kept := len(store.ops.ops)
-	store.ops.mu.Unlock()
-	if kept != 0 {
+	if store.count() != 0 {
 		t.Fatal("the receipt of a hand-off in doubt was kept")
 	}
 	fm2, _ := connectInboxManager(t, h)
 	var asked atomic.Int32
-	fm2.mu.Lock()
-	fm2.http = func(_ context.Context, r assistantwire.HTTPRequest) (any, error) {
+	fm2.setHTTP(func(_ context.Context, r assistantwire.HTTPRequest) (any, error) {
 		asked.Add(1)
 		if r.Method != http.MethodPost || r.Path != "/api/v1/inbox/x/handoff" {
 			return nil, errors.New("asked " + r.Method + " " + r.Path)
 		}
 		return assistantwire.HTTPResponse{Status: http.StatusOK, Body: []byte(`{"item":{"id":"x"},"session":{"machine_id":"server","session_id":"m1"}}`)}, nil
-	}
-	fm2.mu.Unlock()
+	})
 	for i := range 2 {
 		code, out := call(t, mux, "POST", "/api/v1/inbox/x/handoff", h.cfg.Token, body)
 		if session, _ := out["session"].(map[string]any); code != http.StatusOK || session["session_id"] != "m1" || asked.Load() != 1 {
@@ -356,32 +327,22 @@ func TestInboxHandoffReceipt(t *testing.T) {
 	}
 }
 
-// #13360: a hand-off whose main conversation's computer is away (the manager answers 503 node_unreachable, delivered
-// "none", retryable) sent nothing and keeps no receipt, so the same client_id sends it once the computer is back.
 func TestInboxHandoffNodeUnreachableKeepsNoReceipt(t *testing.T) {
-	h := newTestHub(t)
-	store := &receiptStore{memStore: newMemStore(), ops: &clientOpsStore{ops: map[string]db.ClientOp{}}}
-	h.store = store
+	h, store, mux := newReceiptHub(t)
 	fm, _ := connectInboxManager(t, h)
 	var asked atomic.Int32
-	fm.mu.Lock()
-	fm.http = func(_ context.Context, r assistantwire.HTTPRequest) (any, error) {
+	fm.setHTTP(func(context.Context, assistantwire.HTTPRequest) (any, error) {
 		if asked.Add(1) == 1 {
 			return assistantwire.HTTPResponse{Status: http.StatusServiceUnavailable,
 				Body: []byte(`{"code":"node_unreachable","delivered":"none","retryable":true,"error":"machine is offline"}`)}, nil
 		}
 		return assistantwire.HTTPResponse{Status: http.StatusOK, Body: []byte(`{"item":{"id":"x"},"session":{"machine_id":"server","session_id":"m1"}}`)}, nil
-	}
-	fm.mu.Unlock()
-	mux := h.routes()
+	})
 	body := `{"text":"看下这件事","client_id":"5d0c7a1e-2b3f-4c6d-8e9f-13360a1b2c3d"}`
 	if code, out := call(t, mux, "POST", "/api/v1/inbox/x/handoff", h.cfg.Token, body); code != http.StatusServiceUnavailable || out["delivered"] != "none" {
 		t.Fatalf("node away: %d %v", code, out)
 	}
-	store.ops.mu.Lock()
-	kept := len(store.ops.ops)
-	store.ops.mu.Unlock()
-	if kept != 0 {
+	if store.count() != 0 {
 		t.Fatal("the receipt of a hand-off its node got nothing of was kept")
 	}
 	for i := range 2 {
@@ -389,5 +350,39 @@ func TestInboxHandoffNodeUnreachableKeepsNoReceipt(t *testing.T) {
 		if session, _ := out["session"].(map[string]any); code != http.StatusOK || session["session_id"] != "m1" || asked.Load() != 2 {
 			t.Fatalf("node back, hand-off %d: %d %v, the manager asked %d times", i+1, code, out, asked.Load())
 		}
+	}
+}
+
+func TestInboxHandoffImagesHubGuards(t *testing.T) {
+	h, _, mux := newReceiptHub(t)
+	fm, _ := connectInboxManager(t, h)
+	asked := fm.setHTTPOK(`{"ok":true}`)
+	paths := []string{"/api/v1/inbox/x/handoff", "/api/v1/inbox/x/handoff/queue"}
+	withImg, big := `{"text":"","images":[{"mime":"image/png","data":"AAAA"}]}`, `{"text":"`+strings.Repeat("a", (1<<20)+1024)+`"}`
+	for i, p := range paths {
+		if code, out := call(t, mux, "POST", p, h.cfg.Token, withImg); code != http.StatusNotImplemented || out["code"] != "inbox_handoff_images_unsupported" || asked.Load() != int32(i) {
+			t.Fatalf("legacy %s with images: %d %v asked=%d", p, code, out, asked.Load())
+		}
+		if code, _ := call(t, mux, "POST", p, h.cfg.Token, `{"text":"ok","images":[]}`); code != http.StatusOK {
+			t.Fatalf("legacy %s empty images: %d", p, code)
+		}
+	}
+	h.bus.mu.Lock()
+	h.bus.current[assistantwire.AssistantID].presence.Capabilities = append(h.bus.current[assistantwire.AssistantID].presence.Capabilities, assistantwire.CapabilityHandoffImages)
+	h.bus.mu.Unlock()
+	for _, p := range paths {
+		if code, _ := call(t, mux, "POST", p, h.cfg.Token, withImg); code != http.StatusOK {
+			t.Fatalf("capable %s with images: %d", p, code)
+		}
+	}
+	if code, _ := call(t, mux, "POST", "/api/v1/inbox/x/reply", h.cfg.Token, big); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("reply >1MiB: %d, want 413", code)
+	}
+	var gotLen int64
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/inbox/x/handoff", strings.NewReader(big))
+	req.ContentLength = -1
+	h.withReplyReceipt("inbox_handoff", func(_ http.ResponseWriter, r *http.Request) { gotLen = r.ContentLength })(httptest.NewRecorder(), req)
+	if gotLen != int64(len(big)) {
+		t.Fatalf("chunked handoff ContentLength=%d, want %d", gotLen, len(big))
 	}
 }

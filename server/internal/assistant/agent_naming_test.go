@@ -24,56 +24,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestAgentNameDue(t *testing.T) {
-	now := time.Now()
-	c := proto.Session{SessionID: "s1", Title: "Claude Code", TitleSource: proto.TitleSourcePrompt, Status: proto.StatusWorking, UpdatedAt: now}
-	c.SetOutputTokens(100)
-	if !agentnaming.Due(namingPrefs(Settings{}), agentnaming.Record{}, c, now) {
-		t.Fatal("fresh defaults must correct a placeholder")
-	}
-	r := agentnaming.Record{Changes: 1, NamedAt: now.Add(-25 * time.Hour), NamedOutput: 90}
-	if agentnaming.Due(namingPrefs(Settings{}), r, c, now) {
-		t.Fatal("default one change was exceeded")
-	}
-	max, interval := 3, 24
-	v := Settings{AgentAutoNamingMax: &max, AgentAutoNamingIntervalHours: &interval}
-	if !agentnaming.Due(namingPrefs(v), r, c, now) {
-		t.Fatal("active output did not qualify for daily refresh")
-	}
-	good := c
-	good.Title = "Fix export"
-	r.Changes = 0
-	if !agentnaming.Due(namingPrefs(v), r, good, now) {
-		t.Fatal("periodic opt-in must refresh an existing meaningful name too")
-	}
-	r.Changes = 1
-	for _, mutate := range []func(*Settings, *agentnaming.Record, *proto.Session){
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { off := false; v.AgentAutoNaming = &off },
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { r.Changes = 3 },
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { c.SetOutputTokens(r.NamedOutput) },
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { c.Status = proto.StatusIdle },
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { c.UpdatedAt = now.Add(-time.Hour) },
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { r.NamedAt = now.Add(-time.Hour) },
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { r.Manual = true },
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { c.TitleManual = true },
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { c.TitleSource = proto.TitleSourceManual },
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { c.TitleSource = proto.TitleSourceUnknown },
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { c.Assistant = true },
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { c.Archived = true },
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { r.NextAttempt = now.Add(time.Hour) },
-		func(v *Settings, r *agentnaming.Record, c *proto.Session) { r.Failures = agentnaming.FailureLimit },
-	} {
-		vv, rr, cc := v, r, c
-		mutate(&vv, &rr, &cc)
-		if agentnaming.Due(namingPrefs(vv), rr, cc, now) {
-			t.Errorf("ineligible state accepted: %+v %+v %+v", vv, rr, cc)
-		}
-	}
-	if agentnaming.Key("a/b", "c") == agentnaming.Key("a", "b/c") {
-		t.Fatal("opaque session keys collide")
-	}
-}
-
 func TestAgentNameLedgerPersists(t *testing.T) {
 	database := todoTestDB(t)
 	f := newFakeHub().withMachine()

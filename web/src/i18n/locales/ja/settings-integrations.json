@@ -217,6 +217,8 @@
   "module_briefing_desc": "予定・未読メッセージ・ToDo をまとめて毎日のダイジェストを作成します。",
   "module_cache_monitor_title": "キャッシュ診断",
   "module_cache_monitor_desc": "アシスタントごとのキャッシュ効率や使用状況を確認し、動作の診断に役立てます。",
+  "module_computer_use_title": "コンピューター操作",
+  "module_computer_use_desc": "アシスタントがコンピューター上のブラウザーやアプリを操作し、タスクを完了します。",
   "module_engines_extra_title": "追加ターミナルエンジン",
   "module_engines_extra_desc": "接続済みコンピューターで追加のターミナル・コマンド連携エンジンを利用できます。",
   "module_execution_pools_title": "実行プール",

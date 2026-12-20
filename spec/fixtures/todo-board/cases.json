@@ -1257,6 +1257,26 @@
         }
       },
       "expected": {"section": "other", "repo_gate_tone": "muted"}
+    },
+    {
+      "name": "owner_attestation",
+      "description": "Explicit owner deployment attestation recorded from an acceptance card.",
+      "input": {},
+      "expected": {
+        "owner_attestation": {
+          "decision_id": "dec_attest_1",
+          "ask_id": "ix_accept_1",
+          "option_label": "Approve and close",
+          "why_owner": "acceptance",
+          "completion_mode": "verified",
+          "gate": "live",
+          "delivery_prs": ["https://github.com/example/repo/pull/42"],
+          "delivery_issues": ["https://github.com/example/repo/issues/10"],
+          "pr_heads": {"https://github.com/example/repo/pull/42": "0123456789abcdef0123456789abcdef01234567"},
+          "repo_revision": 3,
+          "attested_at": "2026-12-17T12:00:00Z"
+        }
+      }
     }
   ]
 }

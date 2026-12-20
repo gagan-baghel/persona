@@ -876,7 +876,7 @@ class SpaceProPhase2Test {
         assertNull(RemoteScreenTargets.osOf(Machine(id = "u")))
         val state = SpatialUiState(
             remoteScreenCredentials = RemoteScreenCredentials(hubUrl = "https://hub.example.com"),
-            machines = listOf(Machine(id = "box", os = "windows")),
+            machines = listOf(Machine(id = "box", os = "windows", online = true)),
         )
         assertEquals(ComputerOs.Windows, RemoteScreenTargets.resolve(state, "box")?.os)
     }
@@ -983,7 +983,7 @@ class SpaceProPhase2Test {
         val explicit = RemoteScreenTarget(machineId = "mac-a", machineName = "Studio A", viewOnly = false)
         val other = RemoteScreenTarget(machineId = "mac-b", machineName = "Studio B")
         val state = SpatialUiState(
-            machines = listOf(Machine(id = "mac-a"), Machine(id = "mac-c", name = "Listed")),
+            machines = listOf(Machine(id = "mac-a", online = true), Machine(id = "mac-c", name = "Listed", online = true)),
             remoteScreenTargets = mapOf("mac-a" to explicit, "mac-b" to other),
             remoteScreenCredentials = credentials,
         )

@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
+	"github.com/nwverse/persona/server/internal/pushrefuse"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -199,7 +200,7 @@ func (s *Recordings) dayRecapWritten(ctx context.Context, otherRecaps recordingw
 			ctx, cancel := context.WithTimeout(ctx, dayPushWait)
 			defer cancel()
 			err := s.h.Notify(ctx, n) // kept in the outbox while the hub is away
-			refused := err != nil && s.h.Answered(err)
+			refused := err != nil && pushrefuse.Answered(err)
 			if refused {
 				s.logf("assistant: day recap push: the hub refused it: %v", err)
 				err = nil
@@ -214,7 +215,7 @@ func (s *Recordings) dayRecapWritten(ctx context.Context, otherRecaps recordingw
 		wg.Go(func() {
 			ctx, cancel := context.WithTimeout(ctx, dayPushWait)
 			defer cancel()
-			sent(channel.Feishu, s.feishuPushKeyed(ctx, "", "", title, body, id+"_")) // as minutesWritten: not as the main conversation's
+			sent(channel.Feishu, s.h.FeishuPushKeyed(ctx, "", "", title, body, id+"_")) // as minutesWritten: not as the main conversation's
 		})
 	}
 	wg.Go(func() {
@@ -223,7 +224,7 @@ func (s *Recordings) dayRecapWritten(ctx context.Context, otherRecaps recordingw
 			sent("channels", err)
 		}
 		for ch, err := range out {
-			if s.h.PushRefused(err) { // not again (logged)
+			if pushrefuse.PushRefused(err) { // not again (logged)
 				err = nil
 			}
 			sent(ch, err)
@@ -279,7 +280,7 @@ func (s *Recordings) kbOwnerLanguage() i18n.Lang { return s.lang(s.runCtx()) }
 func (s *Recordings) dayRecapTodos(ctx context.Context, e *recordingRequest, rec *recordingwire.Recording, version int, actions []string) ([]any, *recordingwire.DayRecap, error) {
 	s.minutesMu.Lock()
 	defer s.minutesMu.Unlock()
-	rc, err := e.sync.ReadDayRecap(string(rec.ID))
+	rc, err := writers.ReadRecapDoc(e.read.KBDoc(), recordingwire.ID(rec.ID))
 	if err != nil {
 		return nil, nil, err
 	}

@@ -9,7 +9,7 @@ import { base64File } from "../../lib/attachments";
 import { MAX_COMMENT_CHARS } from "../../lib/comments";
 import type { CommentImage } from "../../lib/drafts";
 import { useComposition } from "../../lib/ime";
-import { useMessageActions } from "./message-action-model";
+import { useMessageActions } from "../shell/chat/message-action-model";
 import { enterSends, hasFinePointer, NO_HOVER, PHONE, useMedia } from "../../lib/viewport";
 import { Button, copyText, cx, EASE, IconButton } from "../../ui/atoms";
 import { dataSaverEnabled } from "../../lib/lazy-page";
@@ -20,7 +20,7 @@ import { AttachmentTray } from "../../ui/AttachmentTray";
 import { Icon } from "../../ui/icons";
 import { NumberDot } from "./CommentNumber";
 import { resolveSelectionToolbarPlacements, SELECTION_SAVE_ENTRY, selectionMenuEntries, type SelectionMenuEntryID, type SelectionToolbarEntryID } from "./selection-toolbar-placements";
-import { SelectionMenu, type SelectionMenuRow } from "./SelectionMenu";
+import { SelectionMenu, type SelectionMenuRow } from "../shell/chat/SelectionMenu";
 import { t } from "../../i18n";
 
 export interface CommentBarAnchor {

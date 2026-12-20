@@ -3121,6 +3121,8 @@ ASSISTANT_CONFIG = {"machine_id": "server", "launcher": "claude", "timezone": "A
                     "main_supervises_own_tasks": False,
                     # idle Agents stop after this many hours, their terminal kept (#4754); 0 is never
                     "idle_close_hours": 12,
+                    # done Agents with no running work stop after this many quiet minutes; 0 is never
+                    "done_close_minutes": 30,
                     # Start what the owner asked for right away (#2559), on by default; the workspace a dispatched task
                     # prefers (#3659); fixing unhelpful session names (#4965): on, at most once, no regular updates.
                     # Left out with MOCK_LEGACY_HUB (Agent Follow-Up, #7005).
@@ -3172,7 +3174,7 @@ def assistant_state(space="", archived=False):
         out["todos_v2"] = MANAGER_TODOS_V2.get(MANAGERS["default"], TODOS_V2_DEFAULT)
         out["integrations_v2"] = MANAGER_INTEGRATIONS_V2.get(MANAGERS["default"], INTEGRATIONS_V2_DEFAULT)
         out.update(agent_tasks=cfg["agent_tasks"], task_lessons=cfg["task_lessons"], memory_dreaming=cfg["memory_dreaming"], orchestration_policy=cfg["orchestration_policy"], close_ended_terminals=cfg["close_ended_terminals"], inbox_signals=cfg["inbox_signals"], archive_closed_days=cfg["archive_closed_days"],
-                   idle_close_hours=cfg["idle_close_hours"], kb_topics=cfg["kb_topics"],
+                   idle_close_hours=cfg["idle_close_hours"], done_close_minutes=cfg["done_close_minutes"], kb_topics=cfg["kb_topics"],
                    main_supervises_own_tasks=cfg["main_supervises_own_tasks"], next_suggestions=cfg["next_suggestions"],
                    auto_supervision_mode=cfg["auto_supervision_mode"], auto_supervision_messages=cfg["auto_supervision_mode"] != "off",
                    claude_interactive=cfg["claude_interactive"],
@@ -19655,7 +19657,7 @@ def sessions_reads(reset):
 
 
 def summary_row(s):
-    """A summary=1 row as the hub's runtimeSummary (server/internal/hub/sessions_list.go) writes it: no background,
+    """A summary=1 row as sessionlist.RuntimeSummary (server/internal/sessionlist/runtime_summary.go) writes it: no background,
     subagents or workflows arrays; counts and the newest running run's progress, without its agents and phases."""
     runs = [w for w in s.get("workflows") or [] if w.get("running")]
     bg = s.get("background") or []
@@ -27473,8 +27475,9 @@ def model_defaults_launchers(h, p, q):
         if purpose.get("runtimes"):
             default["runtime"] = b.get("runtime") or "cli"
     out = {"launchers": machine_launchers(p.split("/")[4]), "default": default}
-    if pid == "agent.new":
+    if pid in ("agent.new", "assistant"):  # the main chat's menu says why too (hub mainChatUnavailable)
         out = with_own_service_unavailable(out, p.split("/")[4], h.headers.get("Accept-Language"))
+    if pid == "agent.new":
         # "New agent"'s presets (#2225): the tiers of the profile in use whose launcher this machine starts
         out["tiers"] = [{"name": name, **tier} for name, tier in sorted(MOCK_PRESETS.items())]
         out["tiers_profile"] = {"id": "performance", "name": "Performance"}
@@ -30507,6 +30510,10 @@ class H(BaseHTTPRequestHandler):
                 hours = body["idle_close_hours"]
                 if not isinstance(hours, int) or isinstance(hours, bool) or not 0 <= hours <= 8760:
                     return self.send_json({"error": "idle_close_hours must be 0–8760"}, 400)
+            if "done_close_minutes" in body:  # 0–525600, as the hub checks it
+                minutes = body["done_close_minutes"]
+                if not isinstance(minutes, int) or isinstance(minutes, bool) or not 0 <= minutes <= 525600:
+                    return self.send_json({"error": "done_close_minutes must be 0–525600"}, 400)
             if "archive_closed_days" in body:  # 0–3650, as the hub checks it (#3618)
                 days = body["archive_closed_days"]
                 if not isinstance(days, int) or isinstance(days, bool) or not 0 <= days <= 3650:
@@ -30534,7 +30541,7 @@ class H(BaseHTTPRequestHandler):
             if error := update_labs(self, body): return self.send_json(*error)
             for key in ("dictation_transcription_mode", "dictation_transcription_extension"):
                 if key in body: ASSISTANT_CONFIG[key] = body[key]
-            for key in ("idle_close_hours", "archive_closed_days", "default_permission_mode"):
+            for key in ("idle_close_hours", "done_close_minutes", "archive_closed_days", "default_permission_mode"):
                 if key in body:
                     ASSISTANT_CONFIG[key] = body[key]
             for key in ("start_requested_tasks", "agent_auto_naming"):

@@ -60,3 +60,35 @@ func TestReceivePhaseOneTurnCarriesRulesTogglesAndNoSummarySlugs(t *testing.T) {
 		t.Fatalf("global note should still be passed for fallback: %q", turn.OwnerNote)
 	}
 }
+
+func TestReceiveCarriesGuestPromptToTurn(t *testing.T) {
+	raw := json.RawMessage(`{
+		"guest_dm_enabled": true, "guest_dm_mode": "auto",
+		"guest_dm_allowed_senders": ["u1"], "guest_dm_allowed_chats": ["oc1"],
+		"guest_dm_review": "rules", "guest_dm_prompt": "  CUSTOM-GUEST-PROTOCOL  "
+	}`)
+	h := &phase1Host{raw: raw}
+	var s Service
+	if _, err := s.Receive(context.Background(), h, phase1Message("om_gp", "u1", "oc1")); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.turns) != 1 || h.turns[0].GuestPrompt != "CUSTOM-GUEST-PROTOCOL" {
+		t.Fatalf("guest prompt not trimmed and forwarded: %+v", h.turns)
+	}
+}
+
+func TestReceiveMissingGuestPromptStaysEmpty(t *testing.T) {
+	raw := json.RawMessage(`{
+		"guest_dm_enabled": true, "guest_dm_mode": "auto",
+		"guest_dm_allowed_senders": ["u1"], "guest_dm_allowed_chats": ["oc1"],
+		"guest_dm_review": "rules"
+	}`)
+	h := &phase1Host{raw: raw}
+	var s Service
+	if _, err := s.Receive(context.Background(), h, phase1Message("om_old", "u1", "oc1")); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.turns) != 1 || h.turns[0].GuestPrompt != "" {
+		t.Fatalf("old manifest must yield empty guest prompt: %+v", h.turns)
+	}
+}

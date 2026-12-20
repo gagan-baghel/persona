@@ -24,9 +24,10 @@ func IsCause(cause string) bool { return cause == CauseMaxWait || cause == Cause
 type Case = assistantwire.WatchStallCase
 
 // Evaluate reports the watch-stall case for one watch round, or ok=false when the guard is off,
-// the park deadline already owns the wake (Until reached), there is no observation yet, or neither
-// bound is reached. The unchanged rule wins when both hold. Arguments are the neutral view the
-// root derives from a Todo, keeping this package free of root types and I/O.
+// the park deadline already owns the wake (Until reached), or neither bound is reached. A missing
+// or failed observation does not disable the parkAt-clock max_wait backstop; it only keeps the
+// observation-backed unchanged rule silent. The unchanged rule wins when both hold. Arguments are
+// the neutral view the root derives from a Todo, keeping this package free of root types and I/O.
 func Evaluate(cfg Settings, parkAt, until time.Time, watch db.ParkWatchCondition, observation *db.ParkWatchObservation, now time.Time) (Case, bool) {
 	if !GuardOn(cfg) {
 		return Case{}, false
@@ -36,11 +37,12 @@ func Evaluate(cfg Settings, parkAt, until time.Time, watch db.ParkWatchCondition
 	if !until.IsZero() && !now.Before(until) {
 		return Case{}, false
 	}
-	if observation == nil {
-		return Case{}, false
-	}
 	maxWait, stallAfter := Bounds(cfg, watch)
-	d, ok := watchStall(parkAt, *observation, maxWait, stallAfter, now)
+	var obs db.ParkWatchObservation
+	if observation != nil {
+		obs = *observation
+	}
+	d, ok := watchStall(parkAt, obs, maxWait, stallAfter, now)
 	if !ok {
 		return Case{}, false
 	}

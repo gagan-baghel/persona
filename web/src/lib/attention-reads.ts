@@ -18,6 +18,13 @@ export function tabTitle(label: string, needs: number, lead = ""): string {
   return lead ? `${lead} · ${title}` : title;
 }
 
+/** A page about one computer names it in the tab title too (#34991): "Main · Studio Desktop", so the tabs of several
+ *  computers (and their live screens, modules/screen-share/title.ts) can be told apart. The label alone when the
+ *  computer's name is not known yet, or is the label itself. */
+export function onMachineTitle(label: string, machine: string): string {
+  return !machine || machine === label ? label : `${label} · ${machine}`;
+}
+
 /** What the favicon's badge says: the count up to 9, "9+" beyond (it is drawn in 16–32 px); nothing for 0. */
 export function badgeText(needs: number): string {
   if (needs <= 0) return "";

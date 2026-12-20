@@ -96,6 +96,7 @@ var readOnlyRoutes = map[string]string{
 	assistantwire.RouteTaskDetail:        "",
 	assistantwire.RouteTaskRevision:      "",
 	assistantwire.RouteTaskTimeline:      "",
+	assistantwire.RouteTaskRounds:        "",
 	assistantwire.RouteTaskListDecisions: "",
 
 	// B. Core views — inbox

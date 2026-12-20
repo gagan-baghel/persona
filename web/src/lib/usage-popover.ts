@@ -1,7 +1,7 @@
 // Popover-only pure helpers for subscription usage cards and the reset timeline (#13173, #13870, #13964).
 // Kept in a separate module so UsagePopover's lazy chunk owns them instead of the cold first screen.
 import { formatDate, t as tr } from "../i18n";
-import { canAliasUsageAccount, canonicalUsageProvider, isHistoricalCodexReading, windowMinutes, type UsageAccount, type UsageWindow } from "./usage-windows";
+import { canAliasUsageAccount, canonicalUsageProvider, isHistoricalCodexReading, windowMinutes, type UsageAccount, type UsageAccountUse, type UsageWindow } from "./usage-windows";
 
 const PLAN_ACRONYMS = new Set(["api", "ai", "vip", "gpt", "llm", "mcp", "sso", "cli", "ide"]);
 
@@ -170,4 +170,25 @@ export function popoverResetLabel(resetsAt: string | undefined, now: number): st
     return tr("usage.reset_at", { time: formatDate(at, { timeStyle: "short" }) });
   }
   return tr("usage.reset_in", { countdown: remainingText(ms) });
+}
+
+/** The line under an Antigravity account saying how it is used now, as the hub reported it: where it works, that it
+ *  waits, or when its used-up quota comes back. "Waiting" is said only when another account is listed with it
+ *  (`accounts`: how many of the card's accounts carry a use), so a single account stays as quiet as before. An unknown
+ *  state says nothing. */
+export function accountUseLine(use: UsageAccountUse | undefined, accounts: number, now: number): { state: string; text: string } | undefined {
+  if (!use) return undefined;
+  const reset = use.cooling_until ? popoverResetLabel(use.cooling_until, now) : "";
+  switch (use.state) {
+    case "active": {
+      const machines = (use.active_on ?? []).join(", ");
+      if (!machines) return undefined;
+      return { state: "active", text: reset ? tr("usage.use_active_cooling", { machines, reset }) : tr("usage.use_active", { machines }) };
+    }
+    case "cooling":
+      return reset ? { state: "cooling", text: tr("usage.use_cooling", { reset }) } : undefined;
+    case "standby":
+      return accounts > 1 ? { state: "standby", text: tr("usage.use_standby") } : undefined;
+  }
+  return undefined;
 }

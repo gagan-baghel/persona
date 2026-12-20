@@ -27,9 +27,16 @@ import {
   sessionHasModelsCapability,
   shouldSkipPreTranscriptModelPick as shouldSkipPreTranscriptPick
 } from '../core/ComposerIdentity';
+import {
+  CLAUDE_EFFORT_LEVELS,
+  extractDriverDescriptor,
+  resolveDriver,
+  resolveDriverDisplayTitle
+} from '../core/DriverDescriptor';
+import type { DriverDescriptorWire } from '../core/DriverDescriptor';
 
 type Fields = Record<string, Object>;
-const claudeEfforts: string[] = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
+const claudeEfforts: string[] = ['auto'].concat(CLAUDE_EFFORT_LEVELS as string[]);
 const ENGINE_SWITCH_FEAT = 'engine_switch';
 const LAUNCHER_SWITCH_FEAT = 'launcher_switch';
 const ASSISTANT_PICK_FEAT = 'assistant_model_pick';
@@ -38,31 +45,14 @@ function assistantPickerActive(features: readonly string[] | undefined): boolean
   return Array.isArray(features) && features.includes(ASSISTANT_PICK_FEAT);
 }
 
-function normalizeEngineKind(raw: string): string {
-  const id = (raw || '').trim().toLowerCase().replace(/[\s._-]+/g, '');
-  if (id === 'claudecode') return 'claude';
-  if (id === 'codexcli' || id === 'codexapp') return 'codex';
-  if (id === 'antigravity' || id === 'antigravitycli' || id === 'googleantigravity') return 'agy';
-  if (id === 'geminicli') return 'gemini';
-  if (id === 'cursoragent') return 'cursor';
-  if (id === 'piweb') return 'pi';
-  if (id === 'trae' || id === 'traecli' || id === 'traeagent') return 'traex';
-  if (id === 'ohmypi') return 'omp';
-  if (id === 'deepseek' || id === 'deepseekharness') return 'dsh';
+function normalizeEngineKind(raw: string, descriptor?: DriverDescriptorWire): string {
+  const resolved = resolveDriver({ agent: raw, driver: descriptor });
+  if (resolved.id) return resolved.id.toLowerCase();
   return (raw || '').trim().toLowerCase() || 'claude';
 }
 
-function engineTitleForDisplay(raw: string): string {
-  const kind = normalizeEngineKind(raw);
-  if (kind === 'claude') return 'Claude Code';
-  if (kind === 'codex') return 'Codex';
-  if (kind === 'agy') return 'Antigravity CLI';
-  if (kind === 'gemini') return 'Gemini CLI';
-  if (kind === 'cursor') return 'Cursor';
-  if (kind === 'omp') return 'Oh My Pi';
-  if (kind === 'traex') return 'Trae CLI';
-  if (kind === 'pi') return 'Pi';
-  return (raw || '').trim() || 'Claude Code';
+function engineTitleForDisplay(raw: string, descriptor?: DriverDescriptorWire): string {
+  return resolveDriverDisplayTitle({ agent: raw, driver: descriptor }, 'launcher');
 }
 
 function readPendingSwitch(data: Fields): PendingSwitchInfo | undefined {
@@ -130,7 +120,19 @@ function effortValues(data: Fields): string[] {
     return isPiEffortSwitchingAllowed(raw) ? parseSessionEfforts(raw) : [];
   }
   const values = Wire.strings(data, 'efforts');
-  if (modes(data)) return values.length ? values : claudeEfforts;
+  const driver = extractDriverDescriptor(data);
+  if (modes(data)) {
+    if (values.length) return values;
+    if (driver) {
+      const resolved = resolveDriver({ agent: Wire.text(data, 'agent'), driver });
+      if (resolved.effortLevels.length > 0) {
+        const listed: string[] = resolved.effortLevels.slice();
+        return resolved.allowAutoEffort ? ['auto'].concat(listed) : listed;
+      }
+      return [];
+    }
+    return claudeEfforts;
+  }
   return !Wire.bool(data, 'assistant') && !claude(data) && Wire.text(data, 'status') !== 'offline' ? values : [];
 }
 
@@ -298,7 +300,9 @@ export class SessionComposerModes {
   }
 
   isCrossEngineSwitchTarget(client: ClientModel, target: SessionLauncher): boolean {
-    return normalizeEngineKind(this.currentEngine(client)) !== normalizeEngineKind(target.agent || target.name);
+    const curDriver = extractDriverDescriptor(this.data(client));
+    return normalizeEngineKind(this.currentEngine(client), curDriver) !==
+      normalizeEngineKind(target.agent || target.name, target.driver);
   }
 
   switchableLaunchers(client: ClientModel): SessionLauncher[] {
@@ -313,8 +317,8 @@ export class SessionComposerModes {
     });
   }
 
-  engineDisplayName(raw: string): string {
-    return engineTitleForDisplay(raw);
+  engineDisplayName(raw: string, descriptor?: DriverDescriptorWire): string {
+    return engineTitleForDisplay(raw, descriptor);
   }
 
   currentModel(client: ClientModel): string {
@@ -367,6 +371,18 @@ export class SessionComposerModes {
     }
     if (listed.length) return listed;
     if (!modes(d)) return [];
+    const driver = extractDriverDescriptor(d);
+    if (driver) {
+      const resolved = resolveDriver({ agent: Wire.text(d, 'agent'), driver });
+      const baseModes: string[] = resolved.chatPermissionModes.length > 0
+        ? resolved.chatPermissionModes.slice()
+        : resolved.permissionModes.slice();
+      if (baseModes.length > 0) {
+        const allowBypass = Wire.bool(d, 'assistant') || Wire.bool(d, 'bypass_available');
+        return allowBypass ? baseModes : baseModes.filter((m: string) => m !== 'bypassPermissions');
+      }
+      if (resolved.refusesStartPermissionModes) return [];
+    }
     const allowed = ['default', 'acceptEdits', 'plan', 'auto'];
     if (Wire.bool(d, 'assistant') || Wire.bool(d, 'bypass_available')) allowed.push('bypassPermissions');
     return allowed;

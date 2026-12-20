@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -260,7 +261,7 @@ func TestArtifactsTwoHubGuestAppend(t *testing.T) {
 	// Visitors append through the entry hub; the center charges the client's address, not the entry hub's.
 	const addrA, addrB = "203.0.113.41:1000", "198.51.100.42:1000"
 	var first map[string]any
-	for i := range int(artifactRateGuestAppend.burst) {
+	for i := range int(artifactrules.RateGuestAppend.Burst()) {
 		w := visit(addrA, http.MethodPost, "__state/guest-append/append", `{"value":{"text":"entry"},"prefix":"t1/"}`)
 		if w.Code != http.StatusCreated {
 			t.Fatalf("append %d via entry = %d %s", i, w.Code, w.Body.String())
@@ -288,10 +289,10 @@ func TestArtifactsTwoHubGuestAppend(t *testing.T) {
 	var listed struct {
 		Items []map[string]any `json:"items"`
 	}
-	if _ = json.Unmarshal(w.Body.Bytes(), &listed); w.Code != http.StatusOK || len(listed.Items) != int(artifactRateGuestAppend.burst)+1 {
+	if _ = json.Unmarshal(w.Body.Bytes(), &listed); w.Code != http.StatusOK || len(listed.Items) != int(artifactrules.RateGuestAppend.Burst())+1 {
 		t.Fatalf("visitor list via entry = %d %s", w.Code, w.Body.String())
 	}
-	if resp, raw := doArtifactNodeReq(t, center, "pages.example.com", http.MethodGet, sitePath+"__state/guest-append/list?prefix=t1/", "", "", nil, stateHdr); resp.StatusCode != http.StatusOK || strings.Count(string(raw), `"by":"guest"`) != int(artifactRateGuestAppend.burst) {
+	if resp, raw := doArtifactNodeReq(t, center, "pages.example.com", http.MethodGet, sitePath+"__state/guest-append/list?prefix=t1/", "", "", nil, stateHdr); resp.StatusCode != http.StatusOK || strings.Count(string(raw), `"by":"guest"`) != int(artifactrules.RateGuestAppend.Burst()) {
 		t.Fatalf("visitor list on the center = %d %s", resp.StatusCode, raw)
 	}
 	key := first["key"].(string)
@@ -304,7 +305,7 @@ func TestArtifactsTwoHubGuestAppend(t *testing.T) {
 
 	// The assistant on the entry hub reads and deletes entries directly, and never writes one.
 	listRes, err := fx.port.Execute(ctx, caller, assistantwire.WebPublishRequest{Action: assistantwire.WebPublishActionStateList, TargetArtifactID: artID, Scope: assistantwire.ArtifactStateScopeGuestAppend, IncludeValues: true})
-	if err != nil || listRes.DataTrust != assistantwire.ArtifactStateDataTrust || len(listRes.StateItems) != int(artifactRateGuestAppend.burst)+1 || listRes.StateItems[0].UpdatedBy != db.ArtifactStateByGuest {
+	if err != nil || listRes.DataTrust != assistantwire.ArtifactStateDataTrust || len(listRes.StateItems) != int(artifactrules.RateGuestAppend.Burst())+1 || listRes.StateItems[0].UpdatedBy != db.ArtifactStateByGuest {
 		t.Fatalf("state_list guest-append via entry = %+v %v", listRes, err)
 	}
 	if getRes, err := fx.port.Execute(ctx, caller, assistantwire.WebPublishRequest{Action: assistantwire.WebPublishActionStateGet, TargetArtifactID: artID, Scope: assistantwire.ArtifactStateScopeGuestAppend, Key: key}); err != nil || getRes.Status != assistantwire.WebPublishOutcomeStateRead || getRes.StateItem == nil || !strings.Contains(string(getRes.StateItem.Value), "entry") {

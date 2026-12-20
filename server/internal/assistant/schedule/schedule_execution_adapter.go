@@ -54,14 +54,18 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	defer c.sched.End(t.ID)
 	fallback, fallbackFrom := t.fallback, t.fallbackFrom
 	t, model, err := c.taskRunSnapshot(ctx, t, fallback)
+	// Capture dispatch-time NoticeOrigin before launcher fallback clears t.SessionID so a main-targeted task
+	// keeps its fail-open veto even when the fallback executes in a fresh conversation.
+	run.NoticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
+	run.NoticeOriginSet = true
 	if fallback != nil {
 		// A launcher fallback rerun goes into a new conversation for this round, with no grant: the task's own
 		// conversation, launcher and grant stay for its next runs (schedule_launcher_fallback.go).
 		t.SessionID, t.RunMachineID, t.RunSessionID, t.RunLauncher, t.RunGrantBasis = "", "", "", "", ""
 		run.fallbackFrom = fallbackFrom
 	}
-	run.NoticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
-	run.NoticeOriginSet = true
+	run.Push = freezePushMode(t.Push)
+	run.Briefing = t.Facts || t.Report
 	run.Kind, run.Title, run.SpaceAtRun = t.Kind(), t.Label(), new(t.Space)
 	if t.TodoID != "" && t.Repeat != RepeatOnce {
 		run.TodoProgress = &ScheduleTodoAssessment{TodoID: t.TodoID, State: "pending"}
@@ -110,6 +114,10 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		}
 		pageHeader := t.PageHeader
 		t, model = refreshed, refreshedModel
+		run.NoticeOrigin = failureNoticeOrigin{MachineID: t.MachineID, SessionID: t.SessionID}
+		run.NoticeOriginSet = true
+		run.Push = freezePushMode(t.Push)
+		run.Briefing = t.Facts || t.Report
 		run.Kind, run.Title, run.SpaceAtRun = t.Kind(), t.Label(), new(t.Space)
 		if t.PageID != "" {
 			t.SessionID = ""
@@ -337,7 +345,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 				c.host.TaskOwnOrigin(ctx, t) && !c.MayBeMain(ctx, t.RunSessionID)
 			params := TaskResumeParamsFor(t, TaskPrompt(t, due, now, loc, manual, kb, true), resumed, c.followupCompact(ctx, t.RunMachineID, t.RunSessionID))
 			params["once_id"] = scheduledDispatchOnceID(dispatch, t, due, now)
-			err := c.host.Models().FinishModel(ctx, "task."+t.ID, params, assistantwire.ModelBinding{Provider: models.LauncherProvider(ex.Launcher), Model: ex.Model, Effort: ex.Effort})
+			err := c.host.Models().FinishModel(ctx, "task."+t.ID, params, scheduledrun.ResumeBinding(ctx, c.host.Models(), t.RunMachineID, t.RunSessionID, ex.Launcher, assistantwire.ModelBinding{Provider: models.LauncherProvider(ex.Launcher), Model: ex.Model, Effort: ex.Effort}, model.override))
 			preparationFailed := err != nil // no task text has been sent while building the model parameters
 			if err == nil {
 				c.noteRunRound(m.ID, t.RunSessionID, t.ID, t.RunGrantBasis, run.ID, time.Now(), briefingSnapshot)
@@ -387,7 +395,7 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 	run.MachineID, run.SessionID = sess.MachineID, sess.SessionID
 	c.host.Logf("task %s ran %s after its time (new conversation %s, kept for the next runs)", t.ID, lateness(due, time.Now()), textfmt.Short(sess.SessionID))
 	if fallback == nil {
-		c.AdoptConversation(t.ID, sess.MachineID, sess.SessionID, sess.Launcher, ex)
+		c.AdoptConversation(t.ID, t.Visitor, sess.MachineID, sess.SessionID, sess.Launcher, ex)
 	}
 	workout.Keep(assistantwire.SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}, run.ConversationReason == "source_unavailable")
 	c.host.TitleFixed(sess.MachineID, sess.SessionID, time.Now(), t.Label()) // "MMDD | scheduled | task name", the same for every run in it

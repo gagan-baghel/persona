@@ -16,8 +16,8 @@ import { closePanel, getPanel } from "../lib/panel";
 import { useRoute } from "../lib/router";
 import { refresh, reset } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
-import { SidebarRail } from "./SidebarRail";
+import { Sidebar } from "./shell/navigation/Sidebar";
+import { SidebarRail } from "./shell/navigation/SidebarRail";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

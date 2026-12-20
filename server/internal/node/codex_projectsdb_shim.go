@@ -48,30 +48,12 @@ func codexDesktopProjects(home string) (map[string]codexAppProject, []string, er
 
 func codexGlobalStateExists(home string) bool { return appdb.GlobalStateExists(home) }
 
-func codexProjectHomeMatches(host, home string) bool { return appdb.HomeMatches(host, home) }
-
-func readCodexGlobalStateSQLite(ctx context.Context, stateDB string) (codexGlobalState, bool, error) {
-	return appdb.ReadGlobalStateSQLite(ctx, stateDB, codexSQLiteProgram)
-}
-
-func readCodexGlobalStateJSON(stateJSON string) (codexGlobalState, bool, error) {
-	return appdb.ReadGlobalStateJSON(stateJSON)
-}
-
 func readCodexDesktopProjectSnapshot(home, stateDB, stateJSON, db string) (codexProjectSnapshot, error) {
 	return appdb.ReadDesktopSnapshot(context.Background(), home, stateDB, stateJSON, db, codexSQLiteProgram)
 }
 
 func readCodexNativeProjects(ctx context.Context, db string) (map[string]codexAppProject, []string, bool, error) {
 	return appdb.ReadNativeProjects(ctx, db, codexSQLiteProgram)
-}
-
-func readCodexNativeProjectThreads(ctx context.Context, db string) (map[string]string, error) {
-	return appdb.ReadNativeProjectThreads(ctx, db, codexSQLiteProgram)
-}
-
-func codexProjectQuery(ctx context.Context, sqlite, db, query string) ([]byte, error) {
-	return appdb.Query(ctx, sqlite, db, query)
 }
 
 type codexProjectCatalog struct {

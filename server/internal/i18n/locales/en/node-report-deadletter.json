@@ -1,0 +1,9 @@
+{
+  "title": "A worker report never reached its supervisor",
+  "body": "A worker report to its supervisor was permanently rejected and moved to the local dead-letter queue, so the supervisor did not receive it. Cause: {cause} failed hub verification. The worker must correct and resend the report.",
+  "task_suffix": " Task: {todo}.",
+  "report_suffix": " Report ID: {report}.",
+  "cause_delivery_pr": "the delivery pull request",
+  "cause_pr_artifact": "a pull-request criterion artifact",
+  "cause_arguments": "the report arguments"
+}

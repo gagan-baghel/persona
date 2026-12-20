@@ -41,6 +41,19 @@ func FromOfficialConnection(ctx context.Context) bool {
 	return ctx.Value(officialConnectionKey{}) == true
 }
 
+type verifiedOwnerProofKey struct{}
+
+// WithVerifiedOwnerProof marks a card press the bot manager verified as the paired owner through the official
+// connection (the assistantwire.FeishuAction.VerifiedOwnerButton proof). The callback event itself can never set it.
+func WithVerifiedOwnerProof(ctx context.Context) context.Context {
+	return context.WithValue(ctx, verifiedOwnerProofKey{}, true)
+}
+
+// VerifiedOwnerProofFromContext reports whether the press carried the verified owner-button proof.
+func VerifiedOwnerProofFromContext(ctx context.Context) bool {
+	return ctx.Value(verifiedOwnerProofKey{}) == true
+}
+
 // BotInfo is the app's bot: its name and open id (GET /open-apis/bot/v3/info). Asking for it also checks the app's
 // id and secret.
 type BotInfo struct {

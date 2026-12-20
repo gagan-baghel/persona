@@ -24,7 +24,7 @@ type taskReadProjection struct {
 }
 
 func (s *Service) taskReadRoutes() {
-	routes.Register(s.handle, s.tasksKernelEnabled, s.readTaskList, s.readTaskRevision, s.readTaskDetail, s.readTaskTimeline, s.todoImageHandler(writeTaskNotFound))
+	routes.Register(s.handle, s.tasksKernelEnabled, s.readTaskList, s.readTaskRevision, s.readTaskDetail, s.readTaskTimeline, s.todoRoundsHandler, s.todoImageHandler(writeTaskNotFound))
 }
 
 func (s *Service) tasksKernelEnabled(context.Context) bool { return true }
@@ -62,65 +62,59 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 		apierr.WriteCode(w, http.StatusBadRequest, assistantwire.TaskPageErrorCode(err), err)
 		return
 	}
-	s.serveCachedTodoList(w, r, todoListQuery{taskPage: "?" + r.URL.RawQuery}, func(w http.ResponseWriter, ctx context.Context) {
-		req := r.WithContext(ctx)
-		if todolist.Capturing(w) {
-			// Capture the full task page and its own validator. WriteResponse
-			// applies the original conditional request after cache admission.
-			req = r.Clone(ctx)
-			req.Header.Del("If-None-Match")
+	ctx, role := assistantwire.WithOwnerRows(r.Context(), page.OwnerRows()), r.Header.Get(RoleHeader)
+	ext := role == roleExtension
+	var partial bool
+	build := func(ctx context.Context) (routes.ListSnapshot, error) {
+		cfg := s.todoListSettings(ctx)
+		gen, writes := s.todoViewGen(), s.trevision.writes.Load()
+		rows, p, err := s.readTaskListProjection(ctx, cfg)
+		if err != nil {
+			return routes.ListSnapshot{}, err
 		}
-		s.writeTaskList(w, req, page)
-	})
-}
-
-func (s *Service) writeTaskList(w http.ResponseWriter, r *http.Request, page assistantwire.TaskPage) {
-	ctx := r.Context()
-	cfg := s.todoListSettings(ctx)
-	gen, writes := s.todoViewGen(), s.trevision.writes.Load()
-	rows, p, err := s.readTaskListProjection(ctx, cfg)
+		var revision string
+		if ext {
+			if rows, partial, err = s.extensionRows(ctx, rows, p); err != nil || partial {
+				return routes.ListSnapshot{}, err
+			}
+		} else {
+			if s.todoViewsSeen(gen, p, nil) {
+				s.todoViewDiffers()
+			}
+			if revision = s.taskListRevision(ctx, cfg, p, writes); revision == "" {
+				rejectTodoListCache(ctx)
+			} else {
+				observeTodoListInput(ctx, revision, func(ctx context.Context) string { return s.currentTaskRevision(ctx, cfg) })
+			}
+		}
+		snapshot := routes.NewListSnapshot(len(rows), revision)
+		for _, row := range rows {
+			summary := *row.taskSummary
+			if ext {
+				summary = taskview.WithoutEffectiveDirections(summary)
+			}
+			snapshot.Add(summary, row.Title, row.Notes, taskview.Count)
+		}
+		return snapshot, nil
+	}
+	var snapshot routes.ListSnapshot
+	if role != "" && role != roleFull {
+		snapshot, err = build(ctx)
+	} else {
+		if _, scoped := ctx.Value(extensionReaderKey{}).(extensionGrant); !scoped {
+			ctx = todolist.WithRunDeadline(ctx)
+		}
+		snapshot, err = s.todoListResponses.tasks.Read(ctx, s.todoListSource(ctx), page.CacheKey(), build)
+	}
 	if err != nil {
 		apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
 		return
 	}
-	var revision string
-	ext := r.Header.Get(RoleHeader) == roleExtension
-	if ext {
-		var partial bool
-		rows, partial, err = s.extensionRows(ctx, rows, p)
-		if err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
-			return
-		}
-		if partial {
-			writeTodoUntold(w)
-			return
-		}
-	} else {
-		if s.todoViewsSeen(gen, p, nil) {
-			s.todoViewDiffers()
-		}
-		revision = s.taskListRevision(ctx, cfg, p, writes)
-		if revision == "" {
-			rejectTodoListCache(ctx)
-		} else {
-			observeTodoListInput(ctx, revision, func(ctx context.Context) string { return s.currentTaskRevision(ctx, cfg) })
-		}
+	if partial {
+		writeTodoUntold(w)
+		return
 	}
-	tasks := make([]assistantwire.TaskSummary, 0, len(rows))
-	counts := assistantwire.TaskListCounts{}
-	for _, row := range rows {
-		summary := *row.taskSummary
-		if ext {
-			summary = taskview.WithoutEffectiveDirections(summary)
-		}
-		taskview.Count(&counts, summary.Phase)
-		if page.Shows(summary.Phase, row.Title, row.Notes) {
-			tasks = append(tasks, summary)
-		}
-	}
-	tasks, next := page.Slice(tasks, false)
-	routes.List(w, r, assistantwire.TaskList{Tasks: tasks, Counts: counts, NextCursor: next}, revision)
+	routes.ServeListPage(w, r, page, snapshot)
 }
 
 func (s *Service) taskRevision(cfg Settings, writes uint64, views [][32]byte, stale bool, labels map[string]string) string {

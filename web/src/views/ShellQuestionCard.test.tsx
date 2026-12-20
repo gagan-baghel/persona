@@ -177,7 +177,7 @@ describe("a planned task's failed start", () => {
     act(() => host.querySelector<HTMLButtonElement>("[data-testid=shell-choice-n]")!.click());
     await flush();
     const posts = fetcher.mock.calls.filter((c) => c[1]?.method === "POST");
-    expect(posts.map((c) => c[0])).toEqual(["/api/v1/todos/todo_1/start/answer"]);
+    expect(posts.map((c) => c[0])).toEqual(["/api/v1/tasks/todo_1/start/answer"]);
     expect(JSON.parse(String(posts[0][1]?.body))).toEqual({ choice: "n" });
     expect(resend).not.toHaveBeenCalled();
     expect(host.querySelector("[role=alert]")).toBeNull();

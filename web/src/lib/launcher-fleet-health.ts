@@ -331,14 +331,16 @@ export function aggregateLauncherFleetHealth(input: FleetAggregationInput): Map<
       });
     } else if (existing) {
       const total = k1Total ?? (existing.totalMachines || onlineIds.size);
+      const mergedFailing = existing.failingMachines || k1Failing;
+      const failing = marksAllBlocked && k1Blocked === undefined ? Math.min(mergedFailing, total) : mergedFailing;
       const blocked = marksAllBlocked
-        ? (k1Blocked ?? total)
+        ? (k1Blocked ?? total - failing)
         : (k1Blocked ?? existing.blockedMachines);
       summaries.set(launcher, {
         ...existing,
         totalMachines: total,
         blockedMachines: blocked,
-        failingMachines: existing.failingMachines || k1Failing,
+        failingMachines: failing,
         healthyMachines: marksAllBlocked ? 0 : k1Healthy,
         dominantKind: existing.dominantKind || k1Kind || "other",
         sampleError: existing.sampleError || k1Error,
@@ -346,12 +348,13 @@ export function aggregateLauncherFleetHealth(input: FleetAggregationInput): Map<
       });
     } else {
       const total = k1Total ?? k1Blocked ?? onlineIds.size;
-      const blocked = k1Blocked ?? total;
+      const failing = k1Blocked === undefined ? Math.min(k1Failing, total) : k1Failing;
+      const blocked = k1Blocked ?? total - failing;
       summaries.set(launcher, {
         launcher,
         totalMachines: total,
         blockedMachines: blocked,
-        failingMachines: k1Failing,
+        failingMachines: failing,
         healthyMachines: k1Healthy,
         dominantKind: k1Kind || "other",
         sampleError: k1Error,

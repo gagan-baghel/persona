@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
+	"github.com/nwverse/persona/server/internal/assistant/spaceanchor"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -67,17 +68,7 @@ func (s *Service) spaceProfile(ctx context.Context, slug string) spaceprofileada
 			seat = lead.ID
 		}
 	}
-	return e.contextProfile(seat)
-}
-
-func (e trackEntry) contextProfile(seat string) spaceprofileadapt.Record {
-	slug := e.Slug
-	c := e.Config
-	p, err := spaceprofileadapt.Context(spaceprofileadapt.Record{Slug: slug, DirName: e.DirName, WorkDirRoot: c.WorkDirRoot, Domain: c.Domain, Projects: c.Projects, ContextMode: c.Context, SupervisionPolicy: c.Supervision, Assembly: c.Assembly}, seat)
-	if err != nil {
-		return spaceprofileadapt.Record{Slug: slug, DirName: e.DirName, WorkDirRoot: c.WorkDirRoot, Domain: "", ContextMode: "none", Assembly: "track"}
-	}
-	return p
+	return spaceprofileadapt.FromConfig(slug, e.DirName, e.Config, seat)
 }
 
 // Unknown tracks still get an isolated context named by slug.
@@ -108,4 +99,58 @@ func (s *Service) spaceContext(ctx context.Context, slug, sessionID string) stri
 		snap = nil
 	}
 	return livesnapshot.Space(c, slug, sessionID, profile.ContextMode, profile.Projects, snap, spaceContextMax)
+}
+
+// anchorSpaces is the registry snapshot for anchor injection and its cross-space privacy checks. Archived tracks
+// stay in the list because their deny-main-read bindings still constrain a shared project.
+func (s *Service) anchorSpaces(ctx context.Context) []spaceanchor.Space {
+	var out []spaceanchor.Space
+	for _, e := range s.tracks(ctx) {
+		p := spaceprofileadapt.FromConfig(e.Slug, e.DirName, e.Config, "")
+		out = append(out, spaceanchor.Space{Slug: e.Slug, Title: cmp.Or(e.Title, e.Slug), Projects: p.Projects, RawProjects: e.Config.Projects,
+			ContextMode: p.ContextMode, Archived: e.Archived, Builtin: e.Builtin, DenyMainRead: e.policy().DenyMainRead})
+	}
+	return out
+}
+
+func (s *Service) anchorEngines() spaceanchor.EngineSource {
+	if s.knowledge == nil {
+		return nil
+	}
+	return s.knowledge
+}
+
+func (s *Service) anchorContext(ctx context.Context, slug string) string {
+	return spaceanchor.Context(ctx, spaceanchor.ContextRequest{Slug: slug, ContextSpace: slug,
+		Spaces: s.anchorSpaces(ctx), Store: s.store(), Engines: s.anchorEngines(),
+		TodoSpace: s.anchorTodoSpace, Logf: s.logf})
+}
+
+// anchorTodoSpace resolves the todo's conversation identities through the same conversation-space registry the
+// rest of the assistant uses. Code-workspace Todo.Spaces are deliberately not discussion-space evidence. Missing
+// identities, unknown conversations and any disagreement between ConversationID, Origin and Supervisor fail closed.
+func (s *Service) anchorTodoSpace(ctx context.Context, id string) (string, bool) {
+	t, ok, err := s.todo(ctx, id)
+	if err != nil || !ok {
+		return "", false
+	}
+	var ids []string
+	for _, conversation := range []string{t.ConversationID, t.Origin} {
+		if conversation != "" {
+			ids = append(ids, conversation)
+		}
+	}
+	if t.Supervision != nil && t.Supervision.Supervisor != "" {
+		ids = append(ids, t.Supervision.Supervisor)
+	}
+	if len(ids) == 0 {
+		return "", true
+	}
+	told := s.conversationSpaces(ctx, ids)
+	rows := make([]spaceanchor.ConversationSpace, 0, len(ids))
+	for _, conversation := range ids {
+		row := told[conversation]
+		rows = append(rows, spaceanchor.NewConversationSpace(row.space, row.known))
+	}
+	return spaceanchor.ResolveTodoSpace(rows)
 }

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createAgyRuntime } from '../lib/runtime.js'
-import { mapModels } from '../lib/models.js'
+import { findConfiguredModel, mapModels } from '../lib/models.js'
 import { toAgyId } from '../lib/map.js'
 
 const entries = ['medium', 'high', 'low', 'xhigh', 'max'].map((level) => ({ modelId: `gemini-future-${level}`, name: `Gemini Future (${level})` }))
@@ -24,6 +24,34 @@ test('native catalog preserves new IDs, defaults and only advertised thinking va
   }
   assert.deepEqual(models.at(-1).efforts, [])
   assert.equal(models.at(-1).default_effort, undefined)
+})
+
+test('a settings.json label maps to the catalog ID its words spell, never to a guess (#35881)', () => {
+  const catalog = mapModels([
+    { modelId: 'gemini-4-neon-high', name: 'Gemini Neon (High)' },
+    { modelId: 'gemini-4-neon-xhigh', name: 'Gemini Neon (XHigh)' },
+    { modelId: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)' },
+    { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+  ])
+  const id = (value, entries = catalog) => findConfiguredModel(entries, value)?.id
+  // agy still resolves the label it saved before its catalog renamed the model.
+  assert.equal(id('Gemini 4 Neon (XHigh)'), 'gemini-4-neon-xhigh')
+  assert.equal(id('  Claude Opus 5.5 (Low) '), 'claude-opus-5-5-low')
+  // An ID or the current display name maps as before, whatever another entry spells.
+  assert.equal(id('gemini-4-neon-high'), 'gemini-4-neon-high')
+  assert.equal(id('Gemini Neon (XHigh)'), 'gemini-4-neon-xhigh')
+  assert.equal(id('Orchestrator (Neon)'), 'gemini-pro-orchestrator-neon')
+  // Nothing close enough: a family, a retired label, an empty or non-string value, or a spelling two IDs share.
+  for (const value of ['Gemini Neon', 'Gemini 9 Neon (XHigh)', 'gemini', '', '   ', '()', undefined, 42]) {
+    assert.equal(id(value), undefined, `${JSON.stringify(value)} must not map`)
+  }
+  assert.equal(id('Gemini X', [{ id: 'gemini-x' }, { id: 'Gemini-X' }]), undefined)
+  assert.equal(id('Gemini Neon', [{ id: 'gemini-4-neon-high', name: 'Gemini Neon' }, { id: 'gemini-4-neon-xhigh', name: 'Gemini Neon' }]), undefined)
+
+  const marked = (configured) => mapModels(catalog, configured).filter((entry) => entry.default).map((entry) => entry.id)
+  assert.deepEqual(marked('Gemini 4 Neon (XHigh)'), ['gemini-4-neon-xhigh'])
+  assert.deepEqual(marked('Gemini 9 Neon (XHigh)'), [])
+  assert.deepEqual(marked(''), [])
 })
 
 async function fixture(t, options = {}) {
@@ -45,7 +73,7 @@ async function fixture(t, options = {}) {
   chmodSync(bin, 0o755)
   if (options.modelsTimeoutMs) execFileSync(bin, ['--warm'])
   const n = await startFakeNode(t)
-  const runtime = createAgyRuntime({ home, agyDir, agyBin: bin, checkTimeoutMs: options.checkTimeoutMs, personadBin: '/missing', socketPath: n.path, log: () => {},
+  const runtime = createAgyRuntime({ home, agyDir, agyBin: bin, checkTimeoutMs: options.checkTimeoutMs, personadBin: '/missing', socketPath: n.path, log: options.log ?? (() => {}),
     modelsTimeoutMs: options.modelsTimeoutMs, catalogEveryMs: options.catalogEveryMs, catalogTtlMs: options.catalogTtlMs, catalogMaxMs: options.catalogMaxMs,
     catalogIdleMs: options.catalogIdleMs })
   t.after(async () => { await runtime.stop(); rmSync(home, { recursive: true, force: true }) })
@@ -605,7 +633,7 @@ test('default runtime discovers models once at startup and refreshes on demand w
   await new Promise((resolve) => setTimeout(resolve, 320))
   assert.equal(modelsCalls().length, 1, 'no periodic background polling runs while idle')
   await n.peer.call('launchers.models', {})
-  assert.equal(modelsCalls().length, 2, 'expired TTL refreshes on demand')
+  await until('expired TTL refreshes on demand, in the background', () => modelsCalls().length === 2)
 })
 
 test('the companion entry leaves catalog discovery on demand (#18722)', () => {
@@ -668,12 +696,14 @@ test('periodic discovery publishes a changed catalog while idle, before the cach
 })
 
 test('on-demand discovery serves cached models after a sign-in timeout while explicit refresh retries immediately', async (t) => {
-  const { n, catalog, modelsCalls } = await fixture(t, { noStart: true, modelsTimeoutMs: 250, catalogTtlMs: 500, catalogMaxMs: 10_000 })
+  const logs = []
+  const { n, catalog, modelsCalls } = await fixture(t, { noStart: true, modelsTimeoutMs: 250, catalogTtlMs: 500, catalogMaxMs: 10_000, log: (line) => logs.push(line) })
   await until('startup discovery finishes', () => modelsCalls().length === 1 && n.last('runtime.launchers')?.launchers[0].models.length === entries.length)
   const saved = await n.peer.call('launchers.models', {})
   catalog({ hang: true })
   await new Promise((resolve) => setTimeout(resolve, 550))
   assert.deepEqual(await n.peer.call('launchers.models', {}), saved)
+  await until('the background discovery times out', () => logs.some((line) => line.startsWith('agy model discovery error:')))
   assert.equal(modelsCalls().length, 2)
 
   catalog({ models: entries })

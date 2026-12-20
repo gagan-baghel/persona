@@ -2,16 +2,20 @@ package assistant
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxage"
+	"github.com/nwverse/persona/server/internal/assistant/inboxrun"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // larkRequestAccount sets a Feishu item's OLAccount for the lark.account the hub runs with now.
@@ -117,6 +121,7 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 		// mergeRounds): those things are applied; the failure is noted below either way.
 		changed = append(changed, s.collectSource(ctx, src)...)
 	}
+	syncExtRuleVis(ctx, s)
 	b.mu.Lock()
 	readsChanged := false
 	if !r.Replay {
@@ -210,7 +215,7 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 	}
 	b.batch = nil
 	b.mu.Unlock()
-	failed := s.saveInboxRows(ctx, changed, silent, nil, s.undoWrites(ws, "what the round changed"))
+	failed := s.saveInboxRows(ctx, changed, silent, nil, s.undoWrites(ws, "what the round changed"), nil, r.Replay)
 	if r.Replay && len(failed) > 0 {
 		return fmt.Errorf("Inbox replay could not save %d item(s); inspect retained items before retrying", len(failed))
 	}
@@ -473,4 +478,62 @@ func (s *Service) collectSource(ctx context.Context, src assistantwire.InboxSour
 		changed = append(changed, s.settleConnector(ctx, src.ID)...)
 	}
 	return changed
+}
+
+type inboxRunHost struct{ s *Service }
+
+func (h inboxRunHost) Store() inboxrun.KV      { return h.s.Store() }
+func (h inboxRunHost) Logf(f string, a ...any) { h.s.logf(f, a...) }
+func (h inboxRunHost) ApplyRound(ctx context.Context, r assistantwire.InboxRound) error {
+	return h.s.InboxCollected(ctx, r)
+}
+func (h inboxRunHost) Exists(source, thread, last string) bool {
+	h.s.inbox.mu.Lock()
+	defer h.s.inbox.mu.Unlock()
+	return h.s.inbox.items[connectorInboxItemID(source, thread, last)] != nil
+}
+func (h inboxRunHost) Done(ctx context.Context, id string) error {
+	_, err := h.s.setInboxDone(ctx, id, true, false)
+	return err
+}
+
+func (s *Service) inboxRunSettings() []ownSetting {
+	cfg := ownSetting{Setting: inboxrun.AutomationEntry(inboxrun.ConfigKey, []string{"get", "set"}),
+		get: func(ctx context.Context) (string, error) { return inboxrun.ConfigJSON(ctx, s.Store()) },
+		set: func(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+			c, err := inboxrun.PrepareConfig(raw)
+			if err != nil {
+				return nil, err
+			}
+			return &ownChange{decisionClass: proto.DecisionInPerson, cardText: func(l i18n.Lang) string {
+				return i18n.T(l, "assistant-settings_tool.inbox_run_change", i18n.Args{"summary": inboxrun.CardSummary(c)})
+			}, apply: func(ctx context.Context) (string, error) {
+				if err := inboxrun.SavePrepared(ctx, s.Store(), c); err != nil {
+					return "", err
+				}
+				s.settingsChanged(ctx)
+				return "Inbox automation registration saved.", nil
+			}}, nil
+		}}
+	audit := ownSetting{Setting: inboxrun.AutomationEntry(inboxrun.AuditKey, []string{"get"}),
+		get: func(ctx context.Context) (string, error) { return inboxrun.AuditJSON(ctx, s.Store(), 50) }}
+	return []ownSetting{cfg, audit}
+}
+
+func (s *Service) CreateAutomationCard(ctx context.Context, raw json.RawMessage) (string, error) {
+	o, _, err := s.lookupManagedOwnSetting(ctx, inboxrun.ConfigKey)
+	if err != nil {
+		return "", err
+	}
+	ch, err := s.prepareOwnSettingAction(ctx, o, "set", raw)
+	if err != nil {
+		return "", err
+	}
+	l := s.lang(ctx)
+	p := ch.card(l)
+	card, op := s.buildOwnSettingCardOp(ctx, ToolCall{}, o, "set", raw, ch, l, p, ch.effectiveDigest(o.Key, "set", p), false, p, settingCardTitle(o, l), ch.decisionClass, inboxrun.CardPrefix+randomHex(8))
+	return card.ID, s.publishDetachedPreparedCard(ctx, card, op, card.CreatedAt)
+}
+func (s *Service) AutomationCardOutcome(ctx context.Context, id string) (string, *proto.Resolution, error) {
+	return s.fleetStore().InteractionOutcome(ctx, id)
 }

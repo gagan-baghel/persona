@@ -33,7 +33,7 @@ import { connect, flushPushes, getState, reset } from "../lib/store";
 import type { Interaction, Session } from "../lib/types";
 import { loadPages } from "../lib/lazy-page";
 import { AssistantSwitcher } from "./AssistantSwitcher";
-import type { NavPage } from "./Sidebar";
+import type { NavPage } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // New assistant and the install code are lazy dialogs: their chunk is loaded before the clicks that open them

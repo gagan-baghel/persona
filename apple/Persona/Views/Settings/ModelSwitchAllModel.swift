@@ -316,6 +316,11 @@ nonisolated enum ModelSwitchAllLogic {
     @ObservationIgnored var catalogReloader: (() async -> Void)? = nil
     @ObservationIgnored private var requestAPI: APIClient? = nil
     @ObservationIgnored private var requestGeneration: UInt64 = 0
+    /// Its own counter, so a choice, pin or cross-agent change while the sources load neither drops their answer nor
+    /// leaves `loadingSources` set; only a newer load, a dismissed page or a Manager change replaces it.
+    @ObservationIgnored private var sourcesGeneration: UInt64 = 0
+    /// Bumped only when the Manager changes: an Undo receipt belongs to the Manager that wrote the switch.
+    @ObservationIgnored private var ownerGeneration: UInt64 = 0
 
     /// Trivial init (P3: `@State` initial values must do zero work).
     init(deps: Deps? = nil) {
@@ -378,6 +383,10 @@ nonisolated enum ModelSwitchAllLogic {
         sources != nil && !backgroundOptInSupported
     }
 
+    /// Apply is in flight: the source, model, effort and option controls are disabled and their setters ignore changes,
+    /// so the write's result (its Undo receipt and the catalog reload) is never dropped as stale (#33872 review).
+    var choicesLocked: Bool { busy == .apply }
+
     var canApply: Bool {
         guard busy == nil, canPreview,
               !needsLegacyBackgroundConfirmation || legacyBackgroundConfirmed,
@@ -427,13 +436,13 @@ nonisolated enum ModelSwitchAllLogic {
         }
         legacyBackgroundConfirmed = false
         invalidatePreview()
-        requestGeneration &+= 1
-        let generation = requestGeneration
+        sourcesGeneration &+= 1
+        let generation = sourcesGeneration
         loadingSources = true
-        defer { if requestGeneration == generation { loadingSources = false } }
+        defer { if sourcesGeneration == generation { loadingSources = false } }
         do {
             let reply = try await api.modelSwitchSources()
-            guard requestGeneration == generation else { return }
+            guard sourcesGeneration == generation else { return }
             unavailable = false
             sources = reply.sources
             balancedSupported = reply.balanced == true
@@ -448,7 +457,7 @@ nonisolated enum ModelSwitchAllLogic {
             rebuildSourceGroups()
             rebuildPinState()
         } catch let apiError as APIError where apiError.status == 404 {
-            guard requestGeneration == generation else { return }
+            guard sourcesGeneration == generation else { return }
             unavailable = true
             sources = nil
             balancedSupported = false
@@ -458,7 +467,7 @@ nonisolated enum ModelSwitchAllLogic {
             pinSources = []
             error = nil
         } catch {
-            if requestGeneration == generation { self.error = error.localizedDescription }
+            if sourcesGeneration == generation { self.error = error.localizedDescription }
         }
     }
 
@@ -491,6 +500,8 @@ nonisolated enum ModelSwitchAllLogic {
 
     private func resetForManagerChange() {
         requestGeneration &+= 1
+        sourcesGeneration &+= 1
+        ownerGeneration &+= 1
         sources = nil
         groupedSources = []
         pinSources = []
@@ -520,20 +531,24 @@ nonisolated enum ModelSwitchAllLogic {
         invalidatePreview()
     }
 
-    /// A dismissed page invalidates outstanding previews/applies and clears the legacy-risk acknowledgment.
+    /// A dismissed page invalidates outstanding previews and source loads, and clears the legacy-risk acknowledgment.
+    /// A source load still in flight no longer owns `loadingSources`, so reset it here: reopening loads again instead of
+    /// staying on the loading state (#33872 review). An Apply still in flight keeps its result (see `submit`).
     func close() {
         legacyBackgroundConfirmed = false
+        sourcesGeneration &+= 1
+        loadingSources = false
         invalidatePreview()
     }
 
     func pickMode(_ next: Mode) {
-        guard next != mode else { return }
+        guard !choicesLocked, next != mode else { return }
         mode = next
         invalidatePreview()
     }
 
     func pickSource(_ nextProvider: String) {
-        guard nextProvider != provider else { return }
+        guard !choicesLocked, nextProvider != provider else { return }
         provider = nextProvider
         model = ""
         effort = ""
@@ -541,19 +556,20 @@ nonisolated enum ModelSwitchAllLogic {
     }
 
     func pickModel(_ nextModel: String) {
-        guard nextModel != model else { return }
+        guard !choicesLocked, nextModel != model else { return }
         model = nextModel
         effort = ""
         invalidatePreview()
     }
 
     func pickEffort(_ nextEffort: String) {
-        guard nextEffort != effort else { return }
+        guard !choicesLocked, nextEffort != effort else { return }
         effort = nextEffort
         invalidatePreview()
     }
 
     func toggleBalancedSource(_ targetProvider: String) {
+        guard !choicesLocked else { return }
         if let idx = balancedPicks.firstIndex(where: { $0.provider == targetProvider }) {
             balancedPicks.remove(at: idx)
             invalidatePreview()
@@ -565,51 +581,51 @@ nonisolated enum ModelSwitchAllLogic {
     }
 
     func pickBalancedModel(provider targetProvider: String, model nextModel: String) {
-        guard let idx = balancedPicks.firstIndex(where: { $0.provider == targetProvider }) else { return }
+        guard !choicesLocked, let idx = balancedPicks.firstIndex(where: { $0.provider == targetProvider }) else { return }
         balancedPicks[idx].model = nextModel
         invalidatePreview()
     }
 
     func setIncludeBackground(_ on: Bool) {
-        guard !on || backgroundOptInSupported else { return }
+        guard !choicesLocked, !on || backgroundOptInSupported else { return }
         guard includeBackground != on else { return }
         includeBackground = on
         invalidatePreview()
     }
 
     func confirmLegacyBackgroundSwitch(_ confirmed: Bool) {
-        guard needsLegacyBackgroundConfirmation, legacyBackgroundConfirmed != confirmed else { return }
+        guard !choicesLocked, needsLegacyBackgroundConfirmation, legacyBackgroundConfirmed != confirmed else { return }
         legacyBackgroundConfirmed = confirmed
         invalidatePreview()
     }
 
     func setIncludeOverrides(_ on: Bool) {
-        guard includeOverrides != on else { return }
+        guard !choicesLocked, includeOverrides != on else { return }
         includeOverrides = on
         invalidatePreview()
     }
 
     func setIncludeTiers(_ on: Bool) {
-        guard includeTiers != on else { return }
+        guard !choicesLocked, includeTiers != on else { return }
         includeTiers = on
         if !on { replaceBalancedTiers = false }
         invalidatePreview()
     }
 
     func setReplaceBalancedTiers(_ on: Bool) {
-        guard includeTiers, replaceBalancedTiers != on else { return }
+        guard !choicesLocked, includeTiers, replaceBalancedTiers != on else { return }
         replaceBalancedTiers = on
         invalidatePreview()
     }
 
     func setClearRoutines(_ on: Bool) {
-        guard clearRoutines != on else { return }
+        guard !choicesLocked, clearRoutines != on else { return }
         clearRoutines = on
         invalidatePreview()
     }
 
     func setFollowDefaults(_ on: Bool) {
-        guard followDefaults != on else { return }
+        guard !choicesLocked, followDefaults != on else { return }
         followDefaults = on
         invalidatePreview()
     }
@@ -763,22 +779,26 @@ nonisolated enum ModelSwitchAllLogic {
         busy = dryRun ? .preview : .apply
         requestGeneration &+= 1
         let generation = requestGeneration
+        let ownerScope = ownerGeneration
         error = nil
         if dryRun { applied = nil; undone = false } else { undoError = nil }
         defer { if requestGeneration == generation { busy = nil } }
         let req = buildRequest(dryRun: dryRun, revision: rev)
         do {
             let result = try await api.switchAllModels(req)
-            guard requestGeneration == generation else { return false }
             if dryRun {
+                guard requestGeneration == generation else { return false }
                 preview = result
                 previewReplacesBalanced = !isBalanced && req.tiersMode == .allValue
                 rebuildPreviewProjection()
                 return true
             } else {
+                // The hub has written the switch: keep its Undo receipt and reload the catalog even when the page was
+                // dismissed meanwhile. Only a Manager change drops it, as its receipt belongs to the old Manager.
+                guard ownerGeneration == ownerScope else { return false }
                 applied = result
                 undone = false
-                invalidatePreview()
+                if requestGeneration == generation { invalidatePreview() }
                 await reloadCatalog()
                 await loadPinCounts()
                 return true

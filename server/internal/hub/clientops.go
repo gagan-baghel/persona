@@ -16,9 +16,9 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/hub/clientop"
+	"github.com/nwverse/persona/server/internal/hub/hubttft"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 var clientOpUUID = lazyre.New(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -81,16 +81,13 @@ func (h *Hub) withClientOp(kind string, next http.HandlerFunc) http.HandlerFunc 
 		target := targetFor(query.Encode())
 		valid := len(bytes.TrimSpace(raw)) == 0 || json.Valid(raw)
 		digest := devicewire.ClientOpDigest(kind, target, valid, params)
-		var timing *sendTiming
-		if kind == "message" {
-			timing = &sendTiming{hub: h, id: proto.SendTraceID(id), start: started}
-			timing.mark("admission_started", true)
-		}
+		var timing *hubttft.Timing
+		timing, r = hubttft.Admitted(r, h.logger, kind == "message", id, started)
 		caller := principalOf(r.Context()).ID
 		op, claimed, err := h.store.BeginClientOp(r.Context(), db.ClientOp{
 			ID: id, DeviceID: caller, Kind: kind, Target: target, Digest: digest,
 		})
-		timing.mark("admission_done", err == nil && op != nil)
+		timing.Mark("admission_done", err == nil && op != nil)
 		if err != nil || op == nil {
 			writeErr(w, http.StatusServiceUnavailable, errors.New("operation receipt unavailable"))
 			return
@@ -194,7 +191,7 @@ func clientOpRetry(kind string, body []byte) bool {
 	return false
 }
 
-// Match messageSendState. Only failures that reached no session let the same client_msg_id run again.
+// Match messageSendState: explicit none and legacy bodies without unknown/yes may retry; unknown stays ambiguous.
 func messageTypedNothing(status int, body []byte) bool {
 	if status >= 200 && status < 300 {
 		return false
@@ -305,7 +302,7 @@ func (h *Hub) executeClientOp(w http.ResponseWriter, r *http.Request, kind, id s
 		*stored = err == nil
 	}
 	if err != nil {
-		writeErrorBody(w, http.StatusServiceUnavailable, map[string]any{"state": "unknown"})
+		writeErrorBody(w, http.StatusServiceUnavailable, map[string]any{"code": "receipt_persist_failed", "state": "unknown", "delivered": "unknown"})
 		return
 	}
 	for key, values := range capture.header {

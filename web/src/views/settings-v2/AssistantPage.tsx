@@ -156,7 +156,7 @@ function AssistantPageInner({
 
       <ManagersSettings title={t("settings-v2.section_assistants")} anchor="managers" showFooter={false} />
 
-      <Group anchor="runs-on" title={t("settings-assistantsettings.runs_on_title")}>
+      <Group anchor="runs-on" title={t("settings-assistantsettings.runs_on_title")} collapsible>
         <Row
           anchor="runs-on-machine"
           label={t("settings-assistantsettings.machine")}

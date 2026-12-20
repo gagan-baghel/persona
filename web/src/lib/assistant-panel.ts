@@ -20,7 +20,7 @@ import { launcherSupervisionPolicy } from "./launcher-supervision";
 import { validModelId } from "./model-id";
 import { modelRowDescription } from "./model-copy";
 import { cleanSetup, followDefaultRow, type PanelConfig, type PanelModel, type PanelProvider, type PanelState } from "./model-panel";
-import { providerTitle } from "./provider-names";
+import { providerTitle } from "./provider-titles";
 import { currentModelRow, defaultRunsName, modelLabel, type AssistantLaunchers, type ModelList } from "./session-models";
 import { startSpeedOptions, type SpeedOption } from "./session-speed";
 import type { ModelPick } from "./types";
@@ -30,6 +30,7 @@ import type { ModelPick } from "./types";
 function panelModel(m: AgentModel, engine: string, starting: boolean): PanelModel {
   const efforts = m.effort_options !== undefined ? m.effort_options.map((o) => o.id) : m.efforts;
   const out: PanelModel = { id: m.id, name: modelName(m), efforts: efforts ?? (m.custom && engine === "claude" ? ALL_EFFORTS : []) };
+  if (m.owned_by) out.owner = m.owned_by;
   const description = modelRowDescription(m);
   if (description) out.description = description;
   if (m.resolved) out.resolved = m.resolved;

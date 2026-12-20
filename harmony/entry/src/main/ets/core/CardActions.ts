@@ -960,3 +960,37 @@ export function projectFixtureCase(input: CardFixtureProjectionInput): Projected
 
   return { cardClass, actions: list };
 }
+
+export interface BlockedDecisionControlInput {
+  readonly blocked: boolean;
+  readonly canApprove: boolean;
+  readonly busy: boolean;
+  readonly sending: boolean;
+  readonly hasDismiss: boolean;
+  readonly dismissDisabled: boolean;
+  readonly hasTerminal: boolean;
+}
+
+export interface BlockedDecisionControlState {
+  readonly showInlineDismiss: boolean;
+  readonly canResend: boolean;
+  readonly canDismiss: boolean;
+  readonly showTerminal: boolean;
+}
+
+/**
+ * Resolves inline controls for a blocked decision card in Needs You (#34432).
+ * Resend and Dismiss share mutual exclusion (`busy` / `sending`) and `canApprove`.
+ */
+export function resolveBlockedDecisionControls(input: BlockedDecisionControlInput): BlockedDecisionControlState {
+  if (!input.blocked) {
+    return { showInlineDismiss: false, canResend: false, canDismiss: false, showTerminal: false };
+  }
+  const active = input.canApprove && !input.busy && !input.sending;
+  return {
+    showInlineDismiss: input.hasDismiss,
+    canResend: active,
+    canDismiss: active && input.hasDismiss && !input.dismissDisabled,
+    showTerminal: input.hasTerminal
+  };
+}

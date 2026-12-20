@@ -162,7 +162,7 @@ func TestMatterDateDecision(t *testing.T) {
 		`"waiting_on":"date","until":"` + until + `","evidence":{"kind":"date","next_actor":"external","wake":"Release date"}`,
 		`"waiting_on":"date","until":"` + until + `"`,
 	} {
-		result := matterReview(t, svc, `{"todo_id":"release","verdict":"parked","reason":"Wait for release",`+fields+`}`, "park_deadline_exceeded")
+		result := matterReview(t, svc, `{"todo_id":"release","verdict":"parked","reason":"Wait for the chosen date",`+fields+`}`, "park_deadline_exceeded")
 		if !json.Valid([]byte(result)) || !strings.Contains(result, `"status":422`) {
 			t.Fatal(result)
 		}

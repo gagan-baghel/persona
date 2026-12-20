@@ -26,6 +26,8 @@ type fakeHost struct {
 
 func (*fakeHost) Computers() ports.Devices { return nil }
 
+func (h *fakeHost) ReadRound() RoundReader { return h }
+
 func (h *fakeHost) DecoratedInto(machine string, buf []proto.Session) []proto.Session {
 	return append(buf[:0], h.sessions...)
 }
@@ -94,4 +96,69 @@ func TestNewTakesNoService(t *testing.T) {
 		t.Fatalf("pruned the removed machines' folds %d times in 3 looks", h.pruned)
 	}
 	c.LiveChanged(true) // the fleet is off: nothing to tell, nothing to wait for
+}
+
+// A task changes between machine reads. The next round must reflect the change
+// even with the same kept arrays. The current round uses one ownership view for
+// both lists and the ambient cards.
+type changingHost struct {
+	*fakeHost
+	closed bool
+	reads  int
+}
+
+func (*changingHost) FleetMachines() []Machine {
+	return []Machine{NewMachine("first", "First"), NewMachine("second", "Second")}
+}
+
+func (h *changingHost) ReadRound() RoundReader {
+	h.reads++
+	return changingRead{h, h.closed}
+}
+
+type changingRead struct {
+	host   *changingHost
+	closed bool
+}
+
+func (r changingRead) DecoratedInto(machine string, buf []proto.Session) []proto.Session {
+	if machine == "first" {
+		r.host.closed = !r.host.closed
+	}
+	row := proto.Session{MachineID: machine, SessionID: "agent", State: proto.StateIdle}
+	if !r.closed {
+		row.State = proto.StateNeedsYou
+	}
+	return append(buf[:0], row)
+}
+
+func (r changingRead) VisiblePendingCards() ([]proto.Interaction, map[string]bool) {
+	if r.closed {
+		return nil, nil
+	}
+	return r.host.VisiblePendingCards()
+}
+
+func TestRoundReadsOneOwnershipView(t *testing.T) {
+	h := &changingHost{fakeHost: &fakeHost{
+		FakeBase: platformtest.NewBase(t),
+		cards:    []proto.Interaction{{ID: "card", MachineID: "second", SessionID: "agent", Kind: proto.IxQuestion}},
+		told:     map[string]bool{"card": true},
+	}}
+	c := New(h)
+	kept := map[string][]proto.Session{}
+	for i, want := range []string{proto.StateNeedsYou, proto.StateIdle, proto.StateNeedsYou} {
+		agents, cards, told := c.fleetInputsInto(kept)
+		if h.reads != i+1 || len(agents) != 2 {
+			t.Fatalf("round %d: %d reads to date, %d agents", i, h.reads, len(agents))
+		}
+		for _, a := range agents {
+			if a.Session.State != want {
+				t.Fatalf("round %d, %s: state %q, want %q", i, a.Machine, a.Session.State, want)
+			}
+		}
+		if (len(cards) == 1) != (want == proto.StateNeedsYou) || told["card"] != (want == proto.StateNeedsYou) {
+			t.Fatalf("round %d: cards %v told %v, want %q", i, cards, told, want)
+		}
+	}
 }

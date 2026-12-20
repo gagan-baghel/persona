@@ -11,7 +11,7 @@ import { Collapse, cx, Menu, SidebarFoldChevron, type MenuItem } from "../ui/ato
 import { Icon } from "../ui/icons";
 import { conversationTitle } from "./assistant/conversations";
 import { CURRENT_ROW, GroupCount, Section, type GoFn, type RegFn } from "./SidebarParts";
-import { NavRow, SessionRow } from "./SidebarRows";
+import { NavRow, SessionRow } from "./shell/navigation/SidebarRows";
 import { useSpaceConversations } from "./spaces/conversations";
 
 import { NAV_SIDEBAR_SPACES, type SidebarSpacesVariant } from "./sidebar-placements";

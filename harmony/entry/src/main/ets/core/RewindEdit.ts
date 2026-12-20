@@ -1,4 +1,6 @@
 import type { JsonObject, JsonValue, TranscriptItem } from './Domain';
+import { DRIVER_FAMILY_CLAUDE, parseDriverDescriptor, resolveDriver } from './DriverDescriptor.ts';
+import type { DriverDescriptorWire } from './DriverDescriptor.ts';
 
 export type ViewerRole = 'full' | 'read_only' | 'answer_only';
 export type EditActionLabel = 'edit' | 'edit_as_new' | 'none';
@@ -45,6 +47,7 @@ export interface RewindEligibilitySession {
   readonly switching: boolean;
   readonly localSending: boolean;
   readonly capabilities?: RewindCapabilities | null;
+  readonly driver?: DriverDescriptorWire | Record<string, Object> | null;
 }
 
 export interface RewindEligibilityItem {
@@ -202,7 +205,9 @@ function makeEligibility(
 /** Terminal Claude sessions put the rewound prompt back in Claude's input box and need settle + clear_draft. */
 export function isTerminalClaudeSession(session: RewindEligibilitySession): boolean {
   const sourceKind = session.sourceKind ?? '';
-  return !session.assistant && sourceKind.length === 0 && (session.agent === '' || session.agent === 'claude');
+  if (session.assistant || sourceKind.length > 0) return false;
+  if (!session.agent && !session.driver) return true;
+  return resolveDriver({ agent: session.agent, sourceKind, driver: session.driver }).family === DRIVER_FAMILY_CLAUDE;
 }
 
 /**
@@ -248,8 +253,12 @@ export function evaluateRewindEligibility(
   } else if (caps !== null && caps.rewind !== undefined && caps.rewind !== null) {
     rewindSupported = caps.rewind === true;
   } else {
-    const sourceKind = session.sourceKind ?? '';
-    rewindSupported = sourceKind.length === 0 && (session.agent === '' || session.agent === 'claude');
+    const parsedDriver = session.driver ? parseDriverDescriptor(session.driver as Object) : undefined;
+    if (parsedDriver?.behaviors?.rewind !== undefined) {
+      rewindSupported = parsedDriver.behaviors.rewind === true;
+    } else {
+      rewindSupported = isTerminalClaudeSession(session);
+    }
   }
 
   if (!rewindSupported) {

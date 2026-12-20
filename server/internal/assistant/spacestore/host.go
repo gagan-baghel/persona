@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -139,7 +140,9 @@ func (s *Store) targets(ctx context.Context, slug string) ([]target, error) {
 
 func (s *Store) spaceSyncMachineAllowed(ctx context.Context, id, slug string, provisional bool) bool {
 	targets, err := s.targets(ctx, slug)
-	return err == nil && slices.ContainsFunc(targets, func(m target) bool { return m.id == id && m.online && (!provisional || !m.candidate) })
+	return err == nil && slices.ContainsFunc(targets, func(m target) bool {
+		return m.id == id && spacework.SyncTargetAllowed(provisional, m.candidate, m.online, true)
+	})
 }
 
 func (s *Store) get(ctx context.Context, id, slug string) (w.SpaceMD, error) {

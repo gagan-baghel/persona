@@ -6,6 +6,40 @@ import Testing
 /// The native client of a Mac's Screen Sharing (#1343, RFBClient): its big numbers and Apple Remote Desktop's sign-in
 /// against values from Python and openssl, ZRLE against a Python encoder, and a whole session against a script.
 struct RFBClientTests {
+    @Test func nativeScreenRelayDeclaresCompatibilityWithoutChangingAuthenticationOrRouting() throws {
+        let config = ServerConfig(url: try #require(URL(string: "https://hub.example")), token: "fixture")
+        let metadata = RequestClientMetadata(platform: .iOS, surface: .app, version: "1.0+42")
+        for (path, protocols, attach) in [
+            ("/api/v1/machines/fixture/ports/5900/connect", [String](), false),
+            ("/api/v1/machines/fixture/ports/5900/connect", ["persona-screen-link.1", "binary"], false),
+            ("/api/v1/machines/fixture/screen/video/connect", ["persona-screen-link.1"], true),
+        ] {
+            let url = try #require(URL(string: path, relativeTo: config.url)?.absoluteURL)
+            let request = RFBWebSocket.request(url: url, config: config, metadata: metadata, language: "en",
+                                               pair: "fixture", protocols: protocols, attach: attach)
+            #expect(request.url?.scheme == "wss")
+            #expect(request.url?.path == path)
+            #expect(request.url?.query == (attach ? "pair=fixture&attach=1" : "pair=fixture"))
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
+            #expect(request.value(forHTTPHeaderField: "Accept-Language") == "en")
+            #expect(request.value(forHTTPHeaderField: "Sec-WebSocket-Protocol") ==
+                    (protocols.isEmpty ? nil : protocols.joined(separator: ", ")))
+            for (name, value) in metadata.headers {
+                #expect(request.value(forHTTPHeaderField: name) == value)
+            }
+        }
+    }
+
+    @Test func aHandshakeConflictIsNotPresentedAsMissingControlPermission() {
+        let error = URLError(.badServerResponse)
+        let forbidden = RFBClient.describe(error, refusedStatus: 403)
+        let conflict = RFBClient.describe(error, refusedStatus: 409)
+        let unknown = RFBClient.describe(error, refusedStatus: nil)
+        #expect(conflict.contains("409"))
+        #expect(conflict != forbidden)
+        #expect(unknown != forbidden && unknown != conflict)
+    }
+
     private func hex(_ h: String) -> [UInt8] {
         var out: [UInt8] = []
         var i = h.startIndex

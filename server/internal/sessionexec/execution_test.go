@@ -70,6 +70,34 @@ func TestWrappedAmbiguousDelivery(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestInputWatchArrival(t *testing.T) {
+	var in Input
+	// Cancels on concurrent Arrive while watched.
+	var fired atomic.Int32
+	unwatch := in.WatchArrival("s1", func() { fired.Add(1) })
+	leave := in.Arrive("s1")
+	if fired.Load() != 1 {
+		t.Fatalf("WatchArrival fired = %d on Arrive, want 1", fired.Load())
+	}
+	unwatch()
+	leave()
+
+	// Unwatching stops notifications on subsequent Arrive.
+	leave2 := in.Arrive("s1")
+	if fired.Load() != 1 {
+		t.Fatalf("unwatched callback fired = %d, want 1", fired.Load())
+	}
+
+	// Watching while input is already pending cancels immediately.
+	var immediate atomic.Int32
+	unwatch2 := in.WatchArrival("s1", func() { immediate.Add(1) })
+	unwatch2()
+	leave2()
+	if immediate.Load() != 1 {
+		t.Fatalf("immediate pending WatchArrival fired = %d, want 1", immediate.Load())
+	}
+}
 func TestSendsToOneSessionTakeTurns(t *testing.T) {
 	var l Queue
 	unlock := l.Take("s1")
@@ -124,6 +152,51 @@ func TestSentLogOnce(t *testing.T) {
 	_ = l.Once("", deliver)
 	if typed.Load() != 5 {
 		t.Fatal(typed.Load())
+	}
+}
+
+func TestDeliveriesRetainsDedupeOnTimeoutAndUnconfirmedErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"deadline exceeded", context.DeadlineExceeded},
+		{"raw error", errors.New("socket timeout")},
+		{"rpc error without delivered none", &rpc.Error{Code: "timeout", Message: "timed out"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var d Deliveries
+			var calls atomic.Int32
+			got := d.Once("msg-1", func() error {
+				calls.Add(1)
+				return tc.err
+			})
+			if !MaybeDelivered(got) {
+				t.Fatalf("first error = %v, want converged delivered=unknown", got)
+			}
+			retry := d.Once("msg-1", func() error {
+				calls.Add(1)
+				return nil
+			})
+			if calls.Load() != 1 {
+				t.Fatalf("replayed send after %s: calls=%d, want 1", tc.name, calls.Load())
+			}
+			if !MaybeDelivered(retry) {
+				t.Fatalf("retry error = %v, want cached delivered=unknown", retry)
+			}
+			rec, replaceable := d.Completed("msg-1")
+			if rec == nil || !replaceable {
+				t.Fatalf("Completed(msg-1) = (%v, %v), want replaceable ambiguous receipt", rec, replaceable)
+			}
+			// Echo unconfirmed restores previous ambiguous attempt rather than deleting dedupe key.
+			unconfirmed := &rpc.Error{Code: proto.CodeEchoUnconfirmed, Message: "unconfirmed"}
+			if err := d.OnceReplacing("msg-1", rec, func() error { return unconfirmed }); err != unconfirmed {
+				t.Fatalf("OnceReplacing(echo_unconfirmed) = %v, want %v", err, unconfirmed)
+			}
+			if again := d.Once("msg-1", func() error { calls.Add(1); return nil }); !MaybeDelivered(again) || calls.Load() != 1 {
+				t.Fatalf("retry after echo_unconfirmed = %v, calls=%d, want cached unknown with 1 call", again, calls.Load())
+			}
+		})
 	}
 }
 
@@ -211,5 +284,31 @@ func TestInputTurnLeavesTheLineOnlyWithTheLock(t *testing.T) {
 	case <-tail:
 	default:
 		t.Fatal("operation did not leave the line when it received the input slot")
+	}
+}
+
+func TestQueuedReceiptSurvivesRetryUntilRestartOrExpiry(t *testing.T) {
+	for _, durable := range []bool{false, true} {
+		var d Deliveries
+		calls := 0
+		send := func() (QueueReceipt, error) {
+			calls++
+			ctx, q := WithQueueReceipt(t.Context())
+			MarkQueued(ctx, durable)
+			return *q, nil
+		}
+		check := func(log *Deliveries, want int) {
+			t.Helper()
+			q, err := log.OnceQueued("relay", send)
+			if err != nil || calls != want || !q.Queued() || q.Durable() != durable {
+				t.Fatalf("durable=%v: receipt=%+v calls=%d want=%d err=%v", durable, q, calls, want, err)
+			}
+		}
+		check(&d, 1)
+		d.sent["relay"].at = time.Now().Add(-11 * time.Minute)
+		check(&d, 1)
+		d.sent["relay"].at = time.Now().Add(-relayTTL)
+		check(&d, 2)
+		check(new(Deliveries), 3)
 	}
 }

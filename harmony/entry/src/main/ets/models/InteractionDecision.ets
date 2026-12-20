@@ -1,4 +1,10 @@
 import { Decision, DecisionField, Wire } from './Wire';
+import {
+  DRIVER_FAMILY_CLAUDE,
+  extractDriverDescriptor,
+  resolveDriver,
+  resolveDriverDisplayTitle
+} from '../core/DriverDescriptor';
 import type {
   VoiceAutoFixCode,
   VoiceLintEditReason,
@@ -697,40 +703,57 @@ export function interactionQuestionHeading(
   const sessionLabel = Wire.text(session, 'agent_label').trim();
   const sessionLauncher = Wire.text(session, 'launcher').trim();
   const taskLabel = taskAgent ? (Wire.text(taskAgent, 'agent_label') || Wire.text(taskAgent, 'agent')).trim() : '';
+  const driver = extractDriverDescriptor(data) || extractDriverDescriptor(session);
 
   if (request.kind === 'question') {
     if (tool === 'ask_user' || tool.endsWith('__ask_user') || tool === 'persona_triage' ||
       tool === 'persona_tool_loop' || tool === SESSION_REVIEW_TOOL) {
       return { isClaude: false, isPersona: true, agentDisplay: 'Persona' };
     }
-    if (rawAgentLower === 'claude' || rawAgentLower === 'claude_code') {
+    if (tool === 'AskUserQuestion' && !rawAgent && !taskLabel && !driver) {
       return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
     }
-    if (rawAgentLower === 'codex') {
-      return { isClaude: false, isPersona: false, agentDisplay: 'Codex' };
-    }
-    if (tool === 'AskUserQuestion' && !rawAgent && !taskLabel) {
-      return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
-    }
-    if (!tool && !rawAgent && !rawLabel && !sessionLabel && !sessionLauncher && !taskLabel) {
+    if (!tool && !rawAgent && !rawLabel && !sessionLabel && !sessionLauncher && !taskLabel && !driver) {
       return { isClaude: false, isPersona: true, agentDisplay: 'Persona' };
     }
   }
   if (tool === 'ask_user' || tool.endsWith('__ask_user')) {
     return { isClaude: false, isPersona: true, agentDisplay: 'Persona' };
   }
-  if (rawAgentLower === 'claude' || rawAgentLower === 'claude_code') {
-    return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
-  }
-  if (rawAgentLower === 'codex') {
-    return { isClaude: false, isPersona: false, agentDisplay: 'Codex' };
-  }
   if (rawAgentLower === 'paseo' && (!rawLabel || rawLabel.toLowerCase() === 'paseo')) {
-    const resolved = sessionLabel || sessionLauncher || rawLabel || rawAgent;
-    return { isClaude: resolved.toLowerCase() === 'claude', isPersona: false, agentDisplay: resolved };
+    const resolvedName = resolveDriverDisplayTitle({
+      agent: rawAgent,
+      agentLabel: sessionLabel || rawLabel,
+      launcher: sessionLauncher,
+      driver
+    }, 'compact') || sessionLabel || sessionLauncher || rawLabel || rawAgent;
+    const isClaude = resolveDriver({ agent: resolvedName, driver }).family === DRIVER_FAMILY_CLAUDE;
+    return { isClaude, isPersona: false, agentDisplay: resolvedName };
+  }
+  if (rawAgent || driver) {
+    const resolved = resolveDriver({
+      agent: rawAgent,
+      agentLabel: rawLabel,
+      launcher: sessionLauncher,
+      driver
+    });
+    if (resolved.source === 'descriptor' && resolved.descriptor?.display_name) {
+      return {
+        isClaude: resolved.family === DRIVER_FAMILY_CLAUDE,
+        isPersona: false,
+        agentDisplay: resolved.descriptor.display_name
+      };
+    }
+    if (resolved.knownCore) {
+      return {
+        isClaude: resolved.family === DRIVER_FAMILY_CLAUDE,
+        isPersona: false,
+        agentDisplay: resolved.shortName
+      };
+    }
   }
   const fallback = rawLabel || taskLabel || rawAgent;
-  if (fallback.toLowerCase() === 'claude') {
+  if (fallback && resolveDriver(fallback).family === DRIVER_FAMILY_CLAUDE) {
     return { isClaude: true, isPersona: false, agentDisplay: 'Claude' };
   }
   return { isClaude: false, isPersona: !fallback, agentDisplay: fallback || 'Persona' };

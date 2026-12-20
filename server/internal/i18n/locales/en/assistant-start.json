@@ -20,5 +20,6 @@
   "candidate_family_excluded": "{candidate} runs on the {family} model family, which this start must not use.",
   "manual_quota_no_launcher": "No reachable Antigravity launcher is available to check.",
   "manual_quota_failed": "The quota and availability check could not complete. Try again shortly.",
+  "manual_quota_failed_reason": "The quota and availability check could not complete: {reason}",
   "manual_quota_unreadable": "Availability was checked, but quota readings could not be retrieved. Update Persona on that computer or try again shortly."
 }

@@ -67,5 +67,17 @@
   "err_scope_empty": "请至少给这个供应商选一台电脑",
   "err_scope_unknown_machine": "{machine} 不是你的电脑",
   "err_via_kind": "只有直接 API 接入才能通过电脑发送",
-  "err_via_machine": "{machine} 不是这位助手的电脑"
+  "err_via_machine": "{machine} 不是这位助手的电脑",
+  "err_fallback_targets_required": "降级组合供应商至少需要一个目标",
+  "err_fallback_targets_limit": "降级组合供应商最多配置 {max} 个目标",
+  "err_fallback_target_provider": "每个降级目标都必须指定供应商",
+  "err_fallback_self": "降级组合供应商 {name} 不能引用自身",
+  "err_fallback_cycle": "降级组合供应商 {name} 存在循环引用",
+  "err_fallback_depth": "降级组合供应商最多嵌套 {max} 层",
+  "err_fallback_duplicate": "降级目标 {target} 重复配置",
+  "err_fallback_model_invalid": "降级目标模型无效",
+  "err_fallback_effort": "不支持降级思考档位 {effort}",
+  "err_fallback_fields": "降级组合供应商仅支持 name、display_name 和 fallbacks",
+  "err_fallback_kind_change": "不能将降级组合供应商与其他接入类型互相转换",
+  "err_fallback_no_target": "降级组合供应商 {name} 当前没有可用目标"
 }

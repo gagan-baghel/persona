@@ -16,44 +16,12 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/managerconf"
-	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update/updatetest"
 	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
 )
-
-func TestControlledTopologyFailsClosedOnlyForMatchingTransitions(t *testing.T) {
-	tests := []struct {
-		reason string
-		code   proto.HubUpgradeCode
-	}{
-		{"upgrade_split_database", proto.HubUpgradeCodeTopologyUnsupported},
-		{"upgrade_restart_edge", proto.HubUpgradeCodeTopologyUnsupported},
-		{"upgrade_split_node", proto.HubUpgradeCodeTopologyUnsupported},
-		{"upgrade_install_pg_dump", proto.HubUpgradeCodeBackupUnavailable},
-		{"upgrade_restore_permission", proto.HubUpgradeCodeBackupUnavailable},
-		{"upgrade_backup_space", proto.HubUpgradeCodeBackupUnavailable},
-	}
-	if got := checkControlledTopology(false, topologyProbes{}); got != "" {
-		t.Fatalf("ordinary update attempted a topology probe: %q", got)
-	}
-	for i, tc := range tests {
-		t.Run(tc.reason, func(t *testing.T) {
-			calls := 0
-			probe := func() bool { calls++; return calls != i+1 }
-			p := topologyProbes{split: probe, edge: probe, exclusive: probe, dump: probe, restore: probe, space: probe}
-			reason := checkControlledTopology(true, p)
-			if reason != tc.reason || calls != i+1 {
-				t.Fatalf("reason %q, probe calls %d", reason, calls)
-			}
-			finding := topologyFinding(reason)
-			if finding.Code != tc.code || finding.Severity != proto.HubUpgradeSeverityBlocking || !finding.NextStep.Valid() {
-				t.Fatalf("finding %+v", finding)
-			}
-		})
-	}
-}
 
 func TestControlledTopologyRecognizesLegacyAndMissingDumpInInstallation(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
@@ -96,7 +64,7 @@ func TestControlledTopologyRecognizesLegacyAndMissingDumpInInstallation(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		return databases.plan, h.upd.breakingTopology(t.Context(), databases.plan, databases.split)
+		return databases.Plan(), h.upd.breakingTopology(t.Context(), databases.Plan(), databases.Split())
 	}
 	if plan, why := inspect(); plan.Empty() || why != "upgrade_split_database" {
 		t.Fatalf("legacy installation: matched=%t reason=%q", !plan.Empty(), why)
@@ -170,7 +138,7 @@ func TestControlledTopologyRefusesServiceSharingHubProgram(t *testing.T) {
 	}
 	root := t.TempDir()
 	target := filepath.Join(root, "shared program", "personad")
-	find := serviceFinder{home: root, scopes: []unitScope{{dirs: []string{root}}}}
+	find := updateprogram.NewFinder(root, []updateprogram.UnitScope{updateprogram.NewUnitScope(false, root)}, nil)
 	unit := filepath.Join(root, "node.service")
 	for _, test := range []struct {
 		program, command string
@@ -190,29 +158,8 @@ func TestControlledTopologyRefusesServiceSharingHubProgram(t *testing.T) {
 	}
 	writeService(t, root, "node.plist", fmt.Sprintf(`<plist><dict><key>ProgramArguments</key><array>
 		<string>%s</string><string>node</string><string>--attach</string></array></dict></plist>`, target))
-	if exclusiveHubProgram(t.Context(), serviceFinder{plists: []string{root}}, target) {
+	if exclusiveHubProgram(t.Context(), updateprogram.NewFinder(root, nil, []string{root}), target) {
 		t.Fatal("launchd node shares the Hub program")
-	}
-}
-
-func TestControlledTopologyDarwinNodeProcesses(t *testing.T) {
-	const target = "/shared program/personad"
-	const child = "  23    19 /shared program/personad node --stdio\n"
-	const assistant = "  19     1 /shared program/persona-manager assistant\n"
-	for _, test := range []struct {
-		processes string
-		exclusive bool
-	}{
-		{child + assistant, true},
-		{"  19     1 /shared program/personad assistant\n" + child, true},
-		{child + "  19     1 sshd\n" + "  20     1 /shared program/personad assistant\n", false},
-		{child + assistant + "  24     1 /shared program/personad node --attach --supervised\n", false},
-		{assistant + "  24    19 /shared program/personad node --stdio --attach\n", false},
-		{"  24     1 /shared program/persona-node node --attach\n", true},
-	} {
-		if got := noDarwinNodeShares(target, test.processes); got != test.exclusive {
-			t.Errorf("%q: exclusive = %t, want %t", test.processes, got, test.exclusive)
-		}
 	}
 }
 

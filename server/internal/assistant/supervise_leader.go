@@ -165,12 +165,9 @@ func (s *Service) plannedLead(ctx context.Context, t Todo) string {
 // leaders' workers, explicit transfers and tasks other conversations planned keep their recorded supervisor.
 func (s *Service) backfillPlanSupervisors(ctx context.Context) {
 	cfg := s.settings(ctx)
-	todos := s.todosOf(ctx, "*")
+	todos := s.todosWhere(ctx, "*", func(t *Todo) bool { return t.Supervision != nil && !t.Supervision.assigned() })
 	moved := map[string]map[string]bool{} // former supervisor → the tasks the lead took back
 	for _, t := range todos {
-		if t.Supervision == nil || t.Supervision.assigned() || t.PlanID == "" && t.Origin == "" {
-			continue
-		}
 		old := t.Supervision.Supervisor
 		if _, _, worker := parseLeaderRef(old); worker {
 			continue
@@ -281,7 +278,7 @@ func (s *Service) rehomeQueuedSupervision(ctx context.Context, old string, ids m
 // keep their special target; unmarked legacy tasks retain their compatibility policy. Task
 // leaders' Agent-supervised workers are handled by leaderRoute before this function.
 func (s *Service) digestTo(ctx context.Context, cfg Settings, g superviseSignal) string {
-	if g.Kind == sigLeaderStuck {
+	if g.Kind == sigLeaderStuck || g.Kind == sigLeaderDown || g.Kind == sigDirectionIdle {
 		return cfg.Main
 	}
 	if (g.matterWake() || g.BgJob != nil || g.Kind == sigAgentSendReplies || g.TaskResultID != "") && g.To != "" {

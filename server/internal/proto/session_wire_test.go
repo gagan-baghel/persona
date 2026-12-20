@@ -43,6 +43,9 @@ func wireSamples(t *testing.T, ty reflect.Type) []reflect.Value {
 	var out []reflect.Value
 	add := func(v any) { out = append(out, reflect.ValueOf(v).Convert(ty)) }
 	switch {
+	case ty == reflect.TypeFor[OptionalBool]():
+		add(BoolFalse)
+		add(BoolTrue)
 	case ty == reflect.TypeFor[TitleSource]():
 		for _, source := range []TitleSource{TitleSourceUnknown, TitleSourceManual, TitleSourceAuto, TitleSourcePrompt, TitleSourceRuntime, 255} {
 			add(source)
@@ -367,6 +370,23 @@ func TestForegroundStalledSinceWire(t *testing.T) {
 	}
 }
 
+func TestSessionBackgroundUnreadRoundTrip(t *testing.T) {
+	for _, decision := range []OptionalBool{BoolUnset, BoolFalse, BoolTrue} {
+		s := Session{State: StateUnread, SessionID: "sample"}
+		s.SetAgentIntroduced(true)
+		s.ProjectBackgroundUnread(decision != BoolUnset, decision == BoolTrue)
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded Session
+		if err := json.Unmarshal(data, &decoded); err != nil || !decoded.AgentIntroduced() ||
+			decoded.Hierarchy.BackgroundUnread != decision || bytes.Contains(data, []byte("background_unread")) != (decision != BoolUnset) {
+			t.Fatalf("decision %v lost in %s: %v", decision, data, err)
+		}
+	}
+}
+
 func TestSessionAgentIntroducedRoundTrip(t *testing.T) {
 	base := Session{SessionID: "s1"}
 	copyRow := base
@@ -481,5 +501,41 @@ func TestSessionLineageWireRoundTrip(t *testing.T) {
 	}
 	if decoded.Assistant || decoded.Title != "Own title" || decoded.Origin != "task" || decoded.OriginRef != "sched-42" || decoded.OpenedBy != "ext-alpha" || decoded.ParentSessionID != "lead-1" || decoded.ParentMachineID() != "box" || decoded.SpawnFrom != "" {
 		t.Fatalf("decoded lineage session = %+v (pm=%q)", decoded, decoded.ParentMachineID())
+	}
+}
+
+func TestProjectUnreadQuietMatrix(t *testing.T) {
+	mk := func(intro bool) Session {
+		s := Session{SessionID: "s1", State: StateUnread, Status: StatusDone}
+		s.Hierarchy = &SessionHierarchy{AgentIntroduced: intro, ScheduledRun: true, RuntimeFollowup: true}
+		return s
+	}
+	for _, tc := range []struct {
+		name      string
+		intro     bool
+		selective bool
+		quiet     bool
+		promoted  bool
+		want      OptionalBool
+	}{
+		{"quiet folds ordinary", false, false, true, false, BoolTrue},
+		{"quiet folds introduced", true, false, true, false, BoolTrue},
+		{"selective keeps handoff visible", true, true, false, false, BoolFalse},
+		{"non-selective preserves broad mode", true, false, false, false, BoolUnset},
+		{"promoted clears quiet on ordinary", false, true, true, true, BoolUnset},
+		{"promoted overrides broad on introduced", true, false, true, true, BoolFalse},
+	} {
+		s := mk(tc.intro)
+		s.ProjectUnreadQuiet(tc.selective, tc.quiet, tc.promoted)
+		got := BoolUnset
+		if s.Hierarchy != nil {
+			if s.Hierarchy.ScheduledRun || s.Hierarchy.RuntimeFollowup {
+				t.Errorf("%s: runtime hints not cleared", tc.name)
+			}
+			got = s.Hierarchy.BackgroundUnread
+		}
+		if got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

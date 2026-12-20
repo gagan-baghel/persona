@@ -8,6 +8,7 @@
 import { api, enc, sessionPath } from "./api";
 import { deliverLaunch } from "./new-agent";
 import { outboxKey, retryOutboxEntry } from "./outbox";
+import { apiTaskTwin, taskOwnerHeaders } from "./task-twin";
 import { getState, putTodo, refreshTodos, upsertSession } from "./store";
 import type { Todo } from "./todos";
 import type { Session } from "./types";
@@ -90,8 +91,13 @@ export async function resendRefused(mid: string, sid: string) {
 
 /** Sends the answer to the question task `todo`'s start stopped on: the hub types it into the kept tab and starts the
  *  task again there, the to-do reopened (shown at once, as a Retry's is). */
-export async function answerTaskStart(todo: Pick<Todo, "id">, choice: string): Promise<Todo | undefined> {
-  const r = await api<{ todo?: Todo }>(`/todos/${enc(todo.id)}/start/answer`, { method: "POST", json: { choice } });
+export async function answerTaskStart(todo: Pick<Todo, "id"> & { manager?: string }, choice: string): Promise<Todo | undefined> {
+  const encodedId = enc(todo.id);
+  const r = await apiTaskTwin<{ todo?: Todo }>(`/tasks/${encodedId}/start/answer`, `/todos/${encodedId}/start/answer`, {
+    method: "POST",
+    json: { choice },
+    headers: taskOwnerHeaders(encodedId, todo.manager),
+  });
   if (r.todo) putTodo(r.todo);
   void refreshTodos();
   return r.todo;

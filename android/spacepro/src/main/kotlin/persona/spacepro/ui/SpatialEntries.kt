@@ -32,5 +32,8 @@ internal enum class AgentToolbar(vararg tools: AgentTool) {
     val remoteScreen get() = AgentTool.RemoteScreen in allowed
 
     fun canReview(state: SpatialUiState, session: Session) =
-        AgentTool.Review in allowed && !session.assistant && SESSION_REVIEW_FEATURE in state.hubFeatures
+        AgentTool.Review in allowed &&
+            !session.assistant &&
+            !persona.spacepro.state.SpatialSwarmBoardModel.isReadOnlySwarmStub(session) &&
+            SESSION_REVIEW_FEATURE in state.hubFeatures
 }

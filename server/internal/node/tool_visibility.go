@@ -7,7 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
+	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -19,9 +19,9 @@ const (
 	mcpPrewarmMaxFlights     = 16
 )
 
-type mcpFlightKey = assistantwire.FlightKey[mcpcatalog.Key]
+type mcpFlightKey = assistantwire.FlightKey[localext.Key]
 type mcpDiscoverFlight = assistantwire.DiscoverFlight
-type toolVisibilityCache = assistantwire.VisibilityCache[mcpcatalog.Key, mcpcatalog.Snapshots]
+type toolVisibilityCache = assistantwire.VisibilityCache[localext.Key, localext.Snapshots]
 
 func init() {
 	nodeRPC(assistantwire.NodeMCPVisibilityInvalidate, (*Node).invalidateToolVisibility)
@@ -32,7 +32,7 @@ func (n *Node) invalidateToolVisibility(_ context.Context, _ struct{}) (struct{}
 	c.Mu.Lock()
 	defer c.Mu.Unlock()
 	c.Epoch++
-	mcpcatalog.ClearLocked(c)
+	localext.ClearLocked(c)
 	return struct{}{}, nil
 }
 
@@ -46,7 +46,7 @@ func (n *Node) visibilityStateLocked() (epoch uint64, transport uint64, live boo
 	if !live || transport != c.Transport {
 		c.Epoch++
 		c.Transport = transport
-		mcpcatalog.ClearLocked(c)
+		localext.ClearLocked(c)
 	}
 	return c.Epoch, c.Transport, live
 }
@@ -103,7 +103,7 @@ func (n *Node) assistantRoutineAttestation(id string) (string, bool) {
 	return "", false
 }
 
-func (n *Node) runMCPDiscoverFlight(ctx context.Context, peer *rpc.Peer, params assistantwire.MCPToolsQuery, key mcpcatalog.Key, fkey mcpFlightKey, flight *mcpDiscoverFlight) {
+func (n *Node) runMCPDiscoverFlight(ctx context.Context, peer *rpc.Peer, params assistantwire.MCPToolsQuery, key localext.Key, fkey mcpFlightKey, flight *mcpDiscoverFlight) {
 	flightCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mcpDiscoverFlightTimeout)
 	defer cancel()
 	var res assistantwire.MCPToolsReply
@@ -124,7 +124,7 @@ func (n *Node) runMCPDiscoverFlight(ctx context.Context, peer *rpc.Peer, params 
 			// The revision-aware watcher won the race. Give earlier callers the accepted directory when
 			// it covers their client variant, or let them retry without restoring the obsolete snapshot.
 			var ok bool
-			if res, ok = c.Snapshots.Get(key, curTransport, current, mcpcatalog.NowTime(c)); !ok {
+			if res, ok = c.Snapshots.Get(key, curTransport, current, localext.NowTime(c)); !ok {
 				err = i18n.Err("assistant-tool_visibility.unavailable")
 			}
 		} else if n.managerToolVisibility.Load() && (params.SessionID.String() != "" || params.VisibilityOnly) && res.Error == "" && res.ToolVisibility == nil {
@@ -137,8 +137,8 @@ func (n *Node) runMCPDiscoverFlight(ctx context.Context, peer *rpc.Peer, params 
 				}
 				c.Decisions[params.SessionID.String()] = discoveryVisibility(res)
 			}
-			if mcpcatalog.Cacheable(res) {
-				c.Snapshots.Put(key, curTransport, current, res, mcpcatalog.NowTime(c))
+			if localext.Cacheable(res) {
+				c.Snapshots.Put(key, curTransport, current, res, localext.NowTime(c))
 			}
 		}
 	}
@@ -150,7 +150,7 @@ func (n *Node) runMCPDiscoverFlight(ctx context.Context, peer *rpc.Peer, params 
 
 // prewarmMCPDiscovery starts a bounded, non-blocking tool-snapshot discovery for session so a cold cache miss
 // overlaps with runtime process startup instead of counting against a runtime's MCP preload deadline.
-func (n *Node) prewarmMCPDiscovery(session string, assistant bool) {
+func (n *Node) prewarmMCPDiscovery(session string, assistant bool, override ...assistantwire.MCPToolsQuery) {
 	if n == nil || session == "" {
 		return
 	}
@@ -160,12 +160,8 @@ func (n *Node) prewarmMCPDiscovery(session string, assistant bool) {
 	if isGuest, _, _, _, _ := n.guestSessionInfoFast(session, ""); session == "" || isGuest {
 		return
 	}
-	params := n.normalizeMCPQuery(assistantwire.MCPToolsQuery{
-		SessionID:      wireids.SessionID(session),
-		Assistant:      assistant,
-		WithVisibility: true,
-	})
-	key, cacheable := mcpcatalog.CacheKey(params)
+	params := n.normalizeMCPQuery(localext.PrewarmQuery(session, assistant, override...))
+	key, cacheable := localext.CacheKey(params)
 	if !cacheable {
 		return
 	}
@@ -176,7 +172,7 @@ func (n *Node) prewarmMCPDiscovery(session string, assistant bool) {
 		c.Mu.Unlock()
 		return
 	}
-	if _, ok := c.Snapshots.Get(key, transport, epoch, mcpcatalog.NowTime(c)); ok {
+	if _, ok := c.Snapshots.Get(key, transport, epoch, localext.NowTime(c)); ok {
 		c.Mu.Unlock()
 		return
 	}
@@ -196,7 +192,7 @@ func (n *Node) prewarmMCPDiscovery(session string, assistant bool) {
 func (n *Node) discoverMCP(ctx context.Context, params assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error) {
 	params = n.normalizeMCPQuery(params)
 	session := params.SessionID.String()
-	key, cacheable := mcpcatalog.CacheKey(params)
+	key, cacheable := localext.CacheKey(params)
 
 	c := &n.toolVisibility
 	c.Mu.Lock()
@@ -207,7 +203,7 @@ func (n *Node) discoverMCP(ctx context.Context, params assistantwire.MCPToolsQue
 	}
 	peer := n.peer
 	if cacheable {
-		if hit, ok := c.Snapshots.Get(key, transport, epoch, mcpcatalog.NowTime(c)); ok {
+		if hit, ok := c.Snapshots.Get(key, transport, epoch, localext.NowTime(c)); ok {
 			if session != "" && hit.Error == "" {
 				if c.Decisions == nil {
 					c.Decisions = make(map[string]assistantwire.ToolVisibilityDecision)
@@ -239,7 +235,7 @@ func (n *Node) discoverMCP(ctx context.Context, params assistantwire.MCPToolsQue
 			if flight.Err != nil {
 				return assistantwire.MCPToolsReply{}, flight.Err
 			}
-			return mcpcatalog.Clone(flight.Res), nil
+			return localext.Clone(flight.Res), nil
 		}
 	}
 	c.Mu.Unlock()
@@ -273,8 +269,8 @@ func (n *Node) discoverMCP(ctx context.Context, params assistantwire.MCPToolsQue
 			}
 		}
 		params.Revision = ""
-		if watchKey, ok := mcpcatalog.CacheKey(params); ok && mcpcatalog.Cacheable(res) {
-			c.Snapshots.Put(watchKey, curTransport, current, res, mcpcatalog.NowTime(c))
+		if watchKey, ok := localext.CacheKey(params); ok && localext.Cacheable(res) {
+			c.Snapshots.Put(watchKey, curTransport, current, res, localext.NowTime(c))
 		}
 	}
 	return res, nil

@@ -4,7 +4,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 )
 
 // GroupReadAction is the outcome of a read-only source state report on an open grouped Inbox item.
@@ -103,17 +105,19 @@ func (a GroupRepliedAction) DisarmAutoStart() bool { return a.disarmAutoStart }
 // in-flight/failed-publication reply) -> preserve the suggestion, disarm SuggestAgent auto-start, do
 // not synthesize a follow-up, and do not overwrite Handling to Waiting.
 func DecideGroupRepliedAction(hasSuggestion, replaceableReply, isFYIConclusion, isLegacyDraft, wasAgent bool) GroupRepliedAction {
-	if !hasSuggestion || replaceableReply || isFYIConclusion || isLegacyDraft {
-		return GroupRepliedAction{
-			clearSuggestion:  true,
-			synthesizeFollow: true,
-			setWaiting:       !wasAgent,
-			keepAgent:        wasAgent,
-		}
-	}
+	fact := supervisepure.NewSendFactView(true, connectorwire.OutboundIdentityUser, true, "", 0, time.Time{}, "", "", 0, true)
+	item := supervisepure.NewInboxSettlementView(
+		"", true, "", hasSuggestion, "", 0,
+		replaceableReply, false, isFYIConclusion, isLegacyDraft,
+		0, false, wasAgent, true, false, false, false, nil,
+	)
+	dec := supervisepure.SendSettlesItem(fact, item)
 	return GroupRepliedAction{
-		keepAgent:       wasAgent,
-		disarmAutoStart: true,
+		clearSuggestion:  dec.ClearDraft(),
+		synthesizeFollow: dec.SynthesizeFollow(),
+		setWaiting:       dec.AdvanceState(),
+		keepAgent:        dec.KeepAgent(),
+		disarmAutoStart:  dec.DisarmAutoStart(),
 	}
 }
 

@@ -28,7 +28,7 @@ func (n *Node) rewindCodexAssistant(ctx context.Context, id string, o rewindOpts
 
 	n.mu.Lock()
 	p := n.processes.Session(id)
-	_, recovering := n.recoveries[id]
+	_, recovering := n.recoveryReg().Get(id)
 	n.mu.Unlock()
 	if recovering {
 		return nil, rewindError(rewindBusy, "Wait for the session to become idle before rewinding.")

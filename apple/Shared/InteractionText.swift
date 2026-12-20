@@ -217,12 +217,17 @@ nonisolated extension Interaction {
         return nil
     }
 
+    /// Driver facts resolved from `agent` without coercing an absent agent to Claude.
+    var resolvedDriver: ResolvedDriver {
+        resolveDriver(agent: agent, defaultToClaudeWhenEmpty: false)
+    }
+
     /// Native questions can use the owning desktop session's send route.
     /// Other cards keep their existing approval and folded-session rules.
     func canAnswer(session: Session?) -> Bool {
         guard codexSourceBlock == nil else { return false }
         if isSessionless { return true }
-        if kind == .question, agent == "codex", toolName == "request_user_input_async" {
+        if kind == .question, resolveDriverFamily(agent: agent) == .codex, toolName == "request_user_input_async" {
             guard let session, session.key == sessionKey, questions?.isEmpty == false,
                   session.isSubagent != true, (session.parentThreadID ?? "").isEmpty,
                   session.sourceKind != "identity_conflict" else { return false }

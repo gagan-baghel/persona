@@ -167,11 +167,7 @@ func TestPreparedApprovalsRestartPostgres(t *testing.T) {
 		for _, scenario := range []string{"confirm", "deny", "applying", "executing", "expired", "stale"} {
 			t.Run(order+"/"+scenario, func(t *testing.T) {
 				ctx := context.Background()
-				database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(database.Close)
+				database := managerDB(t)
 
 				oldWait := approvalInitialWait
 				approvalInitialWait = 20 * time.Millisecond
@@ -264,8 +260,8 @@ func TestPreparedApprovalsRestartPostgres(t *testing.T) {
 				}
 
 				allow := scenario != "deny"
-				if err := restarted.resolve(card.ID, proto.Resolution{Allow: &allow}); err != nil {
-					t.Fatalf("resolve after restart failed: %v", err)
+				if err := restarted.resolve(card.ID, proto.Resolution{Allow: &allow}); (scenario == "stale") != errors.Is(err, errNotPending) || (scenario != "stale" && err != nil) {
+					t.Fatalf("resolve after restart (%s) err = %v", scenario, err)
 				}
 				result := waitFakeApprovalResult(t, ft.f, card.ID)
 				switch scenario {
@@ -470,7 +466,7 @@ func TestPreparedExtmgrConnectorCardSurvivesRestartAndInterruptedCrashFailsClose
 		ft.s.fleet.mu.Lock()
 		crashed := ft.s.fleet.interactions[live.ID].prepared
 		stopPreparedTimersLocked(crashed)
-		close(crashed.release) // release crashed process's goroutine cleanly inside synctest bubble without mutating store
+		close(crashed.Release) // release crashed process's goroutine cleanly inside synctest bubble without mutating store
 		ft.s.fleet.mu.Unlock()
 		<-done
 
@@ -542,7 +538,7 @@ func TestPreparedExtmgrConnectorCardSurvivesRestartAndInterruptedCrashFailsClose
 		ft.s.fleet.mu.Lock()
 		crashed := ft.s.fleet.interactions[ix.ID].prepared
 		stopPreparedTimersLocked(crashed)
-		close(crashed.release) // release crashed process's goroutine cleanly inside synctest bubble without mutating store
+		close(crashed.Release) // release crashed process's goroutine cleanly inside synctest bubble without mutating store
 		ft.s.fleet.mu.Unlock()
 		<-done
 

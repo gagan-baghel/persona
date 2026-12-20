@@ -6,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { COMPOSER_INPUT } from "../../lib/dock-focus";
 import { COMPOSITION_TAIL_MS } from "../../lib/ime";
 import { loadPages } from "../../lib/lazy-page";
-import { Composer, type Outgoing } from "./Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 
 // a skill catalog for the skill-aware "/" palette (a chat whose mention source offers skills)
 const catalog = vi.hoisted(() => ({ skills: [{ id: "review", name: "/review", description: "Review the change", source: "project" }] }));

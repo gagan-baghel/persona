@@ -240,10 +240,10 @@ internal data class BindState(
     val active: Boolean get() = prompt != null
     /** A code or QR code on screen, asked again by itself; never a step this app cannot draw (#4488). */
     val polled: Boolean get() = prompt?.let { !it.done && StepView.of(it).asksAgain } == true
-    /** Fields to fill in, at least one filled (the hub says which it still needs). */
+    /** Every field returned for this step is required. */
     val canSubmit: Boolean get() {
         val p = prompt ?: return false
-        return !sending && StepView.of(p) == StepView.Fields && p.fields.any { values[it.name].orEmpty().isNotBlank() }
+        return !sending && StepView.of(p) == StepView.Fields && p.fields.isNotEmpty() && p.fields.all { values[it.name].orEmpty().isNotBlank() }
     }
     /** How long to wait before asking the hub again, at least a second. */
     val pollMillis: Long get() = (prompt?.interval ?: 0).coerceAtLeast(MinPollSeconds) * 1000L

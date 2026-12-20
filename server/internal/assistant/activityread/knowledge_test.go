@@ -191,7 +191,7 @@ func TestStructuredMinutesOnly(t *testing.T) {
 		write := kb.RecordingWrite{ID: recordingwire.ID(fmt.Sprintf("%08d-1234-4123-8123-123456789abc", index)), StartedAt: at, EndedAt: at.Add(time.Minute),
 			Transcript: []kbwire.RecordingSegment{{End: 30, Text: "excluded transcript"}},
 			Minutes: &recordingwire.RecordingWriteMinutes{Title: fmt.Sprint("Review ", index), Markdown: "excluded notes", Attendees: []string{"excluded attendee"},
-				Points: []recordingwire.MinutesPoint{{Text: "Point"}}, Decisions: []recordingwire.MinutesItem{{Text: "Decision"}}, Actions: []recordingwire.MinutesAction{{ID: "a", What: "Action"}}}}
+				Points: []recordingwire.MinutesPoint{{Text: "Point"}}, Decisions: []recordingwire.MinutesPoint{{Text: "Decision"}}, Actions: []recordingwire.MinutesAction{{ID: "a", What: "Action"}}}}
 		if private {
 			write.Meeting = &recordingwire.RecordingWriteMeeting{Kind: recordingwire.CalendarEvents, ID: "clinic"}
 		}

@@ -70,7 +70,7 @@ func TestSpeakerTurnsImportReadAtStart(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "manager.json")
 	bOff := NewBusHub(BusOptions{ConfigFile: file, Logf: t.Logf})
 	svcOff := New(Options{Hub: bOff, Logf: t.Logf})
-	if bOff.speakerTurnsImport || svcOff.speakerTurnsImport.Load() || (recordingHost{s: svcOff}).SpeakerTurnsImport() {
+	if bOff.speakerTurnsImport || svcOff.speakerTurnsImport.Load() || (recordingHost{s: svcOff}).MeetingPolicy(context.Background()).SpeakerTurnsImport {
 		t.Fatal("kb.speaker_turns_import defaulted to true")
 	}
 	// Editing manager.json after start and processing a hello must not flip the switch on.
@@ -78,7 +78,7 @@ func TestSpeakerTurnsImportReadAtStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	bOff.setHello(Hello{})
-	if bOff.speakerTurnsImport || svcOff.speakerTurnsImport.Load() || (recordingHost{s: svcOff}).SpeakerTurnsImport() {
+	if bOff.speakerTurnsImport || svcOff.speakerTurnsImport.Load() || (recordingHost{s: svcOff}).MeetingPolicy(context.Background()).SpeakerTurnsImport {
 		t.Fatal("editing manager.json after start turned kb.speaker_turns_import on")
 	}
 
@@ -86,14 +86,14 @@ func TestSpeakerTurnsImportReadAtStart(t *testing.T) {
 	// running does not turn it off until restart.
 	bOn := NewBusHub(BusOptions{ConfigFile: file, Logf: t.Logf})
 	svcOn := New(Options{Hub: bOn, Logf: t.Logf})
-	if !bOn.speakerTurnsImport || !svcOn.speakerTurnsImport.Load() || !(recordingHost{s: svcOn}).SpeakerTurnsImport() {
+	if !bOn.speakerTurnsImport || !svcOn.speakerTurnsImport.Load() || !(recordingHost{s: svcOn}).MeetingPolicy(context.Background()).SpeakerTurnsImport {
 		t.Fatal("kb.speaker_turns_import: true was not read at start")
 	}
 	if err := os.WriteFile(file, []byte(`{"kb":{"speaker_turns_import":false}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	bOn.setHello(Hello{})
-	if !bOn.speakerTurnsImport || !svcOn.speakerTurnsImport.Load() || !(recordingHost{s: svcOn}).SpeakerTurnsImport() {
+	if !bOn.speakerTurnsImport || !svcOn.speakerTurnsImport.Load() || !(recordingHost{s: svcOn}).MeetingPolicy(context.Background()).SpeakerTurnsImport {
 		t.Fatal("editing manager.json after start turned kb.speaker_turns_import off")
 	}
 }

@@ -8,7 +8,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext/history"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -40,8 +42,9 @@ var (
 	aiSelfIntroRe = lazyre.New(`(?i)我是.{0,12}(?:AI\s*助手|人工智能|Agent)|借用.{0,12}飞书账号|等我本人看到再说|得我本人来|\b(?:i am an ai assistant|i'm an ai assistant|as an ai assistant|wait until i see it myself)\b|AI\s*アシスタント|本人が確認してから|自分では決められないので本人`)
 	// i18n-ignore: parses KB archived message lines with ASCII or full-width colon
 	kbMsgLineRe = lazyre.New(`^- (\d{2}:\d{2}) ([^:：]+)[:：]\s*(.*)$`)
-	// i18n-ignore: detects media/system/recalled placeholders (and optional attachment suffix) in archived chat lines
-	mediaPlaceholderRe = lazyre.New(`(?i)^(?:\[(?:图片|表情|语音|视频|文件|卡片|系统|已撤回|附件|image|sticker|audio|video|file|card|system|recalled|attachment)\]\s*)+$`)
+	// i18n-ignore: detects non-card media/system/recalled placeholders and combined media+card placeholders in archived chat lines across zh/en/ja
+	mediaPlaceholderRe      = lazyre.New(`(?i)^(?:\[(?:图片|表情|语音|音频|视频|文件|系统|已撤回|消息已撤回|附件|image|sticker|audio|video|file|system|recalled|message recalled|attachment|画像|スタンプ|音声|動画|ファイル|システム|メッセージは撤回されました|添付)\]\s*)+$`)
+	draftNoisePlaceholderRe = lazyre.New(`(?i)^(?:\[(?:图片|表情|语音|音频|视频|文件|卡片|系统|已撤回|消息已撤回|附件|image|sticker|audio|video|file|card|system|recalled|message recalled|attachment|画像|スタンプ|音声|動画|ファイル|カード|システム|メッセージは撤回されました|添付)\]\s*)+$`) // i18n-ignore: excludes media/card/mixed placeholders from owner style and peer lexicon
 )
 
 // ItemSnapshot holds the immutable InboxItem slice needed to assemble local rich context
@@ -88,42 +91,21 @@ func (s ItemSnapshot) DraftHistoryUntil(now time.Time) time.Time {
 	return now
 }
 
-// AgentSends is what an Agent sent as the owner into the item's conversation (the sent-as-user ledger), keyed the way
-// the earlier-conversation history and local style extraction compare lines so AI-sent lines stay out. The zero value
-// filters nothing.
-type AgentSends struct {
-	keys        map[string]bool
-	compactKeys map[string]bool
-	unread      bool
+// AgentSends holds structured sent_as_user provenance rows for the item's conversation.
+// The zero value represents a readable empty ledger.
+type AgentSends = history.Sends
+
+// NewAgentSends indexes structured sent_as_user ledger rows for one conversation.
+// read false marks the ledger unreadable: factual ExtraHistory remains available untagged
+// from KB, while owner style extraction and peer-lexicon tightening fail closed.
+func NewAgentSends(rows []connectorwire.SentAsUser, read bool) AgentSends {
+	return history.NewSends(rows, read)
 }
 
-// NewAgentSends keys texts read from the ledger. read false (the ledger could not be read) leaves the
-// earlier-conversation history and style samples out rather than risk showing an Agent's line as the owner's.
-func NewAgentSends(texts []string, read bool) AgentSends {
-	keys := make(map[string]bool, len(texts))
-	compact := make(map[string]bool, len(texts))
-	for _, t := range texts {
-		if k := normalizeForContains(t); k != "" {
-			keys[k] = true
-		}
-		if ck := compactMatchKey(t); ck != "" {
-			compact[ck] = true
-		}
-	}
-	return AgentSends{keys: keys, compactKeys: compact, unread: !read}
-}
-
-func (a AgentSends) matches(text string) bool {
-	if len(a.keys) == 0 && len(a.compactKeys) == 0 {
-		return false
-	}
-	if k := normalizeForContains(text); k != "" && a.keys[k] {
-		return true
-	}
-	if ck := compactMatchKey(text); ck != "" && a.compactKeys[ck] {
-		return true
-	}
-	return false
+// NewAgentSendsWithPolicy indexes structured sent_as_user rows with the ledger-retention
+// style floor and safety policy.
+func NewAgentSendsWithPolicy(rows []connectorwire.SentAsUser, read bool, styleFloor time.Time, styleSafe bool) AgentSends {
+	return history.NewSendsWithPolicy(rows, read, styleFloor, styleSafe)
 }
 
 // NewItemSnapshot creates an ItemSnapshot from raw item fields.
@@ -233,6 +215,10 @@ func BuildRichContext(
 	if anchor.IsZero() {
 		anchor = now
 	}
+	until := anchor
+	if !now.IsZero() && now.After(until) {
+		until = now
+	}
 
 	queryText := strings.TrimSpace(strings.Join([]string{snap.title, snap.preview, snap.contextText}, "\n"))
 	broad := isBroadWorkQuery(snap.title + "\n" + snap.preview)
@@ -258,10 +244,10 @@ func BuildRichContext(
 			}
 		}
 
-		if chat != nil && chat.ID != "" && !agentSent.unread {
-			rc.ExtraHistory = extractSameChatHistory(e.Store, chat.ID, snap.contextText, tokens, owner, anchor, agentSent)
+		if chat != nil && chat.ID != "" {
+			rc.ExtraHistory = extractSameChatHistory(e, chat, snap.contextText, tokens, owner, loc, anchor, until, agentSent)
 		}
-		hasPeerLexicon := hasSubstantialPeerLexicon(rc.ExtraHistory, snap.contextText, agentSent.unread)
+		hasPeerLexicon := hasSubstantialPeerLexicon(rc.ExtraHistory, snap.contextText, agentSent.Unread())
 
 		projects, slugs := selectRichProjects(e.Store, chat, person, existingKB, queryText, tokens, hasPeerLexicon)
 		rc.Projects = projects
@@ -678,52 +664,22 @@ func defaultTaskStateLabel(open bool, language string) string {
 	}
 }
 
-type kbChatEntry struct {
-	day    string
-	clock  string
-	sender string
-	text   string
-}
-
-func parseKBSinceEntries(raw string) []kbChatEntry {
-	var out []kbChatEntry
-	day := ""
-	for _, line := range strings.Split(raw, "\n") {
-		if strings.HasPrefix(line, "## ") {
-			day = strings.TrimSpace(strings.TrimPrefix(line, "## "))
-			continue
-		}
-		if m := kbMsgLineRe.FindStringSubmatch(line); len(m) == 4 {
-			out = append(out, kbChatEntry{
-				day:    day,
-				clock:  m[1],
-				sender: strings.TrimSpace(m[2]),
-				text:   strings.TrimSpace(m[3]),
-			})
-			continue
-		}
-		if strings.HasPrefix(line, "  ") && len(out) > 0 {
-			if cont := strings.TrimSpace(line); cont != "" {
-				out[len(out)-1].text += "\n" + cont
-			}
-		}
-	}
-	return out
-}
-
 func extractSameChatHistory(
-	store *kb.Store,
-	chatID, itemContext string,
+	e *kb.Engine,
+	chat *kb.Chat,
+	itemContext string,
 	tokens []string,
 	owner string,
-	anchor time.Time,
+	loc *time.Location,
+	anchor, until time.Time,
 	agentSent AgentSends,
 ) string {
-	if store == nil || chatID == "" || anchor.IsZero() {
+	if e == nil || e.Store == nil || chat == nil || chat.ID == "" || anchor.IsZero() {
 		return ""
 	}
-	raw := store.Since(chatID, anchor.AddDate(0, 0, -richHistoryWindowDays), richHistoryReadBytes)
-	if strings.TrimSpace(raw) == "" {
+	res := history.ReadChatHistory(e, chat, anchor.AddDate(0, 0, -richHistoryWindowDays), until, loc, richHistoryReadBytes, agentSent)
+	entries := res.Entries()
+	if len(entries) == 0 {
 		return ""
 	}
 
@@ -735,15 +691,11 @@ func extractSameChatHistory(
 		score   int
 		ordinal int
 	}
-	entries := parseKBSinceEntries(raw)
 	var parsed []histLine
 	ordinal := 0
 	for _, en := range entries {
-		body := en.text
+		body := en.Text()
 		if body == "" || mediaPlaceholderRe.MatchString(body) || aiSelfIntroRe.MatchString(body) {
-			continue
-		}
-		if agentSent.matches(body) {
 			continue
 		}
 		if entryAlreadyInContext(body, itemContext, ctxBodies, existingNorm) {
@@ -760,14 +712,17 @@ func extractSameChatHistory(
 				score += 3
 			}
 		}
-		if owner != "" && strings.EqualFold(en.sender, owner) {
+		speaker := en.Sender()
+		if tag := en.PersonaTag(); tag != "" {
+			speaker = tag
+		} else if owner != "" && strings.EqualFold(speaker, owner) {
 			score++
 		}
 		var formatted string
-		if en.day != "" {
-			formatted = en.day + " " + en.clock + " " + en.sender + ": " + cleanBody
+		if en.Day() != "" {
+			formatted = en.Day() + " " + en.Clock() + " " + speaker + ": " + cleanBody
 		} else {
-			formatted = en.clock + " " + en.sender + ": " + cleanBody
+			formatted = en.Clock() + " " + speaker + ": " + cleanBody
 		}
 		parsed = append(parsed, histLine{
 			entry:   formatted,
@@ -852,6 +807,9 @@ func hasSubstantialPeerLexicon(extraHistory, itemContext string, agentSentUnread
 	totalRunes := 0
 	for _, block := range []string{extraHistory, itemContext} {
 		for _, line := range strings.Split(block, "\n") {
+			if history.IsPersonaLine(line) {
+				continue
+			}
 			body, ok := extractMessageBody(line)
 			if !ok || body == "" || isDraftNoisePlaceholder(body) || aiSelfIntroRe.MatchString(body) || isTrivialAck(body) {
 				continue
@@ -1111,10 +1069,6 @@ func isStopToken(tok string) bool {
 
 func normalizeForContains(s string) string {
 	return strings.ToLower(collapseSpaces(s))
-}
-
-func compactMatchKey(s string) string {
-	return strings.ToLower(strings.Join(strings.Fields(s), ""))
 }
 
 func collapseSpaces(s string) string {

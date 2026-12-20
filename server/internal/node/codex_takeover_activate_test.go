@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -299,7 +300,7 @@ func TestCodexHeldSharedAppServerSurfacesConnectionReason(t *testing.T) {
 		id := n.registerCodex(home, remoteRaw, path)
 		s := requireCodexSession(t, n.codexSessions(map[string]bool{}), id)
 		want := i18n.T(i18n.Default, "codex-history.shared_endpoint_invalid")
-		wantEP := codexResolvedEndpoint(canonicalCodexHome(home, n.home), "unix://")
+		wantEP := codexhome.ResolvedEndpoint(canonicalCodexHome(home, n.home), "unix://", codexhome.ControlEndpoint(canonicalCodexHome(home, n.home)))
 		n.codices.mu.Lock()
 		gotEP := n.codices.liveEndpoints[id]
 		n.codices.mu.Unlock()

@@ -90,6 +90,10 @@ type LarkxDMGuestTurn struct {
 	// ReviewPrompt is the owner's optional supplementary guidance for the review model. Empty keeps the built-in
 	// prompt; it can refine business boundaries but never removes the hard safety floor.
 	ReviewPrompt string `json:"review_prompt,omitempty"`
+	// GuestPrompt is the owner's optional reply protocol for the generation model. Empty keeps the compressed
+	// built-in protocol; custom text replaces the protocol body but the fixed Request ID / larkx_guest_reply
+	// routing floor is always appended and cannot be removed by configuration.
+	GuestPrompt string `json:"guest_prompt,omitempty"`
 	// HoldNotice is the owner's optional custom one-line notice sent to the visitor when a draft is held. Empty uses
 	// the localized built-in notice.
 	HoldNotice        string   `json:"hold_notice,omitempty"`

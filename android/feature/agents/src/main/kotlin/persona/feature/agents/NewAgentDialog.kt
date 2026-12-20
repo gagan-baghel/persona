@@ -844,8 +844,10 @@ internal fun String.agentLabel() = when {
 internal fun agentTypeTitle(type: String): String =
     if (type == PaseoAgent) stringResource(R.string.agents_new_type_other) else type.agentLabel()
 
-/** A launcher row's line naming what it runs; none for a Paseo provider ([PaseoAgent]), whose own name says it (#8143). */
-internal fun launcherAgentLine(launcher: AgentLauncher): String? = launcher.agentType.takeUnless { it == PaseoAgent }?.agentLabel()
+/** A launcher row's line naming what it runs; descriptor display name wins, none for a Paseo provider ([PaseoAgent], #8143). */
+internal fun launcherAgentLine(launcher: AgentLauncher): String? =
+    launcher.driver?.displayName?.trim()?.takeIf(String::isNotEmpty)
+        ?: launcher.agentType.takeUnless { it == PaseoAgent }?.agentLabel()
 internal val permissionModes = listOf("" to R.string.agents_mode_follow, "default" to R.string.agents_mode_default,
     "acceptEdits" to R.string.agents_mode_accept_edits, "plan" to R.string.agents_mode_plan, "auto" to R.string.agents_mode_auto,
     "bypassPermissions" to R.string.agents_mode_bypass)

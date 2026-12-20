@@ -37,14 +37,9 @@ func (d *historyDriver) step(ctx context.Context, work *historyWork, anchors *hi
 	if err != nil {
 		return false, halt(true, "state_unreadable", "chat", historyHash(d.key, w.chat.FiledAs, w.chat.ID))
 	}
-	read, saved := st.Read, st.UpdatedAt
 	defer func() {
 		work.retryAt = st.RetryAt
 		work.retrying = st.Retries > 0
-		if !st.UpdatedAt.Equal(saved) {
-			// The step saved its checkpoint: a page (or a deferred answer) came back, and what it read is the yield.
-			d.observeYield(work.id, st.Read-read)
-		}
 	}()
 	if st.Finished() {
 		return true, nil
@@ -60,7 +55,10 @@ func (d *historyDriver) step(ctx context.Context, work *historyWork, anchors *hi
 	case d.info.HistoryAnchors:
 		searching := anchors != nil && !anchors.Done
 		if anchors != nil && (st.Positions != nil || st.Filter == nil) {
-			changed, nonNumeric := anchors.syncPositions(e, w, &st, d.droppedMentionsFor(w.chat.ID))
+			changed, nonNumeric, err := anchors.syncPositions(e, w, &st, d.droppedMentionsFor(w.chat.ID))
+			if err != nil {
+				return false, halt(true, "anchors_unreadable")
+			}
 			if nonNumeric && searching {
 				// Non-numeric positions fall back to backward AnchorFilter once anchor search completes.
 				return true, nil
@@ -225,6 +223,21 @@ func (d *historyDriver) pick(w historyWork, mineSpan, mentionSpan int, mentionPr
 		f.MentionAnchor = mentionPred
 		f.MentionSpan = mentionSpan
 	}
+	if w.need.Mine && !whole {
+		ownerReacted := func(m history.SourceMessage) bool {
+			for _, r := range m.Reactions {
+				if r.Mine && strings.TrimSpace(r.Key) != "" {
+					return true
+				}
+			}
+			return false
+		}
+		if prevKeep := f.Keep; prevKeep != nil {
+			f.Keep = func(m history.SourceMessage) bool { return prevKeep(m) || ownerReacted(m) }
+		} else {
+			f.Keep = ownerReacted
+		}
+	}
 	f.NearMine = func(m history.SourceMessage) { nearMine[historyKey(m)] = true }
 	f.NearMention = func(m history.SourceMessage) { nearMention[historyKey(m)] = true }
 	if f.Anchor == nil && f.MentionAnchor == nil && f.Keep == nil {
@@ -252,11 +265,11 @@ var errPageRescheduled = history.ErrHistoryReadChanged
 func (d *historyDriver) pagePlan(ctx context.Context, w historyWork) (time.Time, error) {
 	cfg := d.cfg(ctx)
 	if _, ok := cfg.Source(d.source); !cfg.On() || !ok {
-		return time.Time{}, halt(false, "not_listed")
+		return time.Time{}, gateRefusal("not_listed")
 	}
 	e, err := d.assets(ctx)
 	if err != nil {
-		return time.Time{}, halt(false, "kb_unavailable")
+		return time.Time{}, gateRefusal("kb_unavailable")
 	}
 	at, err := e.Authorize(ctx, d.read(w))
 	if errors.Is(err, history.ErrHistoryNotApproved) {
@@ -264,7 +277,7 @@ func (d *historyDriver) pagePlan(ctx context.Context, w historyWork) (time.Time,
 		if err := d.gate(ctx); err != nil {
 			return time.Time{}, err
 		}
-		return time.Time{}, halt(false, "not_approved")
+		return time.Time{}, gateRefusal("not_approved")
 	}
 	return at, err
 }
@@ -309,7 +322,7 @@ func (d *historyDriver) page(ctx context.Context, w historyWork, q history.Histo
 			// A live requeue renews approval without replacing the listing.
 			// Both checks must still authorize the exact same work.
 			if !before.Equal(after) {
-				return 0, "", "", halt(false, "not_approved")
+				return 0, "", "", gateRefusal("not_approved")
 			}
 		}
 		page = p
@@ -403,6 +416,8 @@ func (d *historyDriver) answered(ctx context.Context, e Assets, w historyWork, s
 				if err := d.saveState(ctx, e, w, st); err != nil {
 					return true, false, err
 				}
+				// A deferred answer is an empty page for ranking; a pace pause or stop below is not.
+				d.observeYield(w.id, 0)
 				return true, false, d.after(ctx, c)
 			}
 			code = "stalled:" + code
@@ -482,6 +497,10 @@ func (d *historyDriver) outcome(ctx context.Context, e Assets, w historyWork, st
 	}
 	if err := d.saveState(ctx, e, w, st); err != nil {
 		return true, false, err
+	}
+	if o == historyDeferred {
+		// Hard deferral and a stalled retry are also empty answers, unlike pause, stop, error and unreadable outcomes.
+		d.observeYield(w.id, 0)
 	}
 	return true, true, d.after(ctx, c)
 }
@@ -592,6 +611,7 @@ func (d *historyDriver) stepBackwards(ctx context.Context, e Assets, w historyWo
 	if err := d.saveState(ctx, e, w, st); err != nil {
 		return false, err
 	}
+	d.observeYield(w.id, len(msgs))
 	if h := d.takeHalt(); h != nil {
 		return false, h
 	}

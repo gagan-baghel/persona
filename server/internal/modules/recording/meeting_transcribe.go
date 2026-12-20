@@ -1025,7 +1025,7 @@ func (s *Recordings) transcriptionGlossary(ctx context.Context, rec recordingwir
 		terms = append(terms, c.Title)
 		terms = append(terms, c.Attendees...)
 	}
-	terms = append(terms, s.h.MeetingGlossary(ctx)...)
+	terms = append(terms, s.meetingPolicy(ctx).Glossary...)
 	out := make([]string, 0, len(terms))
 	for _, t := range terms {
 		t = strings.Join(strings.Fields(t), " ")

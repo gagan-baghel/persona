@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -254,11 +253,7 @@ func TestAutoReviewAgentKindInMemory(t *testing.T) {
 
 // The same value reaches the persistent todo_agents row rather than only the manager's transient copy.
 func TestAutoReviewAgentKindPersisted(t *testing.T) {
-	database, err := db.Open(context.Background(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	s, _, todo := supervisedAgentKindReview(t, database)
 	run := autoReviewOf(s, todo.ID)
 	rows, err := database.ListAllTodoAgents(context.Background())

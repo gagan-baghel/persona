@@ -10,7 +10,7 @@ import { setComposerImages } from "../../lib/composer-images";
 import { sendDraft, setQuotes } from "../../lib/drafts";
 import { COMPOSITION_TAIL_MS } from "../../lib/ime";
 import { loadPages } from "../../lib/lazy-page";
-import { Composer, type Outgoing } from "./Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 import { t } from "../../i18n";
 
 vi.mock("../../lib/image-scale", () => ({

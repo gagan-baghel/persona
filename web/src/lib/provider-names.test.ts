@@ -4,6 +4,8 @@ const api = vi.hoisted(() => vi.fn());
 vi.mock("./api", () => ({ api }));
 
 import { forgetProviderNames, launcherTitle, loadProviderNames, namedLauncher, namesFromProviders, providerIdNote, providerLabel, providerTitle } from "./provider-names";
+import { ingestLauncherDrivers, resetDriverStore } from "./driver-store";
+import type { DriverDescriptorWire } from "./types";
 
 describe("provider names", () => {
   it("leads with the display name and keeps the ID as the note", () => {
@@ -86,6 +88,55 @@ describe("provider names", () => {
     expect(launcherTitle("gone", list)).toBe("gone");
     expect(launcherTitle("glm", undefined)).toBe("glm");
     expect(namedLauncher("glm", list)).toEqual({ name: "glm", display_name: "Zhipu GLM" });
+  });
+});
+
+describe("descriptor identity gating", () => {
+  const claudeDesc: DriverDescriptorWire = { family: "claude", display_name: "Claude Code", aliases: ["claude-code", "claudecode"] };
+  const codexDesc: DriverDescriptorWire = { family: "codex", display_name: "Codex", aliases: ["codex-cli", "codexcli"] };
+  const agyDesc: DriverDescriptorWire = { family: "agy", display_name: "Antigravity" };
+  const traexDesc: DriverDescriptorWire = { family: "traex", display_name: "TRAE CLI" };
+
+  afterEach(() => resetDriverStore());
+
+  it("keeps a family-wrapping launcher's own ID when it has no display name (cc_glm, codex-work)", () => {
+    for (const l of [
+      { name: "cc_glm", driver: claudeDesc },
+      { name: "codex-work", driver: codexDesc },
+    ]) {
+      expect(providerTitle(l)).toBe(l.name);
+      expect(providerIdNote(l)).toBe("");
+      expect(providerLabel(l)).toBe(l.name);
+    }
+  });
+
+  it("keeps the wrapper ID even when the descriptor is reached through the driver store", () => {
+    // ingestion indexes a launcher's own id/agent as resolution keys, so lookupDriver(cc_glm) can return the family
+    // descriptor; the identity gate still refuses to title the wrapper with the family product name.
+    ingestLauncherDrivers("m1", [{ name: "cc_glm", agent: "cc_glm", driver: claudeDesc }]);
+    expect(providerTitle({ name: "cc_glm" })).toBe("cc_glm");
+    expect(providerLabel({ name: "cc_glm" })).toBe("cc_glm");
+  });
+
+  it("still brands exact built-in IDs whose descriptor identity matches", () => {
+    expect(providerTitle({ name: "claude", driver: claudeDesc })).toBe("Claude Code");
+    expect(providerTitle({ name: "codex", driver: codexDesc })).toBe("Codex");
+    expect(providerTitle({ name: "agy", driver: agyDesc })).toBe("Antigravity");
+    expect(providerTitle({ name: "traex", driver: traexDesc })).toBe("TRAE CLI");
+    expect(providerIdNote({ name: "claude", driver: claudeDesc })).toBe("");
+    expect(providerIdNote({ name: "codex", driver: codexDesc })).toBe("");
+  });
+
+  it("accepts a descriptor declared alias after case and separator folding", () => {
+    expect(providerTitle({ name: "claude-code", driver: claudeDesc })).toBe("Claude Code");
+    expect(providerTitle({ name: "Codex_CLI", driver: codexDesc })).toBe("Codex");
+  });
+
+  it("keeps an explicit launcher display name on a wrapper and still notes its startup ID", () => {
+    const l = { name: "cc_glm", display_name: "GLM 中转", driver: claudeDesc };
+    expect(providerTitle(l)).toBe("GLM 中转");
+    expect(providerIdNote(l)).toBe("cc_glm");
+    expect(providerLabel(l)).toBe("GLM 中转 (cc_glm)");
   });
 });
 

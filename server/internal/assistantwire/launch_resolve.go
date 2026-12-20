@@ -3,10 +3,51 @@ package assistantwire
 import (
 	"cmp"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+// DispatchMessageID is a caller-supplied idempotency key for a dispatched start.
+type DispatchMessageID string
+
+// DispatchStartArgs is the dispatch_start tool's input. PlacementConstraints narrows automatic
+// machine selection; an explicit Machine already names its target.
+type DispatchStartArgs struct {
+	Machine              string                `json:"machine"`
+	Cwd                  string                `json:"cwd"`
+	Prompt               string                `json:"prompt"`
+	Launcher             string                `json:"launcher"`
+	Runtime              string                `json:"runtime"`
+	Channel              string                `json:"channel"`
+	Model                string                `json:"model"`
+	Effort               string                `json:"effort"`
+	Speed                string                `json:"speed"`
+	Capability           string                `json:"capability"`
+	Tier                 string                `json:"tier"`
+	PlacementConstraints *PlacementConstraints `json:"placement_constraints"`
+	MessageID            DispatchMessageID     `json:"message_id"`
+	Worktree             struct {
+		Branch string `json:"branch"`
+	} `json:"worktree"`
+}
+
+// Normalize trims the identifiers and free-text fields used by auto placement and launch resolution.
+func (a *DispatchStartArgs) Normalize() {
+	a.Machine = strings.TrimSpace(a.Machine)
+	a.Cwd = strings.TrimSpace(a.Cwd)
+	a.Prompt = strings.TrimSpace(a.Prompt)
+	a.Launcher = strings.TrimSpace(a.Launcher)
+	a.Runtime = strings.TrimSpace(a.Runtime)
+	a.Channel = strings.TrimSpace(a.Channel)
+	a.Model = strings.TrimSpace(a.Model)
+	a.Effort = strings.TrimSpace(a.Effort)
+	a.Speed = strings.TrimSpace(a.Speed)
+	a.Capability = strings.TrimSpace(a.Capability)
+	a.Tier = strings.TrimSpace(a.Tier)
+	a.Worktree.Branch = strings.TrimSpace(a.Worktree.Branch)
+}
 
 // LaunchDraftInput is the wire-level draft input passed from any dispatch entry point into launchadapt.
 type LaunchDraftInput struct {
@@ -448,6 +489,7 @@ type LaunchFactsSnapshot struct {
 	NotLoggedIn               []LaunchMachineFlagInput  `json:"not_logged_in,omitempty"`
 	Unhealthy                 []LaunchMachineFlagInput  `json:"unhealthy,omitempty"`
 	ReadonlyUnsupported       map[string][]string       `json:"readonly_unsupported,omitempty"`
+	ReadonlyEnforced          map[string][]string       `json:"readonly_enforced,omitempty"`
 	PairCatalogs              []LaunchPairCatalogInput  `json:"pair_catalogs,omitempty"`
 	Preset                    *LaunchPresetInput        `json:"preset,omitempty"`
 	SpaceDefaults             LaunchDefaultsInput       `json:"space_defaults"`

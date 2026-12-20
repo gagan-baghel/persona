@@ -15,15 +15,18 @@ type Candidate struct {
 	// e is the candidate's efficiency cost (lower is better), before quota weighs in.
 	e float64
 	// r, state and the rest are its pool's score (PoolScore), after any quality hold.
-	r           float64
-	state       string
+	r       float64
+	state   string
+	unknown bool
+	// protectOnly: blocked by nothing but a protection line.
 	protectOnly bool
 }
 
 // NewCandidate is the candidate at index of the tier's declared order: whether its launcher can start, its
 // efficiency cost e and its pool's score.
 func NewCandidate(index int, usable bool, e float64, score PoolScore) Candidate {
-	return Candidate{index: index, usable: usable, e: e, r: score.r, state: score.state, protectOnly: score.protectOnly}
+	return Candidate{index: index, usable: usable, e: e, r: score.r, state: score.state, unknown: score.unknown,
+		protectOnly: score.protectOnly}
 }
 
 // Reasons Rank gives for its answer.
@@ -58,16 +61,18 @@ func Total(e, r float64, p Params) float64 {
 	return e * (1 + p.lambda*(1-clamp(r, 0, 100)/100))
 }
 
-// Rank chooses among a tier's candidates. Candidates that are ok compete first and hot ones only when none is ok;
-// within the layer the lowest total wins, a total within the tie band (3 % by default) of it goes to the higher routing score, and
-// what is still level keeps the declared order.
+// Rank chooses among a tier's candidates in layers: known ok candidates first, then ok candidates with no usable
+// quota reading (unknown or stale), then hot ones; a layer competes only when the layers before it are empty. Within
+// the layer the lowest total wins, a total within the tie band (3 % by default) of it goes to the higher routing
+// score, and what is still level keeps the declared order. Unknown candidates all carry unknownScore, so among them
+// the efficiency cost and then the declared order decide.
 //
 // When every usable candidate is blocked, an execution tier waits (RankWait) rather than start work on quota that is
 // gone. A judgment tier, whose candidates are only the ones its owner listed, may instead fall back to a candidate
 // that nothing but a protection line holds back, ranked the same way; with none of those it waits too.
 func Rank(cands []Candidate, class string, p Params) Ranking {
 	out := Ranking{index: -1, reason: RankUnavailable, totals: make([]float64, len(cands))}
-	var ok, hot, held []int
+	var ok, unknown, hot, held []int
 	usable := false
 	for i, c := range cands {
 		out.totals[i] = math.NaN()
@@ -77,7 +82,11 @@ func Rank(cands []Candidate, class string, p Params) Ranking {
 		usable = true
 		switch c.state {
 		case StateOK:
-			ok = append(ok, i)
+			if c.unknown {
+				unknown = append(unknown, i)
+			} else {
+				ok = append(ok, i)
+			}
 		case StateHot:
 			hot = append(hot, i)
 		default:
@@ -92,6 +101,9 @@ func Rank(cands []Candidate, class string, p Params) Ranking {
 		return out
 	}
 	layer, reason := ok, RankChosen
+	if len(layer) == 0 {
+		layer = unknown
+	}
 	if len(layer) == 0 {
 		layer = hot
 	}

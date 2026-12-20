@@ -305,7 +305,11 @@ fun SpatialSessionReviewPickerBar(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (session == null || session.assistant || SESSION_REVIEW_FEATURE !in state.hubFeatures) return
+    if (session == null ||
+        session.assistant ||
+        persona.spacepro.state.SpatialSwarmBoardModel.isReadOnlySwarmStub(session) ||
+        SESSION_REVIEW_FEATURE !in state.hubFeatures
+    ) return
     val reviewState = state.sessionReviews[session.key] ?: return
     if (!reviewState.pickerOpen) return
     val palette = LocalSpatialPalette.current

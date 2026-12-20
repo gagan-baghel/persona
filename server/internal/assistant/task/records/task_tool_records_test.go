@@ -146,7 +146,7 @@ func TestRecordToolsRefuseBadArgumentsAndUnknownTasks(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, h := newFake(t)
-			if _, err := run(t, c, tool, `{"id":"task-1","action":"list","bogus":1}`); err == nil || !strings.HasPrefix(err.Error(), "arguments: ") {
+			if _, err := run(t, c, tool, `{"id":"task-1","action":"list","bogus":1}`); err == nil || !strings.HasPrefix(err.Error(), "arguments: ") || !strings.Contains(err.Error(), "\nparams: ") {
 				t.Fatalf("an unknown field: err = %v", err)
 			}
 			action := `"list"`

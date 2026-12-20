@@ -534,18 +534,88 @@ type SlimTaskHandoff struct {
 	Continues     string
 	Investigation bool
 	PlanFirst     bool
+	// DeliveryPRHint enables the delivery_pr sentence for implementation work. It is false for
+	// read-only, research/coordinate and acceptance/review assignments, which must not name a PR
+	// under test or reference as their delivery. The sentence itself limits the URL to this task's
+	// own delivery PR.
+	DeliveryPRHint bool
 }
 
 func RenderSlimTaskHandoff(h SlimTaskHandoff) string { return render("agents/task_handoff_slim", h) }
 
-// RenderWorkerSupervise is the supervision message a task leader's agent gets about its workers (agents/worker_supervise,
-// assistant/task_leader.go): what each task of its own needs, from the same entries a conversation's message lists.
-func RenderWorkerSupervise(entries []SuperviseEntry) string {
-	return render("agents/worker_supervise", struct{ Entries []SuperviseEntry }{entries})
+// DeliveryPRHintAllowed reports whether a work mode is implementation work that may produce this
+// task's own delivery PR. An empty mode is a legacy brief that defaulted to execute; research and
+// coordinate (acceptance/investigation-shaped) and unknown modes do not get the delivery_pr hint.
+func DeliveryPRHintAllowed(workMode string) bool {
+	return workMode == "" || workMode == "execute"
 }
 
-// workerSuperviseHeadRe is the first line of agents/worker_supervise, exactly as it renders.
-var workerSuperviseHeadRe = lazyre.New(`^Persona · supervision: [0-9]+ (?:of the worker tasks you handed out with task_plan need you|updates need your attention)\. This message is not from the user\.$`)
+// RenderWorkerSupervise is the supervision message a task leader's agent gets about its workers (agents/worker_supervise,
+// assistant/task_leader.go): what each task of its own needs, from the same entries a conversation's message lists.
+// The head counts worker tasks by to-do ID, not entries: one task can bring several updates to a message, such as
+// its worker's done report and the hub's review request, and those are listed next to each other (#34933).
+func RenderWorkerSupervise(entries []SuperviseEntry) string {
+	entries = groupByTask(entries)
+	return render("agents/worker_supervise", struct {
+		Entries []SuperviseEntry
+		Tasks   int // distinct worker tasks among Entries; an entry without an ID is a task of its own
+	}{entries, workerTasks(entries)})
+}
+
+// groupByTask moves every later entry for a to-do ID up behind its first one, keeping the order otherwise. Entries
+// without an ID stay where they are.
+func groupByTask(entries []SuperviseEntry) []SuperviseEntry {
+	seen := map[string]int{}
+	repeated := false
+	for _, e := range entries {
+		if e.ID == "" {
+			continue
+		}
+		seen[e.ID]++
+		repeated = repeated || seen[e.ID] > 1
+	}
+	if !repeated {
+		return entries
+	}
+	out := make([]SuperviseEntry, 0, len(entries))
+	placed := map[string]bool{}
+	for _, e := range entries {
+		if e.ID == "" {
+			out = append(out, e)
+			continue
+		}
+		if placed[e.ID] {
+			continue
+		}
+		placed[e.ID] = true
+		for _, same := range entries {
+			if same.ID == e.ID {
+				out = append(out, same)
+			}
+		}
+	}
+	return out
+}
+
+// workerTasks counts the distinct worker tasks among entries; agent_send replies are not worker tasks.
+func workerTasks(entries []SuperviseEntry) int {
+	ids := map[string]bool{}
+	n := 0
+	for _, e := range entries {
+		switch {
+		case e.Kind == "agent_send_replies":
+		case e.ID == "":
+			n++
+		case !ids[e.ID]:
+			ids[e.ID] = true
+			n++
+		}
+	}
+	return n
+}
+
+// workerSuperviseHeadRe is the first line of agents/worker_supervise, exactly as it renders, before and after #34933.
+var workerSuperviseHeadRe = lazyre.New(`^Persona · supervision: [0-9]+ (?:of the worker tasks you handed out with task_plan need you(?:, with [0-9]+ updates)?|updates need your attention)\. This message is not from the user\.$`)
 
 // IsWorkerSupervise says whether text is a supervision message a task leader's agent got (RenderWorkerSupervise),
 // read by its first line: the manager types it into the leader's terminal with nothing else that marks it (#24235).
@@ -554,10 +624,12 @@ func IsWorkerSupervise(text string) bool {
 	return workerSuperviseHeadRe.MatchString(head)
 }
 
-// AgentCloseoutRequired is what an agent is told when its stop is held for a missing closeout (#3612).
+// AgentCloseoutRequired is what an agent is told when its stop is held for a missing closeout (#3612) or when
+// produced/updated files carry pending-approval markers not declared in the closeout (#32651).
 type AgentCloseoutRequired struct {
-	Form     string // the closeout's form (closeout.Example)
-	Language string // the user's language, for the sentences inside it
+	Form                 string   // the closeout's form (closeout.Example)
+	Language             string   // the user's language, for the sentences inside it
+	PendingApprovalFiles []string // files with pending-approval markers missing from the closeout (#32651)
 }
 
 func RenderAgentCloseoutRequired(c AgentCloseoutRequired) string {

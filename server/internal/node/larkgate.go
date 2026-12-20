@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -17,10 +16,11 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/larkgate"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
+	"github.com/nwverse/persona/server/internal/node/secgate/cmdrules"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/voicelint"
 	"github.com/nwverse/persona/server/internal/writeboundary"
 )
@@ -151,33 +151,34 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	// connector is ineligible (skipped so later deny/confirm rules still run).
 	allowEligible := mode != proto.ModePlan &&
 		!v.Unknown && !v.Dynamic && !v.Unparsed && !v.Unsure && !v.ExecutableEnv &&
-		!commandTouchesGatedConnector(cfg, v, command, analysisCommand, write)
+		!cmdrules.TouchesGatedConnector(cfg, v, command, analysisCommand, write)
 	var (
 		customRuleChecked bool
-		customVerdict     customRuleVerdict
+		customVerdict     cmdrules.Verdict
 		customRuleOK      bool
 	)
-	evalCustomRule := func() (customRuleVerdict, bool) {
+	evalCustomRule := func() (cmdrules.Verdict, bool) {
 		if !ownerLocalCustomRules {
-			return customRuleVerdict{}, false
+			return cmdrules.Verdict{}, false
 		}
 		if !customRuleChecked {
 			customRuleChecked = true
-			customVerdict, customRuleOK = matchCommandGateRules(effectivePolicy.Rules, commandGateRuleRequest{
-				rawCommand:      command,
-				analysisCommand: analysisCommand,
-				cwd:             cwd,
-				home:            n.home,
-				permissionMode:  mode,
-				allowEligible:   allowEligible,
-				secretCheck:     n.inboxSecretPathDeniedIn,
-			})
+			customVerdict, customRuleOK = cmdrules.Match(effectivePolicy.Rules, cmdrules.NewRequest(
+				command,
+				analysisCommand,
+				cwd,
+				n.home,
+				"",
+				mode,
+				allowEligible,
+				n.inboxSecretPathDeniedIn,
+			))
 		}
 		return customVerdict, customRuleOK
 	}
 	customRuleTightens := func() bool {
 		verdict, ok := evalCustomRule()
-		return ok && (verdict.action == proto.CommandGateActionDeny || verdict.action == proto.CommandGateActionConfirm)
+		return ok && (verdict.Action() == proto.CommandGateActionDeny || verdict.Action() == proto.CommandGateActionConfirm)
 	}
 	if !writeRestricted && !remote && v.Deny == "" && !v.Unparsed && !v.Unsure && len(v.Calls) == 0 && len(v.Unread) == 1 && !customRuleTightens() {
 		g := cfg.Gates[v.Unread[0]]
@@ -206,16 +207,16 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 				return larkCheckOutcome{decision: "deny", reason: i18n.T(i18n.From(ctx), "node-larkgate.runtime_denied")}, nil
 			}
 		}
-		if verdict, ok := evalCustomRule(); ok && verdict.action != proto.CommandGateActionAllow {
+		if verdict, ok := evalCustomRule(); ok && verdict.Action() != proto.CommandGateActionAllow {
 			lang := i18n.From(ctx)
-			if verdict.action == proto.CommandGateActionDeny {
+			if verdict.Action() == proto.CommandGateActionDeny {
 				return larkCheckOutcome{
 					decision:   "deny",
-					reason:     formatCustomRuleDenyReason(lang, verdict.rule),
+					reason:     cmdrules.FormatDenyReason(lang, verdict.Rule()),
 					reasonCode: "custom_rule_denied",
 				}, nil
 			}
-			return n.confirmCustomRule(ctx, snapshot, cfg, session, ix, v, command, analysisCommand, proto.CommandGate{}, false, false, confirmWrites, verdict.rule)
+			return n.confirmCustomRule(ctx, snapshot, cfg, session, ix, v, command, analysisCommand, proto.CommandGate{}, false, false, confirmWrites, verdict.Rule())
 		}
 		return larkCheckOutcome{}, nil
 	}
@@ -274,8 +275,8 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 		}
 	}
 	if writeRestricted {
-		if verdict, ok := evalCustomRule(); ok && verdict.action == proto.CommandGateActionDeny {
-			return larkCheckOutcome{decision: "deny", reason: formatCustomRuleDenyReason(i18n.From(ctx), verdict.rule),
+		if verdict, ok := evalCustomRule(); ok && verdict.Action() == proto.CommandGateActionDeny {
+			return larkCheckOutcome{decision: "deny", reason: cmdrules.FormatDenyReason(i18n.From(ctx), verdict.Rule()),
 				reasonCode: "custom_rule_denied"}, nil
 		}
 		// Connector policy still owns outward calls. Layer 1 may tighten the
@@ -293,24 +294,27 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	// Level 0/1 hard security redlines and before Full access auto-approve and canRelaxNonGatedBypassScript.
 	if verdict, ok := evalCustomRule(); ok {
 		lang := i18n.From(ctx)
-		switch verdict.action {
+		switch verdict.Action() {
 		case proto.CommandGateActionDeny:
 			return larkCheckOutcome{
 				decision:   "deny",
-				reason:     formatCustomRuleDenyReason(lang, verdict.rule),
+				reason:     cmdrules.FormatDenyReason(lang, verdict.Rule()),
 				reasonCode: "custom_rule_denied",
 			}, nil
 		case proto.CommandGateActionConfirm:
-			return n.confirmCustomRule(ctx, snapshot, cfg, session, ix, v, command, analysisCommand, g, write, knownGateWrite, confirmWrites, verdict.rule)
+			return n.confirmCustomRule(ctx, snapshot, cfg, session, ix, v, command, analysisCommand, g, write, knownGateWrite, confirmWrites, verdict.Rule())
 		case proto.CommandGateActionAllow:
 			if bypass {
 				return larkCheckOutcome{}, nil
 			}
 			return larkCheckOutcome{
 				decision: "allow",
-				reason:   formatCustomRuleAllowReason(lang, verdict.rule),
+				reason:   cmdrules.FormatAllowReason(lang, verdict.Rule()),
 			}, nil
 		}
+	}
+	if reason := larkgate.ScriptedQueryDenial(command, v, cfg, write, bypass || remote || guest || origin == originInbox, i18n.From(ctx)); reason != "" {
+		return larkCheckOutcome{decision: "deny", reason: reason}, nil
 	}
 	// This exception is deliberately default-only. Check it before both the mixed-command and ordinary read paths:
 	// plan and bypass retain their normal permission flow even when every filter is already known to classifyLark.
@@ -514,7 +518,7 @@ func (n *Node) confirmCustomRule(
 		title = callTitle(cfg.Gates, v.Calls[0])
 	}
 	ix.ToolName = cmp.Or(title, cmp.Or(ix.ToolName, "Bash"))
-	ix.Summary = formatCustomRuleConfirmSummary(lang, rule, command)
+	ix.Summary = cmdrules.FormatConfirmSummary(lang, rule, command)
 	if title != "" {
 		ix.GatedCommand = summarizeGatedCommand(cfg.Gates, v, command)
 	}
@@ -568,29 +572,7 @@ func canRelaxNonGatedBypassScript(
 	origin string,
 	gateWriteFound, boundary bool,
 ) bool {
-	if !policy.RelaxNonGatedBypassScripts || !bypass || origin == originInbox {
-		return false
-	}
-	if v.Deny != "" || gateWriteFound || boundary || v.CliWrite || len(v.Unread) > 0 {
-		return false
-	}
-	if len(v.Calls) > 0 && v.ExecutableEnv {
-		return false
-	}
-	for _, c := range v.Calls {
-		if c.Unverified || !larkCallRead(cfg.Gates, c) || larkDecision(cfg, c) != "allow" || !larkCallCanBypass(cfg.Gates, c) {
-			return false
-		}
-	}
-	if v.Unparsed {
-		return !textMentionsGateOrCLI(cfg.Gates, rawCommand) &&
-			!textMentionsGateOrCLI(cfg.Gates, analysisCommand)
-	}
-	if len(v.Calls) == 0 {
-		return !textMentionsGateOrCLI(cfg.Gates, rawCommand) &&
-			!textMentionsGateOrCLI(cfg.Gates, analysisCommand)
-	}
-	return !v.NonCallMentionsGateOrCLI && !strippedHeredocsMentionGateOrCLI(rawCommand, cfg.Gates)
+	return larkgate.CanRelaxNonGatedBypassScript(policy, cfg, v, rawCommand, analysisCommand, bypass, origin, gateWriteFound, boundary)
 }
 
 func (n *Node) grantGateCalls(snapshot execpolicy.Snapshot, cfg proto.AssistantLark, session string, calls []larkCall, through proto.LarkLetThrough) {
@@ -605,32 +587,12 @@ func (n *Node) grantGateCalls(snapshot execpolicy.Snapshot, cfg proto.AssistantL
 }
 
 // larkKnownWrite is display-routing metadata, not the execution gate's
-// conservative "not known to be a read" classification. Unknown CLI risk and a
-// variable HTTP method still require confirmation, but never opt into the
-// write-only owner routes.
-func larkKnownWrite(c larkCall) bool {
-	if c.CLI && c.Method == "CLI" {
-		if c.Risk == "write" || c.Risk == "high-risk-write" {
-			return true
-		}
-		if c.Risk != "" {
-			return false
-		}
-		// Risk discovery can be unavailable. Only an exact registered command
-		// path is a fallback; a verb-like suffix on an unknown command is not
-		// evidence that the operation is a known write.
-		return larkCLIKnownWrites[strings.Trim(c.Path, "/")]
-	}
-	switch strings.ToUpper(c.Method) {
-	case "POST", "PUT", "PATCH", "DELETE":
-		return true
-	default:
-		return false
-	}
-}
+// conservative "not known to be a read" classification. The rule lives with the
+// engine in internal/larkgate (W10-1d2).
+func larkKnownWrite(c larkCall) bool { return larkgate.LarkKnownWrite(c) }
 
 var (
-	larkCLIKnownWrites     = map[string]bool{"im/+messages-send": true, "im/+messages-reply": true}
+	larkCLIKnownWrites     = larkgate.LarkCLIKnownWrites
 	gateLiteralWriteMethod = lazyre.New(`(?i)(POST|PUT|PATCH|DELETE)\b`)
 )
 
@@ -641,103 +603,29 @@ func gateWrite(gates []proto.CommandGate, command string) (proto.CommandGate, bo
 }
 
 func gateWriteDepth(gates []proto.CommandGate, command string, depth int) (proto.CommandGate, bool, bool) {
-	if depth < 16 {
-		if segments, ok := shellcmd.Split(command); ok {
-			for _, segment := range segments {
-				words := segment.Words
-				for len(words) > 0 && isAssignment(words[0]) {
-					words = words[1:]
-				}
-				words, parsed := unwrapCommand(words)
-				if !parsed {
-					continue
-				}
-				script := ""
-				if i := shellScriptIndex(words); i >= 0 {
-					script = words[i]
-				}
-				if len(words) > 0 && words[0] == "eval" {
-					script = strings.Join(words[1:], " ")
-				}
-				if script != "" {
-					if g, write, known := gateWriteDepth(gates, script, depth+1); write {
-						return g, true, known
-					}
-				}
-			}
-		}
-	}
-	for _, g := range gates {
-		var names []string
-		if g.Command != "" {
-			names = append(names, regexp.QuoteMeta(g.Command))
-		}
-		if g.Script != "" {
-			names = append(names, `\S*/`+regexp.QuoteMeta(path.Base(g.Script)))
-		}
-		if len(names) == 0 {
-			continue
-		}
-		matches := gateWriteRe(strings.Join(names, "|")).FindAllString(command, -1)
-		if len(matches) == 0 {
-			continue
-		}
-		known := slices.ContainsFunc(matches, gateLiteralWriteMethod.MatchString)
-		return g, true, known
-	}
-	return proto.CommandGate{}, false, false
+	return larkgate.GateWriteDepth(gates, command, depth)
 }
 
 // gateWriteRes caches gateWrite's regexp by its alternation of names: gates come from config, so there are few.
 var gateWriteRes sync.Map // string -> *regexp.Regexp
 
 // gateWriteRe matches one of names (an alternation of quoted names) called with a write method.
-func gateWriteRe(names string) *regexp.Regexp {
-	if re, ok := gateWriteRes.Load(names); ok {
-		return re.(*regexp.Regexp)
-	}
-	re := regexp.MustCompile("(?i)(^|[\\s;&|(`])(" + names + ")\\s+((POST|PUT|PATCH|DELETE)\\b|\"?\\$)")
-	gateWriteRes.Store(names, re)
-	return re
-}
+func gateWriteRe(names string) *regexp.Regexp { return larkgate.GateWriteRe(names) }
 
 // callTitle is what the phone card names as the place a call acts on.
-func callTitle(gates []proto.CommandGate, c larkCall) string {
-	if c.Gate >= 0 && c.Gate < len(gates) && gates[c.Gate].Title != "" {
-		return gates[c.Gate].Title
-	}
-	if r := larkGateRules(); r != nil {
-		return r.DefaultTitle()
-	}
-	return ""
-}
+func callTitle(gates []proto.CommandGate, c larkCall) string { return larkgate.CallTitle(gates, c) }
 
 // wholeCommandReads checks the calls the gate identified for outward-write routing. The card's display risk
 // separately accounts for parts of the whole command the gate could not classify.
 func wholeCommandReads(gates []proto.CommandGate, v larkVerdict, write bool) bool {
-	if write || v.CliWrite || v.Dynamic || len(v.Calls) == 0 {
-		return false
-	}
-	return !slices.ContainsFunc(v.Calls, func(c larkCall) bool { return !larkCallRead(gates, c) || !larkBypassSafe(c) })
+	return larkgate.WholeCommandReads(gates, v, write)
 }
 
 // wholeCommandTitle is what a whole-command card names as the place the command acts on, from what the command
 // shows: the gate it writes through (g, write: gateWrite's), lark-cli named in it, or a gate call read off it. ""
 // when it shows none of them: the card names no service then (#4890).
 func wholeCommandTitle(gates []proto.CommandGate, v larkVerdict, command string, g proto.CommandGate, write bool) string {
-	if write {
-		return g.Title
-	}
-	if v.CliWrite || larkCLINamed.MatchString(command) || slices.ContainsFunc(v.Calls, func(c larkCall) bool { return c.CLI }) {
-		return callTitle(gates, larkCall{Gate: -1})
-	}
-	if len(v.Calls) > 0 {
-		return callTitle(gates, v.Calls[0])
-	}
-	if len(v.Unread) > 0 {
-		return callTitle(gates, larkCall{Gate: v.Unread[0]})
-	}
-	return ""
+	return larkgate.WholeCommandTitle(gates, v, command, g, write)
 }
 
 // confirmLark asks the phone after larkCheck has applied the permission mode and action classification.
@@ -824,20 +712,7 @@ func (n *Node) confirmLark(ctx context.Context, session string, ix proto.Interac
 }
 
 func larkCallHasVoiceHardBlocks(cfg proto.AssistantLark, c larkCall) bool {
-	if cfg.OutboundVoiceGate != proto.OutboundVoiceGateModeStrict {
-		return false
-	}
-	if c.CLI || c.Gate < 0 || c.Gate >= len(cfg.Gates) || cfg.Gates[c.Gate].Auth == nil || c.RelFile || c.FileBody || c.DataInQuery || c.QueryUnknown {
-		return false
-	}
-	if kind, _, _ := larkMessageTarget(c); kind == "" {
-		return false
-	}
-	_, text, ok := editableTextFields(c.Body)
-	if !ok || strings.TrimSpace(text) == "" {
-		return false
-	}
-	return len(voicelint.LintMessage(text, voicelint.WithHardBlocksOnly()).HardBlocks) > 0
+	return larkgate.LarkCallHasVoiceHardBlocks(cfg, c)
 }
 
 func preToolDecision(decision, reason string) any {

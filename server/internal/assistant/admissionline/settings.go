@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
@@ -46,11 +47,13 @@ const (
 // Limits is one resolved set of machine admission lines. Its fields stay unexported so the value is built and read
 // through this package, not as a bag of numbers.
 type Limits struct {
-	minMemory   int64
-	maxProcs    int
-	loadPerCore float64
-	maxSwap     float64 // percent
-	minFreeDisk int64   // 0 when the setting carries no free-disk line
+	minMemory     int64
+	sessionMemory *int64
+	maxProcs      int
+	loadPerCore   float64
+	maxSwap       float64 // percent
+	minFreeDisk   int64   // 0 when the setting carries no free-disk line
+	external      assistantwire.ExternalSignalConfig
 }
 
 // NewLimits builds a Limits value.
@@ -60,6 +63,17 @@ func NewLimits(minMemory int64, maxProcs int, loadPerCore, maxSwap float64, minF
 
 // MinMemory is the available-memory floor in bytes.
 func (l Limits) MinMemory() int64 { return l.minMemory }
+
+// SessionMemoryBytes is the configured per-session estimate, or nil when the workload defaults apply and the hard
+// memory line does not subtract startup reservations.
+func (l Limits) SessionMemoryBytes() *int64 { return l.sessionMemory }
+
+// RaiseMinMemory applies the generic recommendation floor unless the resolved line is already at least that high.
+func (l *Limits) RaiseMinMemory(floor int64) {
+	if l.minMemory < floor {
+		l.minMemory = floor
+	}
+}
 
 // MaxProcs is the working-session cap.
 func (l Limits) MaxProcs() int { return l.maxProcs }
@@ -72,6 +86,23 @@ func (l Limits) MaxSwap() float64 { return l.maxSwap }
 
 // MinFreeDisk is the free-disk floor in bytes (0: no line).
 func (l Limits) MinFreeDisk() int64 { return l.minFreeDisk }
+
+// ExternalSignals is this computer's optional heavy-job and host-memory file configuration.
+func (l Limits) ExternalSignals() assistantwire.ExternalSignalConfig { return l.external }
+
+// UseExternalSignals replaces the resolved signal policy after canonical machine-id lookup.
+func (l *Limits) UseExternalSignals(cfg assistantwire.ExternalSignalConfig) { l.external = cfg }
+
+// ResolveExternalSignals returns the first configured id, allowing a caller to try the supplied machine name and the
+// canonical device id. Exact entries win; an absent first id continues to its aliases.
+func ResolveExternalSignals(signals map[string]assistantwire.ExternalSignalConfig, ids ...string) assistantwire.ExternalSignalConfig {
+	for _, id := range ids {
+		if cfg, ok := signals[id]; ok {
+			return cfg
+		}
+	}
+	return assistantwire.ExternalSignalConfig{}
+}
 
 // WithWindow applies the lines w names over l; a line w leaves nil keeps the value it had.
 func (l Limits) WithWindow(w *assistantwire.AdmissionWindow) Limits {
@@ -101,6 +132,18 @@ func HasMinMemory(w *assistantwire.AdmissionWindow) bool {
 	return w != nil && w.MinMemoryBytes != nil && *w.MinMemoryBytes > 0
 }
 
+// ResolveSessionMemory returns the machine-specific session budget when positive, otherwise the positive global
+// budget. Nil means no explicit override and preserves the legacy admission behavior.
+func ResolveSessionMemory(global, machine *int64) *int64 {
+	if machine != nil && *machine > 0 {
+		return machine
+	}
+	if global != nil && *global > 0 {
+		return global
+	}
+	return nil
+}
+
 // StaticLimits resolves the lines that do not depend on time: the per-machine overrides where set, otherwise the hub
 // lines for the hub's computer and the general lines for every other, with the OS-aware defaults underneath.
 func StaticLimits(osName string, isHub bool, cfg assistantwire.AdmissionSettings) Limits {
@@ -120,6 +163,7 @@ func StaticLimits(osName string, isHub bool, cfg assistantwire.AdmissionSettings
 		PositiveOrFloat(cfg.LoadPerCore, DefaultLoadPerCore),
 		PercentOr(cfg.MaxSwapPercent, DefaultMaxSwapPercent),
 		PositiveOr64(cfg.MinFreeDiskBytes, 0))
+	lim.sessionMemory = ResolveSessionMemory(cfg.SessionMemoryBytes, nil)
 	return lim
 }
 
@@ -173,6 +217,7 @@ func staticOverlay(lim Limits, m assistantwire.MachineAdmission) Limits {
 		MaxSwapPercent: m.MaxSwapPercent,
 	}
 	lim = lim.WithWindow(&w)
+	lim.sessionMemory = ResolveSessionMemory(lim.sessionMemory, m.SessionMemoryBytes)
 	if m.MinFreeDiskBytes != nil && *m.MinFreeDiskBytes >= 0 {
 		lim.minFreeDisk = *m.MinFreeDiskBytes
 	}
@@ -213,6 +258,7 @@ func EffectiveLimits(cfg assistantwire.AdmissionSettings, machineID, osName stri
 	globalWin, globalOK := MatchWindow(cfg.Windows, now, loc)
 	machineWin, machineOK := MatchWindow(over.Windows, now, loc)
 	lim := StaticLimits(osName, isHub, cfg)
+	lim.external = cfg.ExternalSignals[machineID]
 	lim = lim.WithWindow(&globalWin)
 	lim = staticOverlay(lim, over)
 	lim = lim.WithWindow(&machineWin)
@@ -238,7 +284,8 @@ func MachineView(id, name, osName string, isHub bool, eff Effective, dedicated [
 	return assistantwire.AdmissionMachineView{
 		ID: assistantwire.AdmissionMachineID(id), Name: name, OS: osName, IsHub: isHub,
 		Effective: assistantwire.AdmissionEffective{
-			MinMemoryBytes: lim.MinMemory(), MaxClaudeProcs: lim.MaxProcs(), LoadPerCore: lim.LoadPerCore(),
+			MinMemoryBytes: lim.MinMemory(), SessionMemoryBytes: lim.SessionMemoryBytes(),
+			MaxClaudeProcs: lim.MaxProcs(), LoadPerCore: lim.LoadPerCore(),
 			MaxSwapPercent: lim.MaxSwap(), MinFreeDiskBytes: lim.MinFreeDisk(),
 		},
 		DedicatedCapabilities: dedicated,
@@ -291,9 +338,70 @@ func ValidateDynamic(cfg assistantwire.AdmissionSettings) error {
 			return fmt.Errorf("repo_paths for %q needs at least one computer path", remote)
 		}
 		for machine, path := range machines {
-			if strings.TrimSpace(machine) == "" || strings.TrimSpace(path) == "" {
+			path = strings.TrimSpace(path)
+			if strings.TrimSpace(machine) == "" || path == "" {
 				return fmt.Errorf("repo_paths for %q needs a computer id and a non-empty path", remote)
 			}
+			if !validRepoCheckoutPath(path) {
+				return fmt.Errorf("repo_paths for %q needs absolute checkout paths without .. segments", remote)
+			}
+		}
+	}
+	return nil
+}
+
+// validRepoCheckoutPath accepts POSIX absolute paths, Windows drive paths and UNC shares. The hub
+// stores the path for the target node; it does not expand ~ or resolve symlinks on that node.
+func validRepoCheckoutPath(path string) bool {
+	if strings.ContainsFunc(path, unicode.IsControl) {
+		return false
+	}
+	drive := len(path) >= 3 && path[1] == ':' && (path[2] == '/' || path[2] == '\\') &&
+		(path[0] >= 'A' && path[0] <= 'Z' || path[0] >= 'a' && path[0] <= 'z')
+	unc := strings.HasPrefix(path, `\\`) || strings.HasPrefix(path, "//")
+	if !strings.HasPrefix(path, "/") && !unc && !drive {
+		return false
+	}
+	normalized := strings.ReplaceAll(path, `\`, "/")
+	if unc {
+		parts := strings.Split(strings.TrimPrefix(normalized, "//"), "/")
+		if len(parts) < 2 || parts[0] == "" || parts[1] == "" {
+			return false
+		}
+	}
+	for _, part := range strings.Split(normalized, "/") {
+		if part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+const (
+	defaultExternalHeavyAgeSeconds = 180
+	defaultExternalHostAgeSeconds  = 30
+)
+
+// validateExternalSignals rejects unusable durations and thresholds before they are stored. Zero durations select
+// the reader's defaults and a zero host threshold disables the freeze.
+// AdmissionEnabled reports whether the whole gate is on; an omitted switch defaults to enabled.
+func AdmissionEnabled(cfg assistantwire.AdmissionSettings) bool {
+	return cfg.Enabled == nil || *cfg.Enabled
+}
+
+func validateExternalSignals(signals map[string]assistantwire.ExternalSignalConfig) error {
+	for machine, sig := range signals {
+		if strings.TrimSpace(machine) == "" {
+			return fmt.Errorf("external_signals entries need a computer id")
+		}
+		if sig.HeavyJobsMaxAgeSeconds < 0 || sig.HeavyJobsMaxAgeSeconds > 86400 {
+			return fmt.Errorf("external_signals for %s: heavy_jobs_max_age_seconds must be between 0 and 86400", machine)
+		}
+		if sig.HostMemoryMaxAgeSeconds < 0 || sig.HostMemoryMaxAgeSeconds > 86400 {
+			return fmt.Errorf("external_signals for %s: host_memory_max_age_seconds must be between 0 and 86400", machine)
+		}
+		if sig.HostMemoryMinAvailableBytes < 0 {
+			return fmt.Errorf("external_signals for %s: host_memory_min_available_bytes must not be negative", machine)
 		}
 	}
 	return nil
@@ -306,6 +414,9 @@ func ValidateSettings(cfg assistantwire.AdmissionSettings) error {
 	if err := ValidateDynamic(cfg); err != nil {
 		return err
 	}
+	if err := validateExternalSignals(cfg.ExternalSignals); err != nil {
+		return err
+	}
 	bad := func(field string) error { return fmt.Errorf("%s must be a positive number when set", field) }
 	if cfg.LoadPerCore != nil && *cfg.LoadPerCore <= 0 {
 		return bad("load_per_core")
@@ -315,6 +426,9 @@ func ValidateSettings(cfg assistantwire.AdmissionSettings) error {
 	}
 	if cfg.MinMemoryBytes != nil && *cfg.MinMemoryBytes <= 0 {
 		return bad("min_memory_bytes")
+	}
+	if cfg.SessionMemoryBytes != nil && *cfg.SessionMemoryBytes <= 0 {
+		return bad("session_memory_bytes")
 	}
 	if cfg.MaxClaudeProcs != nil && *cfg.MaxClaudeProcs <= 0 {
 		return bad("max_claude_procs")
@@ -377,6 +491,9 @@ func ValidateSettings(cfg assistantwire.AdmissionSettings) error {
 		}
 		if m.MinMemoryBytes != nil && *m.MinMemoryBytes <= 0 {
 			return bad("machines.min_memory_bytes")
+		}
+		if m.SessionMemoryBytes != nil && *m.SessionMemoryBytes <= 0 {
+			return bad("machines.session_memory_bytes")
 		}
 		if m.MaxClaudeProcs != nil && *m.MaxClaudeProcs <= 0 {
 			return bad("machines.max_claude_procs")

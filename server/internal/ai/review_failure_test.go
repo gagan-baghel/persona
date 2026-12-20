@@ -123,7 +123,7 @@ func TestDirectNoRetryBusyRetainsCapAndBackoff(t *testing.T) {
 	if !paused.Until.Equal(now().Add(2 * busyFirst)) {
 		t.Fatalf("second pause = %+v, want %s", paused, 2*busyFirst)
 	}
-	g := gateFor(client.cfg.BaseURL, "example-key")
+	g := gateForModel(client.cfg.BaseURL, "example-key", client.cfg.Model)
 	g.mu.Lock()
 	limitCap, strikes := g.cap, g.strikes
 	g.mu.Unlock()

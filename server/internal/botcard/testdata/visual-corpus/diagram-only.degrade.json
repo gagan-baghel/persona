@@ -1,0 +1,23 @@
+{
+  "title": "纯结构图（飞书降级）",
+  "fallback": "该视图只有一个声明式矢量 diagram，飞书 Card 2.0 没有 SVG 图元渲染器，因此本文件在飞书端不产生原生元素，只保留此文字摘要。",
+  "sections": [
+    {
+      "title": "流程",
+      "items": [
+        {
+          "type": "diagram",
+          "alt": "一个两步流程：输入经过处理得到输出。",
+          "view_box": [0, 0, 240, 80],
+          "nodes": [
+            {"kind": "rect", "x": 10, "y": 24, "w": 80, "h": 32, "rx": 6, "fill_tone": "neutral"},
+            {"kind": "text", "x": 50, "y": 44, "text": "输入", "text_anchor": "middle"},
+            {"kind": "path", "d": "M90 40 H150 M144 34 L152 40 L144 46", "stroke_color": "gray", "stroke_width": 1.5},
+            {"kind": "rect", "x": 152, "y": 24, "w": 78, "h": 32, "rx": 6, "fill_tone": "positive"},
+            {"kind": "text", "x": 191, "y": 44, "text": "输出", "text_anchor": "middle"}
+          ]
+        }
+      ]
+    }
+  ]
+}

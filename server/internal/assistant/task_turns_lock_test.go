@@ -79,9 +79,9 @@ func TestTaskLockDoesNotWaitForALedgerWrite(t *testing.T) {
 		do   func()
 	}{
 		{"a look asking whether a start was heard, under the task lock (turnStartHeard)", func() { s.turnStartHeard("todo_b") }},
-		{"an end's mark, set with its reservation under the task lock (taskJudging)", func() {
-			s.taskJudging("todo_b", 1)
-			s.taskJudging("todo_b", -1)
+		{"an end's mark, set with its reservation under the task lock (judging)", func() {
+			s.tasks.turns.judging.Add("todo_b", 1)
+			s.tasks.turns.judging.Add("todo_b", -1)
 		}},
 		{"a caller that needs the task lock alone (taskWorkCurrent)", func() { s.taskWorkCurrent("todo_b", time.Now()) }},
 	} {

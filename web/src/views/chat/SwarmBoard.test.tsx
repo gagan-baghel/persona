@@ -435,10 +435,11 @@ describe("SwarmBoardDialog full rendering, filtering, collapsing, polling & stat
     const msg3 = dialog.querySelector<HTMLElement>('[data-swarm-message="3"]')!;
     expect(msg3.querySelector(".sb-msg-body-wrap")?.getAttribute("data-collapsed")).toBe("true");
     const toggleBtn = msg3.querySelector<HTMLButtonElement>('[data-swarm-toggle-msg="3"]')!;
-    expect(toggleBtn.textContent).toBe(t("chat-swarmboard.expand_message"));
+    expect(toggleBtn.textContent).toBe(t("ui-disclosure.full_text"));
+    expect(toggleBtn.getAttribute("aria-controls")).toBe(msg3.querySelector(".sb-msg-body-wrap")?.id);
     act(() => toggleBtn.click());
     expect(msg3.querySelector(".sb-msg-body-wrap")?.getAttribute("data-collapsed")).toBeNull();
-    expect(toggleBtn.textContent).toBe(t("chat-swarmboard.collapse_message"));
+    expect(toggleBtn.textContent).toBe(t("ui-disclosure.show_less"));
     act(() => toggleBtn.click());
     expect(msg3.querySelector(".sb-msg-body-wrap")?.getAttribute("data-collapsed")).toBe("true");
 
@@ -662,6 +663,8 @@ describe("SwarmBoardDialog full rendering, filtering, collapsing, polling & stat
     const goalLineEl = dialog.querySelector<HTMLElement>(".sb-goal-line")!;
     expect(goalLineEl.getAttribute("data-clamped")).toBe("true");
     const goalToggle = dialog.querySelector<HTMLButtonElement>("[data-swarm-toggle-goal]")!;
+    expect(goalToggle.getAttribute("aria-controls")).toBe(goalLineEl.id);
+    expect(goalToggle.textContent).toBe(t("ui-disclosure.full_text"));
     act(() => goalToggle.click());
     expect(goalLineEl.getAttribute("data-clamped")).toBeNull();
     expect(goalToggle.getAttribute("aria-expanded")).toBe("true");

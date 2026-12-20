@@ -1,6 +1,10 @@
 package node
 
-import "net"
+import (
+	"net"
+
+	"github.com/nwverse/persona/server/internal/node/localext"
+)
 
 // putMCPCallerCwd attests only the launch directory of a process this node owns.
 // A session name, runtime row, hook cwd or tool argument cannot supply it.
@@ -23,7 +27,7 @@ func (n *Node) mcpCallerCwdIn(pids []int, session string) string {
 		return ""
 	}
 	type caller struct{ session, cwd string }
-	roots := map[int]caller{}
+	roots := map[int]localext.CallerRoot{}
 	n.mu.Lock()
 	add := func(id string, p *assistantProc) {
 		if p == nil || p.cmd == nil || p.cmd.Process == nil {
@@ -38,7 +42,7 @@ func (n *Node) mcpCallerCwdIn(pids []int, session string) string {
 			id = p.cx.key
 		}
 		if id != "" {
-			roots[p.cmd.Process.Pid] = caller{id, p.cwd}
+			roots[p.cmd.Process.Pid] = localext.NewCallerRoot(id, p.cwd)
 		}
 	}
 	for id, p := range n.processes.Active() {
@@ -53,13 +57,7 @@ func (n *Node) mcpCallerCwdIn(pids []int, session string) string {
 		add(n.spare.id, n.spare)
 	}
 	n.mu.Unlock()
-	for _, pid := range pids {
-		if p, ok := roots[pid]; ok {
-			if n.canonicalAssistantSession(n.resolveAssistantKey(p.session)) == session {
-				return p.cwd
-			}
-			return "" // a nested conversation cannot borrow its parent's directory
-		}
-	}
-	return ""
+	return localext.ResolveCallerCwd(pids, roots, session, func(key string) string {
+		return n.canonicalAssistantSession(n.resolveAssistantKey(key))
+	})
 }

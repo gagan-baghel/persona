@@ -5,7 +5,7 @@ export const ASSISTANT_LABS = ["timeline_highlights", "agents_highlights", COLLA
 export const UI_LABS = [
   "focused_directions", "task_detail_tabs", "rpg_role_icons", "main_context_menu",
   "todo_detail_layout", "verify_drawer", "review_report", "sidebar_keep_place", "code_projects",
-  "hide_leader_view_bar",
+  "sidebar_derived_click_popover",
 ] as const;
 // The Health trial is shown inside Labs without a startup badge.
 export type UILabId = (typeof UI_LABS)[number] | "health_main_chat";
@@ -17,6 +17,11 @@ export function localUILabChoice(id: UILabId): boolean | null {
     return raw === "1" ? true : raw === "0" ? false : null;
   } catch { return null; }
 }
+
+/** What the manager's feature channel decides for a feature it lists (docs/architecture/feature-channels.md); undefined
+ *  from a manager without channels. Only a lab with no choice of its own falls back to it. */
+export const channelChoice = (assistant: Pick<AssistantInfo, "features"> | null | undefined, id: string) =>
+  assistant?.features?.find((f) => f.id === id)?.effective;
 
 export const TERMINAL_LABS_ID = "terminal";
 export const TERMINAL_LOCAL_OUTPUT_LABS_ID = "terminal-local-output";

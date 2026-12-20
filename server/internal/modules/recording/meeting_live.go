@@ -1,17 +1,15 @@
 package recording
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
-	"math"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -169,7 +167,7 @@ func (s *Recordings) meetingEngine(w http.ResponseWriter, r *http.Request) recor
 }
 
 func (s *Recordings) writeMeetingOpenError(w http.ResponseWriter, err error) {
-	if s.h.KBOff(err) {
+	if errors.Is(err, kbwire.ErrKBOff) {
 		apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeKBDisabled, errKBRouteOff)
 	} else {
 		apierr.WriteCode(w, http.StatusServiceUnavailable, assistantwire.CodeKBUnavailable, errKBRouteNotOpen)
@@ -222,6 +220,8 @@ func writeMeetingError(w http.ResponseWriter, err error) {
 		apierr.WriteCode(w, http.StatusConflict, codeHubTranscribes, i18n.Err("assistant-meeting.hub_transcribes"))
 	case errors.Is(err, recordingwire.ErrNotHub):
 		apierr.WriteCode(w, http.StatusConflict, codeNotHub, i18n.Err("assistant-meeting.not_hub"))
+	case errors.Is(err, recordingwire.ErrNoDayAudio):
+		apierr.WriteCode(w, http.StatusNotFound, codeNoDayAudio, err)
 	case errors.Is(err, recordingwire.ErrTranscriptionFinal):
 		apierr.WriteCode(w, http.StatusConflict, codeTranscriptionFinal, i18n.Err("assistant-meeting.transcription_final"))
 	case errors.Is(err, recordingwire.ErrAudioFull):
@@ -286,42 +286,20 @@ func parseLive(raw []byte) (int, []recordingwire.LiveSegment, error) {
 	return int(from), segs, nil
 }
 
-// wholeNumber is raw as a whole JSON number (12 or 12.0); false for anything else, null and absent included.
-func wholeNumber(raw json.RawMessage) (int64, bool) {
-	raw = bytes.TrimSpace(raw)
-	if len(raw) == 0 || raw[0] == '"' {
-		return 0, false
-	}
-	var n json.Number
-	if json.Unmarshal(raw, &n) != nil || n == "" {
-		return 0, false
-	}
-	if v, err := strconv.ParseInt(string(n), 10, 64); err == nil {
-		return v, true
-	}
-	f, err := n.Float64()
-	if err != nil || f != math.Trunc(f) || math.Abs(f) > 1<<53 {
-		return 0, false
-	}
-	return int64(f), true
-}
+// wholeNumber is raw as a whole JSON number (12 or 12.0); false for anything else, null and absent included. The rule
+// is livealgo.WholeNumber.
+func wholeNumber(raw json.RawMessage) (int64, bool) { return livealgo.WholeNumber(raw) }
 
-// maxLiveLines is how many live lines one GET …/live?from= gives at most (more says there are more).
-const maxLiveLines = 500
+// maxLiveLines is how many live lines one GET …/live?from= gives at most (more says there are more). The limit has
+// one home in livealgo; this name keeps the module's tests reading unchanged.
+const maxLiveLines = livealgo.MaxLiveLines
 
 // liveFrom is GET …/live's from (phase 2's live lines from that position): has says it was given, ok that it is a
-// whole number of 0 or more (400 otherwise).
+// whole number of 0 or more (400 otherwise). The query extraction stays in the route; the parsing rule is
+// livealgo.ParseLiveFrom.
 func liveFrom(r *http.Request) (from int, has, ok bool) {
 	vals, has := r.URL.Query()["from"]
-	if !has {
-		return 0, false, true
-	}
-	v := vals[0]
-	if v == "" || strings.Trim(v, "0123456789") != "" {
-		return 0, true, false
-	}
-	n, err := strconv.Atoi(v)
-	return n, true, err == nil
+	return livealgo.ParseLiveFrom(vals, has)
 }
 
 // liveLine is one position of the live log as GET …/live gives it ("" text included: a placeholder position). In hub
@@ -334,14 +312,15 @@ type liveLine struct {
 	Source string  `json:"source,omitempty"`
 }
 
-// liveLines are l's positions from from, at most maxLiveLines, and whether more follow them.
+// liveLines are l's positions from from, at most maxLiveLines, and whether more follow them. The selection is
+// livealgo.LiveLines; the route's JSON shape is mapped here.
 func liveLines(l recordingwire.Live, from int) ([]liveLine, bool) {
-	out := []liveLine{}
-	for n := from; n < len(l.Segments) && len(out) < maxLiveLines; n++ {
-		sg := l.Segments[n]
-		out = append(out, liveLine{N: n, Start: sg.Start, End: sg.End, Text: sg.Text, Source: sg.Source})
+	got, more := livealgo.LiveLines(toLiveSegments(l.Segments), from)
+	out := make([]liveLine, len(got))
+	for i, ln := range got {
+		out[i] = liveLine{N: ln.N, Start: ln.Start, End: ln.End, Text: ln.Text, Source: ln.Source}
 	}
-	return out, from+len(out) < len(l.Segments)
+	return out, more
 }
 
 // meetingLiveView is what …/live answers: the live log's count, the role in effect and the session being fed. With
@@ -533,7 +512,7 @@ func (s *Recordings) liveView(ctx context.Context, l recordingwire.Live, rec rec
 // as it is now (false when there is none); main says it is the main chat.
 func (s *Recordings) meetingAttendee(ctx context.Context, rec recordingwire.Recording) (ref recordingwire.SessionRef, main, ok bool) {
 	if a := rec.AttendingSession; a != nil {
-		return *a, s.isMainOn(ctx, a.MachineID, a.SessionID), true
+		return *a, s.h.IsMainOn(ctx, a.MachineID, a.SessionID), true
 	}
 	set := s.settings(ctx)
 	if set.Main == "" || set.MachineID == "" {

@@ -7,6 +7,7 @@ import {
   verifyGovernanceGuardEcho
 } from '../core/AutomationGovernanceGuards';
 import { conversationPermissionModes } from '../core/PhoneSettingsPermissions';
+import { isValidDoneCloseMinutes, parseDoneCloseMinutes } from '../core/IdleCloseSettings';
 
 const MACHINE_PAGES: Record<string,string> = {
   'phone_agent_folders':'agent-dirs/hidden', 'phone_claude_config':'claude-settings',
@@ -60,10 +61,16 @@ export class PhoneAgentSettings {
   @Trace saving:boolean = false;
   @Trace error:string = '';
   @Trace notice:string = '';
+  @Trace agentDefaultPurpose:Record<string,Object> = {};
+  @Trace modelRolesView:Record<string,Object> = {};
+  @Trace permissionsLoaded:boolean = false;
+  @Trace savingAgentPermissions:boolean = false;
+  @Trace agentPermissionsNotice:string = '';
   private model?:ClientModel;
   private scope:string = '';
   private generation:number = -1;
   private serial:number = 0;
+  private savingSerial:number = 0;
 
   machines(model:ClientModel):ResourceRow[] {
     return model.machines.filter((row:ResourceRow) => (!row.group || row.group === model.profile.id) &&
@@ -90,8 +97,112 @@ export class PhoneAgentSettings {
   }
 
   close():void {
-    this.serial++; this.model = undefined; this.scope = ''; this.data = {}; this.error = ''; this.notice='';
+    this.serial++; this.savingSerial = 0; this.model = undefined; this.scope = ''; this.data = {}; this.error = ''; this.notice='';
+    this.agentDefaultPurpose = {}; this.modelRolesView = {}; this.permissionsLoaded = false; this.savingAgentPermissions = false; this.agentPermissionsNotice = '';
     this.loading = false; this.saving = false;
+  }
+
+  /**
+   * Loads Agent default permission (`agent.new`) and worker role permissions for the unified Permissions page.
+   * Kept separate from [open] so legacy `phone_default_permissions` callers only hit `/api/v1/assistant`.
+   */
+  async loadAgentPermissions():Promise<void> {
+    const model = this.model, serial = this.serial;
+    if (!model?.connected || !this.current(serial) || this.page !== 'phone_default_permissions') return;
+    try {
+      const catalog = await model.repo().call('/api/v1/model-config');
+      if (this.current(serial)) {
+        const found = Wire.rows(catalog, 'purposes').find((p:Record<string,Object>) => Wire.text(p, 'id') === 'agent.new');
+        this.agentDefaultPurpose = found || {};
+      }
+    } catch (_) {
+      if (this.current(serial)) this.agentDefaultPurpose = {};
+    }
+    try {
+      const roles = await model.repo().call('/api/v1/model-roles');
+      if (this.current(serial)) this.modelRolesView = roles || {};
+    } catch (_) {
+      if (this.current(serial)) this.modelRolesView = {};
+    }
+    if (this.current(serial)) this.permissionsLoaded = true;
+  }
+
+  async setAgentDefaultPermission(mode:string):Promise<boolean> {
+    const model = this.model, serial = this.serial;
+    const purpose = this.agentDefaultPurpose;
+    if (!model?.connected || !this.current(serial) || !Wire.text(purpose, 'id') || this.savingAgentPermissions) return false;
+    this.savingAgentPermissions = true; this.agentPermissionsNotice = '';
+    try {
+      const body = Wire.payload(['revision', 'permission_mode'], [Wire.number(purpose, 'revision'), mode]);
+      const reply = await model.repo().call('/api/v1/model-config/purposes/agent.new', 'PATCH', body, '', () => this.current(serial));
+      if (!this.current(serial)) return false;
+      const updated = Wire.object(reply, 'purpose');
+      this.agentDefaultPurpose = Object.keys(updated).length ? updated : reply;
+      return true;
+    } catch (error) {
+      if (!this.current(serial)) return false;
+      if (Wire.number(error as Object as Record<string,Object>, 'status') === 409) {
+        this.agentPermissionsNotice = 'perm_settings_conflict';
+        await this.loadAgentPermissions();
+      } else {
+        this.agentPermissionsNotice = 'perm_settings_save_failed';
+      }
+      return false;
+    } finally {
+      if (this.current(serial)) this.savingAgentPermissions = false;
+    }
+  }
+
+  async setAgentCardSupervision(scope:string):Promise<boolean> {
+    const model = this.model, serial = this.serial;
+    if (!model?.connected || !this.current(serial) || this.savingAgentPermissions ||
+      !['main_only', 'supervised', 'all', 'off'].includes(scope)) return false;
+    this.savingAgentPermissions = true; this.agentPermissionsNotice = '';
+    try {
+      const body = Wire.has(this.data, 'agent_card_supervision')
+        ? Wire.payload(['agent_card_supervision'], [scope])
+        : Wire.payload(['agent_cards_to_owner'], [scope === 'off']);
+      const reply = await model.repo().call('/api/v1/assistant', 'PUT', body, '', () => this.current(serial));
+      if (!this.current(serial)) return false;
+      this.data = reply;
+      return true;
+    } catch (_) {
+      if (this.current(serial)) this.agentPermissionsNotice = 'perm_settings_save_failed';
+      return false;
+    } finally {
+      if (this.current(serial)) this.savingAgentPermissions = false;
+    }
+  }
+
+  async setRolePermission(roleId:string, mode:string):Promise<boolean> {
+    const model = this.model, serial = this.serial;
+    const rolesMap = Wire.object(this.modelRolesView, 'roles');
+    const role = Wire.object(rolesMap, roleId);
+    if (!model?.connected || !this.current(serial) || !Object.keys(role).length || Wire.bool(role, 'readonly') || this.savingAgentPermissions) return false;
+    this.savingAgentPermissions = true; this.agentPermissionsNotice = '';
+    try {
+      const next:Record<string,Object> = {};
+      for (const key of Object.keys(role)) {
+        if (key !== 'permission_mode') next[key] = role[key];
+      }
+      next['revision'] = Wire.number(this.modelRolesView, 'revision');
+      if (mode && mode.trim()) next['permission_mode'] = mode.trim();
+      const reply = await model.repo().call('/api/v1/model-roles/' + encodeURIComponent(roleId), 'PUT', next, '', () => this.current(serial));
+      if (!this.current(serial)) return false;
+      this.modelRolesView = reply;
+      return true;
+    } catch (error) {
+      if (!this.current(serial)) return false;
+      if (Wire.number(error as Object as Record<string,Object>, 'status') === 409) {
+        this.agentPermissionsNotice = 'perm_settings_conflict';
+        await this.loadAgentPermissions();
+      } else {
+        this.agentPermissionsNotice = 'perm_settings_save_failed';
+      }
+      return false;
+    } finally {
+      if (this.current(serial)) this.savingAgentPermissions = false;
+    }
   }
 
   private current(serial:number):boolean {
@@ -229,6 +340,86 @@ export class PhoneAgentSettings {
     if (!this.model || this.model !== model || !model.owns(this.generation,this.scope)) return false;
     return model.retryTurnChanges();
   }
+  doneCloseMinutes(): number | undefined {
+    return parseDoneCloseMinutes(this.data);
+  }
+
+  canEditDoneCloseMinutes(): boolean {
+    const model = this.model;
+    const manager = model ? (model.profile.manager || model.rosterDefaultId || '').trim() : '';
+    return this.page === 'phone_agent_followup' &&
+      parseDoneCloseMinutes(this.data) !== undefined &&
+      !this.loading &&
+      !this.saving &&
+      !this.error &&
+      !!model &&
+      model.connected &&
+      !model.demo &&
+      isAssistantProfileOwnerEditable(this.data, manager);
+  }
+
+  async setDoneCloseMinutes(minutes: number): Promise<boolean> {
+    const model = this.model;
+    if (!model || !this.canEditDoneCloseMinutes()) {
+      return false;
+    }
+    if (!isValidDoneCloseMinutes(minutes)) {
+      this.notice = 'done_close_range';
+      return false;
+    }
+    const prior = parseDoneCloseMinutes(this.data);
+    if (prior === minutes) return true;
+    const before = this.data;
+    const generation = this.generation;
+    const scope = this.scope;
+    const manager = (model.profile.manager || model.rosterDefaultId || '').trim();
+    const serial = ++this.serial;
+    this.savingSerial = serial;
+    const ownsSlot = (): boolean => this.serial === serial && this.model === model;
+    const live = (): boolean => ownsSlot() &&
+      model.owns(generation, scope) &&
+      (model.profile.manager || model.rosterDefaultId || '').trim() === manager;
+    this.saving = true;
+    this.notice = '';
+    const optimistic = Wire.parse(JSON.stringify(before));
+    optimistic['done_close_minutes'] = minutes;
+    this.data = optimistic;
+    try {
+      const confirmed = (row: Record<string, Object>): boolean =>
+        parseDoneCloseMinutes(row) === minutes &&
+        (!manager || !Wire.has(row, 'manager') || Wire.text(row, 'manager') === manager);
+      const reply = await model.repo().call(
+        '/api/v1/assistant',
+        'PUT',
+        Wire.payload(['done_close_minutes'], [minutes]),
+        '',
+        live,
+        false,
+        confirmed
+      );
+      if (!live()) {
+        if (ownsSlot()) this.data = before;
+        return false;
+      }
+      if (!confirmed(reply)) throw new Error('unconfirmed');
+      this.data = reply;
+      return true;
+    } catch (_) {
+      if (live()) {
+        this.data = before;
+        this.notice = 'done_close_unconfirmed';
+      } else if (ownsSlot()) {
+        this.data = before;
+      }
+      return false;
+    } finally {
+      if (this.savingSerial === serial) {
+        this.savingSerial = 0;
+        this.saving = false;
+      }
+    }
+  }
+
   async setShowBotmux(model:ClientModel,enabled:boolean):Promise<boolean> {
     if (!this.model || this.model !== model || !model.owns(this.generation,this.scope)) return false;
     return model.setShowBotmux(enabled);

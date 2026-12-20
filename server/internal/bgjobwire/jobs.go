@@ -34,9 +34,18 @@ type JobSnapshot struct {
 	Processed  *int64     `json:"processed,omitempty"`
 	Total      *int64     `json:"total,omitempty"`
 	ResumeAt   *time.Time `json:"resume_at,omitempty"`
+	Since      *time.Time `json:"since,omitempty"`
 	ReasonCode string     `json:"reason_code,omitempty"`
 	Summary    string     `json:"summary,omitempty"`
 	ActionHint string     `json:"action_hint,omitempty"`
+	// Expected marks a user- or administrator-requested stop. It stays visible
+	// as paused state but is not an incident or a broken chain carrier.
+	Expected bool `json:"expected,omitempty"`
+	// LongRunning is an optional generic declaration that this job is an
+	// internal long-running line. The manager may enroll it in supervised-job
+	// radar discovery and derive throughput from Processed/Done. It carries no
+	// provider-specific meaning.
+	LongRunning bool `json:"long_running,omitempty"`
 }
 
 type JobID string
@@ -56,15 +65,37 @@ type JobsStatusResult struct {
 	Jobs []JobSnapshot `json:"jobs"`
 }
 
+// UnavailableSnapshot describes a probe whose provider cannot be reached.
+// The reason distinguishes an intentional disable from an abnormal stop.
+func UnavailableSnapshot(reason string) JobSnapshot {
+	return JobSnapshot{State: StateUnavailable, ReasonCode: reason}
+}
+
+// CheckedSnapshot accepts the states the job protocol knows and mirrors the
+// legacy done counter into processed. invalid is the caller's read error.
+func CheckedSnapshot(s JobSnapshot, invalid error) (JobSnapshot, error) {
+	switch s.State {
+	case StateRunning, StateResting, StatePaused, StateWaitingConfirmation, StateFailed, StateCompleted, StateUnavailable, StateUnknown:
+	default:
+		return JobSnapshot{}, invalid
+	}
+	if s.Processed == nil {
+		s.Processed = s.Done
+	}
+	return s, nil
+}
+
 type JobHint struct {
 	ExtensionID wireids.ExtensionID
 	JobKey      string
 }
 type ProbeSpec struct {
-	Args   wire.MCPToolArguments `json:"probe_args,omitempty"`
-	Source string                `json:"source,omitempty"`
-	JobKey string                `json:"job_key,omitempty"`
-	Tool   string                `json:"tool,omitempty"`
+	// Manager-owned recovery reference in the existing job JSON, never a probe argument.
+	HealthyRate float64               `json:"healthy_rate,omitempty"`
+	Args        wire.MCPToolArguments `json:"probe_args,omitempty"`
+	Source      string                `json:"source,omitempty"`
+	JobKey      string                `json:"job_key,omitempty"`
+	Tool        string                `json:"tool,omitempty"`
 }
 
 // Job is the persisted manager projection. Revision guards an observation
@@ -112,10 +143,28 @@ type Job struct {
 	CompletedNotifiedAt *time.Time     `json:"completed_notified_at"`
 	CreatedAt           time.Time      `json:"created_at"`
 	UpdatedAt           time.Time      `json:"updated_at"`
+	StoppedAt           *time.Time     `json:"stopped_at,omitempty"`
+	// ManagementMode is manual for interactive registrations, adopted for an
+	// existing row claimed by desired-state reconciliation, and managed for a
+	// row the reconciler created. Empty on rows written by older managers.
+	ManagementMode string `json:"management_mode,omitempty"`
+	// ConfigRevision is the optional desired-source generation supplied by
+	// the provider. It is observability metadata, not a poll cursor.
+	ConfigRevision string `json:"config_revision,omitempty"`
+	// ReconcileSuspended distinguishes a row disabled because its desired
+	// source disappeared or history was globally disabled from a deliberate
+	// operator disable. Only the former is automatically re-enabled.
+	ReconcileSuspended bool `json:"reconcile_suspended,omitempty"`
+	// OwnerBinding is an explicit eligible supervisor override. It takes
+	// precedence over the managed default and survives ownership reconciliation.
+	OwnerBinding string `json:"owner_binding,omitempty"`
+	// LatestReasonCode is the newest authoritative diagnostic while ReasonCode
+	// stays stable for a latched notification episode.
+	LatestReasonCode string `json:"latest_reason_code,omitempty"`
 }
 
 // Caller carries the verified conversation and trust verdicts for one tool call.
 type Caller struct {
-	Session                                          SupervisorID
-	MainSpace, Main, Leader, Guest, Trusted, Tainted bool
+	Session                                                      SupervisorID
+	MainSpace, Main, Leader, Background, Guest, Trusted, Tainted bool
 }

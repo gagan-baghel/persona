@@ -208,53 +208,6 @@ func TestDoneTaskStartupCleanupRechecksTaskOwnership(t *testing.T) {
 
 // A done task's agent closes once it has been still long enough; one working, waiting for the user, running
 // something in the background, or not running is left as it is.
-func TestRetirable(t *testing.T) {
-	now := time.Now()
-	done := now.Add(-time.Hour)
-	old := now.Add(-time.Hour)
-	cases := []struct {
-		name string
-		edit func(*proto.Session)
-		done time.Time
-		want bool
-	}{
-		{"idle long enough", func(*proto.Session) {}, done, true},
-		{"done, unread", func(s *proto.Session) { s.State = proto.StateUnread }, done, true},
-		{"codex", func(s *proto.Session) { s.Agent = "codex" }, done, true},
-		{"agy in a pane", func(s *proto.Session) { s.Agent = "agy" }, done, true},
-		{"agy run by its runtime", func(s *proto.Session) { s.Agent, s.SourceKind = "agy", "runtime" }, done, false},
-		{"cursor", func(s *proto.Session) { s.Agent = "cursor" }, done, false},
-		{"task done just now", func(*proto.Session) {}, now.Add(-time.Second), false},
-		{"active just now", func(s *proto.Session) { s.UpdatedAt = now.Add(-time.Second) }, done, false},
-		{"working", func(s *proto.Session) { s.Status = proto.StatusWorking }, done, false},
-		{"blocked", func(s *proto.Session) { s.Status = proto.StatusBlocked }, done, false},
-		{"unknown status", func(s *proto.Session) { s.Status = proto.StatusUnknown }, done, false},
-		{"needs you", func(s *proto.Session) { s.State = proto.StateNeedsYou }, done, false},
-		{"pending question", func(s *proto.Session) { s.PendingInteractions = 1 }, done, false},
-		{"queued", func(s *proto.Session) { s.Queued = []string{"next"} }, done, false},
-		{"background shell", func(s *proto.Session) { s.Background = []proto.BackgroundTask{{}} }, done, false},
-		{"subagent running", func(s *proto.Session) { s.Subagents = []proto.Subagent{{Running: true}} }, done, false},
-		{"subagent finished", func(s *proto.Session) { s.Subagents = []proto.Subagent{{}} }, done, true},
-		{"workflow running", func(s *proto.Session) { s.Workflows = []proto.Workflow{{TaskID: "w", Running: true}} }, done, false},
-		{"workflow ended", func(s *proto.Session) { s.Workflows = []proto.Workflow{{TaskID: "w", Status: proto.WorkflowCompleted}} }, done, true},
-		{"loop", func(s *proto.Session) { s.Loop = &proto.LoopInfo{} }, done, false},
-		{"serving a port", func(s *proto.Session) { s.Ports = []proto.Port{{}} }, done, false},
-		{"offline", func(s *proto.Session) { s.Status, s.PaneID = proto.StatusOffline, "" }, done, false},
-		{"starting", func(s *proto.Session) { s.Starting = true }, done, false},
-		{"assistant", func(s *proto.Session) { s.Assistant = true }, done, false},
-		{"another tool's", func(s *proto.Session) { s.SourceKind = "codex_app_server" }, done, false},
-		{"not started by the hub", func(s *proto.Session) { s.StartedByPersona = false }, done, false},
-		{"a runtime's agent", func(s *proto.Session) { s.Agent = "dsh" }, done, false},
-	}
-	for _, c := range cases {
-		s := idleAgent(old)
-		c.edit(&s)
-		if got := retirable(s, c.done, now); got != c.want {
-			t.Errorf("%s: retirable = %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
 // A task found done: its agent, still for long enough, is stopped on its machine and keeps its terminal; the todo
 // keeps it.
 func TestDoneTaskAgentIsClosed(t *testing.T) {

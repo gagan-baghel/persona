@@ -28,6 +28,13 @@ type WorkoutRouting struct {
 	keep    func(ref assistantwire.SessionRef, replacedSource bool)
 }
 
+// nativeThreadStartedError is a briefing's failure to send its prompt after its native thread was made
+// (startBriefingInNativeSession): a retry of the run would make another empty thread, so the node's preparation timeout
+// is not retried there (isTransientPreDeliveryError).
+type nativeThreadStartedError struct{ error }
+
+func (e nativeThreadStartedError) Unwrap() error { return e.error }
+
 // DailyWorkoutRouting saves a workout chat for the report's training day.
 func DailyWorkoutRouting(keep func(assistantwire.SessionRef, bool)) WorkoutRouting {
 	return WorkoutRouting{keep: keep}
@@ -152,7 +159,7 @@ func (c *Component) startBriefingInNativeSession(ctx context.Context, task, snap
 	c.noteRunRound(sess.MachineID, sess.SessionID, task.ID, task.RunGrantBasis, task.promptRunID, time.Now(), snapshot)
 	if err := c.resumeOwn(ctx, sess.MachineID, sess.SessionID, params, task.PromptSelections, dispatch); err != nil {
 		c.EndRound(sess.MachineID, sess.SessionID, task.ID)
-		return sess, c.host.SendUnknown(err), err
+		return sess, c.host.SendUnknown(err), nativeThreadStartedError{err}
 	}
 	sess.Status, sess.State = proto.StatusWorking, proto.StateWorking
 	return sess, false, nil

@@ -1,6 +1,7 @@
 - 现在：YYYY-MM-DD 周X HH:MM（Asia/Shanghai）
 - 模型档位：未设置（model_profiles_list 查看，model_profile_switch 切换）
 - 默认编程 Agent：Claude Code (claude)（launcher 留空即走这里）
+- Model allowances (per account: used %, reset time, time left; choose accounts and models from this before dispatching, never run a model just to check): no computer or gateway reported any (unknown, not unlimited)
 - 在线的电脑：；离线：服务器（server）、笔记本（laptop）、台式机（desk）
 - 这个对话派出或督办的任务（别的对话派的任务和个人待办不列在这里，要看用 task_list；最近结束的也会列出；问已有结果看这里，不够用 agent_read 读它的对话；要它新查、新做或改方向才用 agent_send）：没有
 - 已安排的跟进：没有

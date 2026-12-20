@@ -22,7 +22,7 @@ vi.mock("../../lib/store", async (load) => ({
 import { applyCompleteSessions, reset } from "../../lib/store";
 import { resetInboxForTests } from "../../lib/inbox";
 import type { Session } from "../../lib/types";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -72,11 +72,11 @@ describe("the Inbox strip's place in ChatView", () => {
     await vi.waitFor(() => expect(host.querySelector("[data-inbox-back]")).not.toBeNull(), { timeout: 2_000 });
   });
 
-  it("does not appear on the main conversation", async () => {
+  it("does not appear or start a list read without an active Inbox tray on the main conversation", async () => {
     await open(<ChatView mid="m1" sid="s1" assistant mainCache={{ scope: "test" }} />);
     expect(host.querySelector("[data-inbox-back]")).toBeNull();
     expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url)).filter((url) => url.startsWith("/api/v1/inbox?")))
-      .toEqual(["/api/v1/inbox?sources=all&folded=omit&since=0"]);
+      .toEqual([]);
   });
 
   it("does not appear in a side panel or a Team panel", async () => {

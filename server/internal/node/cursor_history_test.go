@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
@@ -94,7 +95,7 @@ func TestCursorHistoryOffListsNothing(t *testing.T) {
 	if rows := n.cursorOfflineRows(map[string]bool{}); len(rows) != 0 {
 		t.Fatalf("off: no rows, got %+v", rows)
 	}
-	if n.cursorStored("session.items", cursorIDPrefix+cursorTestCLI) {
+	if n.cursorStored("session.items", cursor.ECursorIDPrefix+cursorTestCLI) {
 		t.Fatal("off: the reader answers no call")
 	}
 	q, err := historywire.Parse(time.Now().Add(-90*24*time.Hour).Format(time.RFC3339Nano), "", "", 0, time.Now())
@@ -115,7 +116,7 @@ func TestCursorHistoryListsCLIConversations(t *testing.T) {
 	n.setCursorHistory(true)
 
 	rows := rowsByID(n.cursorOfflineRows(map[string]bool{}))
-	id := cursorIDPrefix + cursorTestCLI
+	id := cursor.ECursorIDPrefix + cursorTestCLI
 	if len(rows) != 1 {
 		t.Fatalf("one recent CLI conversation, got %+v", rows)
 	}
@@ -143,7 +144,7 @@ func TestCursorHistoryListsCLIConversations(t *testing.T) {
 			t.Fatalf("source %q", it.V.Source)
 		}
 	}
-	if strings.Join(ids, ",") != id+","+cursorIDPrefix+cursorTestOld {
+	if strings.Join(ids, ",") != id+","+cursor.ECursorIDPrefix+cursorTestOld {
 		t.Fatalf("history lists every CLI conversation in the window, newest first: %v", ids)
 	}
 	if got := n.cursorHistory(q, false, map[string]bool{id: true}); len(got) != 1 {
@@ -177,7 +178,7 @@ func TestCursorHistoryItems(t *testing.T) {
 	n, home := testNode(t)
 	_, cli := cursorFixture(t, home)
 	n.setCursorHistory(true)
-	id := cursorIDPrefix + cursorTestCLI
+	id := cursor.ECursorIDPrefix + cursorTestCLI
 
 	first, err := n.cursorItems(id, json.RawMessage(`{"limit":10}`))
 	if err != nil {
@@ -249,7 +250,7 @@ func TestCursorPrompt(t *testing.T) {
 		{"<timestamp>Monday, Dec 7, 2026, 6:37 AM (UTC)</timestamp><user_query>x</user_query>", "x",
 			time.Date(2026, 12, 7, 6, 37, 0, 0, time.UTC)},
 	} {
-		text, ts := cursorPrompt(c.in)
+		text, ts := cursor.ECursorPrompt(c.in)
 		if text != c.text || !ts.Equal(c.ts) {
 			t.Errorf("cursorPrompt(%q) = %q, %v; want %q, %v", c.in, text, ts, c.text, c.ts)
 		}
@@ -262,7 +263,7 @@ func TestCursorHistoryNodeConfigure(t *testing.T) {
 	n, home := runtimeNode(t)
 	cursorFixture(t, n.home)
 	_ = home
-	id := cursorIDPrefix + cursorTestCLI
+	id := cursor.ECursorIDPrefix + cursorTestCLI
 	if _, ok := listed(t, n)[id]; ok {
 		t.Fatal("off by default")
 	}
@@ -295,7 +296,7 @@ func TestCursorHistoryCalls(t *testing.T) {
 	n, hub := runtimeNode(t)
 	_, cli := cursorFixture(t, n.home)
 	n.setCursorHistory(true)
-	id := cursorIDPrefix + cursorTestCLI
+	id := cursor.ECursorIDPrefix + cursorTestCLI
 
 	ans := historyCall(t, n, map[string]any{"since": time.Now().Add(-90 * 24 * time.Hour).UTC().Format(time.RFC3339Nano), "source": "cursor"})
 	if len(ans.Rows) != 2 || ans.Rows[0].Session.SessionID != id || ans.Rows[0].Session.Agent != "cursor" {
@@ -348,7 +349,7 @@ func TestCursorHistoryDefersToTheCompanion(t *testing.T) {
 	n, _ := runtimeNode(t)
 	cursorFixture(t, n.home)
 	n.setCursorHistory(true)
-	id := cursorIDPrefix + cursorTestCLI
+	id := cursor.ECursorIDPrefix + cursorTestCLI
 	at := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
 	row := map[string]any{"session_id": id, "agent": "cursor", "cwd": "/src/app", "title": "from the companion", "status": "unknown", "updated_at": at}
 	hello := map[string]any{"runtime": "cursor-cli", "name": "Cursor CLI", "agent": "cursor", "version": "test",

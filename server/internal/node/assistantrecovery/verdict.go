@@ -57,7 +57,7 @@ func ClassifyFailure(failed, strict, executionProtected, switched, toolSearchFor
 	v.transient404 = v.missing && !v.unavailable && replyModel != "" && !repliedAt.IsZero() &&
 		now.Sub(repliedAt) < answeredRecently
 	v.deferScheduler = failed && (!strict || modelretry.Permanent(result) || modelretry.LocalNetworkFailure(result)) &&
-		(modelretry.Temporary(result) || modelretry.Permanent(result) || slices.Contains(kinds, RecordKind) ||
+		(modelretry.Temporary(result) || modelretry.Permanent(result) || slices.Contains(kinds, ModelServiceFailure) ||
 			len(kinds) > 0 && kinds[0] == proto.TurnErrorTransient) &&
 		!SafeguardsRefusal(result) && !ModelRouteUnavailable(result) && !assistantwire.ToolSearchRefused(result) &&
 		Reason(result) != proto.ModelRecoveryReasonQuota

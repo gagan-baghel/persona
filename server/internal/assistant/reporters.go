@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistant/convinturn"
+	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -490,7 +490,7 @@ func (s *Service) takeQueued(conversation string, durable, reserve bool, drop fu
 		return nil
 	}
 	q := b.st.Queue[conversation]
-	taken, kept := convinturn.Select(q, b.draining[conversation], durable, drop)
+	taken, kept := relaypriority.SelectConvInTurn(q, b.draining[conversation], durable, drop)
 	if reserve || len(taken) == 0 {
 		return taken
 	}
@@ -549,7 +549,7 @@ func (s *Service) restoreQueued(conversation string, msgs []relayMsg) bool {
 // UserStopped: the user stopped a conversation's turn in an app. A reporting one is stopped with what it handed out,
 // as the plugin's /stop does (the plugin sees it in GET /api/v1/assistant/reporters and says so in Feishu).
 func (s *Service) UserStopped(ctx context.Context, r SessionRef) {
-	s.retireTodoWork([2]string{r.MachineID, r.SessionID})
+	s.retireTodoWork(false, [2]string{r.MachineID, r.SessionID})
 	if _, ok := s.reporterOf(ctx, r.SessionID); !ok {
 		return
 	}

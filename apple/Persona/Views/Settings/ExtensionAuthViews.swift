@@ -119,7 +119,10 @@ struct ExtensionAuthSection: View {
             Text(e).font(Theme.Font.label).foregroundStyle(Theme.danger)
                 .accessibilityIdentifier("extension-auth-step-error")
         }
-        if ExtensionSignIn.isQR(p) {
+        if ExtensionSignIn.isOAuth(p) {
+            OAuthAuthorizationCard(prompt: p)
+            buttons(primary: nil)
+        } else if ExtensionSignIn.isQR(p) {
             ExtensionSignInQR(rows: p.qr?.rows ?? [])
             waiting(String(localized: "Waiting for you to scan and confirm…"))
             buttons(primary: ExtensionSignIn.link(p).map { url in
@@ -225,5 +228,28 @@ private struct ExtensionSignInQR: View {
             .scaledFrame(width: Theme.Size.box200, height: Theme.Size.box200)
             .frame(maxWidth: .infinity)
             .accessibilityIdentifier("extension-auth-qr")
+    }
+}
+
+/// The provider is opened outside Persona; the active sign-in model polls while the card is visible.
+struct OAuthAuthorizationCard: View {
+    var prompt: ConnectorPrompt
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            if let rows = prompt.qr?.rows, !rows.isEmpty { QRCodeView(rows: rows) }
+            if prompt.kind == "oauth2", let callback = prompt.link {
+                Text("Redirect URI").font(Theme.Font.secondary).foregroundStyle(.secondary)
+                Text(callback).font(Theme.Font.secondary).textSelection(.enabled)
+                Button {
+                    UIPasteboard.general.string = callback
+                } label: { Label("Copy Redirect URI", systemImage: Theme.Icon.copy) }
+                .themedButton()
+            }
+            if let url = ExtensionSignIn.link(prompt) {
+                Link(destination: url) { Label("Open Authorization Page", systemImage: Theme.Icon.openExternal) }
+                    .themedButton(prominent: true)
+            }
+            Text("Waiting for authorization…").font(Theme.Font.secondary).foregroundStyle(.secondary)
+        }
     }
 }

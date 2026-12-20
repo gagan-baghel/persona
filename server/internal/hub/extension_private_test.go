@@ -522,7 +522,7 @@ func TestRestrictedSessionQueueRoutes(t *testing.T) {
 		{SessionID: "private-marker", Cwd: "/work/project", Space: "health"},
 		{SessionID: "hidden", Cwd: "/work/hidden"},
 	})
-	h.historyReads.remember(node.m.cfg.ID, "history-only", time.Now())
+	h.historyReads.Remember(node.m.cfg.ID, "history-only", time.Now())
 	extension := extTokensOf(t, h).issue("example-extension", "Example Extension", []string{extwire.ScopeAgentsControl})
 	eventually(t, 5*time.Second, "the hidden directory rule reached the hub", func() bool {
 		row, ok := node.m.session("hidden")

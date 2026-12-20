@@ -36,7 +36,7 @@ vi.mock("../../lib/store", async (orig) => {
 });
 
 import { InboxList } from "./InboxList";
-import { itemKey, resetInboxForTests, type InboxItem } from "../../lib/inbox";
+import { itemKey, needFullInbox, resetInboxForTests, type InboxItem } from "../../lib/inbox";
 import { chooseManager } from "../../lib/manager-choice";
 import { currentRoster, setRoster } from "../../lib/managers";
 import { resetMailForTests } from "../../lib/mail";
@@ -215,6 +215,47 @@ describe("收件箱：首屏一次画好", () => {
       fakeStore.waiting = false;
       fakeStore.storeLoaded = true;
     }
+  });
+
+  it("lets the reader open an item before sessions arrive without enabling cleanup or reporting totals", async () => {
+    fail = false;
+    inboxItems = [
+      { id: "early", source: "lark", kind: "dm", account: "feishu", account_name: "Lark", title: "Check the plan", preview: "", count: 1, updated_at: new Date().toISOString(), tier: "action", version: "v1" },
+    ];
+    fakeStore.storeLoaded = false;
+    try {
+      act(() => root.render(<InboxList />));
+      await flush();
+      expect(host.querySelector('[data-item="early"] > a')).not.toBeNull();
+      expect(host.querySelector<HTMLButtonElement>("[data-clean-all]")!.disabled).toBe(true);
+      expect(host.querySelector("[data-section]")).toBeNull();
+      fakeStore.storeLoaded = true;
+      act(() => root.render(<InboxList />));
+      await flush();
+      expect(host.querySelectorAll('[data-item="early"]')).toHaveLength(1);
+      expect(host.querySelector<HTMLButtonElement>("[data-clean-all]")!.disabled).toBe(false);
+    } finally {
+      fakeStore.storeLoaded = true;
+    }
+  });
+
+  it("hides an existing selection if a full-list upgrade fails, until the retry completes", async () => {
+    fail = false;
+    inboxItems = [
+      { id: "early", source: "lark", kind: "dm", account: "feishu", account_name: "Lark", title: "Check the plan", preview: "", count: 1, tier: "action" },
+    ];
+    act(() => root.render(<InboxList picked={new Set(["early"])} />));
+    await flush();
+    expect(host.querySelector("[data-pick-bar]")).not.toBeNull();
+    fail = true;
+    await act(async () => needFullInbox());
+    await flush();
+    expect(host.querySelector("[data-pick-bar], [data-picked]")).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>("[data-clean-all]")!.disabled).toBe(true);
+    fail = false;
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-inbox-read-failed] button")!.click());
+    await flush();
+    expect(host.querySelector("[data-pick-bar]")).not.toBeNull();
   });
 
   it("renders sticky group headers with bg-page/95 rather than translucent bg-canvas/95 under Frosted Glass", async () => {

@@ -5,7 +5,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentMutes } from "./agent-groups";
-import { sections, waitingAgents, type InboxFilter, type InboxItem } from "./inbox";
+import { type InboxFilter, type InboxItem } from "./inbox";
+import { sections, waitingAgents } from "./inbox-list";
 import { barLanding, barRows, barStep, inboxBar, searching, type BarChoice, type BarSearch, type BarStep } from "./inbox-bar";
 import type { Interaction, Session } from "./types";
 

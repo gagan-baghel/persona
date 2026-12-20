@@ -2,11 +2,12 @@ import { useRpgRoleIcons } from "../../ui/RpgRoleIcon";
 import { lazy, Suspense, useMemo } from "react";
 import { t } from "../../i18n";
 import { assistantEntries } from "../../lib/assistant-entries";
+import { taskInConversation } from "../../lib/task-cards";
 import { useFeed } from "../../lib/feed";
 import { openTask } from "../../lib/handoff";
 import { defaultManager } from "../../lib/manager-choice";
 import { refreshTodos, useStore } from "../../lib/store";
-import { reportText } from "../../lib/supervision";
+import { reportText } from "../../lib/supervision-more";
 import { mostUrgentAgent, type Todo } from "../../lib/todos";
 import { Button, Loading } from "../../ui/atoms";
 import { PanelHeader } from "../../ui/PanelHeader";
@@ -18,8 +19,9 @@ import { TaskRowFrame, TaskRowLine } from "../assistant/TaskRowFrame";
 const RolePipelineMiniRail = lazy(() => import("../assistant/RolePipelineMiniRail"));
 
 export function conversationTasks(todos: readonly Todo[], sid: string, manager: string, fallbackManager: string) {
-  return todos.filter((todo) => (todo.manager ?? fallbackManager) === manager &&
-    (todo.origin === sid || todo.supervision?.supervisor === sid));
+  // taskInConversation also homes an expired todo_ask_* question in its asking conversation (#1617); the panel's
+  // Needs-you half then draws it, while the ordinary rows half excludes anything already in Needs you.
+  return todos.filter((todo) => (todo.manager ?? fallbackManager) === manager && taskInConversation(todo, sid));
 }
 
 export function ConversationTasksPanel({ sid, manager, onClose }: { sid: string; manager: string; onClose: () => void }) {

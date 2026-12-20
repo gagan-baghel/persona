@@ -20,5 +20,6 @@
   "candidate_family_excluded": "{candidate} は {family} モデルファミリーで動作するため、今回の開始では使用できません。",
   "manual_quota_no_launcher": "確認できる接続済みの Antigravity ランチャーがありません。",
   "manual_quota_failed": "利用枠と利用可否の確認を完了できませんでした。しばらくしてから再試行してください。",
+  "manual_quota_failed_reason": "利用枠と利用可否の確認を完了できませんでした：{reason}",
   "manual_quota_unreadable": "利用可否を確認しましたが、利用枠を取得できませんでした。このコンピュータの Persona を更新するか、しばらくしてから再試行してください。"
 }

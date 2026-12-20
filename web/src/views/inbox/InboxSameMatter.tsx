@@ -1,6 +1,6 @@
 // "Same matter as…": pick another open item as this item's parent. Loaded on first open (lazyDialog in InboxLine).
 import { useEffect, useMemo, useState } from "react";
-import { isDone, useInbox, type InboxItem, type InboxTree } from "../../lib/inbox";
+import { isDone, reloadInbox, useInbox, type InboxItem, type InboxTree } from "../../lib/inbox";
 import { fetchInboxTree } from "../../lib/inbox-page";
 import { rowMeta } from "../../lib/inbox-now";
 import { sameManager } from "../../lib/manager-choice";
@@ -85,11 +85,15 @@ export function InboxSameMatter({
   onClose: () => void;
   onLinked?: () => void;
 }) {
-  const items = useInbox((s) => s.items);
+  // A preview can omit both matching items and intermediate ancestors. Wait for the complete list
+  // before suggesting a parent or claiming there are no matches.
+  const items = useInbox((s) => s.loaded && !s.fullPending && !s.error ? s.items : null);
+  const error = useInbox((s) => s.error);
+  const loading = useInbox((s) => s.loading);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [readTree, setReadTree] = useState<InboxTree | null>(null);
-  const [reading, setReading] = useState(false);
+  const [readingTree, setReading] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -119,9 +123,11 @@ export function InboxSameMatter({
     };
   }, [open, item.id, item.manager, tree]);
 
+  const reading = !items || readingTree;
+  const handleRetry = () => void reloadInbox();
   const effectiveTree = tree ?? readTree;
   const children = effectiveTree?.children ?? NO_CHILDREN;
-  const candidates = useMemo(() => sameMatterCandidates(items, item, children, query), [items, item, children, query]);
+  const candidates = useMemo(() => items ? sameMatterCandidates(items, item, children, query) : [], [items, item, children, query]);
   const pick = async (choice: InboxItem) => {
     if (busy) return;
     setBusy(true);
@@ -155,7 +161,16 @@ export function InboxSameMatter({
         />
       </div>
       {reading || !effectiveTree ? (
-        <div className="py-6"><Loading /></div>
+        <div className="py-6">
+          {error ? (
+            <div className="flex items-center gap-2" role="status">
+              <p className="min-w-0 flex-1 break-words text-meta text-red">{error}</p>
+              <Button tone="secondary" icon="retry" className="touch-hit" busy={loading} onClick={handleRetry}>
+                {loading ? t("inbox-inboxlist.retrying") : t("inbox-inboxlist.retry")}
+              </Button>
+            </div>
+          ) : <Loading />}
+        </div>
       ) : candidates.length ? (
         <SameMatterList items={candidates} busy={busy} onPick={(choice) => void pick(choice)} />
       ) : (

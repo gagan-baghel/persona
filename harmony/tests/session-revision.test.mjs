@@ -521,3 +521,49 @@ test('idle/offline Assistant conversations allow edit and conversation-only rewi
   assert.equal(offlineMissingCap.revision.editActionLabel(userId), 'edit_as_new');
   assert.equal(offlineMissingCap.revision.canRewind(userId), false);
 });
+
+test('buildEligibilitySession carries the driver descriptor so descriptor rewind behavior reaches production eligibility', () => {
+  const userId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa#0';
+  const items = [item(userId, 1, 'user', 'text', 'please rewind this')];
+
+  // Custom driver advertises rewind via behaviors; capabilities carry no rewind flag,
+  // so the RewindEdit descriptor branch must be reached through the session snapshot.
+  const driverOn = fixture({
+    session: {
+      id: 'driver-rewind-on', session_id: 'driver-rewind-on', machine_id: 'm1',
+      assistant: false, agent: 'acme/bot', state: 'idle', status: 'idle',
+      capabilities: { read: true, send: true },
+      driver: { family: 'acme/bot', display_name: 'Acme Bot', behaviors: { rewind: true } }
+    },
+    items
+  });
+  const snapOn = driverOn.revision.buildEligibilitySession(driverOn.model, driverOn.state.selected);
+  assert.equal(snapOn.driver?.behaviors?.rewind, true);
+  assert.equal(driverOn.revision.eligibility(userId).canRewind, true);
+  assert.equal(driverOn.revision.canRewind(userId), true);
+
+  // Descriptor explicitly disables rewind: the production path must honor false.
+  const driverOff = fixture({
+    session: {
+      id: 'driver-rewind-off', session_id: 'driver-rewind-off', machine_id: 'm1',
+      assistant: false, agent: 'acme/bot', state: 'idle', status: 'idle',
+      capabilities: { read: true, send: true },
+      driver: { family: 'acme/bot', behaviors: { rewind: false } }
+    },
+    items
+  });
+  assert.equal(driverOff.revision.eligibility(userId).canRewind, false);
+  assert.equal(driverOff.revision.canRewind(userId), false);
+
+  // No driver at all keeps the legacy terminal-Claude fallback for a non-Claude agent.
+  const noDriver = fixture({
+    session: {
+      id: 'no-driver', session_id: 'no-driver', machine_id: 'm1',
+      assistant: false, agent: 'acme/bot', state: 'idle', status: 'idle',
+      capabilities: { read: true, send: true }
+    },
+    items
+  });
+  assert.equal(noDriver.revision.buildEligibilitySession(noDriver.model, noDriver.state.selected).driver, undefined);
+  assert.equal(noDriver.revision.eligibility(userId).canRewind, false);
+});

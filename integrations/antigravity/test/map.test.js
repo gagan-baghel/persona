@@ -84,6 +84,13 @@ describe('antigravity transcript and tool mapping', () => {
       const raw = `<USER_REQUEST>\n${body}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n<persona-context>live</persona-context>\n</ADDITIONAL_METADATA>`
       assert.equal(cleanUserText(raw), user)
     }
+    const handoff = `<persona-context>Previous${refs}</persona-context>`
+    for (const legacyCompat of [false, true]) {
+      assert.equal(cleanUserText(`<USER_REQUEST>Fix /compact handling${refs}\n/compact</USER_REQUEST>`, { legacyCompat }), 'Fix /compact handling')
+      assert.equal(cleanUserText(`<USER_REQUEST>${handoff}${user}${refs}</USER_REQUEST>`, { legacyCompat }), user)
+    }
+    assert.equal(cleanUserText(`<USER_REQUEST>CheckContent of persona-context:///snapshot.txt:\n${handoff}${refs}</USER_REQUEST>`), 'Check')
+    assert.equal(cleanUserText(`<USER_REQUEST>Explain ${refs} here</USER_REQUEST>`), `Explain ${refs} here`)
     assert.equal(cleanUserText('Example ' + refs), 'Example ' + refs)
   })
 
@@ -220,6 +227,9 @@ describe('antigravity transcript and tool mapping', () => {
       ['two fused typed.txt resources with virtual editor pair strip cleanly', wrap('CheckContent of persona-context:///typed.txt:\n<persona-context kind="compaction-recovery" checkpoint="cp-1">Earlier</persona-context>Content of persona-context:///typed.txt:\n<persona-context kind="skill-instructions">Use skill X</persona-context>@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]'), 'Check'],
       ['fused typed.txt before typed.txt attributed quote stays rejected', wrap('CheckContent of persona-context:///typed.txt:\n<persona-context kind="compaction-recovery">rec</persona-context>\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>'), 'CheckContent of persona-context:///typed.txt:\n<persona-context kind="compaction-recovery">rec</persona-context>\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>'],
       ['fused bare snapshot before typed.txt attributed quote keeps quote intact', wrap(`Check${label}${context}\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>`), 'CheckContent of persona-context:///snapshot.txt:\nContent of persona-context:///typed.txt:\n<persona-context kind="quote">keep</persona-context>'],
+      // #35311 ephemeral typed context inside ADDITIONAL_METADATA + virtual editor pair in USER_REQUEST.
+      ['virtual editor pair with ephemeral recovery/skill/context/lark in ADDITIONAL_METADATA cleans cleanly', `<USER_REQUEST>\nCheck@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n${recovery}\n<persona-context kind="skill-instructions">Use skill X</persona-context>\n<persona-context kind="context">bg</persona-context>\n<persona-context kind="lark">chat</persona-context>\n</ADDITIONAL_METADATA>`, 'Check'],
+      ['durable message-source in USER_REQUEST survives alongside virtual editor pair', '<USER_REQUEST>\n<persona-context kind="message-source" title="">\n{"kind":"supervision"}\n</persona-context>\nReview pending work@[/.persona-snapshot]@[/.persona-snapshot (editor contents)]\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n' + recovery + '\n</ADDITIONAL_METADATA>', '<persona-context kind="message-source" title="">\n{"kind":"supervision"}\n</persona-context>\nReview pending work'],
     ]
     for (const [name, content, expected] of cases) {
       assert.equal(cleanUserText(content), expected, name)
@@ -2084,5 +2094,27 @@ describe('antigravity transcript and tool mapping', () => {
         toolInput: { file_path: '/repo/nullable.go', edits: [{ old_string: 'old', new_string: 'new' }] },
       },
     )
+  })
+
+  it('reserves the content sub-slot before tool_calls so late content never shifts tool_use item IDs (#35572)', () => {
+    const base = {
+      step_index: 0,
+      source: 'MODEL',
+      type: 'PLANNER_RESPONSE',
+      status: 'DONE',
+      created_at: '2026-12-10T10:00:00Z',
+      tool_calls: [{ name: 'view_file', args: { AbsolutePath: '/repo/a.go' } }],
+    }
+    const withoutText = stepsToItems([base]).items
+    const withText = stepsToItems([{ ...base, content: 'Inspecting a.go' }]).items
+    assert.deepEqual(withoutText.map((it) => [it.kind, it.id.slice(it.id.indexOf('#'))]), [['tool_use', '#1']])
+    assert.deepEqual(withText.map((it) => [it.kind, it.id.slice(it.id.indexOf('#'))]), [['text', '#0'], ['tool_use', '#1']])
+    assert.equal(withText[1].id, withoutText[0].id)
+
+    const thinkOnly = stepsToItems([{ ...base, thinking: 'Check a.go' }]).items
+    const thinkAndText = stepsToItems([{ ...base, thinking: 'Check a.go', content: 'Inspecting a.go' }]).items
+    assert.deepEqual(thinkOnly.map((it) => [it.kind, it.id.slice(it.id.indexOf('#'))]), [['thinking', '#0'], ['tool_use', '#2']])
+    assert.deepEqual(thinkAndText.map((it) => [it.kind, it.id.slice(it.id.indexOf('#'))]), [['thinking', '#0'], ['text', '#1'], ['tool_use', '#2']])
+    assert.equal(thinkAndText[2].id, thinkOnly[1].id)
   })
 })

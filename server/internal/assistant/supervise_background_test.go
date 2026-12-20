@@ -7,13 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
-	"slices"
-	"strings"
-	"sync"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -21,10 +14,14 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
 )
 
-// New task signals stay with main even when the legacy background setting is on: no background conversation is
-// started. Main reviews the task and its ledger and origin stay unchanged (#5732).
 func TestMainSupervisesWithoutStartingBackground(t *testing.T) {
 	s, f, todo := newBackgroundService(t)
 	ctx := context.Background()
@@ -43,12 +40,9 @@ func TestMainSupervisesWithoutStartingBackground(t *testing.T) {
 	if got := s.settings(ctx).BackgroundSupervisor; got != "" || len(conversationStarts(f)) != 0 {
 		t.Fatalf("a background supervisor %q was started for a new task", got)
 	}
-
-	// Nothing is written on the task for a background supervisor.
 	if cur := todoNow(s, todo.ID); cur.Origin != "conv1" || cur.Supervision.Supervisor != "conv1" {
 		t.Fatalf("the task moved: origin %q, supervisor %q", cur.Origin, cur.Supervision.Supervisor)
 	}
-
 	review := func(self, verdict, note string) (string, error) {
 		args := map[string]any{"todo_id": todo.ID, "verdict": verdict, "note": note}
 		if verdict == reviewAccepted {
@@ -65,7 +59,6 @@ func TestMainSupervisesWithoutStartingBackground(t *testing.T) {
 	if sent := sentToAgent(f); len(sent) != 1 || !strings.Contains(sent[0], "补测试") {
 		t.Fatalf("sent to the agent: %q", sent)
 	}
-	// The main conversation may still review it, as it may a leader's task.
 	if res, err := review("conv1", "rework", "再补深色截图"); err != nil || !strings.Contains(res, "Rework round 2") {
 		t.Fatalf("the main conversation's rework: %s %v", res, err)
 	}
@@ -75,10 +68,8 @@ func TestMainSupervisesWithoutStartingBackground(t *testing.T) {
 	if done.DoneAt == nil || done.Supervision.State != reviewAccepted || done.Supervision.Supervisor != "conv1" || done.Origin != "conv1" {
 		t.Fatalf("accepted: %+v %+v", done, done.Supervision)
 	}
-	// Main's feed has both reworks and the acceptance; no background turn was involved.
 	items, _, err := s.feed(ctx, "conv1", time.Time{})
 	requireSupervisionOK(t, err)
-	// Each review is main's own.
 	var accepted bool
 	by := map[string]string{} // each review's author, by its note
 	for _, it := range items {
@@ -99,9 +90,6 @@ func TestMainSupervisesWithoutStartingBackground(t *testing.T) {
 		t.Fatalf("the acceptance took another turn of main: %q", got)
 	}
 }
-
-// A legacy background conversation may finish only a task whose old notification actually reached it. It cannot accept
-// a new main-supervised task merely because it is still configured (#5732).
 func TestBackgroundReviewIsLimitedToLegacyNotices(t *testing.T) {
 	s, f, todo := newBackgroundService(t)
 	f.known["bg1"] = true
@@ -118,7 +106,6 @@ func TestBackgroundReviewIsLimitedToLegacyNotices(t *testing.T) {
 	if got := todoNow(s, todo.ID); got.DoneAt != nil {
 		t.Fatalf("the unauthorized review closed the new task: %+v", got)
 	}
-
 	tellLegacyBackground(t, s, f, todo.ID, "bg1")
 	failSupervisionIf(t, len(conversationStarts(f)) != 0, "delivering an old notice started a replacement background supervisor")
 	if res, err := review(); err != nil || !strings.Contains(res, "accepted and closed") {
@@ -129,9 +116,6 @@ func TestBackgroundReviewIsLimitedToLegacyNotices(t *testing.T) {
 	}
 	settleService(t, s)
 }
-
-// A no-main Origin fallback is delivery only, never evidence of an explicit legacy background route. Both a visible
-// delivery and a structured queue restored after restart must preserve that distinction (#5732).
 func TestNoMainBackgroundOriginNoticeDoesNotGrantCloseout(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -197,7 +181,6 @@ func TestNoMainBackgroundOriginNoticeDoesNotGrantCloseout(t *testing.T) {
 			if tc.queued {
 				simulateSupervisionRestart(t, s)
 			}
-
 			current := todoNow(s, todo.ID)
 			if s.backgroundSupervises(context.Background(), "bg1", current) {
 				t.Error("the no-main Origin fallback became background acceptance authority")
@@ -213,9 +196,6 @@ func TestNoMainBackgroundOriginNoticeDoesNotGrantCloseout(t *testing.T) {
 		})
 	}
 }
-
-// A signal that waited through main's restore and removal is still a no-main Origin delivery. The Supervisor left by
-// rehoming is current ledger state, not evidence that the background notice came from an explicit legacy route.
 func TestNoMainPendingReviewAfterRehomeDoesNotGrantCloseout(t *testing.T) {
 	st := planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
 	s, f := newQuietServiceOn(t, st)
@@ -244,7 +224,6 @@ func TestNoMainPendingReviewAfterRehomeDoesNotGrantCloseout(t *testing.T) {
 	setSettings(t, s, func(v *Settings) { v.Main = "" })
 	setSuperviseTimingsForTest(s, superviseTimings{gather: 1, every: 1, urgent: time.Hour})
 	s.sendDigest(ctx)
-
 	current := todoNow(s, todo.ID)
 	if s.backgroundSupervises(ctx, "bg1", current) {
 		t.Error("a pending no-main signal acquired acceptance authority through rehome")
@@ -258,9 +237,6 @@ func TestNoMainPendingReviewAfterRehomeDoesNotGrantCloseout(t *testing.T) {
 	}
 	settleService(t, s)
 }
-
-// A queue written before OriginOnly existed carries the same no-main fallback (#10126). Restart recovery must not use
-// the restored main and rehomed ledger to reinterpret that old Origin delivery as a legacy closeout grant.
 func TestPreUpgradeNoMainQueueDoesNotGainGrantAfterRehome(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -303,7 +279,6 @@ func TestPreUpgradeNoMainQueueDoesNotGainGrantAfterRehome(t *testing.T) {
 				t.Fatal(err)
 			}
 			simulateSupervisionRestart(t, s)
-
 			current := todoNow(s, todo.ID)
 			failSupervisionIf(t, tc.handover && (current.Origin != "conv1" || current.Supervision.Supervisor != "conv1"), "the production handover did not move Origin and Supervisor: %+v", current)
 			if s.backgroundSupervises(ctx, "bg1", current) {
@@ -320,9 +295,6 @@ func TestPreUpgradeNoMainQueueDoesNotGainGrantAfterRehome(t *testing.T) {
 		})
 	}
 }
-
-// An ask remembers its original rung in To. If that rung disappears with main, routeTo falls back to the task's
-// dispatcher; the original target must not turn that no-main delivery into a legacy acceptance grant.
 func TestNoMainAskFallbackDoesNotGrantCloseout(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
 	s := e.s
@@ -360,7 +332,6 @@ func TestNoMainAskFallbackDoesNotGrantCloseout(t *testing.T) {
 		return false
 	})
 	failSupervisionIf(t, routed.To != "conv1", "the ask did not retain its original main rung: %+v", routed)
-
 	setSettings(t, s, func(v *Settings) { v.Main = "" })
 	convs = []proto.Session{{SessionID: "bg1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}}
 	e.listed("server", convs...)
@@ -369,7 +340,6 @@ func TestNoMainAskFallbackDoesNotGrantCloseout(t *testing.T) {
 	if _, _, err := s.updateSupervision(ctx, todo.ID, func(v *Supervision) bool { v.State = reviewPending; return true }); err != nil {
 		t.Fatal(err)
 	}
-
 	current := todoNow(s, todo.ID)
 	if s.backgroundSupervises(ctx, "bg1", current) {
 		t.Error("the no-main ask fallback became background acceptance authority")
@@ -383,9 +353,6 @@ func TestNoMainAskFallbackDoesNotGrantCloseout(t *testing.T) {
 	}
 	e.settle()
 }
-
-// A failed start can have no supervision ledger yet. Its no-main failure digest is still delivery-only: creating a
-// ledger later must not turn that old notice into the dispatcher's acceptance authority.
 func TestNoMainFailedStartNoticeDoesNotGrantCloseout(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -438,7 +405,6 @@ func TestNoMainFailedStartNoticeDoesNotGrantCloseout(t *testing.T) {
 			if tc.restart {
 				simulateSupervisionRestart(t, s)
 			}
-
 			current := todoNow(s, todo.ID)
 			if s.backgroundSupervises(ctx, "bg1", current) {
 				t.Error("the no-main failed-start notice became background acceptance authority")
@@ -455,8 +421,6 @@ func TestNoMainFailedStartNoticeDoesNotGrantCloseout(t *testing.T) {
 	}
 }
 
-// visibleBackgroundSend makes the legacy notice visible before its send returns, exposing the closeout grant's
-// publication boundary without sleeping for a scheduler accident.
 type visibleBackgroundSend struct {
 	Hub
 	started, release chan struct{}
@@ -484,7 +448,6 @@ func (h *visibleBackgroundSend) DeviceCall(ctx context.Context, p DeviceCall) (j
 	}
 	return res, nil
 }
-
 func TestLegacyBackgroundReviewWaitsForVisibleNoticeGrant(t *testing.T) {
 	s, f, todo := newBackgroundService(t)
 	f.known["bg1"] = true
@@ -529,7 +492,6 @@ func TestLegacyBackgroundReviewWaitsForVisibleNoticeGrant(t *testing.T) {
 	}
 	settleService(t, s)
 }
-
 func TestRehomeKeepsLegacyBackgroundCloseout(t *testing.T) {
 	s, f, todo := newBackgroundService(t)
 	f.known["bg1"] = true
@@ -537,7 +499,6 @@ func TestRehomeKeepsLegacyBackgroundCloseout(t *testing.T) {
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 		proto.Session{SessionID: "bg1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	setSettings(t, s, func(v *Settings) { v.BackgroundSupervisor, v.BackgroundSupervisorMachineID = "bg1", "server" })
-	// The old ledger itself names background. Rehoming unrelated side tasks must not take this old closeout away.
 	if _, _, err := s.updateSupervision(context.Background(), todo.ID, func(v *Supervision) bool {
 		v.Supervisor = "bg1"
 		return true
@@ -551,7 +512,6 @@ func TestRehomeKeepsLegacyBackgroundCloseout(t *testing.T) {
 	res, err := runJSON(t, s, "bg1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "legacy closeout", "checks": completeReviewChecks(todoNow(s, todo.ID))})
 	failSupervisionIf(t, err != nil || !strings.Contains(res, "accepted and closed"), "the rehomed legacy background task cannot close: %s %v", res, err)
 }
-
 func TestLegacyBackgroundGrantReadsFormerNULKey(t *testing.T) {
 	grants := map[string]bool{"bg1\x00todo_legacy": true}
 	failSupervisionIf(t, !legacyBackgroundGrant(grants, "bg1", "todo_legacy"), "the former in-memory NUL key no longer authorizes its legacy closeout")
@@ -559,7 +519,6 @@ func TestLegacyBackgroundGrantReadsFormerNULKey(t *testing.T) {
 		t.Fatal("legacy key compatibility leaked a grant to another task or conversation")
 	}
 }
-
 func TestLegacyBackgroundNoticeSurvivesRestart(t *testing.T) {
 	st := planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
 	s, f, todo := newBackgroundServiceOn(t, st)
@@ -577,7 +536,6 @@ func TestLegacyBackgroundNoticeSurvivesRestart(t *testing.T) {
 	if ok, err := s.store().Setting(context.Background(), relayKey, &stored); err != nil || !ok || !legacyBackgroundGrant(stored.LegacyBackground, "bg1", todo.ID) {
 		t.Fatalf("the legacy grant was not stored: ok=%v err=%v grants=%+v", ok, err, stored.LegacyBackground)
 	}
-
 	s.supervise.mu.Lock()
 	s.supervise.legacyBackground = map[string]bool{}
 	s.supervise.mu.Unlock()
@@ -587,7 +545,6 @@ func TestLegacyBackgroundNoticeSurvivesRestart(t *testing.T) {
 	res, err := runJSON(t, s, "bg1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "accepted", "note": "after restart", "checks": completeReviewChecks(todoNow(s, todo.ID))})
 	failSupervisionIf(t, err != nil || !strings.Contains(res, "accepted and closed"), "a persisted legacy notice did not authorize closeout after restart: %s %v", res, err)
 }
-
 func TestLegacyBackgroundQueuedNoticeSurvivesRestart(t *testing.T) {
 	st := planUpdateStore{&planMemStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}}}
 	s, f, todo := newBackgroundServiceOn(t, st)
@@ -596,8 +553,6 @@ func TestLegacyBackgroundQueuedNoticeSurvivesRestart(t *testing.T) {
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 		proto.Session{SessionID: "bg1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 	setSettings(t, s, func(v *Settings) { v.BackgroundSupervisor, v.BackgroundSupervisorMachineID = "bg1", "server" })
-	// A pre-upgrade queue entry has no structured signals and no separately persisted grant. Only its entry subject is
-	// an assignment; an unrelated task linked from the evidence must not acquire closeout permission after a restart.
 	legacyText := "1. 任务「整理材料」（" + todo.ID + "）：待逐项复核，不代表完成；证据」（todo_unrelated）：说明"
 	if n := s.queueRelay("bg1", relayMsg{Tool: superviseTool, Text: legacyText, At: time.Now()}); n != 1 {
 		t.Fatalf("queue the legacy notice: %d", n)
@@ -606,7 +561,6 @@ func TestLegacyBackgroundQueuedNoticeSurvivesRestart(t *testing.T) {
 	if n := s.queueRelay("bg1", relayMsg{Tool: superviseTool, Text: "structured notice", Signals: encodeDigestSignals(structured), At: time.Now()}); n != 2 {
 		t.Fatalf("queue the structured notice: %d", n)
 	}
-
 	s.supervise.mu.Lock()
 	s.supervise.legacyBackground = map[string]bool{}
 	s.supervise.mu.Unlock()
@@ -622,7 +576,6 @@ func TestLegacyBackgroundQueuedNoticeSurvivesRestart(t *testing.T) {
 	}
 	failSupervisionIf(t, s.legacyBackgroundNotice(context.Background(), "bg1", "todo_unrelated"), "an unrelated todo ID in the evidence became a closeout grant")
 }
-
 func TestBackgroundCannotReviewLeaderWorkerWithoutLegacyNotice(t *testing.T) {
 	s, f := newQuietService(t)
 	startTaskLeader(t, s, f)
@@ -646,7 +599,6 @@ func TestBackgroundCannotReviewLeaderWorkerWithoutLegacyNotice(t *testing.T) {
 		t.Fatalf("the notified leader worker could not be closed out: %s %v", res, err)
 	}
 }
-
 func TestExistingBackgroundStaysBuiltIn(t *testing.T) {
 	s, _, _ := newBackgroundService(t)
 	ctx := context.Background()
@@ -668,8 +620,6 @@ func TestExistingBackgroundStaysBuiltIn(t *testing.T) {
 		t.Fatalf("the background supervisor as a direction: %v", err)
 	}
 }
-
-// Main is not told that a background supervisor follows its tasks, because none is created for a new signal (#5732).
 func TestNoBackgroundSupervisorIsAnnounced(t *testing.T) {
 	s, f, _ := newBackgroundService(t)
 	ctx := context.Background()
@@ -686,8 +636,26 @@ func TestNoBackgroundSupervisorIsAnnounced(t *testing.T) {
 	}
 }
 
-// The compatibility setting must describe the route ownSupervisor really selects: main for new work, with only
-// previously assigned notices left to an already configured background conversation (#5732).
+func TestBackgroundJobRouteAndCallerShareActiveSeatEligibility(t *testing.T) {
+	s, f, _ := newBackgroundService(t)
+	ctx := context.Background()
+	off, old := false, time.Now().Add(-time.Hour)
+	setSettings(t, s, func(v *Settings) {
+		v.MainSupervisesOwnTasks = &off
+		v.BackgroundSupervisor, v.BackgroundSupervisorMachineID, v.BackgroundSupervisorAt = "bg1", "server", &old
+	})
+	f.setSessions("server", proto.Session{SessionID: "bg1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	main, _, private, allowed := s.JobRoute(ctx, "bg1")
+	failSupervisionIf(t, main != "conv1" || private || !allowed, "background route: main=%q private=%v allowed=%v", main, private, allowed)
+	cctx := context.WithValue(ctx, toolCallerKey{}, toolCaller{machine: "server", conversation: "bg1"})
+	c := s.JobCaller(cctx)
+	failSupervisionIf(t, !c.Background || c.Session == "", "background caller rejected: %+v", c)
+	s.background.markBackgroundRetired("bg1")
+	_, _, private, _ = s.JobRoute(ctx, "bg1")
+	failSupervisionIf(t, !private, "retired background remained routable")
+	failSupervisionIf(t, s.JobCaller(cctx).Session != "", "retired background caller accepted")
+}
+
 func TestMainSupervisesOwnTasksDescriptionMatchesCompatibilityRoute(t *testing.T) {
 	s, f, todo := newBackgroundService(t)
 	cfg := s.settings(context.Background())
@@ -709,8 +677,6 @@ func TestMainSupervisesOwnTasksDescriptionMatchesCompatibilityRoute(t *testing.T
 	for _, want := range []string{"main conversation supervises every new task", "previously assigned supervision notices", "no background conversation is created"} {
 		failSupervisionIf(t, !strings.Contains(about, want), "setting description lacks %q: %q", want, about)
 	}
-
-	// The compatibility description must not erase the old closeout path: a real previously assigned notice still drains.
 	f.known["legacy-background"] = true
 	f.setSessions("server",
 		proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
@@ -724,9 +690,6 @@ func TestMainSupervisesOwnTasksDescriptionMatchesCompatibilityRoute(t *testing.T
 	failSupervisionIf(t, err != nil || !strings.Contains(res, "accepted and closed"), "legacy background drain: %s %v", res, err)
 	failSupervisionIf(t, len(conversationStarts(f)) != 0, "draining an old notice created a new background conversation")
 }
-
-// main_supervises_own_tasks remains a readable setting, but it no longer creates a second route: both values leave
-// new signals with main and start no background conversation (#5732).
 func TestMainSupervisesOwnTasksSettingLeavesRouteWithMain(t *testing.T) {
 	s, f, todo := newBackgroundService(t)
 	ctx := context.Background()
@@ -746,7 +709,6 @@ func TestMainSupervisesOwnTasksSettingLeavesRouteWithMain(t *testing.T) {
 	if got := s.settings(ctx).BackgroundSupervisor; got != "" || len(conversationStarts(f)) != 0 {
 		t.Fatalf("a background supervisor %q was made with the setting on", got)
 	}
-
 	off := false
 	setSettings(t, s, func(v *Settings) { v.MainSupervisesOwnTasks = &off })
 	if _, err := runJSON(t, s, "conv1", "task_review", map[string]any{"todo_id": todo.ID, "verdict": "rework", "note": "补测试"}); err != nil {
@@ -762,9 +724,6 @@ func TestMainSupervisesOwnTasksSettingLeavesRouteWithMain(t *testing.T) {
 		t.Fatalf("the task changed with the setting: %+v %+v", cur, cur.Supervision)
 	}
 }
-
-// A background supervisor that cannot start drops nothing: its tasks' signals go to the main conversation, and the
-// start is not tried again at once.
 func TestBackgroundSupervisorThatCannotStartFallsBackToMain(t *testing.T) {
 	s, f, _ := newBackgroundService(t)
 	ctx := context.Background()
@@ -789,8 +748,6 @@ func TestBackgroundSupervisorThatCannotStartFallsBackToMain(t *testing.T) {
 		t.Fatalf("the start was tried again at once: %q", id)
 	}
 }
-
-// A background supervisor its machine no longer lists is not replaced. Its queued signals are told again to main.
 func TestBackgroundSupervisorGoneMovesItsQueueToMain(t *testing.T) {
 	s, f, todo := newBackgroundService(t)
 	ctx := context.Background()
@@ -808,7 +765,6 @@ func TestBackgroundSupervisorGoneMovesItsQueueToMain(t *testing.T) {
 	if s.queueRelay("gone1", relayMsg{From: superviseTool, Tool: superviseTool, Text: "📋 督办", At: time.Now().UTC()}) == 0 {
 		t.Fatal("could not queue for the old background supervisor")
 	}
-
 	s.backgroundStranded(ctx)
 	failSupervisionIf(t, s.queuedFor("gone1") != 0, "the old background supervisor's queue was kept")
 	waitFor(t, "the signal told again to main", func() bool {
@@ -824,9 +780,6 @@ func TestBackgroundSupervisorGoneMovesItsQueueToMain(t *testing.T) {
 		t.Fatalf("something was sent to the conversation that is gone: %q", got)
 	}
 }
-
-// digestTo: every new task signal goes to main. Explicit leaders keep their specialized route, and legacy cards naming
-// a background supervisor move to main when it was switched off or moved (#5732).
 func TestDigestToWithBackgroundSupervisor(t *testing.T) {
 	s, f, todo := newBackgroundService(t)
 	ctx := context.Background()
@@ -840,8 +793,6 @@ func TestDigestToWithBackgroundSupervisor(t *testing.T) {
 	led, err := s.createTodo(ctx, "主管的任务", "", "lead1", "")
 	requireSupervisionOK(t, err)
 	s.superviseTodo(ctx, led.ID, "lead1", []string{"做完"}, 30)
-	// A side conversation supervises what it hands out itself (#5002): the background supervisor takes the tasks whose
-	// ledger names the main conversation, not these.
 	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 		proto.Session{SessionID: "lead1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 		proto.Session{SessionID: "side1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
@@ -856,7 +807,6 @@ func TestDigestToWithBackgroundSupervisor(t *testing.T) {
 		t.Fatal(err)
 	}
 	for conv, want := range map[string]string{"side1": "side1", "bg1": "conv1", "gone": "conv1"} {
-		// Live side conversations own what they plan (#13657); the background supervisor and gone conversations fall back to main.
 		if got, ok := s.defaultPlanSupervisor(ctx, conv, ""); !ok || got != want {
 			t.Errorf("a task %s plans is supervised by %q %v, want %q", conv, got, ok, want)
 		}
@@ -898,7 +848,6 @@ func TestDigestToWithBackgroundSupervisor(t *testing.T) {
 			t.Errorf("%s goes to %q, want %q", c.name, got, c.want)
 		}
 	}
-	// Off, or on another machine than the assistant's: the main conversation, also for what named the background supervisor.
 	on := true
 	off := cfg
 	off.MainSupervisesOwnTasks = &on
@@ -913,9 +862,6 @@ func TestDigestToWithBackgroundSupervisor(t *testing.T) {
 		}
 	}
 }
-
-// Cards of a main-supervised task use main's ask ladder even when a legacy background conversation is registered.
-// Main may escalate one; an unanswered card stays with main after the hold (#5732), never pushed to the user.
 func TestAsksOfMainSupervisedTasksUseMainLadder(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
 	ctx := context.Background()
@@ -935,7 +881,6 @@ func TestAsksOfMainSupervisedTasksUseMainLadder(t *testing.T) {
 	if _, _, _, ok := e.s.askLadder(ctx, proto.Interaction{MachineID: "server", SessionID: "bg1", Kind: proto.IxQuestion}); ok {
 		t.Fatal("the background supervisor's own cards are routed")
 	}
-
 	e.raise(askPermission("ix1", "worker-1"))
 	n := e.noticeWith("conv1", "interaction_id=ix1")
 	failSupervisionIf(t, !strings.Contains(n, "先交给你处理"), "main's card message:\n%s", n)
@@ -952,8 +897,6 @@ func TestAsksOfMainSupervisedTasksUseMainLadder(t *testing.T) {
 	res, err := runJSON(t, e.s, "conv1", "ask_escalate", map[string]any{"prior_decision": "none in fixture", "new_context": "new fixture context", "todo_id": e.todo.ID, "reason": "要推到远端分支，需要你同意", "recommend": "允许"})
 	failSupervisionIf(t, err != nil || !strings.Contains(res, "1 card(s)"), "escalate: %s %v", res, err)
 	waitFor(t, "the push", func() bool { return e.pushesOf("ix1") == 1 })
-
-	// A card nobody handles stays with main after the hold, reminded, never pushed to the user.
 	e.raise(askPermission("ix2", "worker-2"))
 	e.noticeWith("conv1", "interaction_id=ix2")
 	e.s.askTick(time.Now().Add(2 * askHoldFor))
@@ -962,17 +905,12 @@ func TestAsksOfMainSupervisedTasksUseMainLadder(t *testing.T) {
 	if got := e.pushesOf("ix2"); got != 0 {
 		t.Fatalf("the unhandled card was pushed %d times", got)
 	}
-
 	on := true
 	setSettings(t, e.s, func(v *Settings) { v.MainSupervisesOwnTasks = &on })
 	if ladder, _, _, ok := e.s.askLadder(ctx, proto.Interaction{MachineID: "mac", SessionID: "worker-1", Kind: proto.IxQuestion}); !ok || !slices.Equal(ladder, []string{"conv1"}) {
 		t.Fatalf("with the setting on the ladder = %v %v", ladder, ok)
 	}
 }
-
-// Without leader conversations askLadder still never routes to the background supervisor: open supervised-task
-// non-six-class cards route to main (ownSupervisor) via active sigAsk wake-up rather than bg1 or keepRelayLater,
-// while the background supervisor's own cards stay unrouted (#5732, #16291).
 func TestBackgroundSupervisorAloneDoesNotRouteAsks(t *testing.T) {
 	e := newRouteEnv(t, nil, false)
 	ctx := context.Background()
@@ -1005,8 +943,6 @@ func TestBackgroundSupervisorAloneDoesNotRouteAsks(t *testing.T) {
 		}
 	}
 }
-
-// The background supervisor's model purpose follows the main chat's until it is given its own.
 func TestBackgroundSupervisorModelPurpose(t *testing.T) {
 	s, _, _ := modelService(t)
 	ctx := context.Background()
@@ -1032,8 +968,6 @@ func TestBackgroundSupervisorModelPurpose(t *testing.T) {
 	if again, _ := s.models().ResolveModel(ctx, "assistant"); again != main {
 		t.Fatalf("the main chat's model moved with it: %+v", again)
 	}
-	// The catalog lists it once, after the other built-in uses but the two meeting purposes (#5806, #7980), as the one
-	// read by its own id: an app that still asks for it apart finds it listed and draws one row.
 	var catalog struct{ Purposes []models.ModelPurpose }
 	if r := modelRequest(s, "GET", "", ""); r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &catalog) != nil {
 		t.Fatalf("catalog: %d %s", r.Code, r.Body.String())
@@ -1048,9 +982,6 @@ func TestBackgroundSupervisorModelPurpose(t *testing.T) {
 		t.Fatalf("listed %+v, by its id %+v", listed[0], own)
 	}
 }
-
-// A Persona-managed provider only the background supervisor runs on is not deleted underneath it: 409 with the
-// "still used" error naming the use, in the request's language, and nothing changed (#5806).
 func TestProviderOfBackgroundSupervisorIsNotDeleted(t *testing.T) {
 	s, f, _ := modelService(t)
 	f.mu.Lock()
@@ -1087,7 +1018,6 @@ func TestProviderOfBackgroundSupervisorIsNotDeleted(t *testing.T) {
 	if after, err := s.models().ReadStoredLaunchers(ctx); err != nil || !reflect.DeepEqual(after, before) {
 		t.Fatalf("the refused deletion changed the providers: %+v %v", after, err)
 	}
-	// One nothing runs on still goes, and so does this one once the background supervisor follows the main chat again.
 	if r := request(s, "DELETE", "/api/v1/launchers/unused", ""); r.Code != 200 {
 		t.Fatalf("an unused provider: %d %s", r.Code, r.Body.String())
 	}
@@ -1099,10 +1029,6 @@ func TestProviderOfBackgroundSupervisorIsNotDeleted(t *testing.T) {
 		t.Fatalf("once nothing runs on it: %d %s", r.Code, r.Body.String())
 	}
 }
-
-// While it follows the main chat, the main chat's provider is the background supervisor's too: the refused deletion
-// names both, and so does what an import, or hiding the alias, reads before it takes the alias out (#5806). With a
-// provider of its own it is named alone.
 func TestProviderUsesNameTheBackgroundSupervisor(t *testing.T) {
 	s, _, _ := modelService(t)
 	putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "shared"}}, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "supervise-only"}})
@@ -1127,7 +1053,6 @@ func TestProviderUsesNameTheBackgroundSupervisor(t *testing.T) {
 	if p := purposeOf(t, s, models.PurposeSupervise); p.Override.Provider != "" || p.Effective.Provider != "launcher.shared" {
 		t.Fatalf("it does not follow the main chat: %+v", p)
 	}
-	// The In-meeting conversation follows the main chat as well (#7980).
 	if got := uses("shared"); !reflect.DeepEqual(got, []string{main, lark, guest, own, room, mainOnly}) || main == own {
 		t.Fatalf("uses while it follows the main chat: %v; want %q, %q, %q, %q, %q and %q", got, main, lark, guest, own, room, mainOnly)
 	}
@@ -1154,9 +1079,6 @@ func TestProviderUsesNameTheBackgroundSupervisor(t *testing.T) {
 		t.Fatalf("uses of the main chat's provider once it has its own: %v; want %q, %q, %q, %q and %q", got, main, lark, guest, room, mainOnly)
 	}
 }
-
-// The legacy background supervisor's prompts cover only tasks assigned before #5732. New work is always supervised by
-// the main conversation, regardless of the old setting.
 func TestGoldenBackgroundSupervisor(t *testing.T) {
 	golden(t, "context.background", prompts.RenderAssistantContext(prompts.AssistantContext{Background: true, Owner: "Example user", Snapshot: "（快照）"}))
 	golden(t, "context.main_background_started", prompts.RenderAssistantContext(prompts.AssistantContext{Main: true, Owner: "Example user",
@@ -1168,7 +1090,6 @@ func TestGoldenBackgroundSupervisor(t *testing.T) {
 		})}))
 	golden(t, "supervise.background_escalated", prompts.RenderSupervise(prompts.Supervise{Escalated: true, BackgroundEscalated: true, Entries: []prompts.SuperviseEntry{
 		{ID: "t1", Title: "修登录崩溃", Kind: sigEscalated, Background: true, Detail: "要不要顺手改 iPhone 横屏", Recommend: "先只修 iPad"}}}))
-
 	bare := claudeMDHub(Device{ID: "server", Name: "服务器", Kind: "local"})
 	s := newTestService(t, bare)
 	s.knowledge = newKnowledge(s, &knowledge.Options{Dir: "<hub>/data"})
@@ -1187,9 +1108,6 @@ func TestGoldenBackgroundSupervisor(t *testing.T) {
 		t.Fatal("with the setting on the CLAUDE.md is not what it was before the background supervisor")
 	}
 }
-
-// An empty session list before the assistant's machine has connected says nothing about an existing background
-// conversation. A connected list without it means gone; an unreachable machine says nothing either.
 func TestBackgroundSupervisorPresenceIsReadFromItsMachine(t *testing.T) {
 	s, f, _ := newBackgroundService(t)
 	ctx := context.Background()
@@ -1207,10 +1125,6 @@ func TestBackgroundSupervisorPresenceIsReadFromItsMachine(t *testing.T) {
 	failSupervisionIf(t, !s.backgroundThere(ctx, s.settings(ctx), "bg1"), "gone by the list of a machine that is not connected")
 	failSupervisionIf(t, len(conversationStarts(f)) != 0, "a replacement background supervisor was started")
 }
-
-// A supervision message queued for a background supervisor before the manager restarted has no signals in memory to
-// tell again, and its deduplication entries would keep them from going out: when that background supervisor is gone,
-// the message itself moves to the main conversation instead of being dropped.
 func TestBackgroundSupervisorGoneAfterRestartKeepsItsQueuedMessage(t *testing.T) {
 	s, f, _ := newBackgroundService(t)
 	ctx := context.Background()
@@ -1230,9 +1144,6 @@ func TestBackgroundSupervisorGoneAfterRestartKeepsItsQueuedMessage(t *testing.T)
 		t.Fatalf("something was sent to the conversation that is gone: %q", got)
 	}
 }
-
-// With no main destination, retirement cannot move anything. Keep the durable queue untouched so a later main
-// configuration can reconcile it instead of silently deleting every kind of relay (#5732).
 func TestBackgroundSupervisorGoneWithoutMainKeepsQueueUntilDestinationReturns(t *testing.T) {
 	s, f, _ := newBackgroundService(t)
 	ctx := context.Background()
@@ -1258,9 +1169,6 @@ func TestBackgroundSupervisorGoneWithoutMainKeepsQueueUntilDestinationReturns(t 
 	})
 	failSupervisionIf(t, s.queuedFor("gone1") != 0, "the retained queue did not move once main returned")
 }
-
-// The owner comes first in main's supervision queue: after they write there, later messages wait by rank until they
-// are quiet; a decision goes before an older ordinary message.
 func TestOwnerPresenceAndMainSupervisionQueue(t *testing.T) {
 	presenceTimes(t, 400*time.Millisecond, time.Hour)
 	ownerTurnTimes(t, 400*time.Millisecond, time.Hour)
@@ -1270,7 +1178,6 @@ func TestOwnerPresenceAndMainSupervisionQueue(t *testing.T) {
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusDone, "做完了", 0)
 	waitFor(t, "main's supervision message", func() bool { return len(f.noticesTo("conv1")) == 1 })
-
 	s.UserSpoke(ctx, SessionRef{MachineID: "server", SessionID: "conv1"})
 	other := relayMsg{From: "c2", FromTitle: "Research", Tool: "conversation_send", Text: "hello", At: time.Now().UTC()}
 	urgent := relayMsg{From: superviseTool, FromTitle: "督办", Tool: superviseTool, Text: "Synthetic supervision.", Urgent: true, At: time.Now().UTC()}
@@ -1279,7 +1186,6 @@ func TestOwnerPresenceAndMainSupervisionQueue(t *testing.T) {
 	if n := s.queuedFor("conv1"); n != 2 || f.sentTo("conv1") != 1 {
 		t.Fatalf("while the owner writes there: %d queued, %d sent", n, f.sentTo("conv1"))
 	}
-	// Quiet again: one goes in per turn, and the one that waits on a decision goes before the one that came first.
 	waitFor(t, "the first held message once the owner is quiet", func() bool { return f.sentTo("conv1") == 2 && s.queuedFor("conv1") == 1 })
 	b := &s.relays
 	b.mu.Lock()
@@ -1287,9 +1193,6 @@ func TestOwnerPresenceAndMainSupervisionQueue(t *testing.T) {
 	b.mu.Unlock()
 	failSupervisionIf(t, len(left) != 1 || left[0].Tool != "conversation_send", "the message that waits on a decision did not go first; still queued: %+v", left)
 }
-
-// Main's supervision rounds remain supervision rounds in the availability metrics, including a round seen starting
-// before its source was reported.
 func TestMainSupervisionRoundsAreSupervisionRounds(t *testing.T) {
 	s, f, _ := newBackgroundService(t)
 	ctx := context.Background()
@@ -1312,7 +1215,6 @@ func TestMainSupervisionRoundsAreSupervisionRounds(t *testing.T) {
 	if rounds[0]["source"] != proto.SourceSupervision || rounds[0]["main"] != true {
 		t.Fatalf("main's round: %+v", rounds[0])
 	}
-
 	s.avail.mu.Lock()
 	s.avail.rounds[[2]string{"server", "bg-late"}] = availRound{source: roundOther, started: time.Now()}
 	s.avail.mu.Unlock()

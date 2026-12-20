@@ -86,10 +86,9 @@ type Machine struct {
 	// list gets a new map.
 	raws   map[string]string
 	rawsOf keptList
-	// rows are the sessions' rows as last pushed, by id (encodeKept), under rowsMu; never changed in place.
-	rowsMu    sync.Mutex
-	rows      map[string]keptRow
-	rowLen    atomic.Int64                   // the average length of the rows encodeKept gave last (rowsSize)
+	// kept rows are the sessions' rows as last pushed, by id (encodeKept), in the sessioncache KeptBook; never
+	// changed in place.
+	kept      sessioncache.KeptBook
 	watchers  map[string]int                 // session id -> subscribed clients
 	liveTools map[string]proto.LiveToolState // pending invocations for watched sessions, guarded by mu
 	// What the node was told about each session's watch (syncWatch): watchMu orders the session.watch /
@@ -276,7 +275,7 @@ func (m *Machine) snapshot() proto.Machine {
 	return s
 }
 
-// desktopOf is machine m's Linux desktop (VNC, #18142) as the manager reports it, nil when it reports none.
+// desktopOf is machine m's Linux or Windows desktop (VNC) as the manager reports it, nil when it reports none.
 func (h *Hub) desktopOf(m *Machine) *proto.Desktop {
 	d := h.extReport().Machines[m.cfg.ID].Desktop
 	if d == nil {
@@ -845,6 +844,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			SessionID string       `json:"session_id"`
 			Items     []proto.Item `json:"items"`
 			MoreAfter bool         `json:"more_after"`
+			BatchMore bool         `json:"batch_more"`
 			itemSpan
 		}
 		// A batch without items still matters when it has a span: it moves the apps' "complete up to" forward.
@@ -868,13 +868,13 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 		}
 		m.mu.Unlock()
 		row, listed := m.session(p.SessionID)
-		m.hub.sessionCache.ApplyPush(sessioncache.NewKey(m.cfg.ID, p.SessionID),
+		m.hub.sessionCache.ApplyPushFrame(sessioncache.NewKey(m.cfg.ID, p.SessionID),
 			sessioncache.NewSession(listed, listed && row.Assistant && row.PaneID == "",
 				m.conversationDeleted(p.SessionID) || listed && row.IsDeleted(), row.Rev),
-			sessioncache.NewSpan(p.History, p.FromSeq, p.ToSeq, p.ClearFloorSeq), p.MoreAfter, p.Items)
+			sessioncache.NewSpan(p.History, p.FromSeq, p.ToSeq, p.ClearFloorSeq), p.MoreAfter, p.BatchMore, p.CommittedToSeq, p.Items)
 		p.Items = m.hub.withInjected(p.Items)
 		m.hub.ttft.Annotate(m.cfg.ID, p.SessionID, p.Items, true)
-		m.hub.itemsToSubscribers(m.cfg.ID, p.SessionID, p.Items, p.itemSpan, p.MoreAfter)
+		m.hub.itemsToSubscribers(m.cfg.ID, p.SessionID, p.Items, p.itemSpan, p.MoreAfter, p.BatchMore)
 	case "session.screen":
 		var p struct {
 			SessionID string `json:"session_id"`
@@ -933,9 +933,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			Text      string `json:"text"`
 		}
 		if json.Unmarshal(params, &p) == nil {
-			if p.Text != "" {
-				m.hub.ttft.FirstToken(m.cfg.ID, p.SessionID, time.Now())
-			}
+			m.hub.ttft.Delta(m.cfg.ID, p.SessionID, p.Text, time.Now())
 			m.hub.rememberLiveText(m.cfg.ID, p.SessionID, p.Text)
 			m.hub.toSubscribers(m.cfg.ID, p.SessionID, deltaPush{Type: "delta", MachineID: m.cfg.ID, SessionID: p.SessionID, Text: p.Text})
 		}

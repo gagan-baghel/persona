@@ -4,7 +4,7 @@ interaction_id=ix_outbound kind=permission machine=server session_id=side-chat t
 対象Agent machine="node" session_id="owned-agent"
 進行中のTo-do todo_id="todo_example" caller_owns_or_supervises=false main_owns_or_supervises=true
 
-以下のカード発信元の machine と session_id で interaction_answer を呼び出し、reason に理由を簡潔に記入してください。allow は承認なら true、拒否なら false です。テキストだけの返信ではカードは保留のままです。処理後は supervision_finish（visibility="silent"）で静かに終了し、ユーザー向けの返信は書かないでください。
+以下のカード発信元の machine と session_id で interaction_answer を呼び出し、reason に理由を簡潔に記入してください。allow は承認なら true、拒否なら false です。テキストだけの返信ではカードは保留のままです。処理後は supervision_finish（visibility="silent"）を呼び、結果が返ったら処理内容を一言で言い換えた短い締めの文を必ず1文出力してから終了してください。空の本文のまま終わると Gemini/Antigravity が生成エラーとして扱い、再試行が連続して失敗します。その文は silent として折りたたまれ、通知されません。
 {"interaction_id":"ix_outbound","machine":"server","session_id":"side-chat","allow":true,"reason":"<reason>"}
 
 ---
@@ -13,7 +13,7 @@ interaction_id=ix_outbound kind=permission machine=server session_id=side-chat t
 interaction_id=ix_permission kind=permission machine=server tool=enkeep_rerun
 Rerun extraction
 
-以下のカード発信元の machine と session_id で interaction_answer を呼び出し、reason に理由を簡潔に記入してください。allow は承認なら true、拒否なら false です。テキストだけの返信ではカードは保留のままです。処理後は supervision_finish（visibility="silent"）で静かに終了し、ユーザー向けの返信は書かないでください。
+以下のカード発信元の machine と session_id で interaction_answer を呼び出し、reason に理由を簡潔に記入してください。allow は承認なら true、拒否なら false です。テキストだけの返信ではカードは保留のままです。処理後は supervision_finish（visibility="silent"）を呼び、結果が返ったら処理内容を一言で言い換えた短い締めの文を必ず1文出力してから終了してください。空の本文のまま終わると Gemini/Antigravity が生成エラーとして扱い、再試行が連続して失敗します。その文は silent として折りたたまれ、通知されません。
 {"interaction_id":"ix_permission","machine":"server","session_id":"","allow":true,"reason":"<reason>"}
 
 ---
@@ -22,7 +22,7 @@ Rerun extraction
 interaction_id=ix_question kind=question machine=server session_id=worker tool=ask_user
 - Which branch?（选项：main）
 
-以下のカード発信元の machine と session_id で interaction_answer を呼び出し、reason に理由を簡潔に記入してください。answers には選択肢、選択肢のない質問には自由文を指定してください。テキストだけの返信ではカードは保留のままです。処理後は supervision_finish（visibility="silent"）で静かに終了し、ユーザー向けの返信は書かないでください。
+以下のカード発信元の machine と session_id で interaction_answer を呼び出し、reason に理由を簡潔に記入してください。answers には選択肢、選択肢のない質問には自由文を指定してください。テキストだけの返信ではカードは保留のままです。処理後は supervision_finish（visibility="silent"）を呼び、結果が返ったら処理内容を一言で言い換えた短い締めの文を必ず1文出力してから終了してください。空の本文のまま終わると Gemini/Antigravity が生成エラーとして扱い、再試行が連続して失敗します。その文は silent として折りたたまれ、通知されません。
 {"interaction_id":"ix_question","machine":"server","session_id":"worker","answers":{"<question>":"<option>"},"reason":"<reason>"}
 
 ---

@@ -1,0 +1,17 @@
+{
+  "status": "frozen-transitional",
+  "about": "FROZEN TRANSITIONAL TABLE (Tracking #36134, part of #28869). This table is a temporary exception mechanism, not the rule going forward: do not stack new exemptions on it. New regions and entries behind a parent gate that is provably off by default (a dev/beta feature in the trusted Git base's spec/features.yaml, or an opt-in module) declare that gate in parent-gates.json instead and need no row here. Once the parent-gate graduation gate and the region pinned budgets (Step 2) are live and the existing rows have migrated, this table is removed. Every row added or changed after the freeze must carry approval.url: a verifiable public permalink to the owner's approval on https://github.com/nwverse/persona (a specific issue/PR comment permalink, not merely #<number> plus relayed words). The one row present at the freeze (core/shell.side-workspace-new-tab) is grandfathered without url and stays readable. Core UI Governance reads this table from the trusted Git base, so a row takes effect for the changes after the one that adds it. Every entry it does not name must start hidden. See docs/architecture/core-ui-governance.md, \"Approved defaults\" and \"Parent gates\".",
+  "approved": [
+    {
+      "entry": "core/shell.side-workspace-new-tab",
+      "region": "core/shell.side-workspace",
+      "scopes": ["web:compact", "web:regular"],
+      "default": "pinned",
+      "approval": {
+        "source": "#35887",
+        "date": "2026-12-20",
+        "words": "「标签页旁边带加号新建页」; 「改规则，默认显示加号」 (the owner, relayed by the maintainer session: a + beside the right-hand workspace's tabs, shown by default)"
+      }
+    }
+  ]
+}

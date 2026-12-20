@@ -99,6 +99,18 @@ const turnExecutionColumns = `logical_machine,logical_session,client_msg_id,epoc
 // Retrying the same message ID does not advance the generation or reset a
 // terminal/recovery state. A different ID supersedes earlier unfinished turns.
 func (d *DB) RecordOwnerTurnInput(ctx context.Context, machine, session, clientMsgID string, epoch int64, textHash, configHash []byte) error {
+	return d.recordTurnInput(ctx, machine, session, clientMsgID, epoch, textHash, configHash, false)
+}
+
+// RecordSystemTurnInput durably vouches for one manager-initiated turn
+// (supervision, scheduled run, inbox auto-processing, or inter-conversation
+// relay). It supersedes earlier unfinished system turns, but never cancels an
+// unfinished foreground owner turn waiting to settle or recover.
+func (d *DB) RecordSystemTurnInput(ctx context.Context, machine, session, clientMsgID string, epoch int64, textHash, configHash []byte) error {
+	return d.recordTurnInput(ctx, machine, session, clientMsgID, epoch, textHash, configHash, true)
+}
+
+func (d *DB) recordTurnInput(ctx context.Context, machine, session, clientMsgID string, epoch int64, textHash, configHash []byte, system bool) error {
 	if machine == "" || session == "" || clientMsgID == "" || epoch <= 0 {
 		return nil // first starts and unlogged callers are outside this ledger
 	}
@@ -117,10 +129,23 @@ func (d *DB) RecordOwnerTurnInput(ctx context.Context, machine, session, clientM
 		err = tx.QueryRow(ctx, `SELECT owner_generation FROM conversation_turn_executions
 		 WHERE logical_machine=$1 AND logical_session=$2 AND client_msg_id=$3`, machine, session, clientMsgID).Scan(&previousGeneration)
 		if err == nil {
-			return nil // a delayed retry of an older message never supersedes a newer owner turn
+			return nil // a delayed retry of an older message never supersedes a newer turn
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		if system {
+			var activeOwner bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(
+			  SELECT 1 FROM conversation_turn_executions
+			  WHERE logical_machine=$1 AND logical_session=$2
+			    AND client_msg_id NOT LIKE 'sys-turn:%'
+			    AND state IN ('pending','running','recoverable','resuming'))`, machine, session).Scan(&activeOwner); err != nil {
+				return err
+			}
+			if activeOwner {
+				return nil // never let a background/system delivery cancel an unfinished owner turn
+			}
 		}
 		var generation, stopGeneration int64
 		var latest string
@@ -169,6 +194,16 @@ func (d *DB) RecordOwnerTurnInput(ctx context.Context, machine, session, clientM
 			machine, session, clientMsgID, epoch, segmentID, segmentMachine, segmentSession, generation, textHash, stopGeneration, inputSeq, configHash)
 		return err
 	})
+}
+
+// TurnExecutionExists reports whether one durable owner-turn row was recorded.
+func (d *DB) TurnExecutionExists(ctx context.Context, machine, session, clientMsgID string) (bool, error) {
+	var ok bool
+	err := d.pool.QueryRow(ctx, `SELECT EXISTS(
+	  SELECT 1 FROM conversation_turn_executions
+	  WHERE logical_machine=$1 AND logical_session=$2 AND client_msg_id=$3)`,
+		machine, session, clientMsgID).Scan(&ok)
+	return ok, err
 }
 
 // RecordTurnStop invalidates every unfinished continuation before the manager

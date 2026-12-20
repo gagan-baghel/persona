@@ -12,7 +12,7 @@ vi.mock("../../lib/store", async (original) => ({
   ...(await original<typeof import("../../lib/store")>()),
   useLarkOn: () => false,
 }));
-vi.mock("../../views/chat/ChatView", () => ({
+vi.mock("../../views/shell/chat/ChatView", () => ({
   ChatView: ({ mid, sid }: { mid: string; sid: string }) => <div data-testid="embedded-coding-chat">{mid}/{sid}</div>,
 }));
 await import("./Messages");

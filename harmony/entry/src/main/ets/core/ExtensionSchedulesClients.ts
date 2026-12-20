@@ -275,3 +275,16 @@ export function presentExtensionClientSupport(
     hasContent: !!badgeText || !!unsupportedNotice
   };
 }
+
+const UNSUPPORTED_CLIENT_CODE_REGEX: RegExp = /(^|[^a-z0-9_])unsupported_client([^a-z0-9_]|$)/;
+const UNSUPPORTED_CLIENT_MSG_REGEX: RegExp = /(^|[^a-z])unsupported client([^a-z]|$)/;
+
+/** Classifies Hub HTTP 404 `unsupported_client` page-open responses for dedicated guidance. */
+export function isUnsupportedExtensionClientError(status: number, codeOrMessage: string): boolean {
+  if (status !== 404) return false;
+  const lower = (codeOrMessage || '').trim().toLowerCase();
+  if (!lower) return false;
+  return lower === 'unsupported_client' ||
+    UNSUPPORTED_CLIENT_CODE_REGEX.test(lower) ||
+    UNSUPPORTED_CLIENT_MSG_REGEX.test(lower);
+}

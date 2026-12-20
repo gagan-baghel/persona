@@ -27,7 +27,7 @@ func (s *Service) trackLaunchers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !d.ExternalInventory {
-		ctx = context.WithValue(ctx, models.PickerDiscoveryDeadline{}, time.Now().Add(models.LauncherSyncTimeout+time.Second))
+		ctx = context.WithValue(ctx, models.PickerDiscoveryDeadline{}, time.Now().Add(models.LauncherSyncTimeout+models.PickerSlack()))
 	}
 	all, list, _, err := s.models().AssistantPickerLaunchers(ctx, d, false, s.requestLang(r))
 	if err != nil {

@@ -6,3 +6,4 @@ playwright-report/
 /public/pake/client.wasm
 /public/pake/wasm_exec.js
 /public/pake/THIRD_PARTY_NOTICES.txt
+/public/pake/.pake-build-stamp.json

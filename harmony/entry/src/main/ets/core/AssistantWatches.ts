@@ -16,6 +16,7 @@ export interface HarmonyAssistantWatch {
   readonly source: string;
   readonly source_label: string;
   readonly source_detail: string;
+  readonly kinds: string[];
   readonly senders: string[];
   readonly keywords: string[];
   readonly mentions: string[];
@@ -133,6 +134,7 @@ export function parseAssistantWatch(raw: Object | undefined | null): HarmonyAssi
     source: cleanText(rec['source']),
     source_label: cleanText(rec['source_label']),
     source_detail: cleanText(rec['source_detail']),
+    kinds: cleanStringList(rec['kinds']),
     senders: cleanStringList(rec['senders']),
     keywords: cleanStringList(rec['keywords']),
     mentions: cleanStringList(rec['mentions']),
@@ -213,6 +215,7 @@ export function withWatchStatus(
     source: watch.source,
     source_label: watch.source_label,
     source_detail: watch.source_detail,
+    kinds: watch.kinds.slice(),
     senders: watch.senders.slice(),
     keywords: watch.keywords.slice(),
     mentions: watch.mentions.slice(),
@@ -304,6 +307,9 @@ export function formatWatchMatchLine(watch: HarmonyAssistantWatch, translate: Ha
   const parts: string[] = [];
   const source = formatWatchSourceLabel(watch, translate);
   if (source) parts.push(source);
+  if (watch.kinds.length > 0) {
+    parts.push(translate('assistant_watches_match_kinds').replace('{value}', watch.kinds.join(', ')));
+  }
   if (watch.senders.length > 0) {
     parts.push(translate('assistant_watches_match_from').replace('{value}', watch.senders.join(', ')));
   }

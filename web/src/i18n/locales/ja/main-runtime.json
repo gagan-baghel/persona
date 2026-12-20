@@ -10,5 +10,8 @@
   "last_location": "前回の実行場所：{location}",
   "interactive": "{harness}（対話型）",
   "print": "{harness}（印刷モード）",
-  "print_note": "対話型 Claude Code が起動しませんでした：{reason}"
+  "print_note": "対話型 Claude Code が起動しませんでした：{reason}",
+  "direction_starting": "方向 · 起動中…",
+  "direction_state": "方向 · {state}",
+  "ready": "準備完了"
 }

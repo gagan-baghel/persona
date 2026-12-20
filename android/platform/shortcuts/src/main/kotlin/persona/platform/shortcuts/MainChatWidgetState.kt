@@ -315,12 +315,14 @@ object MainChatWidgetState {
     ): TrayNeedsYou {
         val conversation = mainKey.sessionId
         val owner = mainSession?.manager ?: manager.shown
-        val requests = trayRequests(mainKey, interactions, sessions, conversationTaskKeys(tray.todos, mainKey), owner, manager.defaultId)
+        val requests = trayRequests(mainKey, interactions, sessions, conversationTaskKeys(tray.todos, mainKey), owner,
+            manager.defaultId, includeSessionlessOwnerCards = true)
         val feed = tray.feeds[conversation].orEmpty().filterNot { it.id in tray.later }
         val entries = assistantEntries(conversation, conversation, tray.todos, sessions, requests, tray.plans, feed, now,
             tray.restored, tray.hierarchy)
         val inbox = tray.inboxDrafts.filter { (it.manager ?: manager.defaultId) == owner }
-        return trayNeedsYou(conversation, entries, requests, inbox, groupByOrigin = true)
+        return trayNeedsYou(conversation, entries, requests, inbox, groupByOrigin = true,
+            includeSessionlessOwnerCards = true)
     }
 
     /** The widget's banner for the tray's first [row]: its words and where a tap takes the user. */

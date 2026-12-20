@@ -445,6 +445,64 @@ sys.exit(2)
             self.assertIn(option + ' needs a value', result.stderr)
             self.assertFalse((self.state / 'web/index.html').exists())
 
+    def test_web_script_defaults_to_release_and_accepts_fast_flag_or_environment(self):
+        executable(self.commands / 'npm', '''#!/bin/sh
+if [ "$1" = run ]; then mkdir -p dist && echo "$2" > dist/index.html; fi
+''')
+        for args, script, expected in [((), '', 'build'), (('--fast-web',), 'build', 'build:development'),
+                                       ((), 'build:development', 'build:development')]:
+            with self.subTest(args=args, script=script):
+                self.env['PERSONA_DEPLOY_WEB_SCRIPT'] = script
+                self.run_script('scripts/deploy/deploy.sh', 'web', *args)
+                self.assertEqual((self.state / 'web/index.html').read_text().strip(), expected)
+
+    def test_builds_overlap_and_either_failure_blocks_all_installs(self):
+        # Both tools must reach the first compilation before either proceeds. The two FIFOs
+        # carry one ready signal each, with a timeout so accidental serialization fails promptly.
+        for name in ('go-ready', 'web-ready'):
+            os.mkfifo(self.local / name)
+        pipes = '''exec 3<>"$HOME/go-ready" 4<>"$HOME/web-ready"
+'''
+        executable(self.commands / 'go', '''#!/usr/bin/env bash
+if [ "$1" = generate ]; then exit 0; fi
+if [[ "$*" == *"bin/personad-linux-amd64 "* ]]; then
+''' + pipes + '''
+  echo ready >&3
+  read -r -t 5 <&4 || exit 99
+  touch "$HOME/go-ran"
+  if [ "$FAIL" = go ]; then echo "Go diagnostic" >&2; exit 7; fi
+fi
+if [ "$FAIL" = hub ] && [[ "$*" == *"./cmd/persona-hub" ]]; then echo "Hub diagnostic" >&2; exit 8; fi
+exit 0
+''')
+        executable(self.commands / 'npm', '''#!/usr/bin/env bash
+if [ "$1" = ci ]; then exit 0; fi
+''' + pipes + '''
+echo ready >&4
+read -r -t 5 <&3 || exit 99
+echo "$*" > "$HOME/web-ran"
+if [ "$FAIL" = web ]; then echo "Web diagnostic"; exit 9; fi
+exit 0
+''')
+        # With the lock held and platform known, no SSH (even preflight) is needed before the builds pass.
+        config = Path(self.env['PERSONA_CONFIG'])
+        data = json.loads(config.read_text())
+        data['machines'][0]['arch'] = 'amd64'
+        config.write_text(json.dumps(data))
+        executable(self.commands / 'ssh', '#!/bin/sh\ntouch "$HOME/contacted"\nexit 1\n')
+        for failure, status in [('go', 7), ('web', 9), ('hub', 8)]:
+            with self.subTest(failure=failure):
+                result = subprocess.run([host_bash.bash(), str(self.repo / 'scripts/deploy/deploy.sh'),
+                                         '--fast-web', 'node-fixture', 'hub-fixture'],
+                                        env=dict(self.env, FAIL=failure, PERSONA_OPERATION_DEPLOY_LOCKED='1'),
+                                        capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertIn(failure.capitalize() + ' diagnostic', result.stderr)
+                self.assertFalse((self.local / 'contacted').exists())
+                self.assertEqual((self.local / 'web-ran').read_text().strip(), 'run build:development')
+                (self.local / 'web-ran').unlink()
+                (self.local / 'go-ran').unlink()
+
     def test_web_only_deploy_keeps_the_selected_remote_profile(self):
         self.run_script('scripts/deploy/deploy.sh', 'web')
         self.assertEqual((self.state / 'web/index.html').read_text(), 'Persona fixture web')

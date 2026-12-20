@@ -23,6 +23,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -53,8 +54,8 @@ const dialTimeout = 8 * time.Second
 
 // Error codes of the bus's own refusals (rpc.Error.Code).
 const (
-	CodeWrongIdentity   = "wrong_identity"   // the handshake names another identity than the token's: the hub hangs up
-	CodeStaleConnection = "stale_connection" // no handshake on this connection yet, or a newer one replaced it
+	CodeWrongIdentity   = "wrong_identity"            // the handshake names another identity than the token's: the hub hangs up
+	CodeStaleConnection = buswire.CodeStaleConnection // no handshake on this connection yet, or a newer one replaced it
 	// Only this explicit 401 code signals revocation.
 	CodeTokenRevoked = "token_revoked"
 	// CodeStoreUnavailable is the code of the hub's 503 when it cannot look tokens up (its database): try again.
@@ -346,6 +347,10 @@ func DialAt(ctx context.Context, hub, token string, client *http.Client, path, q
 }
 
 func upgrade(ctx context.Context, hub, token string, client *http.Client, path, query string, mode websocket.CompressionMode, relay bool) (*websocket.Conn, error) {
+	return upgradeWithInstance(ctx, hub, token, client, path, query, mode, relay, "")
+}
+
+func upgradeWithInstance(ctx context.Context, hub, token string, client *http.Client, path, query string, mode websocket.CompressionMode, relay bool, instanceTag string) (*websocket.Conn, error) {
 	target, err := hubURL(hub, path)
 	if err != nil {
 		return nil, err
@@ -363,9 +368,13 @@ func upgrade(ctx context.Context, hub, token string, client *http.Client, path, 
 	hc := *cmp.Or(client, http.DefaultClient)
 	transport := &frameTransport{RoundTripper: cmp.Or(hc.Transport, http.DefaultTransport)}
 	hc.Transport = transport
+	hdr := http.Header{"Authorization": {"Bearer " + token}}
+	if tag := SanitizeInstanceTag(instanceTag); tag != "" {
+		hdr.Set(HeaderBusInstance, tag)
+	}
 	ws, resp, err := websocket.Dial(ctx, target.String(), &websocket.DialOptions{
 		HTTPClient:      &hc,
-		HTTPHeader:      http.Header{"Authorization": {"Bearer " + token}},
+		HTTPHeader:      hdr,
 		CompressionMode: mode,
 	})
 	if err == nil || resp == nil {

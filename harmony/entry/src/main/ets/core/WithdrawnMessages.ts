@@ -130,6 +130,145 @@ export function filterWithdrawnItems(items: readonly TranscriptItem[]): Transcri
   return items.filter((item: TranscriptItem): boolean => !isWithdrawnItem(item));
 }
 
+/**
+ * Extracts Codex external queue withdrawal IDs from `session.withdrawn_queued_ids` (#32591).
+ * Safety invariant: these IDs settle optimistic pending/outbox bubbles and send receipts ONLY;
+ * they NEVER hide authoritative transcript items and NEVER trigger composer draft restoration.
+ */
+export function extractWithdrawnQueuedIds(sessionData: Record<string, Object> | undefined | null): string[] {
+  if (!sessionData || typeof sessionData !== 'object' || Array.isArray(sessionData)) return [];
+  const raw = sessionData['withdrawn_queued_ids'];
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (let i = 0; i < raw.length; i++) {
+    const entry = raw[i];
+    if (typeof entry !== 'string') continue;
+    const clean = entry.trim();
+    if (!clean) continue;
+    const lower = clean.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(clean);
+  }
+  return out;
+}
+
+/** Lower-cased Set of `withdrawn_queued_ids` for case-insensitive matching. */
+export function withdrawnQueuedIdSet(sessionData: Record<string, Object> | undefined | null): Set<string> {
+  const out = new Set<string>();
+  const ids = extractWithdrawnQueuedIds(sessionData);
+  for (let i = 0; i < ids.length; i++) {
+    out.add(ids[i].toLowerCase());
+  }
+  return out;
+}
+
+/**
+ * Preserves prior `withdrawn_queued_ids` when a partial session update omits `withdrawn_queued_ids`
+ * (mirroring Apple `Session` summary merge in #32591).
+ */
+export function mergeWithdrawnQueuedIdsIntoSummary(
+  prevData: Record<string, Object> | undefined | null,
+  nextData: Record<string, Object> | undefined | null
+): string[] | undefined {
+  const hasArray = !!nextData && typeof nextData === 'object' && !Array.isArray(nextData) &&
+    Object.keys(nextData).includes('withdrawn_queued_ids') &&
+    Array.isArray(nextData['withdrawn_queued_ids']);
+  if (hasArray) {
+    const nextIds = extractWithdrawnQueuedIds(nextData);
+    return nextIds.length > 0 ? nextIds : undefined;
+  }
+  const prevIds = extractWithdrawnQueuedIds(prevData);
+  return prevIds.length > 0 ? prevIds : undefined;
+}
+
+export interface PendingLocalFollowUpRef {
+  readonly id: string;
+  readonly text: string;
+}
+
+interface WireQueueMatchEntry {
+  readonly id: string;
+  readonly text: string;
+  consumed: boolean;
+}
+
+/**
+ * Counts local follow-ups that have not yet appeared among the session's own confirmed
+ * wire-projected queued entries (#34621). Uses true 1-to-1 wire-entry consumption:
+ * exact normalized ID matches reserve their entry first, then text fallback only consumes
+ * remaining entries that do not carry a conflicting ID.
+ */
+export function countUnmatchedPendingFollowUps(
+  pendingLocal: readonly PendingLocalFollowUpRef[],
+  sessionData: Record<string, Object> | undefined | null
+): number {
+  if (!pendingLocal.length) return 0;
+  const rawQueued = sessionData && Array.isArray(sessionData['queued']) ? (sessionData['queued'] as Object[]) : [];
+  const relayedRaw = sessionData && typeof sessionData['queued_relayed'] === 'number' && Number.isFinite(sessionData['queued_relayed'] as number)
+    ? Math.max(0, Math.floor(sessionData['queued_relayed'] as number))
+    : 0;
+  const unconfirmedIdx = new Set<number>();
+  if (sessionData && Array.isArray(sessionData['queued_unconfirmed'])) {
+    const rawUnc = sessionData['queued_unconfirmed'] as Object[];
+    for (let i = 0; i < rawUnc.length; i++) {
+      const idx = rawUnc[i];
+      if (typeof idx === 'number' && Number.isInteger(idx) && idx >= 0) unconfirmedIdx.add(idx);
+    }
+  }
+  const ownWireLimit = Math.max(0, rawQueued.length - relayedRaw);
+  const wireEntries: WireQueueMatchEntry[] = [];
+  for (let i = 0; i < ownWireLimit; i++) {
+    if (unconfirmedIdx.has(i)) continue;
+    const item = rawQueued[i];
+    if (typeof item === 'string') {
+      const text = item.trim();
+      if (text) wireEntries.push({ id: '', text, consumed: false });
+    } else if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const rec = item as Record<string, Object>;
+      const idRaw = typeof rec['id'] === 'string'
+        ? (rec['id'] as string)
+        : (typeof rec['operation_id'] === 'string' ? (rec['operation_id'] as string) : '');
+      const id = idRaw.trim().toLowerCase();
+      const text = typeof rec['text'] === 'string' ? (rec['text'] as string).trim() : '';
+      if (id || text) wireEntries.push({ id, text, consumed: false });
+    }
+  }
+  const matched: boolean[] = new Array<boolean>(pendingLocal.length).fill(false);
+  // Pass 1: exact normalized ID matches (each wire entry consumed at most once).
+  for (let i = 0; i < pendingLocal.length; i++) {
+    const id = (pendingLocal[i].id || '').trim().toLowerCase();
+    if (!id) continue;
+    for (let w = 0; w < wireEntries.length; w++) {
+      if (!wireEntries[w].consumed && wireEntries[w].id && wireEntries[w].id === id) {
+        wireEntries[w].consumed = true;
+        matched[i] = true;
+        break;
+      }
+    }
+  }
+  // Pass 2: text fallback on remaining unmatched entries (never consume conflicting IDs).
+  let unmatched = 0;
+  for (let i = 0; i < pendingLocal.length; i++) {
+    if (matched[i]) continue;
+    const id = (pendingLocal[i].id || '').trim().toLowerCase();
+    const text = (pendingLocal[i].text || '').trim();
+    if (text) {
+      for (let w = 0; w < wireEntries.length; w++) {
+        const entry = wireEntries[w];
+        if (!entry.consumed && entry.text === text && (!entry.id || !id || entry.id === id)) {
+          entry.consumed = true;
+          matched[i] = true;
+          break;
+        }
+      }
+    }
+    if (!matched[i]) unmatched++;
+  }
+  return unmatched;
+}
+
 /** Collects `client_msg_id` values carried by withdrawn user items (for outbox/feedback settling). */
 export function withdrawnClientMsgIds(items: readonly TranscriptItem[]): string[] {
   const seen = new Set<string>();

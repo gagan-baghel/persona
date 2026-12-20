@@ -195,6 +195,11 @@ export function isRecoveryBlocked(upgrade?: HubUpgradeStatus): boolean {
   return upgrade?.attempt?.phase === "recovery_blocked";
 }
 
+/** Whether upgrade checks report that the initiating client itself will become incompatible after upgrading. */
+export function hasInitiatingClientIncompatibility(upgrade?: HubUpgradeStatus): boolean {
+  return (upgrade?.checks ?? []).some((check) => check.affected?.includes("initiating_client"));
+}
+
 /** Checks that block installing the selected candidate. */
 export function blockingUpgradeChecks(upgrade?: HubUpgradeStatus): HubUpgradeCheck[] {
   return (upgrade?.checks ?? []).filter((check) => check.severity === "blocking");
@@ -684,6 +689,7 @@ export function ClientCompatConfirmDialog({
   onRefresh: () => void;
   onConfirm: () => void;
 }) {
+  const selfLockout = hasInitiatingClientIncompatibility(upgrade);
   return (
     <Dialog
       open={open}
@@ -708,6 +714,23 @@ export function ClientCompatConfirmDialog({
       }
     >
       <div data-upgrade-client-confirm="" className="space-y-3">
+        {selfLockout && (
+          <div
+            role="alert"
+            data-upgrade-self-lockout=""
+            className="flex items-start gap-2.5 rounded-control bg-danger-wash px-3 py-2.5 text-ink"
+          >
+            <Icon name="shieldAlert" size={15} className="mt-0.5 shrink-0 text-red" />
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-meta font-semibold leading-snug break-words text-red">
+                {t("settings-hubsettings.upgrade_confirm_self_lockout_title")}
+              </p>
+              <p className="text-label leading-relaxed break-words text-ink">
+                {t("settings-hubsettings.upgrade_confirm_self_lockout_body")}
+              </p>
+            </div>
+          </div>
+        )}
         <div className="flex items-start gap-2.5 rounded-control bg-orange-tint px-3 py-2.5">
           <Icon name="warning" size={15} className="mt-0.5 shrink-0 text-orange" />
           <p className="min-w-0 flex-1 text-label leading-relaxed break-words text-ink-2">

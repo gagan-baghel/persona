@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -293,6 +294,17 @@ func turnPREventsRouteOn(t *testing.T, s *Service) {
 	setSettings(t, s, func(v *Settings) { on := true; v.PREventsRouteToAgent = &on })
 }
 
+// prWorker is a PR task's Agent: a Claude worker on box in /code/app, idle, or stopped for the cause given.
+func prWorker(id string, stopped ...proto.StopCause) proto.Session {
+	c := proto.Session{SessionID: id, MachineID: "box", Cwd: "/code/app", Agent: "claude", Title: "worker",
+		Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now()}
+	for _, cause := range stopped {
+		c.Status, c.State, c.ReadOnlyReason = proto.StatusOffline, proto.StateOffline, "stopped"
+		c.Capabilities = &proto.SessionCapabilities{Read: true, Terminal: true, StopCause: cause}
+	}
+	return c
+}
+
 func newBoundPRTask(t *testing.T, st Store, agentSession proto.Session) (*Service, *fakeHub, Todo) {
 	t.Helper()
 	s, f := newQuietServiceOn(t, st)
@@ -441,7 +453,7 @@ func sendPendingPRConflicts(t testing.TB, s *Service) {
 	clear(b.batch)
 	for id, g := range b.pending {
 		g.batchTo, g.batchUntil = "", time.Time{}
-		g.At = time.Now().Add(-2 * time.Hour)
+		g.At, g.hold = time.Now().Add(-2*time.Hour), superviseSignal{}.hold // past any put-back's hold too
 		b.pending[id] = g
 	}
 	b.last = time.Time{}
@@ -614,4 +626,24 @@ func todoRepositoriesOf(t *testing.T, s *Service, id string) repository.TaskSet 
 		t.Fatalf("%d %s", w.Code, w.Body)
 	}
 	return set
+}
+
+// linkPRs links the PRs to task id in role (delivery or reference).
+func linkPRs(t *testing.T, store *repositorystore.Store, id, role string, urls ...string) {
+	var links []repository.LinkInput
+	for _, u := range urls {
+		links = append(links, repository.LinkInput{URL: u, Role: role})
+	}
+	if _, _, err := store.ImportTodoRepositoryLinkDetails(t.Context(), id, links, "explicit"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// waitOnPR puts task id's Agent in its own wait on pr, from since.
+func waitOnPR(s *Service, id, pr string, since time.Time) {
+	s.todos.mu.Lock()
+	defer s.todos.mu.Unlock()
+	w := s.todos.todos[id]
+	w.Phase, w.runtimeAt = assistantwire.TaskPhaseWaiting, since
+	w.WaitState = &assistantwire.TaskWaitState{WaitingOn: assistantwire.WaitExternal, Target: assistantwire.TaskWaitTarget{Kind: "pr", Ref: pr}}
 }

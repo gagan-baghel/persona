@@ -6,6 +6,7 @@ import { useSyncExternalStore } from "react";
 import { t } from "../i18n";
 import { agentTarget, conversationTarget, resolveHandOff, storedConversationPath, type ResolvedHandOff } from "./handoff-memory";
 import type { InboxHandoffConversation, InboxHandoffOffers } from "./inbox-offers-wire";
+import type { OutboxImage } from "./outbox";
 
 /** One one-tap ask: the chip's words and what goes after the item. */
 export interface HandOffPreset {
@@ -118,6 +119,8 @@ export interface HandOffJob<I = unknown> {
   preset?: string;
   /** Typed into the bar's field: Undo puts the words back there. */
   typed: boolean;
+  /** Attached images sent with a typed hand-off. */
+  images?: OutboxImage[];
   /** The dialog's explicit choice to file the item after delivery. */
   markDone?: boolean;
   phase: HandOffPhase;
@@ -155,8 +158,8 @@ export class HandOffQueue<I = unknown> {
   private listeners = new Set<() => void>();
   private next = 0;
   private deps: HandOffQueueDeps<I>;
-  /** Undo of a typed ask: where its words go back to (the bar's field of that item). */
-  restore: (key: string, text: string) => void = () => {};
+  /** Undo of a typed ask: where its words (and any staged images) go back to (the bar's field of that item). */
+  restore: (key: string, text: string, id: number) => void = () => {};
 
   constructor(deps: HandOffQueueDeps<I>) {
     this.deps = deps;
@@ -189,12 +192,15 @@ export class HandOffQueue<I = unknown> {
     return id;
   }
 
-  /** Takes a waiting hand-off back: nothing went. A typed ask's words go back to its field. */
+  /** Takes a waiting hand-off back: nothing went. A typed ask's words go back to its field before subscribers drop it. */
   undo(id: number): HandOffJob<I> | undefined {
     const job = this.jobs.find((j) => j.id === id);
     if (!job || job.phase !== "queued") return undefined;
-    this.drop(id);
-    if (job.typed) this.restore(job.key, job.ask);
+    try {
+      if (job.typed) this.restore(job.key, job.ask, id);
+    } finally {
+      this.drop(id);
+    }
     return job;
   }
 

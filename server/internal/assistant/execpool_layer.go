@@ -236,7 +236,7 @@ func (s *Service) withPoolLimit(ctx context.Context, lim admissionLimits, poolID
 	if !ok || capVal <= 0 {
 		return lim
 	}
-	lim.groups = append(slices.Clone(lim.groups), admissionline.PoolGroupCap(name, launchers, machines, scoped, capVal))
+	lim.Groups = append(slices.Clone(lim.Groups), admissionline.PoolGroupCap(name, launchers, machines, scoped, capVal))
 	return lim
 }
 

@@ -20,6 +20,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -556,7 +557,7 @@ func (n *Node) excludePluginWorktreeInstructions(s map[string]any, cwd, configDi
 			paths = append(paths, filepath.Join(parent, "CLAUDE.md"), filepath.Join(parent, "CLAUDE.local.md"))
 		}
 	}
-	s["claudeMdExcludes"] = mergeUniqueStrings(claudeMdExcludes(s), paths)
+	s["claudeMdExcludes"] = runtimeextras.MergeUniqueStrings(claudeMdExcludes(s), paths)
 }
 
 func claudeMdExcludes(s map[string]any) []string {
@@ -674,7 +675,7 @@ func (n *Node) mergeLauncherStartSettings(launcher, own, ours, cwd, worktreeCwd 
 	}
 	settings := mergeClaudeSettings(theirs, mine)
 	if worktreeCwd != "" {
-		settings["claudeMdExcludes"] = mergeUniqueStrings(claudeMdExcludes(theirs), claudeMdExcludes(mine))
+		settings["claudeMdExcludes"] = runtimeextras.MergeUniqueStrings(claudeMdExcludes(theirs), claudeMdExcludes(mine))
 	}
 	return n.writeClaudeStartSettings(launcher+"-"+filepath.Base(ours), settings, worktreeCwd, "")
 }

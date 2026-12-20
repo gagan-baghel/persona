@@ -114,7 +114,10 @@ export struct HandoffActions {
       const path = todoHandoffPath(this.todo);
       if (this.receipt?.deliveryStatus === 'unknown' || this.receipt?.deliveryStatus === 'pending') {
         const receiptId = this.receipt.id;
-        const records = await this.model.repo().call(path + 's', 'GET', {}, '', valid);
+        // todoHandoffPath already returns the plural /tasks/{id}/handoffs twin (and the legacy
+        // singular /todos/{id}/handoff is handled by the repository fallback); appending 's' here
+        // produced /handoffss and broke pending/unknown receipt refresh (#34278 W1b).
+        const records = await this.model.repo().call(path, 'GET', {}, '', valid);
         if (valid()) {
           const updated = findTodoHandoff(records as Object as JsonObject, receiptId);
           if (updated) this.receipt = updated;

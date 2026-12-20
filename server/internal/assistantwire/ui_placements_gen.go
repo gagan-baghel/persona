@@ -295,15 +295,16 @@ const (
 	UIPlacementOpSetIndent           UIPlacementOpOp = "set_indent"
 	UIPlacementOpClearOverride       UIPlacementOpOp = "clear_override"
 	UIPlacementOpAdoptRecommendation UIPlacementOpOp = "adopt_recommendation"
+	UIPlacementOpUndoGroupedAdoption UIPlacementOpOp = "undo_grouped_adoption"
 )
 
 // UIPlacementOpOps are the ops of UIPlacementOp, in order.
-var UIPlacementOpOps = []UIPlacementOpOp{UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation}
+var UIPlacementOpOps = []UIPlacementOpOp{UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation, UIPlacementOpUndoGroupedAdoption}
 
 // Valid reports whether v is one of UIPlacementOpOps.
 func (v UIPlacementOpOp) Valid() bool {
 	switch v {
-	case UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation:
+	case UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation, UIPlacementOpUndoGroupedAdoption:
 		return true
 	}
 	return false
@@ -376,9 +377,22 @@ type UIPlacementPatch struct {
 	Operations []UIPlacementOp     `json:"operations"`
 }
 
+// UIPlacementProtectedUndo: the one protected undo currently available for this owner's latest grouped recommendation
+// adoption. It is emitted only while the layout revision still equals the adoption commit revision, so it doubles as
+// the availability flag. The large previous image stays server-side and is never projected. Older clients ignore the
+// member.
+type UIPlacementProtectedUndo struct {
+	// The committed revision of the grouped adoption the undo restores; the undo operation must carry this same
+	// revision.
+	Revision UIPlacementRevision `json:"revision"`
+	// Scopes the grouped batch changed; the undo broadcast invalidates them.
+	Scopes []UIPlacementScope `json:"scopes,omitempty"`
+}
+
 // UIPlacementReceipt: the owner's canonical layout and new revision after the whole batch commits.
 type UIPlacementReceipt struct {
-	Layout UIPlacementLayout `json:"layout"`
+	Layout        UIPlacementLayout         `json:"layout"`
+	ProtectedUndo *UIPlacementProtectedUndo `json:"protected_undo,omitempty"`
 }
 
 // UIPlacementRejectCode is a closed set of values.
@@ -436,6 +450,7 @@ var uiPlacementsDefs = map[string]func() any{
 	"UIPlacementConfirmation":   func() any { return new(UIPlacementConfirmation) },
 	"UIPlacementOp":             func() any { return new(UIPlacementOp) },
 	"UIPlacementPatch":          func() any { return new(UIPlacementPatch) },
+	"UIPlacementProtectedUndo":  func() any { return new(UIPlacementProtectedUndo) },
 	"UIPlacementReceipt":        func() any { return new(UIPlacementReceipt) },
 	"UIPlacementRejection":      func() any { return new(UIPlacementRejection) },
 	"UIPlacementInvalidation":   func() any { return new(UIPlacementInvalidation) },

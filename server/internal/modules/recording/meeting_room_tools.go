@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
-	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -91,8 +89,8 @@ func meetingRoomTools() []proto.Tool {
 	return out
 }
 
-// meetingLinesRunes is how much meeting_lines gives at most, the newest kept.
-const meetingLinesRunes = 12000
+// meetingLinesRunes is how much meeting_lines gives at most, the newest kept. The limit has one home in livealgo.
+const meetingLinesRunes = livealgo.MeetingLinesRunes
 
 // roomToolCall runs a room's call of tool name for recording.
 func (s *Recordings) roomToolCall(ctx context.Context, recording, name string, args json.RawMessage) proto.ToolResult {
@@ -155,28 +153,12 @@ func (s *Recordings) roomToolCall(ctx context.Context, recording, name string, a
 
 // meetingLinesText is recording r's live lines said between from and to (seconds; nil: open) as "[m:ss · HH:MM]
 // text", the offset from the start and then the clock time a batch gives the line in loc (writers.LiveClock, what a
-// highlight's said_at copies), at most meetingLinesRunes, the newest kept.
+// highlight's said_at copies), at most meetingLinesRunes, the newest kept. The selection and rendering rule is
+// livealgo.MeetingLinesText; the wall-clock callback stays here so the host's writers.LiveClock is reused.
 func meetingLinesText(r recordingwire.Recording, segs []recordingwire.LiveSegment, from, to *float64, loc *time.Location) string {
-	var lines []string
-	runes := 0
-	for i := len(segs) - 1; i >= 0; i-- {
-		sg := segs[i]
-		if sg.Text == "" || from != nil && sg.End < *from || to != nil && sg.Start > *to {
-			continue
-		}
-		line := fmt.Sprintf("[%s · %s] %s", meetingClock(sg.Start), writers.LiveClock(r, sg.Start, loc), oneLine(sg.Text))
-		n := utf8.RuneCountInString(line) + 1
-		if runes+n > meetingLinesRunes {
-			break
-		}
-		runes += n
-		lines = append(lines, line)
-	}
-	if len(lines) == 0 {
-		return "(nothing said in that time)"
-	}
-	slices.Reverse(lines)
-	return strings.Join(lines, "\n")
+	return livealgo.MeetingLinesText(toLiveSegments(segs), from, to, func(sec float64) string {
+		return writers.LiveClock(r, sec, loc)
+	})
 }
 
 // roomState is what the manager holds in memory for the rooms: the asks waiting for a room to come up (woken when it

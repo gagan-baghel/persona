@@ -184,6 +184,7 @@ type Component struct {
 	gatewayModels      gatewayModelRefreshes
 	purposeHealth      PurposeHealthBook
 	terminalCooldown   terminalCooldownBook
+	canary             modelCanaryBook
 	ratePace           channelpace.Coordinator
 	terminalCfgMu      sync.Mutex
 	terminalCfgAt      time.Time
@@ -192,6 +193,7 @@ type Component struct {
 	refPrices          referencePrices
 	tierRank           tierRanker
 	quotaRouting       quotaRoutingState // the quota routing setting as last read and the quality holds (quota_routing.go)
+	agyRunCooling      agyRunCooldowns   // Antigravity accounts a model.run found out of quota (agy_run_rotation.go)
 	// cursorPushMu sends one Cursor CLI history switch to the computers at a time (discovered_cursor_history.go).
 	cursorPushMu sync.Mutex
 }

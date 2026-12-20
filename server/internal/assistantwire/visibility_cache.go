@@ -19,7 +19,7 @@ type DiscoverFlight struct {
 	Err  error
 }
 
-// VisibilityCache is the node's discovery state shape. Cache behavior lives in internal/node/mcpcatalog; this contract
+// VisibilityCache is the node's discovery state shape. Cache behavior lives in internal/node/localext; this contract
 // only shares the fields the transport adapter locks and mutates.
 type VisibilityCache[K comparable, S any] struct {
 	Mu        sync.Mutex

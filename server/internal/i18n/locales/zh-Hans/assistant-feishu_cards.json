@@ -74,6 +74,7 @@
   "unknown_action": "看不懂这个操作",
   "press_not_sent": "这次操作没交上去：{error}\n直接再按一次卡片就行。",
   "working_on_it": "正在处理…",
+  "view_action_sent": "已发送，助手继续处理。",
   "no_such_machine": "没有这台电脑。",
   "cannot_start": "开不了：{error}",
   "started": "已开始",

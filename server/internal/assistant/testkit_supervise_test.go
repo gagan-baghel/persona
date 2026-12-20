@@ -2061,7 +2061,6 @@ func heldSuperviseTimings() superviseTimings {
 func superviseTimed(t testing.TB, s *Service, times superviseTimings) {
 	t.Helper()
 	s.superviseTimes = times
-	trackTestTimers(t, s)
 	t.Cleanup(s.stopSuperviseTimers)
 }
 
@@ -2296,6 +2295,10 @@ func wakeRound(s *Service, gs ...superviseSignal) {
 		// These fixtures bypass signal, so establish the durable outbox entry that sendDigest requires before delivery.
 		s.updateSupervisePending(func(pending map[string]superviseSignal) { pending[g.id()] = g })
 	}
+	for id, g := range b.pending {
+		g.hold = superviseSignal{}.hold // the round is due: past any put-back's hold too
+		b.pending[id] = g
+	}
 	b.last = time.Time{}
 	b.mu.Unlock()
 	s.sendDigest(context.Background())
@@ -2440,4 +2443,19 @@ func requireSupervisionOK(t testing.TB, err error) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+// keptVisible: a silent supervision_finish on a promoted turn got the visible downgraded no-op (#35468), never a silent receipt.
+func keptVisible(raw string, err error) bool {
+	return err == nil && strings.Contains(raw, `"downgraded":true`) && strings.Contains(raw, `"visibility":"user"`) && !strings.Contains(raw, `"visibility":"silent"`)
+}
+
+func installStaleTestTodo(s *Service, task Todo) {
+	s.todos.mu.Lock()
+	defer s.todos.mu.Unlock()
+	if s.todos.todos == nil {
+		s.todos.todos = map[string]*Todo{}
+	}
+	s.todos.todos[task.ID] = &task
+	s.todos.loaded = true
 }

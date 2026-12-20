@@ -230,7 +230,8 @@ func updateStatus(data, source string, f func(*sourceStatus)) error {
 	historyStatusMu.Lock()
 	defer historyStatusMu.Unlock()
 	all := map[string]sourceStatus{}
-	if _, err := readJSONFile(historyStatusPath(data), &all); err != nil {
+	raw, _, err := readJSONFileRaw(historyStatusPath(data), &all)
+	if err != nil {
 		return err
 	}
 	if all == nil {
@@ -239,7 +240,8 @@ func updateStatus(data, source string, f func(*sourceStatus)) error {
 	st := all[source]
 	f(&st)
 	all[source] = st
-	return writeJSONFile(historyStatusPath(data), all)
+	_, err = writeJSONFileIfChanged(historyStatusPath(data), raw, all)
+	return err
 }
 
 func (d *historyDriver) status(source string) sourceStatus {

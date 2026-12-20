@@ -15,7 +15,7 @@ import { seedAgentsDisplay } from "../lib/agents-display";
 import { resetAgentListFilters, filterAgentList, getAgentListFilters } from "../lib/agent-list-filters";
 import { connect, refresh, reset, upsertSession } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { checkedGrouping } from "./sidebar-grouping.testkit";
 import { preloadAgentFilterMenu } from "./agents/AgentFilterEntry";
 

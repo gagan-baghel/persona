@@ -103,5 +103,9 @@
   "refresh_success": "更新しました",
   "refresh_error": "更新できませんでした。前回の数値を表示しています。",
   "details_unavailable": "アカウント情報を取得できません。使用量は引き続き表示されます。",
-  "view_in_resources": "リソースで見る"
+  "view_in_resources": "リソースで見る",
+  "use_active": "{machines} で使用中",
+  "use_active_cooling": "{machines} で使用中 · 上限に到達 · {reset}",
+  "use_standby": "待機中",
+  "use_cooling": "上限に到達 · {reset}"
 }

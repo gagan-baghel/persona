@@ -1,0 +1,5 @@
+{
+  "offline": "The Claude Code session stopped or its terminal is no longer available.",
+  "busy": "Claude Code is busy. The model change waits for its turn to end.",
+  "separate_request": "Send the queued model change or its cancellation as a separate request."
+}

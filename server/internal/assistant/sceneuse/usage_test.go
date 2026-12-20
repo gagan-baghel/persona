@@ -3,6 +3,7 @@ package sceneuse
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -66,7 +67,11 @@ var sensitiveKinds = []struct {
 }{
 	{"untagged", InfoUse{SourceTrack: "qa"}},
 	{"unknown, finance so far", InfoUse{Categories: []string{"finance"}, SourceTrack: "qa"}},
+	{"health", InfoUse{Categories: []string{"health"}, Known: true, SourceTrack: "qa"}},
 	{"finance", InfoUse{Categories: []string{"finance"}, Known: true, SourceTrack: "qa"}},
+	{"relationships", InfoUse{Categories: []string{"relationships"}, Known: true, SourceTrack: "qa"}},
+	{"emotion", InfoUse{Categories: []string{"emotion"}, Known: true, SourceTrack: "qa"}},
+	{"legal_id", InfoUse{Categories: []string{"legal_id"}, Known: true, SourceTrack: "qa"}},
 	{"finance and health", InfoUse{Categories: []string{"finance", "health"}, Known: true, SourceTrack: "qa"}},
 }
 
@@ -110,20 +115,20 @@ func TestSensitive(t *testing.T) {
 	}
 }
 
-// The assistant's own rule (docs/assistant/health.md "Using information by scene"): seven scenes, for general and for
-// sensitive information; a scene this manager does not know takes the strict side.
+// The assistant's own rule (docs/assistant/health.md "Using information by scene"): seven scenes, for general, known
+// sensitive categories, and unknown information; a scene this manager does not know takes the strict side.
 func TestBaseUsageTable(t *testing.T) {
 	table := []struct {
-		sc                 Scene
-		general, sensitive UsageRule
+		sc                                  Scene
+		general, knownSensitive, unknownUse UsageRule
 	}{
-		{SceneSourceTrack, UsageAllow, UsageAllow},
-		{SceneElsewhere, UsageRelevant, UsageMinimal},
-		{SceneHandOff, UsageRelevant, UsageConfirm},
-		{SceneLockScreen, UsageAllow, UsageRedact},
-		{SceneOthers, UsageAllow, UsageConfirm},
-		{SceneExtension, UsageAllow, UsageDeny},
-		{SceneKBWrite, UsageAllow, UsageDeny},
+		{SceneSourceTrack, UsageAllow, UsageAllow, UsageAllow},
+		{SceneElsewhere, UsageRelevant, UsageMinimal, UsageMinimal},
+		{SceneHandOff, UsageRelevant, UsageConfirm, UsageConfirm},
+		{SceneLockScreen, UsageAllow, UsageRedact, UsageRedact},
+		{SceneOthers, UsageAllow, UsageConfirm, UsageConfirm},
+		{SceneExtension, UsageAllow, UsageDeny, UsageDeny},
+		{SceneKBWrite, UsageAllow, UsageAllow, UsageDeny},
 	}
 	if len(table) != len(Scenes()) {
 		t.Fatalf("the table has %d scenes, want %d", len(table), len(Scenes()))
@@ -136,11 +141,15 @@ func TestBaseUsageTable(t *testing.T) {
 			t.Errorf("Usage of general in scene %d = %d, want %d", row.sc, got, row.general)
 		}
 		for _, k := range sensitiveKinds {
-			if got := BaseUsage(k.info, row.sc, never{}); got != row.sensitive {
-				t.Errorf("%s in scene %d = %d, want %d", k.name, row.sc, got, row.sensitive)
+			want := row.knownSensitive
+			if !k.info.Known {
+				want = row.unknownUse
 			}
-			if got := wire.Usage(k.info, row.sc, never{}); got != row.sensitive {
-				t.Errorf("Usage of %s in scene %d = %d, want %d", k.name, row.sc, got, row.sensitive)
+			if got := BaseUsage(k.info, row.sc, never{}); got != want {
+				t.Errorf("%s in scene %d = %d, want %d", k.name, row.sc, got, want)
+			}
+			if got := wire.Usage(k.info, row.sc, never{}); got != want {
+				t.Errorf("Usage of %s in scene %d = %d, want %d", k.name, row.sc, got, want)
 			}
 		}
 	}
@@ -190,7 +199,7 @@ func TestBaseUsageExtensionGrants(t *testing.T) {
 		info InfoUse
 		want UsageRule
 	}{
-		{"both granted", sensitiveKinds[3].info, UsageAllow},
+		{"both granted", InfoUse{Categories: []string{"finance", "health"}, Known: true, SourceTrack: "qa"}, UsageAllow},
 		{"one of two granted", InfoUse{Categories: []string{"finance", "legal_id"}, Known: true}, UsageDeny},
 		{"untagged, every category granted", sensitiveKinds[0].info, UsageDeny},
 	} {
@@ -232,8 +241,12 @@ func TestUsageTrackRules(t *testing.T) {
 			with(health, rule("others", "finance", "deny")), SceneOthers, never{}, UsageConfirm},
 		{"a category's rule does not cover general information",
 			with(general, rule("others", "finance", "deny")), SceneOthers, never{}, UsageAllow},
-		{"a rule never loosens the knowledge base",
-			with(finance, rule("kb_write", "*", "allow")), SceneKBWrite, never{}, UsageDeny},
+		{"a rule never loosens unknown kb_write",
+			with(untagged, rule("kb_write", "*", "allow")), SceneKBWrite, never{}, UsageDeny},
+		{"a track rule tightens known kb_write to deny",
+			with(finance, rule("kb_write", "finance", "deny")), SceneKBWrite, never{}, UsageDeny},
+		{"a wildcard track rule tightens known kb_write to deny",
+			with(health, rule("kb_write", "*", "deny")), SceneKBWrite, never{}, UsageDeny},
 		{"a rule never loosens the lock screen",
 			with(untagged, rule("lock_screen", "*", "relevant")), SceneLockScreen, never{}, UsageRedact},
 		{"a looser rule beside a stricter one",
@@ -317,5 +330,101 @@ func TestUsageReadsItsTables(t *testing.T) {
 				t.Errorf("the zero Tables for %s in scene %d = %d, want the assistant's own %d", fmt.Sprint(k.Categories), sc, got, own)
 			}
 		}
+	}
+}
+
+func TestEvaluateKBWriteAndObservableDenyErrors(t *testing.T) {
+	// General write is allowed with no sensitive categories.
+	cats, err := EvaluateKBWrite(wire, general, nil)
+	if err != nil || len(cats) != 0 {
+		t.Fatalf("general write = (%v, %v), want (nil, nil)", cats, err)
+	}
+
+	// Known sensitive topic categories are allowed and returned sorted/deduped for metadata tagging.
+	knownSensitive := InfoUse{Categories: []string{"relationships", "finance", "finance"}, Known: true}
+	cats, err = EvaluateKBWrite(wire, knownSensitive, nil)
+	if err != nil || !slices.Equal(cats, []string{"finance", "relationships"}) {
+		t.Fatalf("known sensitive write = (%v, %v), want ([finance relationships], nil)", cats, err)
+	}
+
+	// Plaintext credentials are hard-denied even for general text, disclosing matched credential kinds without echoing secrets.
+	cats, err = EvaluateKBWrite(wire, general, []string{"api_token", "private_key", "api_token"})
+	if err == nil || len(cats) != 0 {
+		t.Fatalf("credential write = (%v, %v), want refusal", cats, err)
+	}
+	for _, want := range []string{"plaintext credentials", "categories: api_token, private_key", "credentials are never written"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("credential refusal %q missing %q", err.Error(), want)
+		}
+	}
+
+	// Unknown track is denied with observable scene, rule, and categories.
+	if _, err := EvaluateKBWrite(wire, InfoUse{SourceTrack: "qa-unknown"}, nil); err == nil ||
+		!strings.Contains(err.Error(), "scene: kb_write") ||
+		!strings.Contains(err.Error(), "rule: deny") ||
+		!strings.Contains(err.Error(), "categories: unknown") {
+		t.Fatalf("unknown track refusal = %v, want observable scene/rule/categories", err)
+	}
+
+	// Track with explicit kb_write deny rule (such as Health) is denied with observable categories.
+	healthDenied := InfoUse{
+		Categories:  []string{"health"},
+		Known:       true,
+		SourceTrack: "health",
+		Rules:       []assistantwire.TrackUsageRule{rule("kb_write", "*", "deny")},
+	}
+	if _, err := EvaluateKBWrite(wire, healthDenied, nil); err == nil ||
+		!strings.Contains(err.Error(), "scene: kb_write") ||
+		!strings.Contains(err.Error(), "rule: deny") ||
+		!strings.Contains(err.Error(), "categories: health") {
+		t.Fatalf("health track refusal = %v, want observable health category", err)
+	}
+
+	// Track-level refusal helper discloses scene, rule, and categories for health and custom spaces.
+	healthErr := FormatKBWriteDeny("health", healthDenied)
+	for _, want := range []string{"health space", "knowledge base", "scene: kb_write", "rule: deny", "categories: health"} {
+		if !strings.Contains(healthErr.Error(), want) {
+			t.Fatalf("FormatKBWriteDeny(health) = %q, missing %q", healthErr.Error(), want)
+		}
+	}
+	customErr := FormatKBWriteDeny("qa-no-kb", InfoUse{Known: true, SourceTrack: "qa-no-kb"})
+	for _, want := range []string{"knowledge base", "scene: kb_write", "rule: deny", "categories: general"} {
+		if !strings.Contains(customErr.Error(), want) {
+			t.Fatalf("FormatKBWriteDeny(custom) = %q, missing %q", customErr.Error(), want)
+		}
+	}
+
+	// Generic FormatDenyError covers all scenes and rules.
+	if got := FormatDenyError(SceneExtension, UsageDeny, InfoUse{Categories: []string{"legal_id"}, Known: true}, "blocked").Error(); got != "blocked (scene: extension, rule: deny, categories: legal_id)" {
+		t.Fatalf("FormatDenyError = %q", got)
+	}
+	for _, sc := range Scenes() {
+		if SceneName(sc) == "unknown" {
+			t.Errorf("SceneName(%d) = unknown", sc)
+		}
+	}
+	for _, r := range []UsageRule{UsageAllow, UsageRelevant, UsageMinimal, UsageRedact, UsageConfirm, UsageDeny} {
+		if RuleName(r) == "unknown" {
+			t.Errorf("RuleName(%d) = unknown", r)
+		}
+	}
+}
+
+func TestTrackRulesImplicitlyDenyKBWriteForSensitiveDefaults(t *testing.T) {
+	if got := TrackRules(nil, nil); len(got) != 0 {
+		t.Fatalf("general defaults = %+v, want empty", got)
+	}
+	got := TrackRules([]string{"finance"}, nil)
+	if len(got) != 1 || got[0] != (assistantwire.TrackUsageRule{Scene: "kb_write", Category: "*", Rule: "deny"}) {
+		t.Fatalf("sensitive defaults = %+v, want implicit kb_write:*:deny", got)
+	}
+	// Existing explicit kb_write:*:deny is not duplicated.
+	if dup := TrackRules([]string{"health"}, got); len(dup) != 1 {
+		t.Fatalf("existing rule duplicated: %+v", dup)
+	}
+	// Effective rules cause Usage(SceneKBWrite) to deny for custom sensitive-default tracks.
+	info := InfoUse{Categories: []string{"finance"}, Known: true, SourceTrack: "qa-finance", Rules: got}
+	if rule := wire.Usage(info, SceneKBWrite, never{}); rule != UsageDeny {
+		t.Fatalf("sensitive-default track kb_write = %d, want deny", rule)
 	}
 }

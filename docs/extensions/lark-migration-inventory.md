@@ -36,7 +36,7 @@ Paths are relative to `server/internal/modules/lark`. The prefixes `all/` and `e
 | A-L04 | Identity and login | extmgr/larkcli_profile.go | Profile choice, recovery and connector replacement. Extract identity logic only. The manager cancels pending login and preserves enabled and feed settings. |
 | A-L05 | Connector formats | connector/larkcli/applink.go, connector/larkcli/clizone.go, connector/larkcli/threads.go, connector/larkcli/options.go | Supply the CLI zone and adapt messages and settings. Reads, visibility and option writes stay with the active connector. |
 | A-L05 | Connector formats | larkcli/outbound_card.go | Pass the approved identity and message to the encoder. The runner sends once. |
-| A-L05 | Connector formats | extensions/lark/formats/applink.go, extensions/lark/formats/clizone.go, extensions/lark/formats/threads.go, extensions/lark/formats/options.go, extensions/lark/formats/outbound_card.go | Preserve source links, wall times, conversation keys, options and outbound bytes. |
+| A-L05 | Connector formats | extensions/lark/formats/applink.go, extensions/lark/formats/clizone.go, extensions/lark/formats/threads.go, extensions/lark/formats/options.go, extensions/lark/formats/outbound_card.go, extensions/lark/formats/card_extract.go | Preserve source links, wall times, conversation keys, options, outbound bytes and card text. |
 | A-L06 | Bot codecs | feishubot/frame.go, feishubot/botcard.go, feishubot/cardkit.go, feishubot/image.go | Adapt the bot codecs. The client still validates images, authenticates, writes and retries. |
 | A-L06 | Bot codecs | extensions/lark/botcodec/frame.go, extensions/lark/botcodec/botcard.go, extensions/lark/botcodec/cardkit.go, extensions/lark/botcodec/image.go, extensions/lark/botcodec/internal/wire/types.go | Encode and decode frames, format card references and writes with stable sequence keys, and build image forms. |
 | A-L07 | Sync algorithms | larksync/limiter.go, larksync/linked_queue.go, larksync/markdown.go, larksync/urls.go, larksync/names_progress.go | Adapt sync inputs and keep waits, fetching, run control and persisted cursors with the active binding. |
@@ -113,7 +113,7 @@ B-L06 owns frame intake in `feishubot/conn.go`. The existing `botEventFrom` disp
 | B-L06 | extmgr/bots_chat.go | botEventFrom/botcard.EventP2PEntered | `im.chat.access_event.bot_p2p_chat_entered_v1` follows the current bot's welcome path. |
 | B-L08 | extmgr/bots_chat.go | botEventFrom/botcard.EventMeetingInvited, botEventFrom/botcard.EventMeetingEnded | `vc.bot.meeting_invited_v1` and `vc.bot.meeting_ended_v1` require source checks and event deduplication across invite, meeting ID assignment and recovery. |
 | B-L07 | card_actions.go | botCardAction/ix, botCardAction/rd, botCardAction/accept, botCardAction/batch_decide, botCardAction/second_opinion, botCardAction/later_done, botCardAction/nop | Resolve once or honor the legacy no-op. Keep held group answers private until approved. |
-| B-L12a | card_actions.go | botCardAction/switch, botCardAction/start_form, botCardAction/start, botCardAction/stop | Check the active target and turn. Refuse stale stop buttons. |
+| B-L12a | card_actions.go | botCardAction/switch, botCardAction/start_form, botCardAction/start, botCardAction/stop, botCardAction/pvact | Check the active target and turn. Refuse stale stop buttons. A persona-view reply button delivers its bounded reply as the owner's message to the card's bound conversation. |
 | B-L11 | card_actions.go | botCardAction/nav, botCardAction/ib | Workbench navigation and Inbox actions consume the current projection. |
 
 B-L06 separately owns `event.lark.messages`. B-L03 commits the outbox before publication. Send only
@@ -191,6 +191,7 @@ the node's confirmation path for suspected outbound writes.
 | A-L05 | extensions/lark/formats/threads.go | ConversationKey, ChatIDFromThread, ValidChatID, ConversationIDs, ConversationText | Encode and parse conversation keys and decode message bodies. |
 | A-L05 | extensions/lark/formats/options.go | OptionIDs, InboxChats, PromiseGroups, TriageRules, PreserveOptions | Normalize selections and preserve choices omitted by older clients. |
 | A-L05 | extensions/lark/formats/outbound_card.go | MarshalOutboundMessage, ValidOpenID | Format approved Markdown and mentions and fall back to full text at card limits. |
+| A-L05 | extensions/lark/formats/card_extract.go | CardText, ExtractCardXML, ExtractMessageCoverage, MergeContentCoverage, ExtractCardText, ExtractCardMap, ExtractCardBodyText, ExtractMessageText | Extract structured card text and report its content coverage. |
 | B-L01 | connector/larkcli/options.go | Connector.Options, Connector.SetOptions, Connector.PrepareOptions | Keep the stored visibility boundary separate from connector options. |
 | B-L01 | connector/larkcli/inbox.go | Connector.SetStateStore, Connector.SetInboxSource, Connector.SetPollInterval, Connector.Poll, Connector.Watch, Connector.Collect | Select one source for both chat and document polling. Persist seen state before publication. |
 | B-L02 | connector/larkcli/inbox.go | Connector.Reply, Connector.ReplyRef | Use the approved sender and client ID. Preserve thread replies. Document comments remain read-only. |
@@ -275,6 +276,7 @@ the node's confirmation path for suspected outbound writes.
 | B-L07 | card_actions.go | core.FeishuAction | Handle interaction, held read, batch, review, navigation, start and stop callbacks with current ownership. |
 | B-L12a | menu.go | core.FeishuMenu | Accept owner menu keys through the command queue. |
 | B-L12a | chat_state.go | core.FeishuRecalled, core.FeishuOwner, core.FeishuView, chatBook.Loaded, chatBook.Now | Apply recall and pairing to the current chat book. |
+| B-L12a | chat_state.go | core.ResolvePVactBinding | Resolve a pvact press to the exact card-message thread binding and feature switches; never fall back to the current target. |
 | B-L07 | chat_state.go | chatBook.Card, chatBook.KeepCard, chatBook.Cards, chatBook.CardRef, chatBook.ProposalFor, chatBook.NoteEnded, chatBook.Bound | Keep interaction, proposal and end references. |
 | B-L11 | chat_state.go | chatBook.Board, chatBook.SetBoard, chatBook.Companions, chatBook.SetCompanions | Read or replace the standing board and companion list. |
 | B-L12a | chat_state.go | chatBook.Pairing | Track the active pairing. |

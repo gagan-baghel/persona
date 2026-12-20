@@ -14,7 +14,7 @@ vi.hoisted(() => {
 });
 
 const chatProps = vi.hoisted(() => ({ calls: [] as { mid: string; sid: string; embedded?: boolean }[] }));
-vi.mock("./ChatView", () => ({
+vi.mock("../shell/chat/ChatView", () => ({
   ChatView: (props: { mid: string; sid: string; embedded?: boolean }) => {
     chatProps.calls.push({ mid: props.mid, sid: props.sid, embedded: props.embedded });
     return <div data-mock-embedded-chat={`${props.mid}/${props.sid}`} />;

@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
-	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -38,11 +37,8 @@ func (h *heldWorkspacePrepareHub) deviceCall(ctx context.Context, call DeviceCal
 }
 
 func TestBackendWorkspaceManagerRecoveryAndLegacyCompatibility(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
+	var err error
 	f := newFakeHub()
 	f.sessions["box"] = nil
 	f.sessions["first-box"] = nil

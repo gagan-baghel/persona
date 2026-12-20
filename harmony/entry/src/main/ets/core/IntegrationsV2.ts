@@ -842,6 +842,7 @@ export interface HarmonyModuleToggleOutcome {
 export const HARMONY_BUILTIN_MODULE_IDS: readonly string[] = [
   'briefing',
   'cache-monitor',
+  'computer-use',
   'engines-extra',
   'execution-pools',
   'github',
@@ -1399,6 +1400,7 @@ function builtinModuleCopySlug(moduleId: string): string {
   switch ((moduleId || '').trim()) {
     case 'briefing': return 'briefing';
     case 'cache-monitor': return 'cache_monitor';
+    case 'computer-use': return 'computer_use';
     case 'engines-extra': return 'engines_extra';
     case 'execution-pools': return 'execution_pools';
     case 'github': return 'github';

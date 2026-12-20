@@ -1,4 +1,4 @@
-{{if .Sota}}Find chats by title, tag or last message. Newest IDs first. Current chat marked.{{else}}List chats, newest first with IDs, status and previews. Current chat marked.{{template "shared/mcp_language" .}}{{end}}
+{{if .Sota}}Find chats by title/tag/last message; newest IDs first, current marked.{{else}}List chats, newest first with IDs, status and previews. Current chat marked.{{template "shared/mcp_language" .}}{{end}}
 
 ```json
 {

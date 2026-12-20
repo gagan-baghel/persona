@@ -96,10 +96,52 @@ class PageRootContractTests(unittest.TestCase):
     def test_rejects_protected_directories(self):
         for root in ("web/src/chat/", "web/src/conversation/", "web/src/messages/",
                      "web/src/Sidebar/", "web/src/navigation/", "web/src/shell/",
-                     "web/src/Root/", "android/feature/spacepro/"):
+                     "web/src/Root/", "android/feature/chat/"):
             client = "android" if root.startswith("android/") else "web"
             with self.subTest(root=root), self.assertRaises(ValueError):
                 parse_doc({"page_roots": [root_record(root=root, client=client)]})
+
+    def test_spacepro_is_eligible_by_name_but_keeps_hosts_and_shared_names_managed(self):
+        # The blanket `spacepro` token is gone from SHARED: a non-host headset directory can be
+        # admitted as an android page_root (Slice 3 writes the real record).
+        state_root = "android/spacepro/src/main/kotlin/persona/spacepro/state/"
+        policy = parse_doc({"page_roots": [root_record(root=state_root, client="android")]},
+                           slots.local().source_paths)
+        self.assertTrue(policy.covers(
+            "android/spacepro/src/main/kotlin/persona/spacepro/state/SpatialConnectionCoordinator.kt"))
+        self.assertFalse(pages.protected_source(
+            "android/spacepro/src/main/kotlin/persona/spacepro/state/SpatialConnectionCoordinator.kt"))
+
+        # Shared shell/conversation/navigation names stay protected even inside spacepro.
+        for name in ("ChatWindow.kt", "NavigationRail.kt", "ShellWorkbench.kt", "RootCockpit.kt"):
+            path = f"android/spacepro/src/main/kotlin/persona/spacepro/ui/{name}"
+            with self.subTest(name=name):
+                self.assertTrue(pages.protected_source(path))
+        for protected_root in (
+                "android/spacepro/src/main/kotlin/persona/spacepro/chat/",
+                "android/spacepro/src/main/kotlin/persona/spacepro/navigation/",
+                "android/spacepro/src/main/kotlin/persona/spacepro/shell/"):
+            with self.subTest(root=protected_root), self.assertRaises(ValueError):
+                parse_doc({"page_roots": [root_record(root=protected_root, client="android")]},
+                          slots.local().source_paths)
+
+        # The directory holding the registered slots.json core window hosts stays fail-closed:
+        # rooting it without explicitly excluding every host is rejected.
+        hosts = slots.local().source_paths
+        ui_root = "android/spacepro/src/main/kotlin/persona/spacepro/ui/"
+        spacepro_hosts = sorted(h for h in hosts if h.startswith(ui_root))
+        self.assertGreaterEqual(len(spacepro_hosts), 10)
+        with self.assertRaises(ValueError) as caught:
+            parse_doc({"page_roots": [root_record(root=ui_root, client="android")]}, hosts)
+        self.assertIn("registered host", str(caught.exception))
+        self.assertIn(ui_root, str(caught.exception))
+
+        # Naming every registered host in `exclude` satisfies the invariant and keeps each host out.
+        managed = parse_doc({"page_roots": [root_record(root=ui_root, client="android",
+                                                        exclude=spacepro_hosts)]}, hosts)
+        for host in spacepro_hosts:
+            self.assertFalse(managed.covers(host), host)
+        self.assertTrue(managed.covers(ui_root + "StandaloneWorkbench.kt"))
 
     def test_protected_descendant_names_are_never_covered(self):
         policy = parse_doc({"page_roots": [root_record()]})

@@ -3,7 +3,8 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../i18n";
-import { personalAgentDraftKey, type AgentSession } from "../lib/agents";
+import { type AgentSession } from "../lib/agents";
+import { personalAgentDraftKey } from "../lib/agent-more";
 import { resetAgentsDisplay, seedAgentsDisplay } from "../lib/agents-display";
 import { directionStateName, readDirectionTreeOnce, refreshDirectionTree, resetDirectionTree } from "../lib/direction-tree";
 import { storePageDraft } from "../lib/drafts";
@@ -13,7 +14,7 @@ import { stateName } from "../lib/state-labels";
 import { getState, reset } from "../lib/store";
 import type { Session } from "../lib/types";
 import { SidebarRowHoverHost } from "./SidebarRowHover";
-import { AgentRow, PersonaRow, SessionRow } from "./SidebarRows";
+import { AgentRow, PersonaRow, SessionRow } from "./shell/navigation/SidebarRows";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

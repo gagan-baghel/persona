@@ -226,18 +226,6 @@ func provePsArgs(args []string) bool {
 	return true
 }
 
-var (
-	gwJqSafeIdentRe  = lazyre.New(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	gwJqSafeBuiltins = map[string]bool{
-		"keys": true, "keys_unsorted": true, "length": true, "type": true,
-		"values": true, "empty": true, "first": true, "last": true,
-		"reverse": true, "sort": true, "unique": true, "add": true,
-		"min": true, "max": true, "tonumber": true, "tostring": true,
-		"not": true, "ascii_downcase": true, "ascii_upcase": true,
-		"flatten": true, "to_entries": true, "from_entries": true,
-	}
-)
-
 // JqFilterWithExpr reports whether w is a safe stdin jq stage carrying an explicit
 // filter expression (never an implicit `.`), suitable as the prefix before file operands.
 func JqFilterWithExpr(w []string) bool {
@@ -297,99 +285,6 @@ func stdinJq(args []string, requireFilter bool) bool {
 		return false
 	}
 	return filterSeen || !requireFilter
-}
-
-// isSafeJqFilterExpr enforces a strict allowlisted pure read-only jq subset
-// (field/index traversal and pure read-only builtins separated by `|`).
-// Rejects all module imports/includes (with or without whitespace), quotes,
-// semicolons, `::`, `$` variables, and unsafe builtins.
-func isSafeJqFilterExpr(expr string) bool {
-	expr = strings.TrimSpace(expr)
-	if expr == "" || len(expr) > 256 {
-		return false
-	}
-	// Reject quotes, semicolons, module separators, variables, escapes, control chars.
-	if strings.ContainsAny(expr, `"'`+";$\\`\n\r\x00") || strings.Contains(expr, "::") {
-		return false
-	}
-	// Every stage must be either an allowlisted pure read-only builtin or a strict
-	// `.field` / `[index]` JSON path (where identifiers after `.` are object keys,
-	// not jq builtin calls such as `env`, `error`, `debug`, or `input`).
-	for _, stage := range strings.Split(expr, "|") {
-		stage = strings.TrimSpace(stage)
-		if stage == "" {
-			return false
-		}
-		if gwJqSafeBuiltins[stage] {
-			continue
-		}
-		if !isSafeJqFieldPath(stage) {
-			return false
-		}
-	}
-	return true
-}
-
-func isSafeJqInt(s string) bool {
-	if strings.HasPrefix(s, "-") {
-		s = s[1:]
-	}
-	return digits(s)
-}
-
-// isSafeJqFieldPath accepts pure JSON path projections such as `.`, `.name`,
-// `.data.id`, `.items[]`, `.items[0].name`, `.items[-1]`, `.items[0:5]`, `.a?.b`.
-func isSafeJqFieldPath(s string) bool {
-	if s == "." {
-		return true
-	}
-	if !strings.HasPrefix(s, ".") {
-		return false
-	}
-	i := 0
-	for i < len(s) {
-		switch s[i] {
-		case '.':
-			i++
-			if i == len(s) {
-				return false
-			}
-			if s[i] == '[' {
-				continue
-			}
-			start := i
-			for i < len(s) && ((s[i] >= 'A' && s[i] <= 'Z') || (s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '_') {
-				i++
-			}
-			if i == start || !gwJqSafeIdentRe.MatchString(s[start:i]) {
-				return false
-			}
-		case '[':
-			closeIdx := strings.IndexByte(s[i+1:], ']')
-			if closeIdx < 0 {
-				return false
-			}
-			inner := s[i+1 : i+1+closeIdx]
-			if inner != "" {
-				if left, right, hasColon := strings.Cut(inner, ":"); hasColon {
-					if left == "" && right == "" {
-						return false
-					}
-					if (left != "" && !isSafeJqInt(left)) || (right != "" && !isSafeJqInt(right)) {
-						return false
-					}
-				} else if !isSafeJqInt(inner) {
-					return false
-				}
-			}
-			i += closeIdx + 2
-		case '?':
-			i++
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 func CommandLookup(w []string) bool {

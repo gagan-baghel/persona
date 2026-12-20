@@ -1,3 +1,8 @@
 {
-  "remaining": "剩余"
+  "remaining": "剩余",
+  "unit_label": "单位：{unit}",
+  "chart_label": "标签",
+  "chart_series": "系列",
+  "chart_value": "数值",
+  "series_n": "系列 {n}"
 }

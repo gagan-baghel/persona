@@ -191,6 +191,26 @@ func (n *Node) renameNativeTitle(ctx context.Context, id, title string, a host.A
 			return fmt.Errorf("%w: connect this Codex session before renaming it", host.ErrUnsupported)
 		}
 	}
+	if a.Agent == agyAgent {
+		conversation := n.agyConversation(id, a.PaneID)
+		h := n.runtimes.agyPaneRenameConn(conversation, n.agyRootKnownFor(conversation), n.agyDataRoot())
+		if h == nil || h.peer == nil {
+			return fmt.Errorf("%w: Antigravity rename requires a linked conversation and companion", host.ErrUnsupported)
+		}
+		runtimeID := agyAgent + "-" + conversation
+		callCtx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
+		defer cancel()
+		var out json.RawMessage
+		if err := h.peer.Call(callCtx, "session.rename", map[string]any{"session_id": runtimeID, "title": title}, &out); err != nil {
+			if !isRPCError(err) {
+				err = fmt.Errorf("%s: %w", h.label(), err)
+			}
+			return err
+		}
+		h.setSessionManualTitle(runtimeID, title)
+		n.publishSessionsSoon()
+		return nil
+	}
 	if live && !n.isAssistantSession(id) {
 		// As with other Persona commands, refuse to type /rename into a dialog or a draft (#19353, #17042).
 		kind := a.Agent

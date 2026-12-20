@@ -50,7 +50,7 @@ import { TaskDetailView } from "./TaskDetailView";
 import { TasksRailToggle } from "./TasksRailToggle";
 import { useTasksRailCollapsed, useTasksSplitWidth } from "./tasks-split-layout";
 import { clearShownTaskAgents, useTaskPaneLayout } from "./tasks-session-layout";
-import { taskRowHover, TaskRowHoverHost } from "./TaskRowHover";
+import { prefetchTaskDetail, taskRowHover, TaskRowHoverHost } from "./TaskRowHover";
 import { TasksViewSwitcher, type TasksViewMode } from "./TasksViewSwitcher";
 import { projectTasksBoardToolbar, TASKS_BOARD_FIND } from "./tasks-board-toolbar-placements";
 import "./tasks-core.css";
@@ -844,6 +844,11 @@ export function TasksBasicPage({ selectedId, manager: routeManager, onToggleSide
                               data-needs-you={isNeedsYou ? "true" : "false"}
                               data-terminal={isTerminal ? "true" : "false"}
                               data-task-row={task.id}
+                              onPointerDown={(e) => {
+                                if (e.button === 0 && !isSelected) {
+                                  prefetchTaskDetail({ id: task.id, manager: task.manager });
+                                }
+                              }}
                               onClick={() => selectTask(task)}
                               {...taskRowHover({ id: task.id, manager: task.manager, title: task.title })}
                             >

@@ -206,3 +206,83 @@ func TestOpenFindingCopySpecifiesWaitTargetRequirements(t *testing.T) {
 		t.Fatal("public copy must not embed the internal incident marker")
 	}
 }
+
+func TestClosedParentDoneScopeAndRefusalCopyNeverSuggestTaskScope(t *testing.T) {
+	// Closed parent whose done_when has room must bind directly to the finding
+	// (MarkScoped) instead of appending to frozen done_when.
+	plan := PlanDoneScopeForClosed(false, true, true, false)
+	if plan.AppendCriterion() || !plan.MarkScoped() || plan.Skip() {
+		t.Fatalf("closed parent PlanDoneScopeForClosed = %+v, want MarkScoped only", plan)
+	}
+	// Already-scoped criterion on closed parent marks met without appending.
+	already := PlanDoneScopeForClosed(true, true, true, false)
+	if already.AppendCriterion() || already.MarkScoped() || already.Skip() {
+		t.Fatalf("already-scoped closed parent = %+v, want neither append nor markScoped", already)
+	}
+	// Contradiction still skips mutation on closed parent.
+	contra := PlanDoneScopeForClosed(false, true, true, true)
+	if !contra.Skip() || contra.AppendCriterion() || contra.MarkScoped() {
+		t.Fatalf("contradictory closed parent = %+v, want Skip", contra)
+	}
+	// Open parent retains auto-append behavior when capacity remains.
+	open := PlanDoneScopeForClosed(false, true, false, false)
+	if !open.AppendCriterion() || open.MarkScoped() {
+		t.Fatalf("open parent PlanDoneScopeForClosed = %+v, want AppendCriterion", open)
+	}
+
+	// Refusal copy on a closed parent never recommends task_scope or verdict="accepted".
+	gaps := ForFinding(NewFacts("f_closed", "Follow-up gap", "Verify migration").
+		Done("   ").BriefClosed(true).Build())
+	msg := AggregateFor(Gap{}, gaps, nil, true)
+	for _, want := range []string{"already closed", "done_when is frozen", `verdict="findings"`, "finding-scoped"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("closed-parent refusal missing %q:\n%s", want, msg)
+		}
+	}
+	if strings.Contains(msg, "add it with task_scope") || strings.Contains(msg, `Then call task_review(verdict="accepted")`) {
+		t.Fatalf("closed-parent refusal recommended an illegal action:\n%s", msg)
+	}
+
+	if got := FindingsReviewReply(3, true); !strings.Contains(got, "remains closed") {
+		t.Fatalf("closed FindingsReviewReply = %q", got)
+	}
+	if got := FindingsReviewReply(3, false); !strings.Contains(got, "stays open") {
+		t.Fatalf("open FindingsReviewReply = %q", got)
+	}
+}
+
+func TestUnreportedInvestigation(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name          string
+		version       uint64
+		confirmed     uint64
+		round         int
+		stale         bool
+		required      bool
+		reportedAt    time.Time
+		workerMachine string
+		workerSession string
+		itemCount     int
+		want          bool
+	}{
+		{"all_zero", 0, 0, 0, false, false, time.Time{}, "", "", 0, true},
+		{"version_nonzero", 1, 0, 0, false, false, time.Time{}, "", "", 0, false},
+		{"confirmed_nonzero", 0, 1, 0, false, false, time.Time{}, "", "", 0, false},
+		{"round_nonzero", 0, 0, 1, false, false, time.Time{}, "", "", 0, false},
+		{"stale_true", 0, 0, 0, true, false, time.Time{}, "", "", 0, false},
+		{"required_true", 0, 0, 0, false, true, time.Time{}, "", "", 0, false},
+		{"reported_at_nonzero", 0, 0, 0, false, false, now, "", "", 0, false},
+		{"worker_machine_set", 0, 0, 0, false, false, time.Time{}, "box", "", 0, false},
+		{"worker_session_set", 0, 0, 0, false, false, time.Time{}, "", "s1", 0, false},
+		{"items_present", 0, 0, 0, false, false, time.Time{}, "", "", 1, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := UnreportedInvestigation(tc.version, tc.confirmed, tc.round, tc.stale, tc.required, tc.reportedAt, tc.workerMachine, tc.workerSession, tc.itemCount)
+			if got != tc.want {
+				t.Fatalf("UnreportedInvestigation(%s) = %t, want %t", tc.name, got, tc.want)
+			}
+		})
+	}
+}

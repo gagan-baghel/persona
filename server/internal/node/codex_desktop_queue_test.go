@@ -8,7 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // A Codex App chat's rollout, with lines appended as the App writes them.
@@ -36,9 +39,9 @@ const (
 
 func fastCodexDesktopHold(t *testing.T) {
 	t.Helper()
-	poll, grace := codexDesktopHoldPoll, codexDesktopStartGrace
-	codexDesktopHoldPoll, codexDesktopStartGrace = 10*time.Millisecond, time.Minute
-	t.Cleanup(func() { codexDesktopHoldPoll, codexDesktopStartGrace = poll, grace })
+	poll, grace := codexdesktop.HoldPoll, codexdesktop.StartGrace
+	codexdesktop.HoldPoll, codexdesktop.StartGrace = 10*time.Millisecond, time.Minute
+	t.Cleanup(func() { codexdesktop.HoldPoll, codexdesktop.StartGrace = poll, grace })
 }
 
 func turnText(t *testing.T, p map[string]any) string {
@@ -68,23 +71,21 @@ func oneTurn(t *testing.T, bus *fakeCodexBus) string {
 	}
 }
 
-// The case behind the report: a message sent while the App's chat runs a turn reached the agent twice, steered into
-// the turn and then again as a turn of its own. It must go in once, after the turn, and the send says it is queued.
+// The legacy bus holds one volatile copy until the active turn ends.
 func TestSendCodexDesktopWhileWorkingDeliversOnceAfterTheTurn(t *testing.T) {
 	fastCodexDesktopHold(t)
 	home, bus := startFakeCodexBus(t, "thread-busy")
 	path, write := appRollout(t, turnStarted)
 	n := &Node{dir: t.TempDir()}
-	ctx, queued := withSendQueued(context.Background())
 	src := codexSource{home: home, thread: "thread-busy", path: path}
-	if err := n.sendCodexDesktop(ctx, src, "finish the import", nil); err != nil {
-		t.Fatal(err)
-	}
-	if !*queued {
-		t.Fatal("the send did not say the message waits behind the turn")
+	for range 2 {
+		ctx, queued := sessionexec.WithQueueReceipt(runtimeextras.WithOnceID(t.Context(), "relay-held"))
+		err := n.sendCodexDesktop(ctx, src, "finish the import", nil)
+		if got := n.assistantSendResult("", queued); err != nil || got["queued"] != true || got["queued_durable"] != nil {
+			t.Fatalf("legacy bus hold must be volatile: %v, %v", got, err)
+		}
 	}
 	noTurn(t, bus, 200*time.Millisecond) // nothing steered into the running turn
-
 	write(turnComplete)
 	if got := oneTurn(t, bus); got != "finish the import" {
 		t.Fatalf("turn text = %q", got)
@@ -107,7 +108,7 @@ func TestSendCodexDesktopUnavailableNeverHoldsSilently(t *testing.T) {
 		t.Fatalf("delivery refusal = %q, want %q", err, want)
 	}
 	thread := codexDesktopQueue.thread(src)
-	if len(thread.held) != 0 {
+	if len(thread.Held()) != 0 {
 		t.Fatal("an unavailable delivery retained a message as accepted")
 	}
 }

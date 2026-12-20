@@ -4,6 +4,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	taskprojection "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -161,6 +162,10 @@ func (s *Service) noProgressSignal(t Todo, c proto.Session, now time.Time) (supe
 	w.BindDelivery(openDeliveryPR(t))
 	w.Observe(c, now, taskprojection.WorkflowRunning)
 	if taskprojection.AliveBackgroundWork(c, now) {
+		return superviseSignal{}, false
+	}
+	if stallpolicy.Active(t.Supervision.QuietUntil, now) {
+		// Inside an Agent-declared quiet window the wait/repeat stretch is expected, not a no-progress fault.
 		return superviseSignal{}, false
 	}
 	expect := t.Supervision.ExpectMinutes

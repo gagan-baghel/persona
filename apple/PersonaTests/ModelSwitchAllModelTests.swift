@@ -376,6 +376,169 @@ struct ModelSwitchAllModelTests {
         #expect(model.error == nil)
     }
 
+    // #33872 review: dismissing the page while sources load must not leave it on the loading state when reopened.
+    @Test func closingWhileSourcesLoadResetsLoadingAndReopeningLoadsAgain() async throws {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        var loads = 0
+        hub.onAsync("GET", "/api/v1/model-config/switch-sources") { _ in
+            loads += 1
+            if loads == 1 { await gate.pause() }
+            return Data(Self.sourcesJSON.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+
+        let pending = Task { await model.loadSources() }
+        await gate.waitUntilEntered()
+        #expect(model.loadingSources == true)
+        model.close()
+        #expect(model.loadingSources == false)
+        await gate.release()
+        await pending.value
+        #expect(model.loadingSources == false)
+        #expect(model.sources == nil) // The dismissed page's late answer is dropped.
+
+        await model.loadSources()
+        #expect(loads == 2)
+        #expect(model.sources?.count == 4)
+        #expect(model.loadingSources == false)
+    }
+
+    @Test func aChoiceChangeWhileSourcesLoadKeepsTheirAnswer() async throws {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        hub.onAsync("GET", "/api/v1/model-config/switch-sources") { _ in
+            await gate.pause()
+            return Data(Self.sourcesJSON.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(api: { hub.client }))
+
+        let pending = Task { await model.loadSources() }
+        await gate.waitUntilEntered()
+        model.setFollowDefaults(true)
+        await gate.release()
+        await pending.value
+        #expect(model.sources?.count == 4)
+        #expect(model.loadingSources == false)
+        #expect(model.followDefaults == true)
+    }
+
+    // #33872 review: a write that succeeds after the choice changed or the page closed keeps its Undo and reloads.
+    @Test(arguments: [false, true])
+    func applyInFlightLocksTheChoiceAndKeepsItsResult(closes: Bool) async throws {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        var reloads = 0
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.on("GET", "/api/v1/model-config/direction-pins", json: Self.pinsJSON)
+        hub.on("GET", "/api/v1/model-config/conversation-picks", json: Self.picksJSON)
+        hub.onAsync("POST", "/api/v1/model-config/switch-all") { req in
+            let decoded = try JSONDecoder().decode(ModelSwitchAllRequest.self, from: req.body ?? Data())
+            if !decoded.dryRun { await gate.pause() }
+            let receipt = decoded.dryRun ? "" : #","undo_receipt":"rcpt-123""#
+            return Data("""
+            {
+              "dry_run": \(decoded.dryRun),
+              "applied": \(!decoded.dryRun),
+              "revision": "rev-2",
+              "target": {"provider": "launcher.codex", "provider_name": "Codex", "model": "gpt-5.5-codex"},
+              "changes": [
+                {
+                  "kind": "default",
+                  "id": "assistant",
+                  "name": "Conversation defaults",
+                  "before": {"provider": "launcher.claude", "model": "claude-opus-5-5"},
+                  "after": {"provider": "launcher.codex", "model": "gpt-5.5-codex"}
+                }
+              ],
+              "skipped": [],
+              "conversations": []
+              \(receipt)
+            }
+            """.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(
+            api: { hub.client },
+            revision: { "rev-1" },
+            reloadCatalog: { reloads += 1 }
+        ))
+        await model.loadSources()
+        model.pickSource("launcher.codex")
+        #expect(await model.runPreview() == true)
+        #expect(model.canApply)
+
+        let pending = Task { await model.runApply() }
+        await gate.waitUntilEntered()
+        #expect(model.choicesLocked)
+        if closes {
+            model.close()
+            #expect(model.busy == nil)
+        } else {
+            model.pickSource("launcher.claude")
+            model.pickMode(.balanced)
+            model.setFollowDefaults(true)
+            model.setIncludeOverrides(true)
+            #expect(model.provider == "launcher.codex")
+            #expect(model.mode == .single)
+            #expect(model.followDefaults == false)
+            #expect(model.includeOverrides == false)
+        }
+        await gate.release()
+        #expect(await pending.value == true)
+        #expect(model.applied?.undoReceipt?.rawValue == "rcpt-123")
+        #expect(reloads == 1)
+        #expect(model.busy == nil)
+        #expect(model.choicesLocked == false)
+    }
+
+    @Test func applyResultIsDroppedAfterAManagerChange() async throws {
+        let hub = FakeHub()
+        let gate = ModelSwitchAllRequestGate()
+        var reloads = 0
+        hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)
+        hub.onAsync("POST", "/api/v1/model-config/switch-all") { req in
+            let decoded = try JSONDecoder().decode(ModelSwitchAllRequest.self, from: req.body ?? Data())
+            if !decoded.dryRun { await gate.pause() }
+            let receipt = decoded.dryRun ? "" : #","undo_receipt":"rcpt-123""#
+            return Data("""
+            {
+              "dry_run": \(decoded.dryRun),
+              "applied": \(!decoded.dryRun),
+              "revision": "rev-2",
+              "target": {"provider": "launcher.codex", "provider_name": "Codex", "model": "gpt-5.5-codex"},
+              "changes": [
+                {
+                  "kind": "default",
+                  "id": "assistant",
+                  "name": "Conversation defaults",
+                  "before": {"provider": "launcher.claude", "model": "claude-opus-5-5"},
+                  "after": {"provider": "launcher.codex", "model": "gpt-5.5-codex"}
+                }
+              ],
+              "skipped": [],
+              "conversations": []
+              \(receipt)
+            }
+            """.utf8)
+        }
+        let model = ModelSwitchAllModel(deps: .init(
+            api: { hub.client },
+            revision: { "rev-1" },
+            reloadCatalog: { reloads += 1 }
+        ))
+        await model.loadSources()
+        model.pickSource("launcher.codex")
+        #expect(await model.runPreview() == true)
+
+        let pending = Task { await model.runApply() }
+        await gate.waitUntilEntered()
+        model.owner = .manager("another")
+        await gate.release()
+        #expect(await pending.value == false)
+        #expect(model.applied == nil)
+        #expect(reloads == 0)
+    }
+
     @Test func previewPartitionsPinnedSkipsAndFormatsFriendlyConversationRows() async throws {
         let hub = FakeHub()
         hub.on("GET", "/api/v1/model-config/switch-sources", json: Self.sourcesJSON)

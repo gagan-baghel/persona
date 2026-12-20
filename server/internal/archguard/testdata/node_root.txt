@@ -1,5 +1,5 @@
 # Root Go files only. Lower with python3 scripts/ci/lower_baselines.py --only node-root.
 src_files    874
-test_files   1420
-src_lines    255943
-test_lines   434422
+test_files   1419
+src_lines    255148
+test_lines   433819

@@ -106,3 +106,18 @@ type Component struct {
 
 // New is the policy on h.
 func New(h Host) *Component { return &Component{host: h} }
+
+// FollowsSetting: conversation id is a direction's leader or the background supervisor, the conversations that follow
+// Main chat's model setting (follows_setting, part of the node's process key) on every message. A start with no id yet
+// answers for the role the start was authorized for (Startup).
+func (s *Component) FollowsSetting(ctx context.Context, id string) bool {
+	if id == "" {
+		role, ok := ctx.Value(Startup{}).(supervisionrole.Role)
+		return ok && (role == supervisionrole.RoleLeader() || role == supervisionrole.RoleBackground())
+	}
+	if s.host.SupervisionRoleOf(ctx, id).IsLeader() {
+		return true
+	}
+	cfg := s.host.Settings(ctx)
+	return id != cfg.Main() && id == cfg.Background()
+}

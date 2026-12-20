@@ -22,7 +22,11 @@ import (
 // code instead of being read whole; any other read error is answered 400. ok is false when the request was answered and
 // must not go on.
 func Check(w http.ResponseWriter, r *http.Request, limit int64) (withImages, ok bool) {
+	if r.Body == nil || r.Body == http.NoBody {
+		return false, true
+	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	_ = r.Body.Close()
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
@@ -34,6 +38,7 @@ func Check(w http.ResponseWriter, r *http.Request, limit int64) (withImages, ok 
 		return false, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(raw))
+	r.ContentLength = int64(len(raw))
 	var in struct {
 		Images []json.RawMessage `json:"images"`
 	}

@@ -177,7 +177,7 @@ func TestRecommendMachineCountsClaimsAndBalancesBatchWithinTwoX(t *testing.T) {
 			t.Fatalf("task %d: expected recommendation", i)
 		}
 		lim := s.limitsFor(ctx, got.ID, "dir-batch", "", s.admissionSettings(ctx))
-		lim.directionCap = 20
+		lim.DirectionCap = 20
 		rel, violation := s.claimIfAllowed(ctx, got.ID, "dir-batch", lim)
 		if violation != nil {
 			t.Fatalf("task %d on %s: unexpected violation %v", i, got.ID, violation)

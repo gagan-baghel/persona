@@ -10,7 +10,7 @@ import { stateName } from "../lib/state-labels";
 import { applyCompleteSessions, applyMachine, connect, reset } from "../lib/store";
 import type { PanesResponse } from "../lib/terminals";
 import type { Machine, Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 import { GROUP_FILL } from "./SidebarTree";
 
 vi.hoisted(() => {

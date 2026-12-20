@@ -709,7 +709,7 @@ it("shows the handoff route and saved budget before disclosing execution metadat
 
 it("loads the handoff computer's eligible launchers independently of the role catalog", async () => {
   const fetchMock = vi.fn(async (url: string) => {
-    if (url.endsWith("/todos/task-example/handoffs")) {
+    if (url.includes("/task-example/handoffs")) {
       return Response.json({ handoffs: [{ id: "handoff-example", summary: HANDOFF, target_machine: "task-computer" }] });
     }
     if (url.endsWith("/machines/task-computer/launchers?purpose=agent.new")) {
@@ -731,7 +731,7 @@ it("loads the handoff computer's eligible launchers independently of the role ca
     expect(choice(key).getAttribute("aria-pressed")).toBe("true");
   };
   const options = () => Array.from(host.querySelectorAll("select option")).slice(1).map((option) => option.textContent);
-  expect(urls()).toEqual([expect.stringContaining("/todos/task-example/handoffs")]);
+  expect(urls()[0]).toContain("/tasks/task-example/handoffs");
   await openChoice("handoff_choose_engine", "/machines/task-computer/launchers?purpose=agent.new");
   expect(options()).toContain("Alternate runtime");
   expect(urls().some((url) => url.includes("/model-roles"))).toBe(false);
@@ -753,8 +753,10 @@ it.each([
 ])("previews and confirms $choice with the same operation ID", async ({ choice, target, preview, confirm, status, summary, input }) => {
   const actions: Record<string, unknown>[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    if (url.endsWith("/todos/task-example/handoffs")) {
-      return Response.json({ handoffs: [{ id: "handoff-example", summary: HANDOFF, target_machine: "task-computer" }] });
+    if (!init?.method || init.method === "GET") {
+      if (url.includes("/task-example/handoffs")) {
+        return Response.json({ handoffs: [{ id: "handoff-example", summary: HANDOFF, target_machine: "task-computer" }] });
+      }
     }
     if (url.endsWith("/model-roles")) {
       return Response.json({ roles: { review: { display_name: "Review", launcher: "primary" } } });
@@ -762,7 +764,7 @@ it.each([
     if (url.endsWith("/machines/task-computer/launchers?purpose=agent.new")) {
       return Response.json({ launchers: [{ name: "alternate", display_name: "Alternate runtime" }] });
     }
-    if (url.endsWith("/todos/task-example/handoff") && init?.method === "POST") {
+    if ((url.endsWith("/todos/task-example/handoff") || url.endsWith("/tasks/task-example/handoffs")) && init?.method === "POST") {
       actions.push(JSON.parse(String(init.body)));
       return Response.json({ handoff: { summary } });
     }

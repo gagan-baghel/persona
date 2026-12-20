@@ -726,6 +726,33 @@ func TestManagersRosterHasInboxNeedsYou(t *testing.T) {
 	if n := pushes(); n != 0 {
 		t.Fatalf("the same count and what is no count pushed %d times", n)
 	}
+	// Reading an item changes only the app badge. Repeating it cannot push again.
+	for _, unread := range []int{2, 0} {
+		say(work, assistantwire.InboxNeedsYou{Count: 3, Unread: &unread})
+		heard(work)
+		var roster managersReply
+		managersDo(t, h, srv, "GET", "/api/v1/managers", nil, &roster)
+		m, ok := roster.find("m-abc123")
+		if !ok || m.InboxUnreadNeedsYou == nil || *m.InboxUnreadNeedsYou != unread || pushes() != 1 {
+			t.Fatalf("missing unread change to %d", unread)
+		}
+	}
+	say(work, map[string]any{"count": 3, "unread": 0})
+	say(work, map[string]any{"count": 3, "unread": 4})
+	heard(work)
+	if n := pushes(); n != 0 {
+		t.Fatalf("same or invalid unread count pushed %d times", n)
+	}
+	for _, open := range []bool{true, false} {
+		say(work, map[string]any{"count": 3, "unread": 0, "has_open_handoffs": open})
+		heard(work)
+		var roster managersReply
+		managersDo(t, h, srv, "GET", "/api/v1/managers", nil, &roster)
+		m, ok := roster.find("m-abc123")
+		if !ok || !sameInboxValue(m.InboxHasOpenHandoffs, &open) || pushes() != 1 {
+			t.Fatalf("missing handoff change to %v", open)
+		}
+	}
 	say(home, assistantwire.InboxNeedsYou{Count: 0}) // none in "Needs you" is a count: 0, not absent
 	eventually(t, 5*time.Second, "the roster has the other's count", is("m-def456", 0))
 	if n := pushes(); n != 1 {

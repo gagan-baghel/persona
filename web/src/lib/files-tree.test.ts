@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FsEntry, FsListing } from "./files";
-import { syncBadge, type GitStatus } from "./files";
+import { type GitStatus } from "./files";
+import { syncBadge } from "./file-panels";
 import { ancestors, CACHE_FOLDERS, ListingCache, listingBytes, listingCache, revealDirs, sameTreePath, toggleExpanded, treeRows, visibleDirs, withExpanded, type Listed } from "./files-tree";
 
 const file = (name: string, extra: Partial<FsEntry> = {}): FsEntry => ({ name, dir: false, size: 1, ...extra });

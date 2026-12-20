@@ -14,7 +14,7 @@ vi.mock("./session/FilesPanel", () => ({
 }));
 import { registerComposer } from "../lib/links";
 import { closePanel, togglePanel } from "../lib/panel";
-import { SidePanel } from "./SidePanel";
+import { SidePanel } from "./shell/overlays/SidePanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

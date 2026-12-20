@@ -522,6 +522,8 @@ func (s *Service) supervisedWorking(ctx context.Context, t Todo) {
 		if clearWait {
 			ownerWaitEnded, endedOwnerWaitKey, v.Waits = true, ownerWaitCardlessKey(v.Waits), nil
 		}
+		// A resumed working round drops the prior quiet declaration.
+		v.QuietUntil, v.QuietSince = nil, nil
 		endedPendingReview = endedPending
 		return true
 	}); err != nil {

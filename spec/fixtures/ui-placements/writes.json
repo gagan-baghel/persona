@@ -581,7 +581,8 @@
               "variant": "standard"
             }
           ],
-          "overrides": [{"scope": "global", "region_id": "core/conversation.header", "variant": "padded"}]
+          "overrides": [{"scope": "global", "region_id": "core/conversation.header", "variant": "padded"}],
+          "protected_undo": {"committed_revision": "layout-b", "scopes": ["global"], "previous": {"owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"}, "revision": "layout-a", "baseline": [{"scope": "global", "region_id": "core/conversation.header", "entries": [{"id": "core/conversation.tasks", "binding": {"group": "work", "hosts": ["web", "ios"]}, "visibility": "pinned"}, {"id": "core/conversation.find", "binding": {"group": "tools", "hosts": ["web", "ios"]}, "visibility": "more"}], "limit": 2, "variant": "standard"}], "overrides": [{"scope": "global", "region_id": "core/conversation.header", "variant": "padded"}]}}
         }
       }
     },
@@ -1036,7 +1037,8 @@
               "order": ["core/conversation.find", "core/conversation.tasks"]
             }
           ],
-          "overrides": []
+          "overrides": [],
+          "protected_undo": {"committed_revision": "layout-b", "scopes": ["web:regular"], "previous": {"owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"}, "revision": "layout-a", "baseline": [{"scope": "global", "region_id": "core/conversation.header", "entries": [{"id": "core/conversation.tasks", "binding": {"hosts": ["web", "macos", "ios"]}, "visibility": "pinned"}]}, {"scope": "regular", "region_id": "core/conversation.header", "entries": [{"id": "core/conversation.find", "binding": {"hosts": ["web", "macos"]}, "visibility": "hidden"}]}], "overrides": []}}
         },
         "views": [
           {

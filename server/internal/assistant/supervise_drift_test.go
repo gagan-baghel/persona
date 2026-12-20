@@ -15,7 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -1199,22 +1198,6 @@ func TestDriftCheckFailOpenAndSanitization(t *testing.T) {
 		failSupervisionIf(t, !strings.Contains(sent, todo.ID) || strings.Contains(sent, "[Drift Check]"), "timeout must fail open and still deliver supervision digest:\n%s", sent)
 	})
 
-	t.Run("sanitizes ANSI, BiDi, control chars, invalid UTF-8, and oversized guidance", func(t *testing.T) {
-		dirty := "\x1b[31mRed\x1b[0m \x1b]8;;https://example.com\x07Link\x1b]8;;\x07 " +
-			"bad\u202Ebidi\u202C\u2066iso\u2069\u200Frlm\x00\x07\x7f\nline2\u2028sep " +
-			string([]byte{0xff, 0xfe}) + strings.Repeat("字", 300)
-		clean := sanitizeDriftText(dirty, driftOutputGuidanceMaxRunes)
-
-		failSupervisionIf(t, !utf8.ValidString(clean), "sanitized text is not valid UTF-8: %q", clean)
-		if got := utf8.RuneCountInString(clean); got != driftOutputGuidanceMaxRunes {
-			t.Fatalf("sanitized rune count = %d, want %d", got, driftOutputGuidanceMaxRunes)
-		}
-		failSupervisionIf(t, !strings.HasSuffix(clean, "…"), "oversized guidance should end with ellipsis: %q", clean)
-		for _, forbidden := range []string{"\x1b", "\u202E", "\u202C", "\u2066", "\u2069", "\u200F", "\x00", "\x07", "\x7f", "\n", "\r", "\u2028", "https://example.com"} {
-			failSupervisionIf(t, strings.Contains(clean, forbidden), "sanitized text still contains forbidden sequence %q: %q", forbidden, clean)
-		}
-		failSupervisionIf(t, !strings.Contains(clean, "Red Link badbidiisorlm line2 sep"), "unexpected sanitized content: %q", clean)
-	})
 }
 
 // Regression test for MAJOR-6: Stale queued DriftCheck clearing on !tried rechecks across policy

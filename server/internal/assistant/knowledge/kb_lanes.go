@@ -141,7 +141,7 @@ const (
 	// the archive (half a second at four million lines), and live messages kick a round every few seconds. A file
 	// the index has not read yet costs a search one read, so nothing waits for it. A first build, an index that
 	// failed a check and text deleted on purpose (kb.Store.SearchIndexWanted) do not wait.
-	kbIndexEvery = time.Minute
+	kbIndexEvery = 5 * time.Minute
 	// A run that failed (a full disk, a directory it may not write) is not tried again at the next kick: each try
 	// looks at every file and reads a batch before it fails. The next waits kbIndexRetry, twice as long after every
 	// failure in a row, up to kbIndexRetryMax, whatever is asked of it meanwhile. Nothing starts a run when the wait
@@ -210,7 +210,7 @@ func (c *Component) kbIndexLane(ctx context.Context, e *kb.Engine, r *kbIndexRun
 		}
 	default:
 		if r.failed > 0 {
-			c.host.Logf("kb: search index: updating again after %d failed run(s)", r.failed)
+			c.host.Logf("INFO kb: search index: updating again after %d failed run(s)", r.failed)
 		}
 		r.wait, r.failed, r.said = 0, 0, ""
 		if stats.Rebuilt || stats.Read >= kbIndexSayFiles || stats.Took >= kbIndexSayTook {
@@ -278,7 +278,7 @@ func (c *Component) RunLane(ctx context.Context, e *kb.Engine, l *Lane) {
 		}
 	}
 	if calls > 0 || took >= kbPoll {
-		c.host.Logf("kb: %s lane: %s, %d model call(s), %d failed, %d put off", l.name, took.Round(time.Second), calls, st.failed.Load(), st.putOff.Load())
+		c.host.Logf("INFO kb: %s lane: %s, %d model call(s), %d failed, %d put off", l.name, took.Round(time.Second), calls, st.failed.Load(), st.putOff.Load())
 	}
 	c.finishKBOutageRun(ctx, len(st.failures) > 0)
 }

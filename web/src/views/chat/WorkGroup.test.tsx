@@ -6,7 +6,7 @@ import type { ToolStep, WorkGroupNode, WorkNode } from "../../lib/work-groups";
 import { Icon } from "../../ui/icons";
 import { ActionRow, argumentLines, computeIntralineDiff, DIFF_FOLD_LINES, DiffBlocks, diffStats, editDiffs, foldDiffs, formatUnifiedDiff, inlineInput, lineDiff, presentAction, truncateParam } from "./ActionRow";
 import { inOpenedFold, MAX_EXPANDED_ENTRIES, openFoldRange } from "./expanded";
-import { PlanCard } from "./PlanCard";
+import { PlanChip } from "./PlanCard";
 import { Answer, bubbleLines, SegmentView, UserBubble } from "./SegmentView";
 import { SubagentCard } from "./SubagentCard";
 import { LiveThinking } from "./ThinkingCard";
@@ -36,7 +36,8 @@ describe("WorkGroup", () => {
     expect(head).toContain(`[@media(pointer:coarse)]:-my-[7.5px] ${coarse}`);
     // a task the agent started is a progress row, a finger tall on every pointer (#24666, P6 Q3)
     expect(renderToStaticMarkup(<SubagentCard step={tool("a1", "Task", { description: "查", prompt: "p" })} status="completed" mid="m" />)).toContain("min-h-11");
-    expect(renderToStaticMarkup(<PlanCard id="p" todos={[{ content: "读", status: "pending" }]} />)).toContain(coarse);
+    // the plan's chip in a header reaches a finger's size through touch-hit
+    expect(renderToStaticMarkup(<PlanChip id="p" plan={{ todos: [{ content: "读", status: "pending" }, { content: "写", status: "pending" }], done: 0, total: 2 }} live />)).toContain("touch-hit");
   });
 
   it("draws the tasks the agent started next to each other as rows of one card, one as a card of its own (#24666)", () => {

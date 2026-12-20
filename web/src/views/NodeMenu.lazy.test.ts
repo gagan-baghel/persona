@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const read = (file: string) => readFileSync(new URL(file, import.meta.url), "utf8");
-const sidebar = read("./Sidebar.tsx");
+const sidebar = read("./shell/navigation/Sidebar.tsx");
 const agentMenus = read("./AgentMenus.tsx");
 /** A value import of ./NodeMenu (`import type` only brings types, which the build drops). */
 const STATIC_NODE_MENU = /^import(?!\s+type\b)[^;]*from\s+["']\.\/NodeMenu["']/m;
@@ -15,7 +15,7 @@ describe("NodeMenu off the first screen", () => {
     expect(sidebar).not.toMatch(STATIC_NODE_MENU);
     expect(agentMenus).not.toMatch(STATIC_NODE_MENU);
     // the sidebar takes the lazy one from AgentMenus, which loads the chunk on the first render
-    expect(sidebar).toMatch(/^import \{[^}]*\bNodeMenu\b[^}]*\} from "\.\/AgentMenus";$/m);
+    expect(sidebar).toMatch(/^import \{[^}]*\bNodeMenu\b[^}]*\} from "(?:\.\.\/)+AgentMenus";$/m);
     expect(agentMenus).toMatch(/lazy\(\(\) => import\("\.\/NodeMenu"\)\.then\(\(module\) => \(\{ default: module\.NodeMenu \}\)\)\)/);
   });
 

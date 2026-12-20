@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
@@ -81,7 +82,7 @@ func publicAddressIn(raw string) (netip.Addr, bool) {
 	if scheme, authority, absolute := strings.Cut(host, "://"); absolute {
 		if scheme == "http" || scheme == "https" {
 			if ap, err := netip.ParseAddrPort(authority); err == nil && ap.Addr().Zone() == "" {
-				return publicIP(ap.Addr())
+				return publicshare.PublicIP(ap.Addr())
 			}
 		}
 		u, err := url.Parse(host)
@@ -98,21 +99,8 @@ func publicAddressIn(raw string) (netip.Addr, bool) {
 		host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	}
 	ip, _ := netip.ParseAddr(host)
-	return publicIP(ip)
+	return publicshare.PublicIP(ip)
 }
-
-func publicIP(ip netip.Addr) (netip.Addr, bool) {
-	ip = ip.Unmap()
-	addr := ip.WithZone("")
-	if !addr.IsValid() || addr.IsPrivate() || sharedCarrier.Contains(addr) || addr.IsLoopback() ||
-		addr.IsLinkLocalUnicast() || addr.IsUnspecified() {
-		return netip.Addr{}, false
-	}
-	return ip, true
-}
-
-// sharedCarrier is 100.64.0.0/10 (RFC 6598), the range many VPNs hand out.
-var sharedCarrier = netip.MustParsePrefix("100.64.0.0/10")
 
 // Background pushes require a device key. Alerts without a key carry only the fallback.
 var errNoPushKey = errors.New("office network mode: the phone registered no push key, so a background push is not sent")

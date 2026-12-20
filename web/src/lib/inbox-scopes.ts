@@ -7,7 +7,7 @@
 // "Scope" already names the current assistant's (lib/current-assistant.ts), the folder store's credential scope and a
 // bulk action's words; here it is always the Inbox's. No words of its own: only the Inbox page (views/inbox) imports
 // this module, and it keeps lib/inbox.ts, the store, the sidebar and the router off it (inbox-scopes.lazy.test.ts).
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { api, ApiError, enc, errorText } from "./api";
 import { requestHome, requestHomeMachine, type RequestHomeRef } from "./child-sessions";
 import { stampedHeaders } from "./manager-choice";
@@ -398,7 +398,8 @@ const inSight = () => typeof document === "undefined" || document.visibilityStat
  * (none while hidden).
  */
 export function useInboxScopePolling(manager: string): void {
-  useEffect(() => {
+  // A preview can already be in memory when the lazy page mounts. Restore the saved scope before paint.
+  useLayoutEffect(() => {
     if (activateInboxScopes(manager)) return;
     // back on the page: what was read may be old
     void loadScopes();

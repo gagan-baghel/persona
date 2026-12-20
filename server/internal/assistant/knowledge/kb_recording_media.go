@@ -1,14 +1,42 @@
 package knowledge
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
 
+	"github.com/nwverse/persona/sdk/go/kbdoc"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 )
+
+// readMediaAsset reads one whole recording media asset through the coarse kbdoc
+// use case, aggregating its bounded chunks. Meeting photos and artifact images
+// share the 1 MiB ceiling, so this is normally a single chunk; the loop keeps it
+// correct for a larger bounded read. The reserved ids resolve the legacy
+// attachments and preserve the historical not-found/deleted errors.
+func readMediaAsset(ctx context.Context, e *kb.Engine, domain string, id kbdoc.AssetID) (string, []byte, error) {
+	k := e.KBDoc()
+	var (
+		mime   string
+		data   []byte
+		offset int64
+	)
+	for {
+		chunk, err := k.GetAsset(ctx, kbdoc.DomainID(domain), id, offset, kbdoc.MaxAssetBytes)
+		if err != nil {
+			return "", nil, err
+		}
+		mime = chunk.Ref.MIME
+		data = append(data, chunk.Data...)
+		if !chunk.HasMore {
+			return mime, data, nil
+		}
+		offset = chunk.Next
+	}
+}
 
 // A stored recording's media, read only (docs/assistant/knowledge.md "Recordings without the recording module"): the
 // photos a user attached to a meeting stay viewable when the recording module is off. The routes are the module's old
@@ -64,7 +92,7 @@ func (c *Component) kbRecordingMediaRoutes(engine func(http.ResponseWriter, *htt
 		if err != nil || n < 1 {
 			n = 0
 		}
-		mime, data, err := e.PhotoImage(r.PathValue("id"), n)
+		mime, data, err := readMediaAsset(r.Context(), e, r.PathValue("id"), kb.LegacyPhotoAssetID(n))
 		switch {
 		case errors.Is(err, kb.ErrRecordingDeleted):
 			apierr.WriteCode(w, http.StatusGone, CodeRecordingDeleted, i18n.Err("assistant-meeting.deleted"))
@@ -124,7 +152,7 @@ func (c *Component) kbRecordingMediaRoutes(engine func(http.ResponseWriter, *htt
 		if err != nil || n < 1 {
 			n = 0
 		}
-		mime, data, err := e.ArtifactImage(r.PathValue("id"), n)
+		mime, data, err := readMediaAsset(r.Context(), e, r.PathValue("id"), kb.LegacyArtifactAssetID(n))
 		switch {
 		case errors.Is(err, kb.ErrRecordingDeleted):
 			apierr.WriteCode(w, http.StatusGone, CodeRecordingDeleted, i18n.Err("assistant-meeting.deleted"))

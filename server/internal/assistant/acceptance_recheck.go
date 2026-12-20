@@ -306,19 +306,19 @@ func (s *Service) sweepAcceptanceRechecks(ctx context.Context) {
 	}
 }
 
-func (s *Service) acceptanceRecheckDigestEntry(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool) {
+func (s *Service) acceptanceRecheckDigestEntry(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool, bool) {
 	t, ok := s.todoNow(g.Todo)
 	if !ok || t.DoneAt != nil {
-		return prompts.SuperviseEntry{}, false
+		return prompts.SuperviseEntry{}, false, false
 	}
 	p := pendingDeliveryRecheck(t.Supervision)
 	if p == nil || p.Key != g.Key {
-		return prompts.SuperviseEntry{}, false
+		return prompts.SuperviseEntry{}, false, false
 	}
 	e := prompts.SuperviseEntry{ID: t.ID, Title: t.Title, Kind: sigReview, Link: todoLink(web, t.ID), DoneWhen: t.Supervision.DoneWhen,
 		Detail: prompts.RenderAcceptanceRecheck(prompts.AcceptanceRecheck{Language: answerLanguage(string(s.botLang(ctx))), TodoID: t.ID, Key: p.Key, Reason: p.Reason})}
 	s.setEntryTaskContext(ctx, t, web, &e)
-	return e, true
+	return e, true, false
 }
 
 func (s *Service) confirmAcceptanceRecheck(ctx context.Context, t Todo, key string) error {

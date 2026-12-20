@@ -21,7 +21,7 @@ import { PANEL_GAP, revealSidebar, SIDEBAR_DEFAULT, setSidebarCollapsed, sidebar
 import { clearSidebarLocate, getPendingSidebarLocate, locateInSidebar, onSidebarLocate } from "./sidebar-api";
 import { useSidebarLocate } from "./sidebar-locate";
 import { preloadSidebarMotion, SIDEBAR_COLLAPSE_MS, SIDEBAR_EXPAND_MS, SIDEBAR_RAIL_WIDTH, useSidebarTransition, type MacContourDriver, type SidebarMode } from "./sidebar-transition";
-import { CollapseButton } from "../views/SidebarRail";
+import { CollapseButton } from "../views/shell/navigation/SidebarRail";
 import { useSidebarGlide } from "../views/SidebarParts";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

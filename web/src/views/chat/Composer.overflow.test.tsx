@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { getComposerFiles } from "../../lib/composer-files";
 import { sendDraft } from "../../lib/drafts";
-import { Composer } from "./Composer";
+import { Composer } from "../shell/chat/Composer";
 
 type PendingUpload = { name: string; resolve: (path: string) => void };
 const uploads: PendingUpload[] = [];

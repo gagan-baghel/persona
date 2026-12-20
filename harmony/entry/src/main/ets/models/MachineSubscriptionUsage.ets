@@ -1,7 +1,20 @@
-import { quotaAccountLabel, quotaAccountTitle } from '../core/SubscriptionQuota';
+import {
+  formatUsageAccountUse,
+  parseMachineLaunchers,
+  parseUsageAccountUse,
+  quotaAccountLabel,
+  quotaAccountTitle
+} from '../core/SubscriptionQuota';
+import type {
+  UsageAccountUse,
+  UsageAccountUseLine,
+  UsageAccountUseTemplates
+} from '../core/SubscriptionQuota';
 import { ClientModel } from './ClientModel';
 import { Wire } from './Wire';
 import { HttpFailure } from '../platform/HubTransport';
+export { formatUsageAccountUse, parseMachineLaunchers, parseUsageAccountUse };
+export type { UsageAccountUse, UsageAccountUseLine, UsageAccountUseTemplates };
 
 const MINUTE = 60000;
 const DAY = 24 * 60 * MINUTE;
@@ -46,6 +59,8 @@ export class SubscriptionAccount {
   readonly machines:string[];
   readonly sources:string[];
   readonly local:boolean;
+  readonly use:UsageAccountUse | null;
+  readonly machineLaunchers:Record<string,string[]>;
   constructor(data:Record<string,Object>,hub:string) {
     this.snapshot=JSON.stringify(data);
     this.id=JSON.stringify([hub,Wire.text(data,'id')]); this.provider=Wire.text(data,'provider').toLowerCase(); this.name=Wire.text(data,'name');
@@ -55,6 +70,8 @@ export class SubscriptionAccount {
     this.plan = plan && !this.title.toLowerCase().includes(plan.toLowerCase()) ? plan : '';
     this.sampled=Date.parse(Wire.text(data,'sampled_at')); this.staleAt=Date.parse(Wire.text(data,'stale_at')); this.stale=Wire.bool(data,'stale');
     this.problem=Wire.text(data,'problem');this.sources=Wire.strings(data,'sources');this.machines=Wire.strings(data,'machines');this.local=Wire.bool(data,'local');
+    this.use=parseUsageAccountUse(data['use']);
+    this.machineLaunchers=parseMachineLaunchers(data['machine_launchers']);
     this.windows=Wire.rows(data,'windows').map((w:Record<string,Object>)=>new SubscriptionWindow(w));
   }
   outdated(now:number):boolean { return this.stale || (Number.isFinite(this.staleAt) && now>=this.staleAt); }

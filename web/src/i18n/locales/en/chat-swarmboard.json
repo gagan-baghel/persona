@@ -41,8 +41,6 @@
   "filter_member_active": "Member: {name}",
   "filter_thread_active": "Thread: {title}",
   "clear_filter": "Clear filter",
-  "expand_message": "Show full message",
-  "collapse_message": "Collapse",
   "empty_messages": "No board messages yet",
   "empty_filtered": "No messages match the current filter",
   "show_all_messages": "Show all messages",
@@ -51,7 +49,5 @@
   "retry": "Retry",
   "live_polling": "Live updates",
   "readonly_ended": "Ended · Read-only",
-  "readonly_short": "Read-only",
-  "expand_goal": "Show more",
-  "collapse_goal": "Show less"
+  "readonly_short": "Read-only"
 }

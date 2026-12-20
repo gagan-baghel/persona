@@ -3,5 +3,6 @@
   "edit_hint": "点击进行标注后再发送",
   "remove": "移除 {name}",
   "preparing": "正在准备 {name}",
-  "cancel": "取消 {name}"
+  "cancel": "取消 {name}",
+  "split_into": "已切成 {count} 张"
 }

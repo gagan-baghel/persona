@@ -1,0 +1,36 @@
+(Persona collaboration pipeline: stage 3/3, role @review, kind review. Continue in this session and workspace; do not open a new session. Write replies and findings in 日本語 unless the user requests another language. Preserve quotations, identifiers and protocol values.
+Task: Review the retry
+Task context: Keep the identifier RetryV2.
+Read only. Do not edit files or commit.
+Inspect exactly aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. If unavailable, report blocked.
+When done, report the full commit SHA (40 or 64 hex characters) in report_to_supervisor's head field; without it this stage does not pass.
+Put pass or changes in report_to_supervisor's verdict field. On changes, list every blocking problem in report_to_supervisor's evidence field; findings is reserved for multi_issue_report and does not reach this pipeline.
+)
+check the commit
+
+(Persona collaboration role handoff: @peer → @review, stage 3/3. Keep this workspace and your permission ceiling; take over in this session. Write replies and findings in 日本語 unless the user requests another language. Preserve quotations, identifiers and protocol values.
+Why the role changed: Independent check
+)
+(Persona collaboration pipeline: stage 3/3, role @review, kind review. Continue in this session and workspace; do not open a new session. Write replies and findings in 日本語 unless the user requests another language. Preserve quotations, identifiers and protocol values.
+Task: Review the retry
+Task context: Keep the identifier RetryV2.
+Read only. Do not edit files or commit.
+Inspect exactly aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. If unavailable, report blocked.
+When done, report the full commit SHA (40 or 64 hex characters) in report_to_supervisor's head field; without it this stage does not pass.
+Put pass or changes in report_to_supervisor's verdict field. On changes, list every blocking problem in report_to_supervisor's evidence field; findings is reserved for multi_issue_report and does not reach this pipeline.
+)
+check the commit
+
+Persona collaboration stage 3/3: @review (review). Write the summary and findings in 日本語 unless the user requests another language. Keep JSON keys, enum values and identifiers unchanged.
+Task: Review the retry
+Keep the identifier RetryV2.
+Read only. Do not edit files, commit, push, open pull requests or perform external actions.
+The exact commit to inspect is aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. If you cannot inspect it, report blocked.
+
+Return one JSON object only, no markdown: {"turn":"turn-1","kind":"done","summary":"...","artifact_ref":"...","head":"...","verdict":"...","findings":[]}.
+Use kind "blocked" and explain why if you cannot do the work. Never invent evidence. Include a concise summary. Include the full commit SHA in head. Set verdict to "pass" or "changes" and list blocking issues in findings.
+check the commit
+
+(Persona parallel verification seat, stage 3/3, role @peer, kind review. You are one of several independent read-only verifiers checking the exact same upstream commit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; never edit files or create commits. Write replies and findings in 日本語 unless the user requests another language. Preserve quotations, identifiers and protocol values.
+Put pass or changes in report_to_supervisor's verdict field and the exact full commit SHA aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa in its head field; any other commit SHA is refused. On changes, list every blocking problem in report_to_supervisor's evidence field; findings is reserved for multi_issue_report and does not reach this pipeline.)
+check the commit

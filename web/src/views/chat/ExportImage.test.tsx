@@ -18,9 +18,9 @@ import {
   SHARE_WIDTH_SLIDER_MAX,
   sheetMetrics,
   WIDTH_PRESETS,
-} from "./ExportImage";
+} from "../shell/chat/ExportImage";
 import { loadSharePrefs, saveSharePrefs, SHARE_IMAGE_PREFS_KEY } from "./share-image-prefs";
-import { openShareImage, openShareMessage, openShareSelection } from "./share-image";
+import { openShareImage, openShareMessage, openShareSelection } from "../shell/chat/share-image";
 import { REPO_URL_TEXT, ShareBrandFooter } from "./ShareImageParts";
 
 const toBlobMock = vi.hoisted(() => vi.fn());
@@ -1217,7 +1217,7 @@ describe("Share-Image Studio canvas delete mode (#27073)", () => {
   });
 });
 
-describe("unified lazy share-image entry (views/chat/share-image.ts)", () => {
+describe("unified lazy share-image entry (views/shell/chat/share-image.ts)", () => {
   it("mounts a single reusable host across repeated openShareImage / openShareMessage calls", async () => {
     await act(async () => {
       await openShareMessage(chat, replyPick);

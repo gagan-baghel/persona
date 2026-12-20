@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { clearResume } from "../../lib/agent-resume";
 import type { Session } from "../../lib/types";
-import { StoppedAgentLine } from "./StoppedAgentLine";
+import { StoppedAgentLine } from "../shell/chat/StoppedAgentLine";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

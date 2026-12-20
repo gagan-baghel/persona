@@ -11,7 +11,7 @@ import (
 func TestReadOnlyGateCommands(t *testing.T) {
 	root := t.TempDir()
 	gate := func(cmd string, args []string, _ string) (bool, bool) {
-		return cmd == "ol", slices.Equal(args, []string{"--help"}) || slices.Equal(args, []string{"GET", "/me"})
+		return cmd == "ol", slices.Equal(args, []string{"--help"}) || slices.Equal(args, []string{"GET", "/me"}) || slices.Equal(args, []string{"HEAD", "/me"})
 	}
 	for want, commands := range map[bool][]string{
 		true: {
@@ -20,6 +20,17 @@ func TestReadOnlyGateCommands(t *testing.T) {
 			`ol --help; tail -n 10 README.md`,
 			`ol --help; ls -R .`,
 			`ol --help; grep -r . .`,
+			`ol GET /me | sed -n '1,20p'`,
+			`ol GET /me | awk '{print $1}'`,
+			`ol GET /me | cat`,
+			`ol GET /me | yq '.items'`,
+			`ol GET /me | nl`,
+			`ol HEAD /me | sed -n '1,20p'`,
+			`ol HEAD /me | awk '{print $1}'`,
+			`ol HEAD /me | cat`,
+			`ol HEAD /me | yq '.items'`,
+			`ol HEAD /me | nl`,
+			`ol GET /me | rev`,
 			`ol GET /me | jq .error`,
 			`ol GET /me | jq .data.error`,
 			`ol GET /me | jq .data.env`,
@@ -42,6 +53,9 @@ func TestReadOnlyGateCommands(t *testing.T) {
 			`ol GET /me | jq -r '.data.id'`,
 			`ol GET /me | jq -rc '.items[] | .id'`,
 			`ol GET /me | jq keys`,
+			`ol GET /me | jq -r '.items[] | select(.state == "open" and .draft == false) | [.id, .title] | @tsv'`,
+			`ol GET /me | jq '.items[] | {id, title, owner: (.owner // .creator)}'`,
+			`ol GET /me | jq '.headers["content-type"]'`,
 			"ol --help",
 			"ol GET /me",
 			"ol --help 2>/dev/null | head -n 5",
@@ -164,6 +178,9 @@ func TestReadOnlyGateCommands(t *testing.T) {
 			`ol GET /me | jq '. | debug'`,
 			`ol GET /me | jq '. | input'`,
 			`ol GET /me | jq '..'`,
+			`ol GET /me | jq '.items[] | select(env)'`,
+			`ol GET /me | jq '.a = "x"'`,
+			`ol GET /me | jq '"\(env)"'`,
 			`ol --help | grep -rf /etc/passwd`,
 			`ol --help | grep -if /etc/passwd`,
 			`ol --help | grep -A2 foo /etc/passwd`,
@@ -186,6 +203,35 @@ func TestReadOnlyGateCommands(t *testing.T) {
 			if v := EvaluateForDispatch(raw, root, gate); v.Allowed != want {
 				t.Errorf("%q: %+v, want allowed %v", cmd, v, want)
 			}
+		}
+	}
+}
+
+func TestScriptedOLReadGetsSpecificShellVerdict(t *testing.T) {
+	gate := func(cmd string, args []string, _ string) (bool, bool) {
+		return cmd == "ol", slices.Equal(args, []string{"GET", "/me"})
+	}
+	for _, command := range []string{
+		`ol GET "/messages/$id"`,
+		`$OL GET /me`,
+		`OL=$(which ol); $OL GET /me`,
+		`for id in 1 2; do ol GET "/messages/$id"; done`,
+		`ol GET /me | $FMT`,
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": command})
+		v := EvaluateForDispatch(raw, t.TempDir(), gate)
+		if v.Allowed || v.Code != "deny_shell_syntax" || v.Subject != "ol" {
+			t.Errorf("%q: verdict = %+v, want the specific scripted-query denial", command, v)
+		}
+	}
+	for _, command := range []string{`ol GET /me`, `ol POST "/messages/$id"`, `git commit -m "ol GET /me"`} {
+		raw, _ := json.Marshal(map[string]string{"command": command})
+		v := EvaluateForDispatch(raw, t.TempDir(), gate)
+		if command == `ol GET /me` && !v.Allowed {
+			t.Errorf("literal read denied: %+v", v)
+		}
+		if command != `ol GET /me` && v.Subject == "ol" {
+			t.Errorf("%q: changed the write/text denial path: %+v", command, v)
 		}
 	}
 }

@@ -107,7 +107,11 @@ export function ExtensionTerminalView({ extension, target }: { extension: string
     let binDisp: { dispose(): void } | null = null;
 
     const boot = async () => {
-      const [{ Terminal, FitAddon, ClipboardAddon, WebLinksAddon }, { FONT_SIZES }] = await Promise.all([import("../session/terminal/xterm"), import("../session/terminal/feed")]);
+      const [{ Terminal, FitAddon, ClipboardAddon, WebLinksAddon }, { FONT_SIZES }, { terminalColors }] = await Promise.all([
+        import("../session/terminal/xterm"),
+        import("../session/terminal/feed"),
+        import("../session/terminal/colors"),
+      ]);
       if (cancelled) return;
       const term = new Terminal({
         cursorBlink: true,
@@ -116,11 +120,7 @@ export function ExtensionTerminalView({ extension, target }: { extension: string
         scrollback: 5000,
         convertEol: false,
         allowProposedApi: true,
-        theme: {
-          background: "#0d1117",
-          foreground: "#e6edf3",
-          cursor: "#e6edf3",
-        },
+        theme: terminalColors("dark"),
       });
       const fit = new FitAddon();
       term.loadAddon(fit);
@@ -279,8 +279,8 @@ export function ExtensionTerminalView({ extension, target }: { extension: string
 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col bg-page" data-ext-terminal={`${extension}/${target}`}>
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-line bg-page/90 px-3 backdrop-blur-md">
-        <span className="flex size-6 shrink-0 items-center justify-center rounded-[6px] border border-line bg-inset text-ink-2">
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-page/90 px-3 backdrop-blur-md">
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-control border border-line bg-inset text-ink-2">
           <Icon name="terminal" size={13} />
         </span>
         <div className="flex min-w-0 flex-1 items-baseline gap-1.5 overflow-hidden text-meta">
@@ -347,7 +347,7 @@ export function ExtensionTerminalView({ extension, target }: { extension: string
           </div>
         </div>
       ) : (
-        <div className="relative flex min-h-0 flex-1 flex-col bg-[#0d1117]">
+        <div className="relative flex min-h-0 flex-1 flex-col bg-page" data-terminal-scheme="dark">
           {statusNote && (
             <div
               role={phase === "error" ? "alert" : "status"}

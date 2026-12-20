@@ -36,7 +36,7 @@ import { resetInboxForTests, type InboxItem } from "../../lib/inbox";
 import { resetInboxViewMemoryForTests, useInboxView } from "../../lib/inbox-view-memory";
 import { settleRosterDefault } from "../../lib/manager-choice";
 import { closePanel, getPanel } from "../../lib/panel";
-import { SidePanel } from "../SidePanel";
+import { SidePanel } from "../shell/overlays/SidePanel";
 import { Inbox } from "./Inbox";
 import { InboxDetail } from "./InboxDetail";
 

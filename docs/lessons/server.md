@@ -1,5 +1,92 @@
 # Lessons: hub / node and networking
 
+## A live node.configure sent on the raw connection loses the node's Claude directories (#35540)
+
+The node takes a `node.configure` without `claude_dirs` as a full configuration unless it carries one of its partial
+keys, and replaces its configured and remembered Claude directories with none. `m.call` adds the directories
+(`withClaudeDirs`); the Persona-only filter's push called `peer.Call` and skipped them. Send a live update through
+`m.call`. A sender that already holds `personaFilterMu`, which a handoff takes after `configureMu`, cannot: `m.call`
+would take the two locks in the opposite order and deadlock. It takes `configureMu` first and adds the directories
+with `withClaudeDirs` itself.
+
+## Check the installed Mac program's identity before a release swap (#35256)
+
+Two valid signatures can identify different programs, even with the same certificate. Verify a staged replacement
+against the installed program's designated requirement before accepting it. Exercise the already-signed path as
+well as the local signing path. A failed check must leave the installed files and existing grants alone.
+
+## Only an atomic complete session snapshot may prune state marks (#34506)
+
+A session list published right after a node reconnect, during warm/reload grace, while a ready runtime has not yet pushed
+its first list, or while a Codex home is unreadable is a partial view, not proof that unlisted sessions disappeared.
+Coupling "publish marks for listed rows" with "prune every unlisted mark" in `fleetstate.Book.Fill` turned transient
+reconnect partial lists into repeated bulk mark deletions and recreations.
+
+- Read the session list and its completeness verdict under the same machine lock (`Devices.SessionsSnapshot`): checking
+  completeness in a second call after reading the list opens a TOCTOU window where a newer complete list lets an older
+  partial snapshot prune live marks.
+- Store a session list's own completeness separately from `initialListDone` and combine them on read: if a complete
+  `sessions.changed` arrives before the initial `sessions.list` reply and fences that reply by revision, coupling the
+  two on write leaves the machine stuck incomplete until another change arrives.
+- On the node, capture unlisted ready runtimes and the registry's initial-list generation under the same lock as
+  `appendSessions`, then recheck both after assembly so a runtime that either was unlisted during the copy or connected
+  and delivered its first list afterward cannot mark a partial snapshot complete; keep incomplete lists off the
+  `sessions.patch` base, and log state transitions so chronically unavailable sources remain visible.
+
+## Compare an applied Inbox delta with a fresh read (#34634)
+
+A tiny reply can still involve sorting the entire list, hashing each row and encoding the result twice at the Hub. Measure the first page, catch-up, idle refresh and edits separately. Check both bytes and CPU. Test a task change without an Inbox write, an item aging out without a write, and an edit between the first page and catch-up. Compare the resulting rows with a fresh list, including removals and manager identity. A fast empty reply can otherwise hide a missed update.
+
+## The OpenTelemetry SDK merges the environment's resource into what it records (2026-12-18, #34805)
+
+`WithResource` on the Go SDK's tracer, meter and logger providers merges `resource.Environment()` (from
+`OTEL_RESOURCE_ATTRIBUTES` and `OTEL_SERVICE_NAME`) into the resource it is given. An operator's environment can
+therefore add keys an allowlist never chose. Spans and metrics can have their resource replaced in an exporter wrapper.
+A log record cannot: the log SDK's `Record` (`go.opentelemetry.io/otel/sdk/log`) has no resource setter.
+`internal/telemetry` compares the merged resource with its own at start and keeps logs off when they differ.
+
+## OpenTelemetry Go v1.47's log API takes attribute values, and an error becomes attributes (2026-12-18, #34805)
+
+`go.opentelemetry.io/otel/log` v1.47 dropped `log.Value` and `log.KeyValue`: a record's body is an `attribute.Value`
+and its attributes are `attribute.KeyValue`. A record's `Err` is turned by the SDK into `exception.type` and
+`exception.message` attributes, the error's text. An egress that filters attributes by an allowlist drops them; one
+that passes attributes through would send the text.
+
+## A log writer's hook runs under the logger's lock (2026-12-18, #34805)
+
+`errreport.ObserveLines` hands each line to telemetry from inside `log.Logger`'s write. The observer must not log, block or call
+into code that may hold a lock while it logs. Asking the hub for its computers' names there would take the fleet lock
+that a machine's own logging can hold. So the names free text hides are read on the exporter's goroutine, for each
+export, never in the logging call (#34887).
+
+## A logger prefix before the time stamp hid every line from the parsers (2026-12-19, #35251)
+
+The hub's slot process logs with `log.New(os.Stderr, "[slot a] ", log.LstdFlags)`, so its lines start with the prefix
+and then the time stamp. `errreport` cut a time stamp only at the very start of a line. Telemetry's parsers, which
+expect a message to begin with `traffic minute=` or `send_timing`, then matched nothing. A live hub exported a metric
+request every minute with the resource and no point, and the error rules missed its request lines. A test fed lines
+without the prefix and passed. Feed parsers lines the way the real logger writes them, and take the logger's prefix
+and time stamp off in one place (`errreport.logMessage`) before anything reads the message.
+
+## Keyword error rules need exact counter-examples (2026-12-19, #35245, #35268)
+
+Judging a log line by its words reported `…, 0 failed, 0 put off` as an error. The fixes then had to be exact:
+- `level=` counts only as a line's own leading field. Further on it can be text, such as a quoted close reason.
+- A zero count is only a standalone integer 0. `failed=0` must not match inside `failed=0.5`, and a field's `0` must
+  not be read as the start of a count (`error=0 failure=0`).
+- Go's regexp has no lookahead, so a replacement that consumes the delimiter after one field leaves the next field
+  without the prefix its match needs. Keep the delimiter and repeat the replacement until nothing changes.
+
+Pin every counter-example in a test, the lines that must stay errors as well as the ones that must not.
+
+## One value read by two features (2026-12-19, #35282, #35295)
+
+`hubttft.Timing.Start()` was both the start the latencies count from and the cut-off delivery recovery compares
+transcript lines with (`TriedAt`). Starting a client operation's message timing at its admission was right for the
+latencies and moved recovery's cut-off earlier with it. With a slow admission, an identical earlier message could pass
+as this attempt's and a needed resend was not made. Before changing what a shared value means, find every reader. Two
+meanings get two fields (`Start`, `Sent`).
+
 ## Exercise upgrades with rows older than their checks (#33772)
 
 A PostgreSQL check added with `NOT VALID` can reject an update to an unrelated column on an older row.
@@ -260,6 +347,16 @@ under the same lock used to read the replay tail (`docs/operations/node-update.m
 A resident assistant can report its first failure between disconnect and adoption. Publish the recovery table
 before handing off the processes, even when the table is empty. Allocating it on the first failure can leave
 the next connection holding an empty copy and lose the only recovery record (#33387).
+
+The same handover window needs the owner rechecked under the keeper lock. A result handler can read the old
+owner, then block on `keeper.mu` while adoption binds the new owner and snapshots `pending == nil`; releasing
+and writing the failure afterwards parks it in a table no adoption will resume. Re-read the owner after taking
+the lock and forward to the new owner, unlocking before the cross-node call so the `n.mu -> keeper.mu ->
+registry.mu` order never inverts. When a kept process is discarded — `forget` before adoption or the
+`installAdoptedLocked` false branch — delete only the recovery row whose `proc` (or exact chain pointer) is
+that process. Leaving the row makes the next generation falsely report the session `recovering` and reject
+model restore/rewind until a later send cancels it; matching by identity, not session id, preserves a newer
+process's replacement chain (#33387 W5-5b).
 
 ## `IN (SELECT … LIMIT n)` over a range is quadratic once the statistics miss the rows (2026-12-01, #19453)
 
@@ -4020,3 +4117,92 @@ computer.
 Looking up a device token used to schedule a `last_seen` write. A handler-level rejection could therefore change a
 row even on a GET. Keep lookup read-only and touch the credential only after admission. For sockets, exercise a
 valid resume cursor with an event waiting: an empty log cannot tell a rejected handshake from an accidental replay.
+
+## Keep the initial Inbox subset and catch-up distinct (#34622)
+
+A cursor for a partial response must hash only the rows the client received. A cursor for the entire underlying collection
+silently loses every omitted row on an unchanged follow-up. Reconstruct the full list in a test with an edit and an arrival
+between the two requests. Keep the preview in its own localization slot so it cannot evict all the reusable forms for the
+larger response. While reconciling terminal events, use lookup buckets only to narrow candidates. Recheck current rows
+under the same lock and include changes made earlier in that batch.
+
+## Wave 6 resident hot-upgrade: the Resident is the process kernel, the Node is one generation (#33387)
+
+The node runs two lifetimes. `resident.Resident` is built once per process and holds the L1 kernel that must survive a
+manager disconnect and a binary exec: the permission occurrence store and the approval/active-ask handles. A `Node` is
+an L2 connection generation; a reconnect or hot upgrade builds a fresh one while the Resident and the shared
+`assistantrecovery.Registry` persist. Keep that split explicit and do not reintroduce a W6-1-style `Handle[T]`/`Table[K,V]`
+indirection around the kernel: W6-5 deleted those transitional primitives and the write-only `processHotUpgrade`
+container, and the one live handle (`runnerRecords`) is now a concrete `resident.RecordStore`.
+
+Some handover state is still a package global on purpose. `node.AdoptOrReclaimRunners` and `node.ArmRunnerHandover` run
+from `nodecmd` before any `Node` or `Resident` exists, so the eight process-scope tables (`runnerSlots`, `runnerInputs`,
+`runnerHandover`, `runnerRecords`, `handoverHerdr`, `liveAssistants`, `liveCompanions`, `codexLedgers`) remain root
+singletons. The rule is not "route everything through the Resident"; it is "route instance-reachable state through the
+Resident/Node and keep only genuinely process-scope, pre-construction tables as globals." Never add a second binding or a
+parallel state machine for the same table; the hot-upgrade handover has exactly one authority per row.
+
+Lock order across the generations is `Node.mu -> assistantKeeper.mu -> assistantrecovery.Registry.mu`, with
+`Output.Order.mu -> Node.mu`, `Node.mu -> state.mu` and `titleMu -> switchShare.mu` elsewhere. The cross-generation
+recovery chain field `assistantTurnRecovery.done` is guarded by the shared `Registry.mu`, **not** by the `Node.mu` of the
+generation that spawned the worker: after an upgrade the adopted Node `b` can clear the channel while a test or the old
+Node `a`'s handover waits on it, and holding `a.mu` does not exclude `b`'s clear. Read, set and clear `done` only through
+the registry helpers; a wait-loop snapshots the registry under the lock.
+
+Before changing this area, run the opt-in dual-binary isolation gate
+`W64_RESIDENT_UPGRADE_E2E=1 go test -count=1 -timeout=20m -run TestResidentUpgrade ./internal/nodecmd/`. It builds and
+drives two real binaries through the handover (empty inventory, active stream, legacy-kill, watchdog rollback, Codex
+approval, recovery state, Claude plugin approval); the in-process race tests cannot prove the exec/object-lifetime
+boundary. It is skipped unless the env gate or `-run TestResidentUpgrade` selects it.
+
+The E2E roots every scenario under a short `/tmp` directory so the attach socket stays under the unix path limit. The
+Codex scenario sets `CODEX_HOME` inside that root. #34815 (`96a114ee58`) made `registerCanonicalCodex` reject Codex
+homes under the system temp unless the node runs in a `PERSONA_NODE_SESSION_DIR` scope or the in-package
+`allowTempCodexHomes` seam is set; that change turned `TestResidentUpgradeCodexApproval` red on clean `main` with
+"cannot resolve the Codex assistant's raw thread ID" even though the fake app-server answered `thread/start`. The
+out-of-process binary cannot set the unexported field, so `node.New` reads a default-off
+`PERSONA_NODE_E2E_ALLOW_TEMP_CODEX_HOMES=1` hatch that the W64 harness puts in every scenario environment; production
+leaves it unset and keeps the temp-home protection. When an opt-in gate starts failing after an unrelated guard lands,
+reproduce it on a clean `origin/main` worktree first: a green branch that also fails there is a pre-existing gate
+regression, not a refactor defect.
+
+Shims have two different exit rules. A zero-conflict B-class pure-alias shell (the generated Cursor alias file, the AGY
+account forwarders, the Orca close forwarders) is deleted: rewrite every internal and test call site to the leaf export
+and delete the file, updating the `split_clusters_test.go` anti-reflow comment. A file that only *looks* like a shim but
+carries a structural adapter or orchestration stays — `portscan_shim.go` converts the node-owned unexported `proc`/
+`listener` shapes to `portscan.Proc`/`Listener` value types, and `claudepeer.go` resolves owner-delivery versus
+relay-from voice and injects `agentPromptLanguage`, adapting the unexported `claudeProc`. A-class N-1 compatibility
+surfaces (the `v1` record import and `deploy_legacy.go`) are not refactor targets: they stay until the upgrade retirement
+ledger (`server/internal/upgrade/testdata/retirements.json`) and the rolling-upgrade window say the supported N-1 range
+has moved past them.
+
+## A lock that guards an fsync is not a lock you hold across a recall (#35074, #35089)
+
+`permOccurrenceStore.remember` compacts and flushes its file while holding `s.mu`; `flushLocked` calls
+`WritePrivateFile`, so the occurrence mutex can block on an fsync. The permission ledger's `Acquire` used to call
+`occ.recall` while holding `l.mu`, nesting the ledger lock inside the occurrence lock's blocking section. A concurrent
+`remember` (holding `s.mu` through the flush) then stalled every `Acquire`, and the lock order was
+`PermLedger.mu -> permOccurrenceStore.mu` with blocking IO in the middle. Read the occurrence hint **before** taking the
+ledger lock, build the record, release the ledger lock, and only then `remember`; the two mutexes are never nested. A
+regression test pins this by holding the occurrence mutex, parking an `Acquire` inside `recall`, and asserting the ledger
+lock is still `TryLock`-able and the lookup returns.
+
+Moving `recall` ahead of the ledger lock was necessary but not sufficient: calling it unconditionally still made every
+renewal `/permission` poll for an already-live or recently settled request queue on `occ.mu` behind a slow flush, whereas
+the old in-memory entry/receipt fast paths never touched the store. Serve all ledger fast paths first under `l.mu`; only
+on a genuine miss do `recall` outside the lock, then re-run the fast path under `l.mu` before insert so check-and-insert
+stays atomic and a concurrent winner still starts a single ask. Pin both directions: an existing live entry and a fresh
+completion receipt return while `occ.mu` is held, and a true new occurrence still recovers its persisted `CreatedAt`.
+(Post-merge review P2 on #35133; the first test failed on the merged head and passes after the reorder.)
+
+The same class of bug appeared in the handover fixture: `waitHandoverRecovery` read the shared registry's `done` field
+through the old Node `a` while the new Node `b`'s worker zeroed it under `b.mu`/registry lock. Guard the field with the
+registry mutex at every access and make the fixture snapshot the channels under that mutex; verify with
+`go test -race -count=3 -run 'TestAssistantFirstFailureInTheHandoverGapIsCarried|TestAssistantRecovery|TestRunnerHandover|TestResident' ./internal/node/...`.
+
+The root-size ratchet counts test lines with plain newline counts and, under `CI_BASE_SHA`, caps each key at the merge
+base's actual count (`min(baseline ceiling, base count)`). Rewriting aliases to qualified leaf names adds one import line
+per touched test file, which can raise `test_lines` even as deleting the alias file removes hundreds of source lines.
+Offset it by moving pure leaf tests to the owning package (the `KeepsFileSignIn` filesystem test moved to
+`agentexec/agy`) or compacting the guarded reads; do not edit `testdata/node_root.txt` to make room — the baseline only
+falls, and the global tightening is tracked separately.

@@ -201,7 +201,7 @@ export default function wave55MegaE2ETests(): void {
       const parsedTask = parseCoreTaskDetailResponse(detailRaw);
       expect(parsedTask?.task.role_pipeline !== undefined).assertTrue();
 
-      const pipeRaw = await repo.call('/api/v1/todos/demo-todo-release/pipeline', 'GET');
+      const pipeRaw = await repo.call('/api/v1/tasks/demo-todo-release/pipeline', 'GET');
       const doc = parseRolePipelineDocument(pipeRaw);
       expect(doc !== undefined).assertTrue();
       const rows = buildRolePipelineWorkflowRows(doc!, parsedTask?.task.role_pipeline);

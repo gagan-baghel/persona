@@ -227,7 +227,7 @@ describe("Assistant Needs you / In progress trays", () => {
     const pass = row?.querySelector<HTMLButtonElement>(`button[title="${t("assistant-brief.accept_row", { title })}"]`);
     expect(pass).toBeDefined();
     await act(async () => pass!.click());
-    expect(writes).toContain("/api/v1/todos/verify-task/accept");
+    expect(writes).toContain("/api/v1/tasks/verify-task/accept");
   });
 
   it("shows and answers the step behind a direction's rolled-up Needs you row", async () => {
@@ -263,12 +263,12 @@ describe("Assistant Needs you / In progress trays", () => {
     await act(async () => row.querySelector<HTMLButtonElement>("button[data-needs-title]")!.click());
     expect(getPanel()).toEqual({ kind: "task", todo: step.id });
 
-    const option = [...row.querySelectorAll("button")].find((button) => button.textContent === "Stable");
+    const option = [...row.querySelectorAll("[data-decision-option]")].find((label) => label.textContent === "Stable")?.closest("button");
     expect(option).toBeDefined();
     await act(async () => option!.click());
     const answers = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/accept") && init?.method === "POST");
     expect(answers.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
-      [`/api/v1/todos/${step.id}/accept`, { asked_at: at, option: "Stable" }],
+      [`/api/v1/tasks/${step.id}/accept`, { asked_at: at, option: "Stable" }],
     ]);
   });
 
@@ -317,10 +317,10 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(row.closest("[data-needs-supervisor]")?.getAttribute("data-needs-supervisor")).toBe(supervisor === conversation ? undefined : supervisor);
     expect(host.querySelector('[data-needs-row="task:dismissed-review"]')).toBeNull();
     expect(host.querySelector('[data-needs-row="task:held-review"]')).toBeNull();
-    const option = [...row.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "Release only");
+    const option = [...row.querySelectorAll("[data-decision-option]")].find((label) => label.textContent === "Release only")?.closest("button");
     expect(option).toBeDefined();
     await act(async () => option!.click());
-    const sends = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/todos/release-review/accept") && init?.method === "POST");
+    const sends = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/tasks/release-review/accept") && init?.method === "POST");
     expect(sends).toHaveLength(1);
     expect(JSON.parse(String(sends[0][1]?.body))).toEqual({ asked_at: at, option: "Release only" });
   });
@@ -671,7 +671,7 @@ describe("Assistant Needs you / In progress trays", () => {
       const buttons = [...row.querySelectorAll("button")].map((b) => b.textContent);
       expect(buttons).toEqual([t("assistant-task-actions.use_launcher_instead", { launcher: "claude" }), t("assistant-tasks.retry"), t("assistant-tasks.remove")]);
       await act(async () => row.querySelector<HTMLButtonElement>("[data-retry-launcher=claude]")!.click());
-      expect(writes).toContain("/api/v1/todos/launcher-todo/retry");
+      expect(writes).toContain("/api/v1/tasks/launcher-todo/retry");
     } finally {
       getState().features = features;
       delete getFeedState().plans[reuse.id];
@@ -951,13 +951,14 @@ describe("Assistant Needs you / In progress trays", () => {
     Object.assign(getState() as unknown as Record<string, unknown>, { features: ["todo_seen"] });
     const answer = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (url, init) => {
-      if (!String(url).includes("/todos/f-new/seen")) return answer(url, init);
+      // W2-S5a: the seen write now targets /tasks first; match either prefix.
+      if (!String(url).includes("/f-new/seen")) return answer(url, init);
       writes.push(`${init?.method} ${String(url)}`);
       return new Response(JSON.stringify({ todo: { ...moreTodos[1], seen_at: now.toISOString() } }), { headers: { "Content-Type": "application/json" } });
     });
     await act(async () => rows()[0].click());
     expect(getPanel()).toEqual({ kind: "task", todo: "f-new" });
-    expect(writes.filter((path) => path.includes("/seen"))).toEqual([expect.stringMatching(/^PUT .*\/todos\/f-new\/seen$/)]);
+    expect(writes.filter((path) => path.includes("/seen"))).toEqual([expect.stringMatching(/^PUT .*\/tasks\/f-new\/seen$/)]);
     expect(rows().map((row) => row.dataset.taskSlot)).toEqual(["task:f-new", "task:f-seen"]);
     expect(rows().map((row) => row.querySelector("[data-task-status]")!.getAttribute("data-task-status"))).toEqual(["done", "done"]);
     expect(entry("finished").textContent).toBe(label.finished);
@@ -972,6 +973,11 @@ describe("Assistant Needs you / In progress trays", () => {
     const reads: string[] = [];
     const answer = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (url, init) => {
+      // W2-S5b: the cold row read tries /tasks/{id} first ({ task } envelope).
+      if (String(url).includes("/tasks/f-long")) {
+        reads.push(String(url));
+        return new Response(JSON.stringify({ task: long }), { headers: { "Content-Type": "application/json" } });
+      }
       if (!String(url).includes("/todos/f-long")) return answer(url, init);
       reads.push(String(url));
       return new Response(JSON.stringify({ todo: long }), { headers: { "Content-Type": "application/json" } });
@@ -1293,7 +1299,8 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(host.querySelector('[data-brief-row="accept"]')).toBeNull();
     expect(host.textContent).toContain(t("assistant-tasks.tray_empty_pending"));
     expect(writes).toHaveLength(1);
-    expect(writes[0]).toMatch(/\/todos\/tray-task$/);
+    // W2-S5a: the finish PATCH targets the canonical /tasks twin first.
+    expect(writes[0]).toMatch(/\/tasks\/tray-task$/);
     const request = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PATCH")!;
     expect(JSON.parse(String(request[1]?.body))).toEqual({ done: true });
     expect(writes.filter((path) => /accept|message|resume/.test(path))).toEqual([]);
@@ -2001,7 +2008,8 @@ describe("Assistant Needs you / In progress trays", () => {
       expect(close.hasAttribute("data-close-armed")).toBe(true);
       expect(writes).toHaveLength(0);
       await act(async () => close.click());
-      expect(writes).toEqual(["/api/v1/todos/held-elsewhere"]);
+      // W2-S5a: the owner-close PATCH is sent to the canonical /tasks item twin.
+      expect(writes).toEqual(["/api/v1/tasks/held-elsewhere"]);
       expect(JSON.parse(String(vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === "PATCH")![1]?.body))).toEqual({ done: true });
       // the row leaves Needs you at once and the badge drops with it
       expect(host.querySelector('[data-needs-row="task:held-elsewhere"]')).toBeNull();

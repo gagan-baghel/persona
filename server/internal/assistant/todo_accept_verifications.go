@@ -91,8 +91,7 @@ func (s *Service) todoAcceptVerificationsRoute() {
 			return
 		}
 		ctx := r.Context()
-		if err := s.ensureTodosLoaded(ctx); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(ctx, w) {
 			return
 		}
 		var in acceptVerificationsRequest

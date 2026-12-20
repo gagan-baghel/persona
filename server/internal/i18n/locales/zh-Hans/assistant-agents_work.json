@@ -28,6 +28,7 @@
   "capacity_queued_switch_launcher": "模型容量仍不足，切换账号或模型后可继续。",
   "upstream_unavailable_retrying": "上游模型服务暂不可用（仍在重试）：{error}",
   "upstream_unavailable_stopped": "上游模型服务暂不可用（已停下）：{error}",
+  "upstream_repeated_no_progress_stopped": "模型通道连续无进展失败，已停止自动重试。原样重放可能反复触发网关翻译或上游协议拒绝；请切换模型或通道，或开启新上下文。详情：{error}",
   "runtime_step_desync_retrying": "Agent 运行时取消了自己的工具步骤，自动续一次",
   "runtime_step_desync_stopped": "Agent 运行时又取消了自己的工具步骤，已停下：{error}",
   "upstream_invalid_argument_retrying": "模型服务以通用错误拒绝了上一个请求，正在继续",

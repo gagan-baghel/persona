@@ -156,7 +156,7 @@ func TestAQuietTurnStaysWorkingUnlessItEnded(t *testing.T) {
 			p.compacting = true
 		}},
 		{name: "model recovery", status: "idle", lines: []string{staleUser, staleEnded}, setup: func(n *Node, _ *assistantProc) {
-			n.recoveries = map[string]*assistantTurnRecovery{staleTurnID: {}}
+			n.recoveryReg().Replace(map[string]*assistantTurnRecovery{staleTurnID: {}})
 		}},
 		{name: "exited", status: "idle", lines: []string{staleUser, staleEnded}, setup: func(_ *Node, p *assistantProc) {
 			close(p.exited)

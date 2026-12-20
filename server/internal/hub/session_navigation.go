@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
 // sessionNavigation handles targeted views on the same authorized path as ordinary transcript pages.
@@ -33,7 +34,7 @@ func (h *Hub) sessionNavigation(w http.ResponseWriter, r *http.Request, m *Machi
 	if !preview && !around {
 		return false
 	}
-	for _, key := range []string{"user_inputs", "meta_only", "before_seq", "after_seq", "from_seq", "through_seq", "limit", "turns", "strict", "fold_work"} {
+	for _, key := range []string{"user_inputs", "meta_only", "before_seq", "after_seq", "from_seq", "through_seq", "limit", "turns", "strict", "fold_work", "fold_background"} {
 		if q.Has(key) {
 			writeErr(w, http.StatusBadRequest, i18n.Err("chat-navigation.invalid"))
 			return true
@@ -51,6 +52,7 @@ func (h *Hub) sessionNavigation(w http.ResponseWriter, r *http.Request, m *Machi
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 	w.Header().Set("Cache-Control", "no-store")
+	telemetry.ItemsRead(r.Context(), "navigation", "")
 	session := proto.NavigationSessionID(r.PathValue("sid"))
 	if preview {
 		p := proto.InputPreviewRequest{SessionID: session, History: history, Highlights: q.Get("highlights") == "1"}

@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -165,6 +169,13 @@ func observeExtensionSentText(connectorID, text string, handlePrefixes, autolink
 	return visiblewrite.PrepareVisibleWrite(policy, opts...)
 }
 
+// ConnectorVisibleMeta returns cloned copies of connector-declared HandlePrefixes and Autolinks
+// from the live connector registry, falling back to the extension manifest registry when available.
+func (h *Manager) ConnectorVisibleMeta(connectorID string) (handlePrefixes, autolinks []string) {
+	prefixes, links := connectorVisibleMeta(h, nil, "", connectorID)
+	return slices.Clone(prefixes), slices.Clone(links)
+}
+
 // connectorVisibleMeta returns connector-declared HandlePrefixes and Autolinks from the live
 // connector registry when registered, falling back to the extension manifest registry when available.
 func connectorVisibleMeta(h *Manager, extReg *extension.Registry, extID, connectorID string) (handlePrefixes, autolinks []string) {
@@ -227,8 +238,15 @@ func nodeSentVisiblePolicy(method, path string) (visiblewrite.ToolPolicy, bool) 
 		return visiblewrite.ToolPolicy{}, false
 	}
 	switch {
+	case trimmed == "documents/edit" || strings.HasPrefix(trimmed, "documents/edit/"):
+		return visiblewrite.LookupBuiltin("larkcli:docs.update")
+	case trimmed == "documents/comments" || strings.HasPrefix(trimmed, "documents/comments/"):
+		return visiblewrite.NewToolPolicy("larkcli:docs.comment", visiblewrite.AudienceHumanExternal, visiblewrite.WithFormat(visiblewrite.FormatPlain)), true
 	case strings.HasPrefix(trimmed, "open-apis/docx/") || strings.HasPrefix(trimmed, "open-apis/doc/") ||
 		trimmed == "docs" || strings.HasPrefix(trimmed, "docs/"):
+		if hasLowerPathSegment(trimmed, "comments") {
+			return visiblewrite.NewToolPolicy("larkcli:docs.comment", visiblewrite.AudienceHumanExternal, visiblewrite.WithFormat(visiblewrite.FormatPlain)), true
+		}
 		if strings.Contains(trimmed, "/blocks") || strings.Contains(trimmed, "+block-replace") || strings.Contains(trimmed, "block_replace") {
 			return visiblewrite.LookupBuiltin("larkcli:docs.block_replace")
 		}
@@ -254,6 +272,83 @@ func nodeSentVisiblePolicy(method, path string) (visiblewrite.ToolPolicy, bool) 
 		}
 	}
 	return visiblewrite.ToolPolicy{}, false
+}
+
+func hasLowerPathSegment(trimmed, want string) bool {
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == want {
+			return true
+		}
+	}
+	return false
+}
+
+const maxNodeDocObservePathBytes = 512
+
+func parseSafeObservePathSegments(rawPath string) ([]string, bool) {
+	if rawPath == "" || !utf8.ValidString(rawPath) || strings.ContainsAny(rawPath, "#\\") {
+		return nil, false
+	}
+	for _, r := range rawPath {
+		if unicode.IsControl(r) {
+			return nil, false
+		}
+	}
+	beforeQuery, _, _ := strings.Cut(rawPath, "?")
+	if !strings.HasPrefix(beforeQuery, "/") {
+		return nil, false
+	}
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(beforeQuery, "/"), "/")
+	if trimmed == "" {
+		return nil, false
+	}
+	rawSegs := strings.Split(trimmed, "/")
+	segs := make([]string, 0, len(rawSegs))
+	for _, rawSeg := range rawSegs {
+		if rawSeg == "" || rawSeg == "." || rawSeg == ".." {
+			return nil, false
+		}
+		unesc, err := url.PathUnescape(rawSeg)
+		if err != nil || unesc == "" || unesc == "." || unesc == ".." || strings.ContainsAny(unesc, "/\\") {
+			return nil, false
+		}
+		for _, r := range unesc {
+			if unicode.IsControl(r) {
+				return nil, false
+			}
+		}
+		segs = append(segs, unesc)
+	}
+	return segs, true
+}
+
+func isNodeDocObservePath(rawPath string) bool {
+	segs, ok := parseSafeObservePathSegments(rawPath)
+	if !ok {
+		return false
+	}
+	first := strings.ToLower(segs[0])
+	switch first {
+	case "open-apis":
+		if len(segs) < 2 {
+			return false
+		}
+		second := strings.ToLower(segs[1])
+		if second != "docx" && second != "doc" {
+			return false
+		}
+		if len(segs) >= 6 && strings.EqualFold(segs[3], "documents") &&
+			strings.EqualFold(segs[4], "blocks") && strings.EqualFold(segs[5], "convert") {
+			return false
+		}
+		if len(segs) >= 4 && strings.EqualFold(segs[3], "convert") {
+			return false
+		}
+		return true
+	case "docx", "docs", "documents":
+		return true
+	}
+	return false
 }
 
 // formatVisibleWriteLog formats strictly anonymous observation counters (never raw prose or raw IDs).

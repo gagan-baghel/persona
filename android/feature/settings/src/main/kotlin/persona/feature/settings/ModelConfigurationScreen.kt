@@ -134,7 +134,7 @@ private fun ModelConfigurationDetails(models: ModelConfiguration?, onBack: () ->
         }
     }
     if (switchingAll) {
-        ModelSwitchAllPage(switchAll, onBack = { switchingAll = false })
+        ModelSwitchAllPage(switchAll, onBack = { switchingAll = false }, writeScope = scope)
         return
     }
     if (executionSubpage == "runtimes" && execution != null) {

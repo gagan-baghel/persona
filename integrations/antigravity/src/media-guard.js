@@ -24,6 +24,11 @@ const MAX_READ_BYTES = 64 << 20
 const MEDIA_BUDGET_DEFAULTS = { maxImages: 8, maxBytes: 6 << 20 }
 const CONV_ID_RE = /^[a-z0-9_-]{8,80}$/i
 const BRAIN_UUID_RE = /[/\\]brain[/\\]([\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})[/\\]/i
+const MAX_TRANSCRIPT_SCAN_BYTES = 2 << 20
+const TRANSCRIPT_CHUNK_BYTES = 64 << 10
+const MAX_EPOCH_LINE_BYTES = 256 << 10
+const BATCH_DENY_WINDOW_MS = 2_000
+const BUDGET_RE = /^(\d+) (\d+)(?: (-|[uc]o?\d+(?::[0-9a-f]{8})?)(?: (\d+))?)?$/
 const LOCK_STALE_MS = 5_000
 const LOCK_WAIT_MS = 150
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4))
@@ -61,9 +66,9 @@ const isInlineMedia = (b, path) =>
   (b.length >= 4 && (at(b, 0, 'II*\x00') || at(b, 0, 'MM\x00*'))) ||
   (b.length >= 10 && at(b, 0, 'BM') && b[6] === 0 && b[7] === 0 && b[8] === 0 && b[9] === 0 && /\.bmp$/i.test(path))
 
-function readRange(fd, buf, off, end, read) {
+function readRange(fd, buf, off, end, read, pos = 0) {
   while (off < end) {
-    const n = read(fd, buf, off, end - off, off)
+    const n = read(fd, buf, off, end - off, pos + off)
     if (n <= 0) break
     off += n
   }
@@ -137,6 +142,88 @@ function conversationKey(payload, env) {
   }
 }
 
+function transcriptPathFor(payload, state, key) {
+  const explicit = payload?.transcriptPath || payload?.transcript_path
+  if (typeof explicit === 'string' && explicit) return explicit
+  if (typeof state === 'string' && state && key && dirname(state) !== state) {
+    return join(dirname(state), 'brain', key, '.system_generated', 'logs', 'transcript.jsonl')
+  }
+}
+
+function stepEpoch(line, lineOff) {
+  if (!line || (!line.includes('USER_INPUT') && !line.includes('CHECKPOINT'))) return null
+  let step
+  try { step = JSON.parse(line) } catch { return null }
+  if (!step || typeof step !== 'object') return null
+  const type = typeof step.type === 'string' ? step.type.trim() : ''
+  const isCompact = type === 'CHECKPOINT' || type === 'CORTEX_STEP_TYPE_CHECKPOINT'
+  const src = typeof step.source === 'string' ? step.source.trim() : ''
+  const isUser = (type === 'USER_INPUT' || type === 'CORTEX_STEP_TYPE_USER_INPUT') &&
+    (!src || src === 'USER_EXPLICIT' || src === 'CORTEX_STEP_SOURCE_USER_EXPLICIT')
+  if (!isCompact && !isUser) return null
+  const posKey = Number.isInteger(step.step_index) && step.step_index >= 0 ? step.step_index : `o${lineOff}`
+  const at = typeof step.created_at === 'string' ? step.created_at.trim() : ''
+  return `${isCompact ? 'c' : 'u'}${posKey}${at ? `:${createHash('sha256').update(at).digest('hex').slice(0, 8)}` : ''}`
+}
+
+function readTurnEpoch(file) {
+  if (!file) return null
+  let fd
+  try {
+    fd = openSync(file, 'r')
+    const st = fstatSync(fd)
+    if (!st.isFile() || !st.size) return null
+    const minPos = Math.max(0, st.size - MAX_TRANSCRIPT_SCAN_BYTES)
+    let end = st.size
+    let carry = Buffer.alloc(0)
+    let skipLong = false
+    while (end > minPos) {
+      const start = Math.max(minPos, end - TRANSCRIPT_CHUNK_BYTES)
+      const len = end - start
+      const chunk = Buffer.allocUnsafe(len)
+      if (readRange(fd, chunk, 0, len, readSync, start) < len) return null
+      let lineEnd = len
+      for (;;) {
+        const nl = chunk.lastIndexOf(10, lineEnd - 1)
+        if (nl < 0) {
+          if (skipLong) break
+          const slice = chunk.subarray(0, lineEnd)
+          const piece = carry.length ? Buffer.concat([slice, carry]) : slice
+          if (piece.length > MAX_EPOCH_LINE_BYTES) {
+            carry = Buffer.alloc(0)
+            skipLong = true
+          } else if (start === 0) {
+            const ep = stepEpoch(piece.toString('utf8').trim(), 0)
+            if (ep) return ep
+          } else {
+            carry = piece
+          }
+          break
+        }
+        const lineStart = nl + 1
+        if (!skipLong && (lineEnd > lineStart || carry.length)) {
+          const slice = chunk.subarray(lineStart, lineEnd)
+          const rawLine = carry.length ? Buffer.concat([slice, carry]) : slice
+          if (rawLine.length <= MAX_EPOCH_LINE_BYTES) {
+            const ep = stepEpoch(rawLine.toString('utf8').trim(), start + lineStart)
+            if (ep) return ep
+          }
+        }
+        carry = Buffer.alloc(0)
+        skipLong = false
+        lineEnd = nl
+        if (lineEnd === 0) break
+      }
+      end = start
+    }
+    return null
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
 function withBudgetLock(state, key, fn) {
   const file = join(state, `${key}.budget`)
   const lockPath = file + '.lock'
@@ -170,21 +257,48 @@ function atomic(file, data) {
   }
 }
 
-function checkMediaBudget(path, { image, size }, state, key, { maxImages, maxBytes }) {
-  const deny = (count, bytes) => ({
+function formatBudgetDenial(path, { image, size }, count, bytes, { maxImages, maxBytes }, sameBatch) {
+  const unit = image ? 'images' : 'files'
+  const remCount = Math.max(0, maxImages - count)
+  const remBytes = Math.max(0, maxBytes - bytes)
+  const core = `${path} (${size} bytes) exceeds the ${image ? 'image' : 'inline media'} payload budget (${count}/${maxImages} ${unit}, ${bytes}/${maxBytes} bytes; remaining ${unit}: ${remCount}, remaining bytes: ${remBytes}, file bytes: ${size}).`
+  return {
     decision: 'deny',
-    reason: `${path} (${size} bytes) exceeds the ${image ? 'image' : 'inline media'} payload budget (${count}/${maxImages} ${image ? 'images' : 'files'}, ${bytes}/${maxBytes} bytes). Use a contact sheet or a subagent.`,
-  })
-  if (size > maxBytes) return deny(0, 0)
+    reason: sameBatch ? `${core} Same-batch limit already reported.` : `${core} Use a contact sheet or a subagent.`,
+  }
+}
+
+function writeBudget(file, count, bytes, epoch, deniedAt) {
+  atomic(file, deniedAt > 0
+    ? `${count} ${bytes} ${epoch || '-'} ${deniedAt}\n`
+    : `${count} ${bytes}${epoch ? ` ${epoch}` : ''}\n`)
+}
+
+function checkMediaBudget(path, media, state, key, limits, epoch, now) {
+  if (media.size > limits.maxBytes) return formatBudgetDenial(path, media, 0, 0, limits, false)
   if (!key || !state) return PASS
   try {
     mkdirSync(state, { recursive: true, mode: 0o700 })
     return withBudgetLock(state, key, file => {
       const used = statSync(file, { throwIfNoEntry: false }) ? readFileSync(file, 'utf8').trim() : '0 0'
-      if (!/^\d+ \d+$/.test(used)) throw new Error()
-      const [count, bytes] = used.split(' ').map(Number)
-      if (count >= maxImages || bytes + size > maxBytes) return deny(count, bytes)
-      atomic(file, `${count + 1} ${bytes + size}\n`)
+      const m = BUDGET_RE.exec(used)
+      if (!m) throw new Error()
+      let count = Number(m[1])
+      let bytes = Number(m[2])
+      let storedEpoch = m[3] && m[3] !== '-' ? m[3] : ''
+      let deniedAt = m[4] ? Number(m[4]) : 0
+      if (epoch && epoch !== storedEpoch) {
+        count = 0
+        bytes = 0
+        storedEpoch = epoch
+        deniedAt = 0
+      }
+      if (count >= limits.maxImages || bytes + media.size > limits.maxBytes) {
+        const sameBatch = deniedAt > 0 && now >= deniedAt && now - deniedAt < BATCH_DENY_WINDOW_MS
+        if (!sameBatch) writeBudget(file, count, bytes, storedEpoch, now)
+        return formatBudgetDenial(path, media, count, bytes, limits, sameBatch)
+      }
+      writeBudget(file, count + 1, bytes + media.size, storedEpoch, 0)
       return PASS
     })
   } catch {
@@ -212,7 +326,13 @@ function decide(payload, state, read = readSync, opts) {
     if (!media) return PASS
     const { buf } = media
     const found = buf && inspectImage(buf)
-    if (!found || found.ok) return checkMediaBudget(path, media, state, conversationKey(payload, env), limits)
+    if (!found || found.ok) {
+      const key = conversationKey(payload, env)
+      const epoch = key && state && media.size <= limits.maxBytes
+        ? readTurnEpoch(transcriptPathFor(payload, state, key))
+        : null
+      return checkMediaBudget(path, media, state, key, limits, epoch, opts?.now ?? Date.now())
+    }
     let reason = `${path} is a ${found.mime} picture that is ${found.reason === 'truncated' ? 'cut short (truncated)' : 'damaged'}. File kept unchanged. Tell the user and skip it.`
     if (found.scan && typeof state === 'string' && state) {
       try {

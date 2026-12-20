@@ -1,151 +1,25 @@
 package node
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/nwverse/persona/server/internal/node/codexapptest"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
-const desktopSeedThread = "aaaaaaaa-0000-4000-8000-000000000111"
-
-type desktopSeedRecord struct {
-	Args  []string          `json:"args"`
-	Cwd   string            `json:"cwd"`
-	Env   map[string]string `json:"env"`
-	Calls []map[string]any  `json:"calls"`
-}
-
-// The copied test executable stands in for a native CLI. It runs before the test harness (which clears agent
-// environment variables), never reads credentials, and records only the fields asserted below.
 func init() {
-	mode := os.Getenv("PERSONA_TEST_DESKTOP_CHILD")
-	if mode == "" || (filepath.Base(os.Args[0]) != "desktop-seed-helper.exe" && !(mode == "claude-models" && filepath.Base(os.Args[0]) == "node.exe")) {
-		return
-	}
-	record := desktopSeedRecord{Args: os.Args[1:], Env: map[string]string{}}
-	record.Cwd, _ = os.Getwd()
-	for _, name := range []string{"CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "PERSONA_SESSION_ID", "CODEX_HOME", "KEEP_DESKTOP_TEST"} {
-		record.Env[name] = os.Getenv(name)
-	}
-	writeRecord := func() {
-		body, _ := json.Marshal(record)
-		if os.WriteFile(os.Getenv("PERSONA_TEST_DESKTOP_RECORD"), body, 0o600) != nil {
-			os.Exit(3)
-		}
-	}
-	if mode == "claude" {
-		writeRecord()
-		os.Exit(0)
-	}
-	if mode == "claude-models" {
-		lines := bufio.NewScanner(os.Stdin)
-		if !lines.Scan() {
-			os.Exit(8)
-		}
-		var call map[string]any
-		if json.Unmarshal(lines.Bytes(), &call) != nil {
-			os.Exit(9)
-		}
-		record.Calls = append(record.Calls, call)
-		writeRecord()
-		fmt.Println(claudeInitAnswer)
-		os.Exit(0)
-	}
-	lines := bufio.NewScanner(os.Stdin)
-	for lines.Scan() {
-		var call map[string]any
-		if json.Unmarshal(lines.Bytes(), &call) != nil {
-			os.Exit(4)
-		}
-		record.Calls = append(record.Calls, call)
-		writeRecord()
-		id, request := call["id"]
-		if !request {
-			continue
-		}
-		result := any(map[string]any{})
-		switch call["method"] {
-		case "project/list":
-			result = map[string]any{"data": []any{
-				map[string]any{"id": "project-test", "name": "Example", "roots": []any{map[string]any{"path": record.Cwd}}},
-				map[string]any{"id": "project-chosen", "name": "Chosen", "position": 10, "roots": []any{map[string]any{"path": record.Cwd}}},
-			}, "nextCursor": nil}
-		case "model/list":
-			params, _ := call["params"].(map[string]any)
-			if mode != "codex-models" || params["includeHidden"] != true {
-				os.Exit(6)
-			}
-			switch params["cursor"] {
-			case nil:
-				result = map[string]any{"data": []any{map[string]any{
-					"model": "gpt-x", "hidden": true, "defaultReasoningEffort": "low",
-					"supportedReasoningEfforts": []any{map[string]any{"reasoningEffort": "low"}, map[string]any{"reasoningEffort": "ultra"}},
-				}}, "nextCursor": "models-next"}
-			case "models-next":
-				result = map[string]any{"data": []any{map[string]any{
-					"model": "gpt-plain", "supportedReasoningEfforts": []any{},
-				}}, "nextCursor": nil}
-			default:
-				os.Exit(7)
-			}
-		case "thread/start":
-			if mode == "codex-lost" {
-				os.Exit(0)
-			}
-			result = map[string]any{"thread": map[string]any{"id": desktopSeedThread}}
-		case "thread/name/set":
-			writeRecord()
-		case "initialize":
-		default:
-			os.Exit(5) // a turn or resume here is a regression
-		}
-		b, _ := json.Marshal(map[string]any{"id": id, "result": result})
-		fmt.Println(string(b))
-	}
-	os.Exit(0)
-}
-
-func windowsDesktopSeedCLI(t *testing.T, mode string) (string, string) {
-	t.Helper()
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := os.ReadFile(self)
-	if err != nil {
-		t.Fatal(err)
-	}
-	program := filepath.Join(t.TempDir(), "desktop-seed-helper.exe")
-	if err := os.WriteFile(program, body, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	record := filepath.Join(t.TempDir(), "seen.json")
-	t.Setenv("PERSONA_TEST_DESKTOP_CHILD", mode)
-	t.Setenv("PERSONA_TEST_DESKTOP_RECORD", record)
-	return program, record
-}
-
-func readWindowsDesktopSeed(t *testing.T, file string) desktopSeedRecord {
-	t.Helper()
-	b, err := os.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var record desktopSeedRecord
-	if err := json.Unmarshal(b, &record); err != nil {
-		t.Fatal(err)
-	}
-	return record
+	codexapptest.RunDesktopSeedChild(claudeInitAnswer, codexAppClient)
 }
 
 func TestWindowsDesktopSeedArguments(t *testing.T) {
-	cli, seen := windowsDesktopSeedCLI(t, "claude")
+	cli, seen := codexapptest.WindowsDesktopSeedCLI(t, "claude")
 	dir := t.TempDir()
 	t.Setenv("Claude_Config_Dir", `C:\other profile`)
 	t.Setenv("ClaudeCode", "1")
@@ -153,11 +27,11 @@ func TestWindowsDesktopSeedArguments(t *testing.T) {
 	t.Setenv("Persona_Session_Id", "a-parent-session")
 	t.Setenv("KEEP_DESKTOP_TEST", "yes")
 	title := `A "quoted" title & %PATH% 中文`
-	if err := seedDesktopSession(context.Background(), cli, dir, desktopSeedThread, title); err != nil {
+	if err := seedDesktopSession(context.Background(), cli, dir, codexapptest.DesktopSeedThread, title); err != nil {
 		t.Fatal(err)
 	}
-	record := readWindowsDesktopSeed(t, seen)
-	if !reflect.DeepEqual(record.Args, []string{"-p", "--session-id", desktopSeedThread, "/rename " + title}) || !strings.EqualFold(record.Cwd, dir) {
+	record := codexapptest.ReadWindowsDesktopSeed(t, seen)
+	if !reflect.DeepEqual(record.Args, []string{"-p", "--session-id", codexapptest.DesktopSeedThread, "/rename " + title}) || !strings.EqualFold(record.Cwd, dir) {
 		t.Fatalf("seed arguments or directory changed: %+v", record)
 	}
 	for _, key := range []string{"CLAUDE_CONFIG_DIR", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "PERSONA_SESSION_ID"} {
@@ -171,15 +45,15 @@ func TestWindowsDesktopSeedArguments(t *testing.T) {
 }
 
 func TestWindowsCodexMetadataSession(t *testing.T) {
-	cli, seen := windowsDesktopSeedCLI(t, "codex")
+	cli, seen := codexapptest.WindowsDesktopSeedCLI(t, "codex")
 	dir, home := t.TempDir(), t.TempDir()
 	t.Setenv("Codex_Home", `C:\old-profile`)
 	title := `Fix "CSV" & export 中文`
 	thread, err := startCodexAppChat(context.Background(), cli, home, dir, title)
-	if err != nil || thread != desktopSeedThread {
+	if err != nil || thread != codexapptest.DesktopSeedThread {
 		t.Fatalf("seed = %s, %v", thread, err)
 	}
-	record := readWindowsDesktopSeed(t, seen)
+	record := codexapptest.ReadWindowsDesktopSeed(t, seen)
 	if !reflect.DeepEqual(record.Args, []string{"app-server"}) || record.Env["CODEX_HOME"] != home || !strings.EqualFold(record.Cwd, dir) {
 		t.Fatalf("server environment or arguments changed: %+v", record)
 	}
@@ -201,7 +75,7 @@ func TestWindowsCodexMetadataSession(t *testing.T) {
 				t.Fatalf("new chat is not in the picked native project: %v", params)
 			}
 		case "thread/name/set":
-			if params["name"] != title || params["threadId"] != desktopSeedThread {
+			if params["name"] != title || params["threadId"] != codexapptest.DesktopSeedThread {
 				t.Fatalf("name params = %v", params)
 			}
 		}
@@ -216,7 +90,7 @@ func TestWindowsDesktopSeedRejectsUnknownBatchFiles(t *testing.T) {
 	if err := os.WriteFile(batch, []byte("exit 0\r\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := seedDesktopSession(context.Background(), batch, t.TempDir(), desktopSeedThread, `a & echo no`); err == nil {
+	if err := seedDesktopSession(context.Background(), batch, t.TempDir(), codexapptest.DesktopSeedThread, `a & echo no`); err == nil {
 		t.Fatal("Claude seed accepted an unknown shell wrapper")
 	}
 	if err := withCodexAppServer(context.Background(), batch, t.TempDir(), t.TempDir(), func(codexAppCall) error { return nil }); err == nil {
@@ -227,9 +101,9 @@ func TestWindowsDesktopSeedRejectsUnknownBatchFiles(t *testing.T) {
 func TestWindowsCodexMetadataUsesExactSelectedProject(t *testing.T) {
 	for _, chosen := range []string{"project-chosen", "project-missing"} {
 		t.Run(chosen, func(t *testing.T) {
-			cli, seen := windowsDesktopSeedCLI(t, "codex")
+			cli, seen := codexapptest.WindowsDesktopSeedCLI(t, "codex")
 			thread, err := startCodexAppChatInProject(context.Background(), cli, t.TempDir(), t.TempDir(), "title", chosen)
-			record := readWindowsDesktopSeed(t, seen)
+			record := codexapptest.ReadWindowsDesktopSeed(t, seen)
 			if chosen == "project-missing" {
 				if err == nil || thread != "" {
 					t.Fatalf("missing project accepted: %s, %v", thread, err)
@@ -241,7 +115,7 @@ func TestWindowsCodexMetadataUsesExactSelectedProject(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || thread != desktopSeedThread {
+			if err != nil || thread != codexapptest.DesktopSeedThread {
 				t.Fatalf("explicit project creation: %s, %v", thread, err)
 			}
 			for _, call := range record.Calls {
@@ -254,7 +128,7 @@ func TestWindowsCodexMetadataUsesExactSelectedProject(t *testing.T) {
 }
 
 func TestWindowsCodexCreationResponseLossIsUncertain(t *testing.T) {
-	cli, _ := windowsDesktopSeedCLI(t, "codex-lost")
+	cli, _ := codexapptest.WindowsDesktopSeedCLI(t, "codex-lost")
 	thread, err := startCodexAppChat(context.Background(), cli, t.TempDir(), t.TempDir(), "title")
 	if thread != "" || !maybeDelivered(err) {
 		t.Fatalf("lost creation response allowed an automatic retry: %s, %v", thread, err)
@@ -263,7 +137,7 @@ func TestWindowsCodexCreationResponseLossIsUncertain(t *testing.T) {
 
 // The native Windows child exercises the same real stdio client as the Unix shell fixture, including pagination.
 func TestWindowsReadCodexAppModelsAsksTheAppsCodex(t *testing.T) {
-	cli, seen := windowsDesktopSeedCLI(t, "codex-models")
+	cli, seen := codexapptest.WindowsDesktopSeedCLI(t, "codex-models")
 	oldCLI := codexAppCLI
 	codexAppCLI = func() (string, error) { return cli, nil }
 	t.Cleanup(func() { codexAppCLI = oldCLI })
@@ -279,7 +153,7 @@ func TestWindowsReadCodexAppModelsAsksTheAppsCodex(t *testing.T) {
 	if m, found := models["gpt-plain"]; !found || len(m.levels) != 0 || m.def != "" || len(models) != 2 {
 		t.Fatalf("the second model page was not read: %+v", models)
 	}
-	record := readWindowsDesktopSeed(t, seen)
+	record := codexapptest.ReadWindowsDesktopSeed(t, seen)
 	if !reflect.DeepEqual(record.Args, []string{"app-server"}) || record.Env["CODEX_HOME"] != home || !strings.EqualFold(record.Cwd, os.TempDir()) {
 		t.Fatalf("model client environment or arguments changed: %+v", record)
 	}
@@ -314,25 +188,7 @@ func TestWindowsReadCodexAppModelsAsksTheAppsCodex(t *testing.T) {
 
 // A desktop model query follows an npm shim's JavaScript entry with structured arguments; cmd.exe never runs.
 func TestWindowsClaudeDesktopModelsUseTheSafeNpmEntry(t *testing.T) {
-	helper, seen := windowsDesktopSeedCLI(t, "claude-models")
-	root := t.TempDir()
-	shim := filepath.Join(root, "claude.cmd")
-	entry := filepath.Join(root, "node_modules", "@anthropic-ai", "claude-code", "cli.js")
-	if err := os.MkdirAll(filepath.Dir(entry), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for path, contents := range map[string][]byte{shim: []byte("@exit /b 86\r\n"), entry: []byte("test entry")} {
-		if err := os.WriteFile(path, contents, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	body, err := os.ReadFile(helper)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "node.exe"), body, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	shim, entry, seen := codexapptest.ClaudeSeedCLI(t)
 	oldCLI := desktopClaudeCLI
 	desktopClaudeCLI = func() (string, error) { return shim, nil }
 	t.Cleanup(func() { desktopClaudeCLI = oldCLI })
@@ -344,11 +200,145 @@ func TestWindowsClaudeDesktopModelsUseTheSafeNpmEntry(t *testing.T) {
 	if len(models) != 3 || models[0].ID != "default" || models[0].Resolved != "claude-opus-5-5[1m]" {
 		t.Fatalf("models = %+v", models)
 	}
-	record := readWindowsDesktopSeed(t, seen)
+	record := codexapptest.ReadWindowsDesktopSeed(t, seen)
 	if len(record.Args) != 9 || record.Args[0] != entry || !reflect.DeepEqual(record.Args[1:8], []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--settings"}) {
 		t.Fatalf("model command arguments = %v", record.Args)
 	}
 	if len(record.Calls) != 1 || record.Calls[0]["type"] != "control_request" {
 		t.Fatalf("initialize calls = %+v", record.Calls)
+	}
+}
+
+func TestWindowsSeedRejectsUnsupportedEffortBeforeStart(t *testing.T) {
+	cli, seen := codexapptest.WindowsDesktopSeedCLI(t, "codex-models")
+	for _, model := range []string{"gpt-x", "gpt-plain", "missing"} {
+		thread, err := seedCodexAppWithSettings(t.Context(), cli, t.TempDir(), t.TempDir(), "test", "", model, "high")
+		if err == nil || thread != "" {
+			t.Fatalf("%s: created %q with unsupported effort: %v", model, thread, err)
+		}
+		var pages int
+		for _, call := range codexapptest.ReadWindowsDesktopSeed(t, seen).Calls {
+			switch call["method"] {
+			case "model/list":
+				pages++
+			case "thread/start", "thread/settings/update", "thread/queue/add":
+				t.Fatalf("%s: unexpected %v", model, call)
+			}
+		}
+		if pages != 2 {
+			t.Fatalf("%s: read %d model pages", model, pages)
+		}
+	}
+}
+
+func TestWindowsSeedRetryWithoutFollower(t *testing.T) {
+	for _, failure := range []string{"name", "update", "readback"} {
+		t.Run(failure, func(t *testing.T) {
+			noFakeCodexBus(t)
+			cli, _ := codexapptest.WindowsDesktopSeedCLI(t, "codex-models")
+			count := codexapptest.TraceSeedCalls(t)
+			n, _ := testNode(t)
+			n.home, n.dir = t.TempDir(), t.TempDir()
+			t.Setenv("USERPROFILE", n.home)
+			t.Setenv("CODEX_HOME", filepath.Join(n.home, ".codex"))
+			n.codices = newCodexRegistry()
+			home, dir := n.codexHome(), t.TempDir()
+			n.configureCodex(proto.CodexConfig{LegacyHome: home})
+			oldCLI := codexDesktopQueueCLI
+			t.Cleanup(func() { codexDesktopQueueCLI = oldCLI })
+			codexDesktopQueueCLI = func(h string) string {
+				if h != home {
+					return ""
+				}
+				return cli
+			}
+			openCodexThread = func(thread string) error {
+				if thread != codexapptest.DesktopSeedThread {
+					t.Fatalf("opened %q", thread)
+				}
+				return nil
+			}
+			writeCodexApp(t, home, dir, codexAppSchema+codexAppRow(codexapptest.DesktopSeedThread, "", dir, "test", time.Now(), 0, codexAppClient)+
+				"ALTER TABLE threads ADD COLUMN model TEXT; ALTER TABLE threads ADD COLUMN reasoning_effort TEXT;")
+			if failure == "update" {
+				t.Setenv("PERSONA_TEST_FAIL_UPDATE", "1")
+			} else if failure == "name" {
+				t.Setenv("PERSONA_TEST_FAIL_NAME", "1")
+			}
+			s, err := n.newCodexAppChat(t.Context(), runtimeStartParams{
+				Launcher: codexAppLauncher, Cwd: dir, Prompt: "hello", Model: "gpt-x", Effort: "low",
+			}, "")
+			if s == nil || err == nil {
+				t.Fatalf("expected a recoverable creation error: %v, %v", s, err)
+			}
+			checkDesktopCreationError(t, err, s.SessionID)
+			count("thread/queue/add", 0)
+			restart := func() {
+				t.Helper()
+				saved, _ := n.state.get(s.SessionID)
+				data, err := json.Marshal(saved)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var restored sessionState
+				if err := json.Unmarshal(data, &restored); err != nil {
+					t.Fatal(err)
+				}
+				n.state = newState()
+				n.state.merge(map[string]sessionState{s.SessionID: restored})
+			}
+			restart()
+			retry := func() error { return n.send(t.Context(), s.SessionID, "hello", nil, sendOpts{}) }
+			if failure == "update" {
+				t.Setenv("PERSONA_TEST_FAIL_UPDATE", "")
+				t.Setenv("PERSONA_TEST_HAS_TURN", "1")
+				if err := retry(); err == nil {
+					t.Fatal("modified an existing chat")
+				}
+				count("thread/resume", 0)
+				t.Setenv("PERSONA_TEST_HAS_TURN", "")
+			} else if failure == "name" {
+				count("thread/read", 1)
+				t.Setenv("PERSONA_TEST_FAIL_NAME", "")
+				t.Setenv("PERSONA_TEST_HAS_QUEUE", "1")
+				if err := retry(); err == nil {
+					t.Fatal("modified a queued chat")
+				}
+				count("thread/resume", 0)
+				t.Setenv("PERSONA_TEST_HAS_QUEUE", "")
+			}
+			if err := retry(); err == nil {
+				t.Fatal("sent before the database confirmed settings")
+			}
+			// The recovery write succeeded but SQLite is still behind. A second
+			// restart must not turn this into another settings write.
+			restart()
+			if err := retry(); err == nil {
+				t.Fatal("sent with unconfirmed settings after restart")
+			}
+			if got, _ := n.state.get(s.SessionID); got.DesktopSeedRetry == nil || *got.DesktopSeedRetry {
+				t.Fatal("acknowledged write lost its verification-only state")
+			}
+			count("thread/queue/add", 0)
+			if failure == "update" {
+				count("thread/resume", 1)
+				count("thread/settings/update", 2)
+			} else if failure == "name" {
+				count("thread/resume", 1)
+				count("thread/settings/update", 1)
+			} else {
+				count("thread/resume", 0)
+				count("thread/settings/update", 1)
+			}
+			sqliteWrite(t, codexAppDBPath(home), "UPDATE threads SET model='gpt-x', reasoning_effort='low';")
+			if err := retry(); err != nil {
+				t.Fatal(err)
+			}
+			count("thread/start", 1)
+			count("thread/queue/add", 1)
+			if got, _ := n.state.get(s.SessionID); got.DesktopSeedRetry != nil || got.DesktopPendingModel != "" || got.DesktopPendingEffort != "" {
+				t.Fatal("verified settings still pending")
+			}
+		})
 	}
 }

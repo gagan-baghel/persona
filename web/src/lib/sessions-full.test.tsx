@@ -314,6 +314,26 @@ describe("complete session snapshots for the sidebar fallback", () => {
     expect(host.textContent).toBe("updated");
   });
 
+  // #35518: the Agents block, the sidebar's counts and its pages read these lists in the same commit; a hub push used to
+  // rebuild the roster once per reader.
+  it("gives readers of the same store values one derived list, and every reader the next one after a push", async () => {
+    fixture.state = { sessions: { demo: [row("first"), row("assistant", { assistant: true })] }, features: [], loaded: true, seen: {} };
+    const lists: Session[][] = [];
+    function Reader() {
+      lists.push(useFullAgentSessions().sessions);
+      return null;
+    }
+    root = createRoot(host);
+    await act(async () => { root!.render(<><Reader /><Reader /></>); });
+    const [one, two] = lists.slice(-2);
+    expect(one!.map((s) => s.session_id)).toEqual(["first"]);
+    expect(two).toBe(one);
+    await act(async () => { publish({ sessions: { demo: [row("first", { title: "renamed" }), row("second")] } }); });
+    const [three, four] = lists.slice(-2);
+    expect(three!.map((s) => s.title)).toEqual(["renamed", "second"]);
+    expect(four).toBe(three);
+  });
+
   it("loads complete rows beyond the first page and gates filter seeding on that answer", async () => {
     const request = deferred();
     fixture.api.mockReturnValue(request.promise);

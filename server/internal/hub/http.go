@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,15 +24,20 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/hub/clientop"
 	"github.com/nwverse/persona/server/internal/hub/extterminal"
+	"github.com/nwverse/persona/server/internal/hub/extterminal/extsocket"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
+	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/hub/transcripttext"
+	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -42,7 +46,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/sessionlist"
-	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/transcript"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -88,7 +92,7 @@ func (h *Hub) routes() http.Handler {
 	shared := h.artifactsDispatcher(h.sharingDispatcher(local))
 	root := h.previewDispatcher(h.outerLayers(h.privateNetworkOnly(shared)))
 	tunnelBase := idleBodies(root)
-	h.tunnel.handler.Store(&tunnelBase)
+	h.setTunnelBaseHandler(tunnelBase)
 	return root
 }
 
@@ -97,6 +101,8 @@ func (h *Hub) registerAPIRoutes(api *http.ServeMux) {
 		h.upd.routes(api)
 	}
 	api.HandleFunc("GET /api/v1/hub/errors/summary", h.hubErrorSummary)
+	api.HandleFunc("GET /api/v1/hub/traces", h.hubTraces)
+	api.HandleFunc("GET /api/v1/hub/traces/{id}", h.hubTraces)
 	register := func(groups ...func(*http.ServeMux)) {
 		for _, routes := range groups {
 			routes(api)
@@ -385,7 +391,11 @@ type statusWriter struct {
 	why             string // what the hub's own server error said, for its request line (NoteError)
 }
 
-func (s *statusWriter) WriteHeader(code int) { s.status = code; s.ResponseWriter.WriteHeader(code) }
+func (s *statusWriter) WriteHeader(code int) {
+	s.status = code
+	httpauth.NoteHubAuthStatus(s.Header(), code, s.securityFailure)
+	s.ResponseWriter.WriteHeader(code)
+}
 
 // NoteError captures the hub's own error details without inspecting a relayed response.
 func (s *statusWriter) NoteError(status int, body map[string]any) {
@@ -400,19 +410,41 @@ func (s *statusWriter) Lang() i18n.Lang { return s.lang }
 // Unwrap lets websocket.Accept reach the underlying Hijacker.
 func (s *statusWriter) Unwrap() http.ResponseWriter { return s.ResponseWriter }
 
+func (h *Hub) hubTraces(w http.ResponseWriter, r *http.Request) {
+	h.bus.mu.Lock()
+	targets := make([]hubhealth.TraceManagerTarget, 0, len(h.bus.current))
+	for id, conn := range h.bus.current {
+		if conn == nil || conn.ident.Role == bus.RoleComponent {
+			continue
+		}
+		c := conn
+		targets = append(targets, hubhealth.NewTraceManagerTarget(id, func(ctx context.Context, q assistantwire.TraceQuery) (assistantwire.TraceQueryResult, error) {
+			var out assistantwire.TraceQueryResult
+			err := c.Call(ctx, assistantwire.MethodDebugTraceQuery, q, &out)
+			return out, err
+		}))
+	}
+	h.bus.mu.Unlock()
+	hubhealth.ServeTraceQuery(w, r, h.hubID(), nil, targets)
+}
+
 // logRequests records the safe query shape, status and request ID for failed and slow requests.
 func logRequests(h *Hub, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		client := headerClient(r)
-		r = r.WithContext(context.WithValue(r.Context(), requestClientKey{}, client))
+		rctx, slot := causaltrace.BeginRequest(context.WithValue(r.Context(), requestClientKey{}, client))
 		id := requestID(r.Header.Get("X-Client-Request-Id"))
 		w.Header().Set("X-Request-Id", id)
 		// the language of this response's text for people: its Accept-Language, else the user's (locale.go)
 		lang := i18n.FromRequest(r).Or(h.userLang())
-		r = r.WithContext(i18n.With(r.Context(), lang))
+		r = r.WithContext(i18n.With(rctx, lang))
 		sw := &statusWriter{ResponseWriter: w, status: 200, lang: lang}
 		next.ServeHTTP(sw, r)
+		snap := slot.Snapshot()
+		if !longLived(r) {
+			hubhealth.FinishHTTPRequestSpan(nil, snap, h.hubID(), loggedPath(r.URL.Path), sw.status, start)
+		}
 		// Auth and ingress refusals are logged by securityError (masked, rate limited), WebSocket ones included.
 		if !sw.securityFailure && (sw.status >= 400 || (!longLived(r) && time.Since(start) > 2*time.Second)) {
 			path, hideQuery := requestLogPath(r.URL.Path)
@@ -423,10 +455,14 @@ func logRequests(h *Hub, next http.Handler) http.Handler {
 			if sw.status >= 500 {
 				why = sw.why
 			}
+			traceSuffix := ""
+			if snap.ClientObserved() {
+				traceSuffix = fmt.Sprintf(" trace_id=%s lineage_id=%s", snap.TraceID(), snap.LineageID())
+			}
 			if client.Platform != "" {
-				h.logf("[%s] %s %s -> %d (%s) client=%q%s", id, r.Method, path, sw.status, time.Since(start).Round(time.Millisecond), client.Platform+"/"+client.Version, why)
+				h.logf("[%s] %s %s -> %d (%s) client=%q%s%s", id, r.Method, path, sw.status, time.Since(start).Round(time.Millisecond), client.Platform+"/"+client.Version, why, traceSuffix)
 			} else {
-				h.logf("[%s] %s %s -> %d (%s)%s", id, r.Method, path, sw.status, time.Since(start).Round(time.Millisecond), why)
+				h.logf("[%s] %s %s -> %d (%s)%s%s", id, r.Method, path, sw.status, time.Since(start).Round(time.Millisecond), why, traceSuffix)
 			}
 		}
 	})
@@ -437,38 +473,7 @@ const loggedErrorText = 300
 
 // loggedError formats a bounded single-line code and detail for a hub-generated error.
 func loggedError(body map[string]any) string {
-	code, _ := body["code"].(string)
-	text, _ := body["error"].(string)
-	if code == "" && text == "" {
-		return ""
-	}
-	var b strings.Builder
-	if code != "" {
-		b.WriteString(" code=")
-		if strings.Trim(code, "abcdefghijklmnopqrstuvwxyz0123456789_.-") == "" {
-			b.WriteString(code)
-		} else {
-			b.WriteString(strconv.Quote(textfmt.Clip(code, 40)))
-		}
-	}
-	quoted := func(s string) string { return strconv.Quote(textfmt.Clip(textfmt.OneLine(s), loggedErrorText)) }
-	switch d := body["detail"].(type) {
-	case string:
-		if d != "" {
-			b.WriteString(" detail=" + quoted(d))
-			return b.String()
-		}
-	case nil:
-	default: // a structured detail (a refusal's fields): as compact JSON
-		if raw, err := json.Marshal(d); err == nil {
-			b.WriteString(" detail=" + quoted(string(raw)))
-			return b.String()
-		}
-	}
-	if text != "" {
-		b.WriteString(" error=" + quoted(text))
-	}
-	return b.String()
+	return hubhealth.FormatLoggedError(body, loggedErrorText)
 }
 
 // loggedPath is a request's path as the log may show it, with share capabilities and install codes masked.
@@ -487,13 +492,13 @@ func requestLogPath(p string) (path string, hideQuery bool) {
 	for _, prefix := range []string{"/s/", "/p/"} {
 		if rest, ok := strings.CutPrefix(p, prefix); ok {
 			tok, _, _ := strings.Cut(rest, "/")
-			if isWellFormedArtifactToken(tok) {
+			if artifactrules.WellFormedToken(tok) {
 				return prefix + "<capability>", true
 			}
 		}
 	}
 	if strings.HasPrefix(p, reviewPagePrefix) || strings.HasPrefix(p, publicReviewPrefix) {
-		return redactReviewPath(p), true
+		return publicshare.RedactPath(p), true
 	}
 	if rest, ok := strings.CutPrefix(p, installScriptPath); ok {
 		code, tail, _ := strings.Cut(rest, "/")
@@ -710,7 +715,7 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 	if q.Has("after_seq") { // what came after the app's newest item (background sync); has_more is meaningless here
 		params["after_seq"] = atoi(q.Get("after_seq"))
 	}
-	for _, key := range [...]string{"lazy_images", "fold_work"} {
+	for _, key := range [...]string{"lazy_images", "fold_work", "fold_background"} {
 		if q.Get(key) == "1" {
 			params[key] = true
 		}
@@ -738,47 +743,31 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 			}
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		telemetry.ItemsRead(r.Context(), "user_inputs", sessioncache.AnswerNotCacheable.String())
 		writeJSON(w, index)
 		return
 	}
 	sid := r.PathValue("sid")
-	row, listed := m.session(sid)
-	session := sessioncache.NewSession(listed, listed && row.Assistant && row.PaneID == "",
-		m.conversationDeleted(sid) || listed && row.IsDeleted(), row.Rev)
-	key := sessioncache.NewKey(m.cfg.ID, sid)
+	key, session := m.cacheSession(sid)
 	cacheQuery := sessioncache.QueryFrom(q)
-	var res sessioncache.Page
-	fromCache := false
-	if !strict && !userInputs {
-		if !m.reachable() {
-			if p, ok := h.sessionCache.Stale(key, session, cacheQuery); ok {
-				res, fromCache = p, true
-			}
-		}
-		if !fromCache {
-			if p, ok := h.sessionCache.Lookup(key, session, cacheQuery); ok {
-				res, fromCache = p, true
-			}
-		}
-	}
-	if !fromCache {
-		err := m.call(ctx, "session.items", params, &res)
-		if err != nil && !strict && !userInputs && sessioncache.NodeUnavailable(err) {
-			if p, ok := h.sessionCache.Stale(key, session, cacheQuery); ok {
-				res = p
-				err = nil
-			}
-		}
+	res, cached := h.sessionCache.Answer(key, session, cacheQuery, !m.reachable())
+	if !cached.Served() {
+		// One remote read per page and read fence, shared by the requests asking for it meanwhile (sessioncache Read).
+		var err error
+		res, err = h.sessionCache.Read(ctx, key, session, cacheQuery, func(ctx context.Context) (p sessioncache.Page, err error) {
+			err = m.call(ctx, "session.items", params, &p)
+			return p, err
+		})
 		if err != nil {
 			callErr(w, r, err)
 			return
 		}
+		if res.Stale() {
+			cached = sessioncache.AnswerStale
+		}
 		if strict && !res.StrictRead() {
 			writeErrCode(w, http.StatusConflict, proto.CodeNodeOutdated, i18n.Err("chatexport.node_version"))
 			return
-		}
-		if !strict && !userInputs {
-			h.sessionCache.Store(key, session, cacheQuery, res)
 		}
 	}
 	if !strict && !res.Stale() {
@@ -792,6 +781,7 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 	if q.Get("lazy_images") == "1" {
 		res.SetItems(proto.WithoutImageData(res.Items()))
 	}
+	telemetry.ItemsRead(r.Context(), cacheQuery.Kind(), cached.String())
 	writeItemsJSON(w, res)
 }
 
@@ -1073,7 +1063,7 @@ func writeSessionLists(w http.ResponseWriter, lists []stampedList) {
 		for i := range l.list {
 			scratch = l.list[i] // a plain struct copy: the slices point into the kept list, only nilled here
 			scratch.Manager = l.manager
-			legacyListCut(&scratch)
+			scratch.CutLegacyList()
 			mark := buf.Len()
 			if n > 0 {
 				buf.WriteByte(',')
@@ -1146,18 +1136,8 @@ type sessionStartRequest struct {
 	ParentSessionID string                  `json:"parent_session_id,omitempty"`
 	ParentMachineID string                  `json:"parent_machine_id,omitempty"`
 	SubagentOrigin  string                  `json:"subagent_origin,omitempty"`
-}
-
-func validateSubagentStartField(v string, maxLen int, name string) error {
-	if len(v) > maxLen {
-		return fmt.Errorf("%s is too long", name)
-	}
-	for _, r := range v {
-		if r <= 0x20 || r == 0x7f {
-			return fmt.Errorf("invalid %s", name)
-		}
-	}
-	return nil
+	Origin          string                  `json:"origin,omitempty"`
+	Purpose         string                  `json:"purpose,omitempty"`
 }
 
 func (h *Hub) startSession(w http.ResponseWriter, r *http.Request) {
@@ -1206,43 +1186,18 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		writeErrCode(w, http.StatusBadRequest, "work_target_required", errors.New("Choose a computer, project folder, harness and launcher for the new session."))
 		return
 	}
-	p.ParentSessionID = strings.TrimSpace(p.ParentSessionID)
-	p.ParentMachineID = strings.TrimSpace(p.ParentMachineID)
-	p.SubagentOrigin = strings.TrimSpace(p.SubagentOrigin)
-	hasSubagent := p.IsSubagent || p.ParentSessionID != "" || p.ParentMachineID != "" || p.SubagentOrigin != ""
+	pr := principalOf(r.Context())
+	startOrigin, startOriginRef, originStatus, err := assistantwire.ValidateSessionStartOrigin(pr.Role == roleExtension, pr.Extension, p.Origin, p.Purpose, p.ResumeSessionID != "")
+	if err != nil {
+		writeErr(w, originStatus, err)
+		return
+	}
+	hasSubagent, subStatus, err := assistantwire.NormalizeSubagentStart(pr.Role == roleFull || pr.Role == roleExtension, p.ResumeSessionID != "", &p.IsSubagent, &p.ParentSessionID, &p.ParentMachineID, &p.SubagentOrigin, string(p.Parent))
+	if err != nil {
+		writeErr(w, subStatus, err)
+		return
+	}
 	if hasSubagent {
-		if p.ResumeSessionID != "" {
-			writeErr(w, http.StatusBadRequest, errors.New("subagent provenance requires a new session"))
-			return
-		}
-		if role := principalOf(r.Context()).Role; role != roleFull && role != roleExtension {
-			writeErr(w, http.StatusForbidden, errors.New("this role cannot set subagent provenance"))
-			return
-		}
-		if err := validateSubagentStartField(p.ParentSessionID, 256, "parent_session_id"); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		if err := validateSubagentStartField(p.ParentMachineID, 128, "parent_machine_id"); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
-			return
-		}
-		p.SubagentOrigin = cmp.Or(p.SubagentOrigin, proto.SubagentOriginDispatch)
-		switch p.SubagentOrigin {
-		case proto.SubagentOriginDispatch, proto.SubagentOriginSpawned, proto.SubagentOriginA2A, proto.SubagentOriginRuntime, proto.SubagentOriginNative:
-		default:
-			writeErr(w, http.StatusBadRequest, fmt.Errorf("unsupported subagent_origin %q", p.SubagentOrigin))
-			return
-		}
-		if p.ParentSessionID == "" && p.Parent != "" {
-			if rest, ok := strings.CutPrefix(string(p.Parent), "session:"); ok {
-				if pm, ps, ok := strings.Cut(rest, "/"); ok && pm != "" && ps != "" {
-					p.ParentSessionID = ps
-					p.ParentMachineID = cmp.Or(p.ParentMachineID, pm)
-				}
-			}
-		}
-		p.IsSubagent = true
 		indirect = true
 	}
 	if apierr.ImagesOverLimit(w, proto.HubImageLimits.For(p.AgentType), len(p.Images)) {
@@ -1362,7 +1317,6 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	}
 	// Resuming with a permission mode changes that session's mode: an extension's token, only of a conversation its
 	// extension opened (extension_modes.go).
-	pr := principalOf(r.Context())
 	modeRestricted := pr.Role == roleScoped && !slices.Contains(pr.Scopes, extwire.ScopeAgentsPermissionMode)
 	if modeRestricted && (p.PermissionMode != "" || p.ResumeSessionID != "") {
 		scopedPermissionDenied(w, extwire.ScopeAgentsPermissionMode)
@@ -1459,8 +1413,8 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	raw, _ := json.Marshal(p)
 	params := map[string]any{}
 	_ = json.Unmarshal(raw, &params)
-	// Strip Hub/Manager-only pool & link routing fields before forwarding session.start to the node.
-	for _, key := range [...]string{"pool", "allowed_machines", "machine_dirs", "sticky_machine", "parent", "links"} {
+	// Strip Hub/Manager-only pool, link, and origin fields before forwarding session.start to the node.
+	for _, key := range [...]string{"pool", "allowed_machines", "machine_dirs", "sticky_machine", "parent", "links", "origin", "purpose"} {
 		delete(params, key)
 	}
 	name := "" // a local placeholder now; the manager names the returned session in the background
@@ -1624,21 +1578,23 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 		}
 	}
 	res.Session.MachineID = m.cfg.ID
+	res.Session.Origin, res.Session.OriginRef, res.Session.OpenedBy = "", "", ""
 	if res.Session.SessionID != "" && (pr.Role == roleExtension || pr.Role == roleScoped) {
 		extRole := assistantwire.AgentExternalRoleExtension
 		if pr.Role == roleScoped {
 			extRole = assistantwire.AgentExternalRoleScoped
 		}
 		recCtx, recCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_, recErr := callAssistant(recCtx, h.asstOf(owner), assistantwire.AgentExternalOriginMethod, assistantwire.AgentExternalOriginParams{
-			MachineID: wireids.MachineID(m.cfg.ID),
-			SessionID: wireids.SessionID(res.Session.SessionID),
-			Role:      extRole,
-			Extension: wireids.ExtensionID(pr.Extension),
+		recRes, recErr := callAssistant(recCtx, h.asstOf(owner), assistantwire.AgentExternalOriginMethod, assistantwire.AgentExternalOriginParams{
+			MachineID: wireids.MachineID(m.cfg.ID), SessionID: wireids.SessionID(res.Session.SessionID),
+			Role: extRole, Extension: wireids.ExtensionID(pr.Extension), Origin: startOrigin, OriginRef: startOriginRef,
+			Create: p.ResumeSessionID == "", Resume: p.ResumeSessionID != "",
 		})
 		recCancel()
 		if recErr != nil {
 			h.logf("startSession: record external agent origin (%s/%s) for %s/%s: %v", pr.Role, pr.Extension, m.cfg.ID, res.Session.SessionID, recErr)
+		} else {
+			res.Session.Origin, res.Session.OriginRef, res.Session.OpenedBy = recRes.Origin, recRes.OriginRef, recRes.OpenedBy
 		}
 	}
 	if hasSubagent && res.Session.SessionID != "" && res.Session.Status != proto.StatusBlocked {
@@ -1687,7 +1643,8 @@ func (h *Hub) startSessionWith(w http.ResponseWriter, r *http.Request, p session
 	if p.TodoID != "" {
 		// The manager links it (a session without a title is named from its prompt) and says the todo's title.
 		linked, err := h.asst().TodoLink(ctx, assistantwire.TodoLinkParams{TodoID: p.TodoID, MachineID: m.cfg.ID,
-			SessionID: res.Session.SessionID, Title: res.Session.Title, Cwd: res.Session.Cwd, Agent: res.Session.Agent, Prompt: nameFrom})
+			SessionID: res.Session.SessionID, Title: res.Session.Title, Cwd: res.Session.Cwd, Agent: res.Session.Agent, Prompt: nameFrom,
+			Started: p.ResumeSessionID == ""}) // a new session has no turn before its link (#34163)
 		if err != nil {
 			h.logf("startSession: link todo %s for %s/%s failed: %v", p.TodoID, m.cfg.ID, res.Session.SessionID, err)
 		} else {
@@ -1806,6 +1763,7 @@ type client struct {
 
 	hub            *Hub
 	conn           *websocket.Conn
+	frameMu        sync.Mutex // held for each data frame writeWS writes (rejectClientHello: client_admission.go)
 	out            chan []byte
 	bootstrap      *socketBootstrap
 	mu             sync.Mutex
@@ -1839,6 +1797,7 @@ type client struct {
 	uiRoute            chan uiStreamRequest // one dispatcher per app reader
 	uiManagers         map[string]bool
 	extTerm            *extterminal.Conn // the extension terminals it opened (hub/extterminal)
+	extSocket          extsocket.State   // the extension socket projection state (hub/extterminal/extsocket)
 	// pushDevice links the app registration to its paired credential.
 	pushDevice string
 	// delta clients retain the per-machine rows they last saw.
@@ -1914,7 +1873,7 @@ func (h *Hub) broadcastToApprovalMirror(typ string, b []byte, elicitation, appro
 			return
 		}
 		var err error
-		b, err = envelope.redacted(h.userLang())
+		b, err = redactUpdateEnvelope(envelope, h.userLang())
 		if err != nil {
 			return
 		}
@@ -2241,7 +2200,7 @@ type (
 )
 
 // itemsToSubscribers builds each language and feature variant once per batch.
-func (h *Hub) itemsToSubscribers(machineID, sessionID string, items []proto.Item, span itemSpan, moreAfter bool) {
+func (h *Hub) itemsToSubscribers(machineID, sessionID string, items []proto.Item, span itemSpan, moreAfter, batchMore bool) {
 	if h.conversationDeleted(machineID, sessionID) {
 		return
 	}
@@ -2256,6 +2215,7 @@ func (h *Hub) itemsToSubscribers(machineID, sessionID string, items []proto.Item
 			items:     items,
 			span:      span,
 			moreAfter: moreAfter,
+			batchMore: batchMore,
 		}, wsItemsFrameBudgetBytes, wsRewriteBroadcastMaxBytes, wsRewriteBroadcastMaxFrames)
 		if downgraded && !loggedDowngrade && h.logger != nil {
 			loggedDowngrade = true
@@ -2416,9 +2376,11 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 	c := &client{cancel: cancel, done: ctx.Done(), hub: h, conn: conn, subs: map[[2]string]bool{}, since: time.Now(),
 		device: who.ID, role: who.Role, kind: who.Kind, scopes: slices.Clone(who.Scopes), expiresAt: who.ExpiresAt,
-		delta:    who.Role != roleScoped && who.Role != roleReadOnly && wantsFeature(r, featureSessionsDelta),
-		listMode: who.Role != roleScoped && wantsFeature(r, featureSessionsList), have: map[string]map[string][]byte{},
+		delta:    who.Role != roleScoped && who.Role != roleReadOnly && who.Role != roleExtension && wantsFeature(r, featureSessionsDelta),
+		listMode: who.Role != roleScoped && who.Role != roleExtension && wantsFeature(r, featureSessionsList), have: map[string]map[string][]byte{},
 		urlFeatures: urlFeatures(r), acceptLang: i18n.FromRequest(r), meta: requestClientOf(r.Context()).socketMeta(ctx.Done())}
+	c.extSocket = extsocket.New(who.Manager, c.scopes, who.Role == roleExtension && h.spacesHidden(r), h.machineOwner,
+		h.extensionSessionSpace, c.socketSubscribed)
 	c.devicePrefs.target.Name = clip(who.Name, 80)
 	appCtx := ctx
 	if c.role == roleReadOnly {
@@ -2594,6 +2556,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 		Epoch         string          `json:"epoch"`
 		AfterSeq      int             `json:"after_seq"`
 		Manual        bool            `json:"manual"` // seen: the user pressed Mark as read (#7356)
+		ObservedAt    time.Time       `json:"observed_at,omitzero"`
 
 		RequestID      string `json:"request_id"`
 		LocalMachineID string `json:"local_machine_id"`
@@ -2627,7 +2590,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 	if json.Unmarshal(data, &msg) != nil {
 		return
 	}
-	if c.role == roleScoped && !scopedSocketCommand(msg.Type) {
+	if c.role == roleScoped && !scopedSocketCommand(msg.Type) || c.role == roleExtension && !extsocket.Command(msg.Type) {
 		return
 	}
 	if c.role == roleReadOnly && (h.rejectDisabledReadOnly(c) || !readOnlySocketCommand(msg.Type)) {
@@ -2698,7 +2661,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 		if m == nil {
 			return
 		}
-		if (c.role == roleScoped || c.role == roleReadOnly) && !h.scopedPublicSession(m.cfg.ID, msg.SessionID) {
+		if (c.role == roleScoped || c.role == roleReadOnly) && !h.scopedPublicSession(m.cfg.ID, msg.SessionID) || c.role == roleExtension && !c.extSocket.SessionVisible(m.cfg.ID, msg.SessionID) {
 			return
 		}
 		// A deletion either clears this watch or is visible before it is added.
@@ -2784,7 +2747,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 		h.unregisterDesktop(c)
 	case "seen":
 		if m := h.localMachine(msg.MachineID); m != nil && msg.SessionID != "" && h.allowSeen(ctx, msg.Manual) {
-			h.markSeen(m.cfg.ID, msg.SessionID, msg.Manual)
+			h.markSeen(m.cfg.ID, msg.SessionID, msg.Manual, msg.ObservedAt)
 		}
 	case "interaction_seen":
 		if c.role == roleFull && !c.runtimeCLI && msg.InteractionID != "" {
@@ -2805,7 +2768,13 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 }
 
 // backlogPages caps catch-up at 4,000 items and signals remaining pages.
-const backlogPages = 8
+const backlogPages = sessioncache.BacklogMaxPages
+
+func (m *Machine) cacheSession(sid string) (sessioncache.Key, sessioncache.Session) {
+	row, listed := m.session(sid)
+	return sessioncache.NewKey(m.cfg.ID, sid), sessioncache.NewSession(listed, listed && row.Assistant && row.PaneID == "",
+		m.conversationDeleted(sid) || listed && row.IsDeleted(), row.Rev)
+}
 
 func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string, since int) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -2814,26 +2783,13 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 	c.mu.Lock()
 	lazy, fold := c.lazy, c.fold
 	c.mu.Unlock()
+	key, session := m.cacheSession(sid)
 	after := since
 	for page := 0; ; page++ {
-		params := map[string]any{"session_id": sid, "lazy_images": lazy}
-		if since > 0 {
-			params["after_seq"] = after
-		} else {
-			params["turns"] = 2 // the last two exchanges, however many rows they are
-			if fold {
-				params["fold_work"] = true
-			}
-		}
-		var res struct {
-			Items     []proto.Item `json:"items"`
-			HasMore   bool         `json:"has_more"`
-			MoreAfter bool         `json:"more_after"`
-			Partial   bool         `json:"partial,omitempty"`
-			Fallback  bool         `json:"fallback,omitempty"`
-			itemSpan
-		}
-		if err := m.call(ctx, "session.items", params, &res); err != nil {
+		res, err := h.sessionCache.BacklogFetch(key, session, sid, since, after, page, lazy, fold, func(params map[string]any, out *sessioncache.Page) error {
+			return m.call(ctx, "session.items", params, out)
+		})
+		if err != nil {
 			_, raw := callErrBytes(c.lang(), err)
 			var failure map[string]any
 			_ = json.Unmarshal(raw, &failure)
@@ -2841,30 +2797,31 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 			c.sendJSON(failure)
 			return
 		}
-		h.noteInlineViewPage(m.cfg.ID, sid, res.Items, res.History, res.MoreAfter)
-		res.Items = clientItemsCompat(c.lang(), c.has(featureCardRing), c.has(featureMarkdownCloseout), c.has(proto.FeatureToolViews), transcripttext.Items(c.lang(), h.withInjected(res.Items)))
-		if lazy {
-			res.Items = proto.WithoutImageData(res.Items)
+		if !res.Stale() {
+			h.noteInlineViewPage(m.cfg.ID, sid, res.Items(), res.History(), res.MoreAfter())
 		}
+		items := clientItemsCompat(c.lang(), c.has(featureCardRing), c.has(featureMarkdownCloseout), c.has(proto.FeatureToolViews), transcripttext.Items(c.lang(), h.withInjected(res.Items())))
+		if lazy {
+			items = proto.WithoutImageData(items)
+		}
+		res.SetItems(items)
 		opts := itemsFrameOpts{
-			machineID: m.cfg.ID,
-			sessionID: sid,
-			items:     res.Items,
-			span:      res.itemSpan,
-			backlog:   true,
-			partial:   res.Partial,
-			fallback:  res.Fallback,
+			machineID: m.cfg.ID, sessionID: sid, items: items, backlog: true,
+			span: itemSpan{
+				History: res.History(), FromSeq: res.FromSeq(), ToSeq: res.ToSeq(),
+				ClearFloorSeq: res.ClearFloorSeq(), CommittedToSeq: res.CommittedToSeq(),
+			},
+			partial: res.Partial(), fallback: res.Fallback(), stale: res.Stale(),
 		}
 		if since == 0 {
-			// Only backward paging knows whether older items remain.
-			hasMore := res.HasMore
+			hasMore := res.HasMore()
 			opts.hasMore = &hasMore
 		}
-		// A catch-up continues page by page (one page used to be all: whatever came after its 500 items was lost).
-		more := since > 0 && res.MoreAfter && len(res.Items) > 0
-		if more && page+1 >= backlogPages {
+		nextAfter, more, capped := sessioncache.BacklogNext(since, page, backlogPages, res)
+		if capped {
 			opts.moreAfter = true
-			more = false
+		} else if more {
+			opts.batchMore = true
 		}
 		if frames, err := marshalItemsFrames(opts); err == nil {
 			if !m.queueConversationBacklog(sid, func() {
@@ -2879,36 +2836,20 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 			}
 		}
 		if !more {
-			h.sendLiveText(c, m.cfg.ID, sid)
+			if !res.Stale() {
+				h.sendLiveText(c, m.cfg.ID, sid)
+			}
 			return
 		}
-		after = res.Items[len(res.Items)-1].Seq
-		if res.ToSeq != nil && *res.ToSeq > after {
-			after = *res.ToSeq
-		}
+		after = nextAfter
 	}
 }
 
 // itemSpan passes the node's transcript bounds through to clients.
 type itemSpan struct {
-	History       string `json:"history,omitempty"`
-	FromSeq       *int   `json:"from_seq,omitempty"`
-	ToSeq         *int   `json:"to_seq,omitempty"`
-	ClearFloorSeq *int   `json:"clear_floor_seq,omitempty"`
-}
-
-func (sp itemSpan) into(m map[string]any) map[string]any {
-	if sp.History != "" {
-		m["history"] = sp.History
-	}
-	if sp.FromSeq != nil {
-		m["from_seq"] = *sp.FromSeq
-	}
-	if sp.ToSeq != nil {
-		m["to_seq"] = *sp.ToSeq
-	}
-	if sp.ClearFloorSeq != nil {
-		m["clear_floor_seq"] = *sp.ClearFloorSeq
-	}
-	return m
+	History        string `json:"history,omitempty"`
+	FromSeq        *int   `json:"from_seq,omitempty"`
+	ToSeq          *int   `json:"to_seq,omitempty"`
+	ClearFloorSeq  *int   `json:"clear_floor_seq,omitempty"`
+	CommittedToSeq *int   `json:"committed_to_seq,omitempty"`
 }

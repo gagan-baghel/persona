@@ -18,6 +18,8 @@
   "node_files_detail": "不只是它自己的数据目录",
   "node_macos_privacy_title": "请求 Mac 的系统权限",
   "node_macos_privacy_detail": "完全磁盘访问、辅助功能这类，要你在那台 Mac 上同意",
+  "node_agent_runtimes_title": "通过这台电脑的运行时套接字注册 Agent",
+  "node_agent_runtimes_detail": "程序会在自己的运行目录得到一个私有套接字（PERSONA_RUNTIME_SOCKET），只通向 Persona 的 runtime.sock，用于注册它自己的 Agent。短期票据把该套接字绑定到本次程序运行；没有票据时，运行时只能使用扩展命名空间的 id，不能占用内置 Agent 名称。",
   "list_separator": "、",
   "sentence_separator": "；",
   "label_separator": "：",

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -35,9 +36,9 @@ func (n *Node) assistantAgent(ctx context.Context, launcher string) (string, err
 	if _, ok := n.codexArgv(launcher); ok {
 		return "codex", nil
 	}
-	d := n.launcherProbeCached(ctx, launcher)
-	if err := ctx.Err(); err != nil {
-		return "", fmt.Errorf("launcher %q probe did not answer; refusing to start a session: %w", launcher, err)
+	d, err := n.launcherProbeCached(ctx, launcher)
+	if err != nil { // the caller's or the probe's: one that ran out of time sent nothing, a coded, retryable refusal
+		return "", nodekit.PreparationFailed(fmt.Errorf("launcher %q probe did not answer; refusing to start a session: %w", launcher, err))
 	}
 	if d.Error != "" {
 		return "", fmt.Errorf("launcher %q probe did not answer; refusing to start a session: %s", launcher, d.Error)

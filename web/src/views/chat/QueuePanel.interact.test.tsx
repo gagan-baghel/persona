@@ -12,7 +12,7 @@ import { getQuotes, onDraftEvent, setQuotes, withQuoteBlock, type DraftEvent } f
 import type { Session } from "../../lib/types";
 import { resetSignedURLCache } from "../../lib/url-sign";
 import { mockUrlSignResponse } from "../../test/url-sign-fixture";
-import { QueuePanel } from "./QueuePanel";
+import { QueuePanel } from "../shell/chat/QueuePanel";
 
 vi.mock("../../lib/api", async (orig) => ({ ...(await orig<typeof import("../../lib/api")>()), api: vi.fn() }));
 const calls = () => vi.mocked(api).mock.calls.map(([path, init]) => [path, (init as { json?: unknown } | undefined)?.json]);
@@ -296,6 +296,122 @@ describe("QueuePanel row actions", () => {
     click(send);
     expect(calls()).toEqual([["/sessions/m/s/queue/send-now", {}]]);
     await settle();
+  });
+
+  it.each(["claude", "codex"])("applies %s Send now to the right local rows through a late projection", async (agent) => {
+    const single = agent === "codex";
+    const entries = ["First", "Second"].map((raw) => ({
+      id: raw, raw, before: [], posting: false, queued: single ? true : undefined,
+    }));
+    const draw = (queued: string[]) => render(
+      <QueuePanel session={{ ...session, agent, queued }} persona={single ? undefined : "Nova"}
+        draftKey="local-scope" canEdit pending={entries} optimistic={entries} />,
+    );
+    vi.mocked(api).mockResolvedValue({});
+    draw([]);
+    click(within(1, "[data-send-now]"));
+    await settle();
+    for (const queued of [[], ["First", "Second"]]) {
+      draw(queued);
+      expect(within(0, "[data-send-now]")).toBeNull();
+      expect(Boolean(within(1, "[data-send-now]"))).toBe(single);
+      expect(Boolean(within(1, "[data-queue-edit]"))).toBe(single);
+    }
+    expect(calls()).toEqual([["/sessions/m/s/queue/send-now", {}]]);
+  });
+
+  it.each([false, true])("preserves an unconfirmed first occurrence when sending the second (late append: %s)", async (append) => {
+    const draw = (queued: string[]) => render(
+      <QueuePanel session={{ ...session, source_kind: "runtime", queued, queued_unconfirmed: [0],
+        capabilities: { queue_edit: true, queue_send_now: true } }} draftKey="review" canEdit />,
+    );
+    vi.mocked(api).mockResolvedValue({});
+    draw(["Same", "Same"]);
+    const review = rows()[0];
+    click(within(1, "[data-send-now]"));
+    await settle();
+    if (append) draw(["Same", "Same", "Later"]);
+    draw(append ? ["Same", "Later"] : ["Same"]);
+    expect(rows()[0]).toBe(review);
+    expect(within(0, "[data-send-now]")).toBeNull();
+    expect(within(0, "[data-queue-edit]").hasAttribute("disabled")).toBe(false);
+    expect(within(0, "[data-queue-delete]").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("keeps the second identical input actionable after Send now consumes the first", async () => {
+    const draw = (queued: string[]) => render(
+      <QueuePanel session={{ ...session, agent: "codex", queued }} draftKey="same" canEdit />,
+    );
+    vi.mocked(api).mockResolvedValue({});
+    draw(["Same", "Same"]);
+    const second = rows()[1];
+    click(within(0, "[data-send-now]"));
+    await settle();
+    draw(["Same"]);
+    expect(rows()[0]).toBe(second);
+    expect(within(0, "[data-send-now]").hasAttribute("disabled")).toBe(false);
+    expect(within(0, "[data-queue-edit]").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("keeps the runtime action on the queue head when another accepted row awaits projection", async () => {
+    const runtime: Session = { ...session, source_kind: "runtime", queued: ["First"], capabilities: { queue_send_now: true, queue_edit: true } };
+    const entry = { id: "second", raw: "Second", before: ["First"], queued: true, posting: false };
+    const draw = (session: Session) => render(
+      <QueuePanel session={session} draftKey="mixed" canEdit pending={[entry]} optimistic={[entry]} />,
+    );
+    vi.mocked(api).mockResolvedValue({});
+    draw(runtime);
+    expect(within(0, "[data-queue-edit]").hasAttribute("disabled")).toBe(true);
+    expect(within(0, "[data-send-now]").hasAttribute("disabled")).toBe(false);
+    click(within(1, "[data-send-now]"));
+    await settle();
+    // A stale snapshot can add the second row before removing the already sent head.
+    draw({ ...runtime, queued: ["First", entry.raw] });
+    expect(within(0, "[data-send-now]")).toBeNull();
+    expect(within(1, "[data-send-now]").textContent).toBe(t("chat-queuepanel.send_now"));
+    render(<QueuePanel session={{ ...runtime, queued: [entry.raw] }} draftKey="mixed" canEdit pending={[entry]} />);
+    expect(texts()).toEqual([entry.raw]);
+    expect(within(0, "[data-send-now]").textContent).toBe(t("chat-queuepanel.send_now"));
+    expect(calls()).toEqual([["/sessions/m/s/queue/send-now", {}]]);
+  });
+
+  it("lets the Claude Assistant check its queue after a write acknowledgement and recover from a refusal", async () => {
+    const entry = { id: "write", raw: "Check the plan", posting: false };
+    const onSendNow = vi.fn().mockRejectedValueOnce(new Error("Nothing queued"));
+    render(<QueuePanel session={{ ...session, queued: [] }} persona="Nova" canEdit draftKey="write"
+      optimistic={[entry]} onSendNow={onSendNow} onNotify={vi.fn()} />);
+    expect(host.querySelector("[data-queue-header]")?.textContent).toContain(t("chat-segmentview.processing"));
+    click(within(0, "[data-send-now]"));
+    await settle();
+    expect(onSendNow).toHaveBeenCalledTimes(1);
+    expect(within(0, "[data-send-now]").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("keeps a pending Codex action and distinguishes sending from queued in the compact strip", () => {
+    const post = { id: "msg", raw: "Check the plan", posting: true };
+    const codex = { ...session, agent: "codex", queued: [] };
+    render(<QueuePanel session={codex} draftKey="qp-short" canEdit compact optimistic={[post]} />);
+    const summary = host.querySelector("[data-queue-strip] > button")!;
+    expect(summary.textContent).toContain(t("chat-segmentview.sending"));
+    expect(summary.textContent).not.toContain(t("chat-queuepanel.summary", { count: 1 }));
+    click(summary);
+    expect(within(0, "[data-send-now]")).not.toBeNull();
+  });
+
+  it("explains unavailable Send now before and after projection without enabling unconfirmed rows", () => {
+    const entry = { id: "msg", raw: "Next", before: [], posting: false, queued: true };
+    const disabled = { ...session, capabilities: { queue_send_now: false }, queued: [] };
+    render(<QueuePanel session={disabled} draftKey="qp-off" canEdit persona="Nova" optimistic={[entry]} />);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    expect(host.textContent).toContain(t("chat-queuepanel.send_now_unavailable"));
+    render(<QueuePanel session={{ ...disabled, queued: [entry.raw] }} draftKey="qp-off" canEdit persona="Nova" />);
+    expect(host.textContent).toContain(t("chat-queuepanel.send_now_unavailable"));
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    render(<QueuePanel session={{ ...session, queued: [entry.raw], queued_unconfirmed: [0] }}
+      draftKey="qp-off" canEdit pending={[entry]} optimistic={[entry]} />);
+    expect(texts()).toEqual([entry.raw]);
+    expect(host.querySelector("[data-send-now]")).toBeNull();
+    expect(host.textContent).toContain(t("chat-queuepanel.unconfirmed"));
   });
 
   it("offers Send now on the in-flight optimistic Codex row before the server projection returns (#21867 real UI)", async () => {

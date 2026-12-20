@@ -24,16 +24,16 @@ import {
   type UIPlacementBucket,
   type UIPlacementOwnerRef,
 } from "../../lib/ui-placements-wire";
-import { Composer, type Outgoing } from "./Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 import {
   COMPOSER_ACTIONS_DEFAULTS,
   COMPOSER_ACTIONS_ENTRY_IDS,
   COMPOSER_ACTIONS_REGION,
 } from "./composer-actions-placements";
 import { isMenuAction, resolveComposerLayout } from "./composer-layout/resolve";
-import { ComposerLayout, ComposerStatus } from "./composer-layout/host";
+import { ComposerLayout, ComposerStatus } from "../shell/chat/composer-layout/host";
 import * as panel from "../../lib/panel";
-import { AgentStatusLine } from "./AgentStatusLine";
+import { AgentStatusLine } from "../shell/chat/AgentStatusLine";
 import { COMPOSER_SAVED_PROMPTS_REGION, savedPromptPlacementID } from "./composer-saved-prompt-placements";
 import { ContextMeter } from "./ContextMeter";
 

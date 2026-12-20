@@ -8,7 +8,8 @@ import { assistantCardSummary, blockKey, blockOf, cardKnown, cardTooLarge, check
 import { hasHtml, HTML_BRIDGE_FEATURE } from "../lib/assistant-html";
 import { conversationCards, draftKey, submitAction, updateDraft, useCards, type CardDraft } from "../lib/assistant-views";
 import type { AssistantView, ViewAction } from "../lib/extension-wire";
-import { fieldValues, numberProblem, readView, withoutLeadingStatus, type UIAction, type UIItem, type UIView } from "../lib/extension-ui";
+import { fieldValues, readView, withoutLeadingStatus, type UIAction, type UIItem, type UIView } from "../lib/extension-ui";
+import { numberProblem } from "../lib/extension-ui-presentation";
 import { ExtensionOwnerScope } from "../lib/extension-owner";
 import { useLinkManager } from "../lib/manager-choice";
 import { hubHas, useStore } from "../lib/store";

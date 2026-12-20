@@ -668,14 +668,7 @@ func TestHeldMainNoticeWiring(t *testing.T) {
 	t.Run("private space digest redacts the held notice", func(t *testing.T) {
 		s2, f2 := newQuietServiceOn(t, nil)
 		spaceSupervised(s2, "space-alpha", "lead1")
-		s2.trackReg.mu.Lock()
-		for i := range s2.trackReg.list {
-			if s2.trackReg.list[i].Slug == "space-alpha" {
-				s2.trackReg.list[i].Config.SpacePrivacy = true
-			}
-		}
-		s2.trackReg.mu.Unlock()
-		s2.directions.seats.Invalidate()
+		privateSpace(s2, "space-alpha")
 		f2.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 			proto.Session{SessionID: "lead1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
 		f2.judge = `{"verdict":"done","reason":"调研有结论了"}`

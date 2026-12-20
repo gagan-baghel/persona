@@ -66,11 +66,7 @@ func (s core) botModels(ctx context.Context, f FeishuFeatures, messageID, cmd, m
 		case assistantwire.ChatSwitching:
 			note("model_switching")
 		default:
-			key := result.ReasonKey
-			if key == "" {
-				key = "assistant-feishu_cards.model_refused"
-			}
-			text := i18n.T(l, key)
+			text := i18n.T(l, cmp.Or(result.ReasonKey, "assistant-feishu_cards.model_refused"))
 			for _, alt := range result.Alternatives {
 				text += "\n• " + strings.TrimSpace(alt.Runtime+" "+alt.Model+" "+alt.Effort)
 			}
@@ -137,11 +133,8 @@ func (s core) prepareModel(ctx context.Context, ev botcard.MessageEvent, content
 		words = strings.NewReplacer("[图片]", " [图片]", "[视频]", " [视频]").Replace(words) // i18n-ignore: botcard media marker
 	}
 	word, _, ok := parseBotCommand(words)
-	if !ok {
-		return nil, false
-	}
 	verb := modelWord(word)
-	if reservedModelWord(verb) {
+	if !ok || reservedModelWord(verb) {
 		return nil, false
 	}
 	l := s.botLang(ctx)
@@ -170,8 +163,14 @@ func (s core) prepareModel(ctx context.Context, ev botcard.MessageEvent, content
 	rt, err := s.resolveBotTarget(ctx, t)
 	var cat assistantwire.ChatModelCatalog
 	if err == nil {
-		t.MachineID, t.SessionID = rt.Machine, rt.Session.SessionID
-		cat, err = s.h.SessionModelCatalog(ctx, assistantwire.ChatModelQuery{Target: t, Lang: string(l), IncludeListed: false})
+		// The catalog needs the resolved machine. A new start still needs
+		// the original binding to distinguish an automatic backup from a pin.
+		query := t
+		query.MachineID, query.SessionID = rt.Machine, rt.Session.SessionID
+		if !rt.IsNew {
+			t = query
+		}
+		cat, err = s.h.SessionModelCatalog(ctx, assistantwire.ChatModelQuery{Target: query, Lang: string(l), IncludeListed: false})
 	}
 	if err != nil {
 		if explicit {

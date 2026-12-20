@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
-	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -19,7 +17,7 @@ import (
 
 // A task whose agents have all stopped (read-only: node stopped.go, #4754) goes on with a new agent when the user asks
 // it to: a message on its card (route) or its Retry. The new agent starts on the computer, in the directory and with
-// the launcher of the task's latest agent; its first message is the user's, after who worked on the task before and
+// the current configuration of the previous role when enabled; its first message is the user's, after who worked on the task before and
 // that agent's last reply (prompts agents/task_successor); it is linked to the task as the first was, and the card's
 // feed line says a new agent took it. Persona's own follow-ups (relayed answers, rework, digests) are not delivered to
 // a stopped agent and start nothing: errTaskAgentsStopped.
@@ -41,6 +39,9 @@ func liveTaskAgents(agents []proto.Session) (live []proto.Session, last proto.Se
 	return live, last
 }
 
+// successorRuntimeKey is scoped to a single owner reply, including a replay of its saved receipt.
+type successorRuntimeKey struct{}
+
 // startTaskSuccessor starts a new agent for task t after its stopped agent last, with the user's text as its first
 // message, and links it to t.
 func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Session, text string) (proto.Session, error) {
@@ -51,7 +52,20 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), agentStartTimeout)
 	defer cancel()
 	sctx = context.WithValue(sctx, placementTaskKey{}, t.ID)
+	prev, known := s.resolvedLaunchFor(sctx, last.MachineID, last.SessionID)
+	var prior *assistantwire.ResolvedLaunchWire
+	if known {
+		prior = &prev
+	}
+	runtime, _ := ctx.Value(successorRuntimeKey{}).(string)
+	resolved, pick, err := s.models().ResolveTaskSuccessor(sctx, m, last, t.ID, runtime, prior)
+	if err != nil {
+		return proto.Session{}, err
+	}
 	agent := last.Agent
+	if pick != nil {
+		agent = cmp.Or(resolved.Agent, resolved.Runtime)
+	}
 	if agent == "" {
 		agent = s.models().LauncherAgent(sctx, last.MachineID, last.Launcher)
 	}
@@ -73,31 +87,16 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 		prompt = prompts.RenderTaskSuccessor(successor)
 		prompt = s.withTodoDecisions(sctx, t.ID, prompt)
 	}
+	prompt = s.withRoleInstruction(sctx, agent, prompt, pick)
 	params := map[string]any{"cwd": last.Cwd, "tab_name": t.Title, "prompt": prompt}
-	var prevDefs *assistantwire.LaunchDefaultsInput
-	if prev, ok := s.resolvedLaunchFor(sctx, last.MachineID, last.SessionID); ok {
-		d := prev.DefaultsInput()
-		prevDefs = &d
-	}
-	resolved, _, err := s.models().ResolveLaunch(sctx, models.LaunchResolveReq{
-		Draft: assistantwire.LaunchDraftInput{
-			Machine: m.ID, Workdir: last.Cwd, Launcher: last.Launcher,
-			LegacyPermissionMode: last.PermissionMode, Todo: t.ID,
-		},
-		DraftFn:            launchadapt.DraftFromTaskSuccessor,
-		SpaceDefaults:      prevDefs,
-		KeepLegacyDefaults: true,
-		Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
-	})
-	if err != nil {
-		return proto.Session{}, err
-	}
-	if last.PermissionMode != "" {
-		params["permission_mode"] = last.PermissionMode
-	} else {
-		s.models().ApplyResolvedToParams(sctx, resolved, params)
-		delete(params, "permission_mode")
-		dispatchAllowAll(sctx, s, m, cmp.Or(resolved.LegacyLauncher, last.Launcher), params)
+	if pick == nil || last.PermissionMode == "" && resolved.Capability == "full" && resolved.Sources.Capability == "launcher_default" {
+		if last.PermissionMode != "" {
+			params["permission_mode"] = last.PermissionMode
+		} else {
+			s.models().ApplyResolvedToParams(sctx, resolved, params)
+			delete(params, "permission_mode")
+			dispatchAllowAll(sctx, s, m, cmp.Or(resolved.LegacyLauncher, last.Launcher), params)
+		}
 	}
 	sup := supervisorOf(t)
 	c, err := s.startResolved(sctx, resolved, params, launchCustodyMeta{

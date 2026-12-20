@@ -716,7 +716,7 @@ func (s *Service) ruleFor(ctx context.Context, id string, l i18n.Lang) *proto.Ru
 // Start and the owner started that kind ruleSuggestAfter times. p itself is not changed (the suggestion is never kept
 // with the plan). A plan of a space that confirms what leaves it gets none: it waits for Start whatever is trusted.
 func (s *Service) planWithSuggestion(ctx context.Context, p *TaskPlan, l i18n.Lang) *TaskPlan {
-	if p == nil || p.State != planOpen {
+	if p == nil || p.State != planOpen || p.directWorkerPlan() {
 		return p
 	}
 	for _, t := range p.Tasks {

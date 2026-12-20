@@ -1,6 +1,7 @@
 package kbhistory
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -43,12 +44,37 @@ const (
 func Dir(data string) string { return filepath.Join(data, HistoryDirName) }
 
 // writeJSONFile writes v as JSON to path atomically (a temporary file renamed over it), 0600, its directory 0700.
-func writeJSONFile(path string, v any) error {
+func marshalJSONFile(v any) ([]byte, error) {
 	raw, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(raw, '\n'), nil
+}
+
+func writeJSONFile(path string, v any) error {
+	raw, err := marshalJSONFile(v)
 	if err != nil {
 		return err
 	}
-	return writeFileAtomic(path, append(raw, '\n'))
+	return writeFileAtomic(path, raw)
+}
+
+// writeJSONFileIfChanged writes v only when its canonical encoding differs from raw, the file contents previously
+// read. It returns whether it wrote. Status updates that leave every value unchanged therefore avoid an atomic
+// replace and its fsync.
+func writeJSONFileIfChanged(path string, raw []byte, v any) (bool, error) {
+	out, err := marshalJSONFile(v)
+	if err != nil {
+		return false, err
+	}
+	if raw != nil && bytes.Equal(raw, out) {
+		return false, nil
+	}
+	if err := writeFileAtomic(path, out); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func writeFileAtomic(path string, data []byte) error {
@@ -81,17 +107,23 @@ func writeFileAtomic(path string, data []byte) error {
 
 // readJSONFile reads path into v; false when there is no such file.
 func readJSONFile(path string, v any) (bool, error) {
-	raw, err := os.ReadFile(path)
+	_, ok, err := readJSONFileRaw(path, v)
+	return ok, err
+}
+
+// readJSONFileRaw also returns the untouched bytes, so a read-modify-write cycle can skip an unchanged write.
+func readJSONFileRaw(path string, v any) (raw []byte, ok bool, err error) {
+	raw, err = os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return false, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, false, err
 	}
 	if err := json.Unmarshal(raw, v); err != nil {
-		return false, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		return nil, false, fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}
-	return true, nil
+	return raw, true, nil
 }
 
 // ---- the lock ----

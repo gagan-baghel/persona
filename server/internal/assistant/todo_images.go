@@ -150,8 +150,7 @@ func (s *Service) todoImageHandler(notFound func(http.ResponseWriter)) http.Hand
 			apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-todos.images_forbidden"))
 			return
 		}
-		if err := s.ensureTodosLoaded(r.Context()); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(r.Context(), w) {
 			return
 		}
 		img, err := s.todoImageContent(r.Context(), r.PathValue("id"), r.PathValue("image"))

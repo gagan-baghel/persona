@@ -138,11 +138,7 @@ func TestGoldenConfirmationBriefFacts(t *testing.T) {
 
 func TestConfirmationMetricsDeliveryBoundary(t *testing.T) {
 	ctx := context.Background()
-	database, err := db.Open(ctx, newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	s, _ := newQuietServiceOn(t, database)
 	ix := proto.Interaction{ID: "delivery-boundary", MachineID: "computer", SessionID: "builder", Kind: proto.IxPermission, CreatedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour)}
 	s.record(ix)

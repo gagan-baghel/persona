@@ -450,6 +450,17 @@ func TestReadTurnFollowsManagerContinuationsAndBoundsNewRequests(t *testing.T) {
 			want: "First answer.",
 		},
 		{
+			name: "restart turn-resume continuation stays in the channel run",
+			run:  Run{MsgIDs: []string{"larkx-1"}},
+			items: numbered(
+				userSays("larkx-1", "原表下线进展"),
+				agentSays("我先核对数据。"),
+				userSays("turn-resume:tok123", "<persona-answer-again />\n继续并给出最终答复"),
+				agentSays("这是续跑后的最终结论。"),
+			),
+			want: "这是续跑后的最终结论。",
+		},
+		{
 			name: "folded run keeps auto-continue answer in first part",
 			run:  Run{MsgIDs: []string{"wechat-1", "wechat-2"}},
 			items: numbered(

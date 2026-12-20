@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +61,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
@@ -69,6 +71,7 @@ import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.design.TextField
 import com.pico.spatial.ui.design.TitleBar
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import persona.core.contracts.AgentState
@@ -77,12 +80,14 @@ import persona.core.contracts.Machine
 import persona.core.contracts.SessionKey
 import persona.core.contracts.SessionReviewRequest
 import persona.core.contracts.api.TerminalSize
+import persona.core.contracts.api.isPaneAddress
 import persona.core.domain.answer.AnswerAction
 import persona.core.domain.answer.AnswerDraft
 import persona.core.domain.tasks.SessionReviewPresentation
 import persona.spacepro.R
 import persona.spacepro.state.ScrollTailFingerprint
 import persona.spacepro.state.SpatialFollowBottomPolicy
+import persona.spacepro.state.SpatialTerminalControlState
 import persona.spacepro.state.SpatialTerminalFormatter
 import persona.spacepro.state.SpatialUiState
 import persona.spacepro.state.TerminalStyledLine
@@ -111,17 +116,20 @@ fun CompanionSubwindowContent(
     onPopOutAgent: (SessionKey) -> Unit,
     onOpenRemoteScreen: ((Machine) -> Unit)? = null,
     onInterruptSession: (SessionKey) -> Unit,
-    onSendTerminalKeys: (SessionKey, List<String>, String) -> Unit,
+    onSendTerminalKeys: (SessionKey, List<String>, String) -> Boolean,
     onTerminalViewport: (SessionKey, TerminalPanelRole, TerminalSize) -> Unit = { _, _, _ -> },
     onTerminalPanelGone: (SessionKey, TerminalPanelRole) -> Unit = { _, _ -> },
-    onStartDictation: (SessionKey, View?) -> Unit = { _, _ -> },
-    onStopDictation: (sendNow: Boolean) -> Unit = {},
-    onCancelDictation: () -> Unit = {},
+    onTakeOverTerminal: ((SessionKey) -> Unit)? = null,
+    onStartDictation: (SessionKey, View?) -> Long = { _, _ -> 0L },
+    onStopDictation: (sendNow: Boolean, captureToken: Long?) -> Unit = { _, _ -> },
+    onCancelDictation: (captureToken: Long?) -> Unit = {},
     onUpdateDraft: (SessionKey, String) -> Unit,
-    onSendMessage: (SessionKey, String) -> Unit,
-    onSendQuickPrompt: (SessionKey, String) -> Unit = onSendMessage,
+    onSendMessage: (SessionKey, String, Set<String>?, Long?) -> Unit,
+    onSendQuickPrompt: (SessionKey, String) -> Unit = { key, prompt -> onSendMessage(key, prompt, null, null) },
     onToggleToolGroup: (String) -> Unit,
     photoActions: PhotoComposerActions? = null,
+    starredActions: StarredMessageActions? = null,
+    onClearHighlightedMessage: (() -> Unit)? = null,
     onMarkPlanRead: (String) -> Unit,
     onResolveInteraction: (Interaction, AnswerAction, AnswerDraft) -> Unit,
     onRetryItems: ((SessionKey) -> Unit)? = null,
@@ -130,8 +138,11 @@ fun CompanionSubwindowContent(
     onRefreshSessionReview: ((SessionKey) -> Unit)? = null,
     onStartSessionReview: ((SessionKey, SessionReviewRequest) -> Unit)? = null,
     onCloseSessionReviewPicker: ((SessionKey) -> Unit)? = null,
-    onRefreshSessionFiles: ((SessionKey) -> Unit)? = null,
-    onToggleSessionFileDiff: ((SessionKey, String, Boolean) -> Unit)? = null,
+    sessionFilesActions: SessionFilesActions? = null,
+    agentLifecycleActions: AgentLifecycleActions? = null,
+    agentModeActions: AgentModeActions? = null,
+    terminalPaneCallbacks: TerminalPaneCallbacks? = null,
+    swarmBoardActions: SwarmBoardActions? = null,
 ) {
     val palette = LocalSpatialPalette.current
     Column(
@@ -142,22 +153,35 @@ fun CompanionSubwindowContent(
         verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
     ) {
         if (mode == SubwindowMode.None || mode == SubwindowMode.PicoHooks) return
-        val inspectedSession = (mode as? SubwindowMode.AgentInspector)?.let { inspector ->
-            state.sessions.firstOrNull { it.key == inspector.sessionKey }
+        val inspectedKey = (mode as? SubwindowMode.AgentInspector)?.sessionKey
+        val inspectedSession = inspectedKey?.let { key ->
+            state.sessionByKey[key]?.let(state.agentLifecycle::effectiveSession)
         }
+        var lifecycleTrayOpen by remember(inspectedKey) { mutableStateOf(false) }
+        var modesTrayOpen by remember(inspectedKey) { mutableStateOf(false) }
         val headerTitle = when (mode) {
             is SubwindowMode.AgentInspector ->
                 inspectedSession?.displayTitle ?: stringResource(R.string.spacepro_computer_sessions)
+            is SubwindowMode.TerminalPane -> {
+                val machineName = state.machineById[mode.paneKey.machineId]?.displayName
+                val paneTitle = if (mode.isHomeSpace && mode.title.isBlank()) {
+                    stringResource(R.string.spacepro_terminals_home_shell)
+                } else {
+                    mode.title.ifBlank { mode.paneId }
+                }
+                if (!machineName.isNullOrBlank()) "$machineName · $paneTitle" else paneTitle
+            }
             is SubwindowMode.NeedsYouReviewer -> stringResource(R.string.spacepro_pending_requests_title)
             SubwindowMode.None, SubwindowMode.PicoHooks -> ""
         }
+        val usesBackIcon = mode is SubwindowMode.AgentInspector || mode is SubwindowMode.TerminalPane
         TitleBar(
             title = { Text(text = headerTitle, style = spatialSubtitleStyle(), maxLines = 1) },
             leadingActions = {
                 SpatialSecondaryIconButton(onClick = onClose, modifier = Modifier.spatialIconTarget()) {
                     Icon(
-                        painter = painterResource(if (mode is SubwindowMode.AgentInspector) R.drawable.ic_spacepro_back else R.drawable.ic_spacepro_close),
-                        contentDescription = stringResource(if (mode is SubwindowMode.AgentInspector) R.string.spacepro_web_back else R.string.spacepro_close),
+                        painter = painterResource(if (usesBackIcon) R.drawable.ic_spacepro_back else R.drawable.ic_spacepro_close),
+                        contentDescription = stringResource(if (usesBackIcon) R.string.spacepro_web_back else R.string.spacepro_close),
                         modifier = Modifier.size(22.dp),
                     )
                 }
@@ -165,6 +189,27 @@ fun CompanionSubwindowContent(
             trailingActions = if (mode is SubwindowMode.AgentInspector) {
                 {
                     Row(horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin)) {
+                        if (agentModeActions != null) {
+                            SpatialAgentModesHeaderAction(
+                                session = inspectedSession,
+                                state = state,
+                                expanded = modesTrayOpen,
+                                onToggleExpanded = {
+                                    modesTrayOpen = !modesTrayOpen
+                                    if (modesTrayOpen) lifecycleTrayOpen = false
+                                },
+                            )
+                        }
+                        if (agentLifecycleActions != null) {
+                            SpatialAgentLifecycleHeaderAction(
+                                session = inspectedSession,
+                                expanded = lifecycleTrayOpen,
+                                onToggleExpanded = {
+                                    lifecycleTrayOpen = !lifecycleTrayOpen
+                                    if (lifecycleTrayOpen) modesTrayOpen = false
+                                },
+                            )
+                        }
                         if (onToggleSessionReviewPicker != null) {
                             SpatialSessionReviewHeaderAction(
                                 toolbar = AgentToolbar.Inspector,
@@ -187,7 +232,7 @@ fun CompanionSubwindowContent(
                             }
                         }
                         val inspectedMachine = inspectedSession?.let { s ->
-                            state.machines.firstOrNull { it.id == s.machineId && it.online && AgentToolbar.Inspector.remoteScreen }
+                            state.machineById[s.machineId]?.takeIf { it.online && AgentToolbar.Inspector.remoteScreen }
                         }
                         if (inspectedMachine != null && onOpenRemoteScreen != null) {
                             SpatialSecondaryIconButton(
@@ -212,6 +257,14 @@ fun CompanionSubwindowContent(
                 }
             } else null,
         )
+        if (mode is SubwindowMode.AgentInspector && agentModeActions != null) {
+            SpatialAgentModesTray(
+                expanded = modesTrayOpen,
+                state = state,
+                session = inspectedSession,
+                actions = agentModeActions,
+            )
+        }
         when (mode) {
             is SubwindowMode.AgentInspector -> AgentInspectorSubwindow(
                 state = state,
@@ -221,6 +274,7 @@ fun CompanionSubwindowContent(
                 onSendTerminalKeys = onSendTerminalKeys,
                 onTerminalViewport = onTerminalViewport,
                 onTerminalPanelGone = onTerminalPanelGone,
+                onTakeOverTerminal = onTakeOverTerminal ?: terminalPaneCallbacks?.onTakeOverTerminal,
                 onStartDictation = onStartDictation,
                 onStopDictation = onStopDictation,
                 onCancelDictation = onCancelDictation,
@@ -229,6 +283,8 @@ fun CompanionSubwindowContent(
                 onSendQuickPrompt = onSendQuickPrompt,
                 onToggleToolGroup = onToggleToolGroup,
                 photoActions = photoActions,
+                starredActions = starredActions,
+                onClearHighlightedMessage = onClearHighlightedMessage,
                 onMarkPlanRead = onMarkPlanRead,
                 onResolveInteraction = onResolveInteraction,
                 onRetryItems = onRetryItems,
@@ -236,9 +292,31 @@ fun CompanionSubwindowContent(
                 onRefreshSessionReview = onRefreshSessionReview,
                 onStartSessionReview = onStartSessionReview,
                 onCloseSessionReviewPicker = onCloseSessionReviewPicker,
-                onRefreshSessionFiles = onRefreshSessionFiles,
-                onToggleSessionFileDiff = onToggleSessionFileDiff,
+                sessionFilesActions = sessionFilesActions,
+                agentLifecycleActions = agentLifecycleActions,
+                lifecycleTrayOpen = lifecycleTrayOpen,
+                swarmBoardActions = swarmBoardActions,
             )
+            is SubwindowMode.TerminalPane -> {
+                if (terminalPaneCallbacks != null) {
+                    SpatialStandaloneTerminalToolbar(
+                        mode = mode,
+                        state = state,
+                        callbacks = terminalPaneCallbacks,
+                    )
+                }
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    LiveTerminalPanel(
+                        sessionKey = mode.paneKey,
+                        role = TerminalPanelRole.Inspector,
+                        state = state,
+                        onSendTerminalKeys = onSendTerminalKeys,
+                        onTerminalViewport = onTerminalViewport,
+                        onTerminalPanelGone = onTerminalPanelGone,
+                        onTakeOverTerminal = onTakeOverTerminal ?: terminalPaneCallbacks?.onTakeOverTerminal,
+                    )
+                }
+            }
             is SubwindowMode.NeedsYouReviewer -> NeedsYouSubwindow(
                 state = state,
                 focusedId = mode.interactionId,
@@ -257,17 +335,20 @@ private fun ColumnScope.AgentInspectorSubwindow(
     voiceMeterFlow: StateFlow<VoiceMeterFrame>,
     mode: SubwindowMode.AgentInspector,
     onSwitchTab: (SubwindowTab) -> Unit,
-    onSendTerminalKeys: (SessionKey, List<String>, String) -> Unit,
+    onSendTerminalKeys: (SessionKey, List<String>, String) -> Boolean,
     onTerminalViewport: (SessionKey, TerminalPanelRole, TerminalSize) -> Unit = { _, _, _ -> },
     onTerminalPanelGone: (SessionKey, TerminalPanelRole) -> Unit = { _, _ -> },
-    onStartDictation: (SessionKey, View?) -> Unit = { _, _ -> },
-    onStopDictation: (sendNow: Boolean) -> Unit = {},
-    onCancelDictation: () -> Unit = {},
+    onTakeOverTerminal: ((SessionKey) -> Unit)? = null,
+    onStartDictation: (SessionKey, View?) -> Long = { _, _ -> 0L },
+    onStopDictation: (sendNow: Boolean, captureToken: Long?) -> Unit = { _, _ -> },
+    onCancelDictation: (captureToken: Long?) -> Unit = {},
     onUpdateDraft: (SessionKey, String) -> Unit,
-    onSendMessage: (SessionKey, String) -> Unit,
+    onSendMessage: (SessionKey, String, Set<String>?, Long?) -> Unit,
     onSendQuickPrompt: (SessionKey, String) -> Unit,
     onToggleToolGroup: (String) -> Unit,
     photoActions: PhotoComposerActions?,
+    starredActions: StarredMessageActions? = null,
+    onClearHighlightedMessage: (() -> Unit)? = null,
     onMarkPlanRead: (String) -> Unit,
     onResolveInteraction: (Interaction, AnswerAction, AnswerDraft) -> Unit,
     onRetryItems: ((SessionKey) -> Unit)? = null,
@@ -275,11 +356,22 @@ private fun ColumnScope.AgentInspectorSubwindow(
     onRefreshSessionReview: ((SessionKey) -> Unit)? = null,
     onStartSessionReview: ((SessionKey, SessionReviewRequest) -> Unit)? = null,
     onCloseSessionReviewPicker: ((SessionKey) -> Unit)? = null,
-    onRefreshSessionFiles: ((SessionKey) -> Unit)? = null,
-    onToggleSessionFileDiff: ((SessionKey, String, Boolean) -> Unit)? = null,
+    sessionFilesActions: SessionFilesActions? = null,
+    agentLifecycleActions: AgentLifecycleActions? = null,
+    lifecycleTrayOpen: Boolean = false,
+    swarmBoardActions: SwarmBoardActions? = null,
 ) {
     val palette = LocalSpatialPalette.current
-    val session = state.sessions.firstOrNull { it.key == mode.sessionKey }
+    val session = state.sessionByKey[mode.sessionKey]?.let(state.agentLifecycle::effectiveSession)
+
+    if (agentLifecycleActions != null) {
+        SpatialAgentLifecycleTray(
+            expanded = lifecycleTrayOpen,
+            state = state,
+            session = session,
+            actions = agentLifecycleActions,
+        )
+    }
 
     if (onRefreshSessionReview != null && onStartSessionReview != null && onCloseSessionReviewPicker != null) {
         SpatialSessionReviewPickerBar(
@@ -330,6 +422,7 @@ private fun ColumnScope.AgentInspectorSubwindow(
                     onSendTerminalKeys = onSendTerminalKeys,
                     onTerminalViewport = onTerminalViewport,
                     onTerminalPanelGone = onTerminalPanelGone,
+                    onTakeOverTerminal = onTakeOverTerminal,
                 )
                 SubwindowTab.Chat -> if (session != null) {
                     ConversationPane(
@@ -347,6 +440,9 @@ private fun ColumnScope.AgentInspectorSubwindow(
                         onRetryItems = onRetryItems,
                         onLoadChatImage = onLoadChatImage,
                         photoActions = photoActions,
+                        starredActions = starredActions,
+                        swarmBoardActions = swarmBoardActions,
+                        onClearHighlightedMessage = onClearHighlightedMessage,
                     )
                 } else {
                     Text(
@@ -356,7 +452,11 @@ private fun ColumnScope.AgentInspectorSubwindow(
                     )
                 }
                 SubwindowTab.Approvals -> {
-                    val sessionCards = state.actionableInteractions.filter { it.sessionKey == mode.sessionKey }
+                    val sessionCards = if (persona.spacepro.state.SpatialSwarmBoardModel.isReadOnlySwarmStub(session)) {
+                        emptyList()
+                    } else {
+                        state.actionableBySession[mode.sessionKey].orEmpty()
+                    }
                     PendingApprovalList(
                         interactions = sessionCards,
                         reviewedPlanIds = state.reviewedPlanIds,
@@ -371,8 +471,7 @@ private fun ColumnScope.AgentInspectorSubwindow(
                     SpatialSessionFilesPane(
                         sessionKey = mode.sessionKey,
                         filesState = state.sessionFilesBySession[mode.sessionKey],
-                        onRefresh = { onRefreshSessionFiles?.invoke(mode.sessionKey) },
-                        onToggleDiff = { path, staged -> onToggleSessionFileDiff?.invoke(mode.sessionKey, path, staged) },
+                        actions = sessionFilesActions,
                     )
                 }
             }
@@ -389,9 +488,12 @@ fun LiveTerminalPanel(
     sessionKey: SessionKey,
     role: TerminalPanelRole,
     state: SpatialUiState,
-    onSendTerminalKeys: (SessionKey, List<String>, String) -> Unit,
+    onSendTerminalKeys: (SessionKey, List<String>, String) -> Boolean,
     onTerminalViewport: (SessionKey, TerminalPanelRole, TerminalSize) -> Unit = { _, _, _ -> },
     onTerminalPanelGone: (SessionKey, TerminalPanelRole) -> Unit = { _, _ -> },
+    onTakeOverTerminal: ((SessionKey) -> Unit)? = null,
+    terminalSnapshotFlow: Flow<persona.spacepro.state.TerminalSnapshot?>? = null,
+    initialTerminalSnapshot: persona.spacepro.state.TerminalSnapshot? = null,
 ) {
     val palette = LocalSpatialPalette.current
     val context = LocalContext.current
@@ -399,13 +501,45 @@ fun LiveTerminalPanel(
     val playSound = rememberSpatialAudioFeedback()
     val metaStyle = spatialMetaStyle()
     val monoStyle = remember(metaStyle) { metaStyle.copy(fontFamily = FontFamily.Monospace) }
-    val snapshot = state.terminalSnapshots[sessionKey]
-    val canType = snapshot?.isLive == true || state.workspaceMode == WorkspaceMode.Demo
+    val snapshot = if (terminalSnapshotFlow != null) {
+        terminalSnapshotFlow.collectAsState(initial = initialTerminalSnapshot ?: state.terminalSnapshots[sessionKey]).value
+    } else {
+        state.terminalSnapshots[sessionKey]
+    }
+    val sessionRow = state.sessionByKey[sessionKey]
+    val controlState = snapshot?.controlState ?: SpatialTerminalControlState.Unknown
+    val canType = !persona.spacepro.state.SpatialSwarmBoardModel.isReadOnlySwarmStub(sessionRow) &&
+        when {
+            state.workspaceMode == WorkspaceMode.Demo -> true
+            sessionKey.isPaneAddress -> snapshot?.isLive == true && controlState == SpatialTerminalControlState.Active
+            else -> snapshot?.isLive == true &&
+                controlState != SpatialTerminalControlState.Busy &&
+                controlState != SpatialTerminalControlState.TakenOver
+        }
     var cmdInput by remember(sessionKey) { mutableStateOf("") }
     var copied by remember(sessionKey) { mutableStateOf(false) }
     val density = LocalDensity.current
+    val typographyScale = LocalSpatialTypographyScale.current
+    val terminalFontSp = SpatialTypographyMetrics.metaFontSp(typographyScale)
     val focusRequester = remember(sessionKey) { FocusRequester() }
-    var fitted by remember(sessionKey) { mutableStateOf<TerminalSize?>(null) }
+    var containerSizePx by remember(sessionKey) { mutableStateOf(IntSize.Zero) }
+    val fitted = remember(containerSizePx, terminalFontSp, density.density, density.fontScale) {
+        if (containerSizePx.width <= 0 || containerSizePx.height <= 0) {
+            null
+        } else {
+            val inner = TerminalPanelPadding.value * 2
+            val cell = TerminalGeometry.estimateCell(
+                fontSp = terminalFontSp,
+                lineSpacingDp = TerminalLineSpacing.value,
+                fontScale = density.fontScale,
+            )
+            TerminalGeometry.fit(
+                widthDp = containerSizePx.width / density.density - inner,
+                heightDp = containerSizePx.height / density.density - inner,
+                cell = cell,
+            )
+        }
+    }
     val listState = rememberLazyListState()
     val styledLines = remember(snapshot) {
         snapshot?.styledLines?.takeIf { it.isNotEmpty() }
@@ -462,7 +596,14 @@ fun LiveTerminalPanel(
             .padding(start = 20.dp, end = 20.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
     ) {
-        val statusColor = if (snapshot?.isLive == true) palette.unreadDot else palette.accent
+        val statusColor = when {
+            state.workspaceMode == WorkspaceMode.Demo -> palette.accent
+            controlState == SpatialTerminalControlState.Busy ||
+                controlState == SpatialTerminalControlState.TakenOver ||
+                controlState == SpatialTerminalControlState.Unsupported -> palette.cautionText
+            canType -> palette.unreadDot
+            else -> palette.accent
+        }
         val copyText = {
             val text = SpatialTerminalFormatter.copyableText(snapshot)
             if (text.isNotEmpty()) {
@@ -482,8 +623,13 @@ fun LiveTerminalPanel(
             Text(
                 text = stringResource(
                     when {
-                        snapshot?.isLive == true -> R.string.spacepro_terminal_live
                         state.workspaceMode == WorkspaceMode.Demo -> R.string.spacepro_terminal_demo
+                        controlState == SpatialTerminalControlState.Busy -> R.string.spacepro_terminal_control_busy
+                        controlState == SpatialTerminalControlState.TakenOver -> R.string.spacepro_terminal_control_taken
+                        controlState == SpatialTerminalControlState.Unsupported -> R.string.spacepro_terminal_control_unsupported
+                        sessionKey.isPaneAddress && controlState == SpatialTerminalControlState.Starting ->
+                            R.string.spacepro_terminal_control_starting
+                        snapshot?.isLive == true -> R.string.spacepro_terminal_live
                         else -> R.string.spacepro_terminal_disconnected
                     },
                 ),
@@ -500,6 +646,11 @@ fun LiveTerminalPanel(
                 color = PicoTheme.colorScheme.labelSecondary,
                 maxLines = 1,
                 modifier = Modifier.weight(1f),
+            )
+            SpatialTerminalControlTakeOverAction(
+                sessionKey = sessionKey,
+                controlState = controlState,
+                onTakeOverTerminal = onTakeOverTerminal,
             )
             if (styledLines.isNotEmpty()) {
                 Button(
@@ -528,17 +679,7 @@ fun LiveTerminalPanel(
                 .readingSurface(fill = palette.terminalSurface)
                 .spatialControlFocus()
                 .onSizeChanged { px ->
-                    val inner = TerminalPanelPadding.value * 2
-                    val cell = TerminalGeometry.estimateCell(
-                        fontSp = SpatialTokens.MetaFontSize.value,
-                        lineSpacingDp = TerminalLineSpacing.value,
-                        fontScale = density.fontScale,
-                    )
-                    fitted = TerminalGeometry.fit(
-                        widthDp = px.width / density.density - inner,
-                        heightDp = px.height / density.density - inner,
-                        cell = cell,
-                    )
+                    containerSizePx = px
                 }
                 .focusRequester(focusRequester)
                 .onPreviewKeyEvent { event ->
@@ -559,11 +700,9 @@ fun LiveTerminalPanel(
                     ) {
                         is TerminalKeyMapper.Input.Named -> {
                             onSendTerminalKeys(sessionKey, listOf(input.name), "")
-                            true
                         }
                         is TerminalKeyMapper.Input.Text -> {
                             onSendTerminalKeys(sessionKey, emptyList(), input.text)
-                            true
                         }
                         null -> false
                     }
@@ -601,28 +740,28 @@ fun LiveTerminalPanel(
         )
         Row(horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy)) {
             Button(
-                onClick = { onSendTerminalKeys(sessionKey, listOf("enter"), "") },
+                onClick = { val _ = onSendTerminalKeys(sessionKey, listOf("enter"), "") },
                 enabled = canType,
                 size = ButtonDefaults.Regular,
                 modifier = Modifier.spatialCompactHitTarget(),
                 colors = keyColors,
             ) { Text(text = stringResource(R.string.spacepro_key_enter), style = metaStyle, maxLines = 1) }
             Button(
-                onClick = { onSendTerminalKeys(sessionKey, listOf("tab"), "") },
+                onClick = { val _ = onSendTerminalKeys(sessionKey, listOf("tab"), "") },
                 enabled = canType,
                 size = ButtonDefaults.Regular,
                 modifier = Modifier.spatialCompactHitTarget(),
                 colors = keyColors,
             ) { Text(text = stringResource(R.string.spacepro_key_tab), style = metaStyle, maxLines = 1) }
             Button(
-                onClick = { onSendTerminalKeys(sessionKey, listOf("esc"), "") },
+                onClick = { val _ = onSendTerminalKeys(sessionKey, listOf("esc"), "") },
                 enabled = canType,
                 size = ButtonDefaults.Regular,
                 modifier = Modifier.spatialCompactHitTarget(),
                 colors = keyColors,
             ) { Text(text = stringResource(R.string.spacepro_key_esc), style = metaStyle, maxLines = 1) }
             Button(
-                onClick = { onSendTerminalKeys(sessionKey, listOf("ctrl+c"), "") },
+                onClick = { val _ = onSendTerminalKeys(sessionKey, listOf("ctrl+c"), "") },
                 enabled = canType,
                 size = ButtonDefaults.Regular,
                 modifier = Modifier.spatialCompactHitTarget(),
@@ -646,8 +785,7 @@ fun LiveTerminalPanel(
             Button(
                 onClick = {
                     val trimmed = cmdInput.trim()
-                    if (trimmed.isNotEmpty()) {
-                        onSendTerminalKeys(sessionKey, listOf("enter"), trimmed)
+                    if (trimmed.isNotEmpty() && onSendTerminalKeys(sessionKey, listOf("enter"), trimmed)) {
                         cmdInput = ""
                     }
                 },

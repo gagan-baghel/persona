@@ -37,7 +37,8 @@ Read this before changing a UI, interaction, setting or default. The product pri
   settings and defaults, and how numbers are counted; acceptance criteria and the PR template's self-check are written against them.
 - **Reversible UI interaction rollouts & Labs**: follow `docs/design/PRINCIPLES.md` ("Reversible rollout for existing UI
   interaction changes") for when an existing UI interaction change requires a reversible switch or qualifies for an
-  exemption, and [Labs](../web/web.md#labs) for the 3-stage Labs lifecycle and permanent preference placement.
+  exemption, and [Labs](../web/web.md#labs) for the Labs lifecycle (dev, beta, stable:
+  `docs/architecture/feature-channels.md`) and permanent preference placement.
 - **Read the spec first**: before adding or changing any UI or interaction (any client, watch and web included), read
   `docs/design/PRINCIPLES.md` and the sections of `docs/design/DESIGN_SYSTEM.md` your change touches. Follow them; they win over
   habits copied from other screens. Known gaps against Apple's guidelines are in `docs/design/HIG_AUDIT.md`; don't add new ones.

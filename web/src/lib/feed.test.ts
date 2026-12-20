@@ -578,7 +578,7 @@ describe("a task whose agent did not start (#1077, #1142)", () => {
       expect(await removeTask(unstarted, ask)).toBe(true);
       expect(ask).toHaveBeenCalledOnce();
       expect(ask.mock.calls[0][0]).not.toContain("「Agents」页面");
-      expect(fetcher.mock.calls.some(([url, init]) => String(url).endsWith("/todos/t1") && init?.method === "DELETE")).toBe(true);
+      expect(fetcher.mock.calls.some(([url, init]) => String(url).endsWith("/tasks/t1") && init?.method === "DELETE")).toBe(true);
       expect(getFeedState().routes.c1).toBeUndefined();
       expect(getPanel()).toBeNull();
     });
@@ -598,7 +598,7 @@ describe("a task whose agent did not start (#1077, #1142)", () => {
       await Promise.all([first, second]);
       const posts = fetcher.mock.calls.filter(([, init]) => init?.method === "POST");
       expect(posts).toHaveLength(1);
-      expect(String(posts[0][0])).toMatch(/\/todos\/t1\/retry$/);
+      expect(String(posts[0][0])).toMatch(/\/tasks\/t1\/retry$/);
       expect(getFeedState().busy[retryKey("t1")]).toBe(false);
     });
 

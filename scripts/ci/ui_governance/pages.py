@@ -14,8 +14,11 @@ SUFFIXES = {
     "harmony": (".ets",), "desktop": (".tsx", ".jsx"), "browser-extension": (".html", ".jsx", ".tsx"),
 }
 # Applied only to proposed exceptions, never to discover controls across the tree.
+# `spacepro` (the PICO Space Pro headset client) is intentionally not a blanket protected token:
+# Slice 3 admits its non-host directories through audited page_roots while the slots.json core
+# window hosts remain fail-closed via the registered-host exclude rule below.
 SHARED = re.compile(r"chat|conversation|message|timeline|composer|sidebar|navigation|navigator|"
-                    r"tabbar|router|shell|root|spacepro|^nav|^appbar|^mainactivity|"
+                    r"tabbar|router|shell|root|^nav|^appbar|^mainactivity|"
                     r"^settings(home|categor|entries)")
 SHARED_SYMBOLS = {"ConversationContent", "ChatView", "ConversationTimeline", "MessageStream",
                   "MessageList", "RootView", "AppShell", "NavigationRoot", "ShellHeaderSlots"}

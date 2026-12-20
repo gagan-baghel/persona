@@ -2,17 +2,14 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
-	"strings"
-	"unicode"
+	"time"
 
-	"github.com/nwverse/persona/server/internal/i18n"
-
-	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // An item's parent (#2128, docs/assistant/inbox.md "Relationships: parents and children"): what the item grew out of, so a thing that started in a chat, became
@@ -55,24 +52,8 @@ var (
 	errParentDeep  = i18n.ErrEnglish("inbox-errors.parent_deep")
 )
 
-func knownParentKind(k string) bool {
-	return k == ParentInbox || k == ParentTodo || k == ParentSession || k == ParentAgent
-}
-
 func checkParentRef(kind, id string) error {
-	if !knownParentKind(kind) {
-		return errParentKind
-	}
-	if id == "" || len(id) > maxParentID || strings.TrimSpace(id) != id || strings.IndexFunc(id, unicode.IsControl) >= 0 {
-		return errParentID
-	}
-	if kind == ParentAgent {
-		source, key, ok := strings.Cut(id, ":")
-		if !ok || source == "" || key == "" {
-			return errParentID
-		}
-	}
-	return nil
+	return inboxcontext.CheckParentRef(kind, id, maxParentID, errParentKind, errParentID)
 }
 
 // thingParent is the parent a connector gave a thing, nil when it gave none or one that does not hold up.
@@ -104,29 +85,12 @@ func (b *inboxBook) offerParent(it *InboxItem, p *InboxParent) {
 // parentFits says whether item id may hang under the item parent: not itself or one of its own descendants, and
 // with its ancestors within maxParentDepth. Under b.mu.
 func (b *inboxBook) parentFits(id, parent string) error {
-	depth := 1
-	for cur, seen := parent, map[string]bool{}; ; depth++ {
-		if cur == id || seen[cur] {
-			return errParentCycle
+	return inboxcontext.CheckParentFits(id, parent, maxParentDepth, func(cur string) (string, string, bool) {
+		if up := b.items[cur]; up != nil && up.Parent != nil {
+			return up.Parent.Kind, up.Parent.ID, true
 		}
-		seen[cur] = true
-		if depth > maxParentDepth {
-			return errParentDeep
-		}
-		up := b.items[cur]
-		if up == nil || up.Parent == nil {
-			break
-		}
-		if up.Parent.Kind != ParentInbox {
-			depth++ // the todo or session on top is a level too
-			break
-		}
-		cur = up.Parent.ID
-	}
-	if depth > maxParentDepth {
-		return errParentDeep
-	}
-	return nil
+		return "", "", false
+	}, errParentCycle, errParentDeep)
 }
 
 // setInboxParent is the user's PUT on an item's parent: p, or nil to take it off.
@@ -222,12 +186,7 @@ func (s *Service) inboxTree(kind, id string) (InboxTree, error) {
 			t.Children = append(t.Children, x.listed())
 		}
 	})
-	slices.SortStableFunc(t.Children, func(a, c InboxItem) int {
-		if d := a.StartedAt.Compare(c.StartedAt); d != 0 {
-			return d
-		}
-		return strings.Compare(a.ID, c.ID)
-	})
+	inboxcontext.SortTreeChildren(t.Children, func(it InboxItem) time.Time { return it.StartedAt }, func(it InboxItem) string { return it.ID })
 	return t, nil
 }
 
@@ -235,47 +194,36 @@ func (s *Service) inboxParentRoutes() {
 	// PUT {kind, id} sets the item's parent; null or {} takes it off. (No DELETE: it would clash with
 	// DELETE /api/v1/inbox/mutes/{id}.)
 	s.handle("PUT /api/v1/inbox/{id}/parent", func(w http.ResponseWriter, r *http.Request) {
-		if !s.inboxUp(w, r) {
-			return
-		}
-		var in *InboxParent
-		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		if in != nil && in.Kind == "" && in.ID == "" {
-			in = nil
-		}
-		it, code, err := s.setInboxParent(r.Context(), r.PathValue("id"), in)
-		if err != nil {
-			apierr.Write(w, code, err)
-			return
-		}
-		apierr.WriteJSON(w, it)
+		inboxcontext.ServeSetInboxParent(inboxVisGate(s), w, r,
+			func(p *InboxParent) (string, string) { return p.Kind, p.ID }, s.setInboxParent)
 	})
 	s.handle("GET /api/v1/inbox/tree/{kind}/{id...}", func(w http.ResponseWriter, r *http.Request) {
-		if !s.inboxUp(w, r) {
-			return
-		}
-		t, err := s.inboxTree(r.PathValue("kind"), r.PathValue("id"))
-		switch {
-		case errors.Is(err, errNoInboxItem):
-			apierr.Write(w, http.StatusNotFound, err)
-		case err != nil:
-			apierr.Write(w, http.StatusBadRequest, err)
-		default:
-			var others []*InboxItem
-			if t.Item != nil {
-				others = append(others, t.Item)
-			}
-			for _, ancestor := range t.Ancestors {
-				if ancestor.Item != nil {
-					others = append(others, ancestor.Item)
+		inboxcontext.ServeInboxTree(inboxVisGate(s), w, r, s.inboxTree,
+			func(t InboxTree, visCfg *assistantwire.InboxVisibilityConfig, allowed map[string]bool) (InboxTree, bool) {
+				b := &s.inbox
+				b.mu.Lock()
+				defer b.mu.Unlock()
+				ok, children, ancestors := inboxcontext.FilterInboxTree(
+					t.Item != nil, t.Item != nil && inboxVisibilityAllowedLocked(b, t.Item, visCfg, allowed),
+					t.Children, func(it *InboxItem) bool { return inboxVisibilityAllowedLocked(b, it, visCfg, allowed) },
+					t.Ancestors, func(up *InboxTreeUp) bool {
+						return up.Item == nil || inboxVisibilityAllowedLocked(b, up.Item, visCfg, allowed)
+					})
+				t.Children, t.Ancestors = children, ancestors
+				return t, ok
+			},
+			func(w http.ResponseWriter, r *http.Request, t InboxTree) bool {
+				var others []*InboxItem
+				if t.Item != nil {
+					others = append(others, t.Item)
 				}
-			}
-			if s.projectInboxItems(w, r, t.Children, others...) {
-				apierr.WriteJSON(w, t)
-			}
-		}
+				for _, a := range t.Ancestors {
+					if a.Item != nil {
+						others = append(others, a.Item)
+					}
+				}
+				return s.projectInboxItems(w, r, t.Children, others...)
+			},
+			func(err error) bool { return errors.Is(err, errNoInboxItem) })
 	})
 }

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OfferNavigationTarget, TaskOffer } from "../lib/extension-discover";
 import { NO_PINS } from "../lib/pins";
 import type { Session } from "../lib/types";
-import { Palette, type PaletteProps } from "./Palette";
+import { Palette, type PaletteProps } from "./shell/overlays/Palette";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;

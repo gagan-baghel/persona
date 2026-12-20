@@ -52,7 +52,7 @@ vi.mock("../../lib/store", async (original) => {
   };
 });
 import { resetSavedPrompts } from "../../lib/saved-prompts";
-import { Composer, type Outgoing } from "./Composer";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

@@ -453,7 +453,8 @@ test('Wave 12: Widget card, HealthKit sync, Continuation, and Drag-Drop wiring f
   assert.match(conv, /\.allowDrop\(/);
   assert.match(conv, /\.onDrop\(/);
   assert.match(conv, /runConversationComposerDrop\(/);
-  assert.match(convControllers, /sanitizeDropRecords\(/);
+  assert.match(convControllers, /normalizeExternalDropToComposer\(/);
+  assert.match(readEts('core/DragDropPayload.ts'), /sanitizeDropRecords\(/);
 
   const moduleJson = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8'));
   const entryAbility = moduleJson.module.abilities.find((a) => a.name === 'EntryAbility');

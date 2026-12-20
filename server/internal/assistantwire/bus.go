@@ -175,11 +175,20 @@ const (
 	// lists todo_images only while every manager whose to-dos it merges names it, so an older manager never receives an
 	// image create it would silently drop. Existing image metadata and byte reads remain available on capable managers.
 	CapabilityTodoImages = "todo_images"
+	// CapabilityHandoffImages: the manager accepts images on inbox hand-offs (POST /api/v1/inbox/{id}/handoff and
+	// /handoff/queue). The hub lists inbox_handoff_images only while every manager whose inbox it merges names it, and
+	// fails closed with 501 if a request carries images for an older manager so they are never silently dropped.
+	CapabilityHandoffImages = "inbox_handoff_images"
 )
 
 // BusLanesHello is the hub's matching opt-in, returned only to a manager that offered lanes.
 type BusLanesHello struct {
 	BusLanes bool `json:"bus_lanes,omitempty"`
+}
+
+// BusEpochHello carries the hub-assigned monotonic bus_epoch for the accepted connection.
+type BusEpochHello struct {
+	BusEpoch int64 `json:"bus_epoch,omitempty"`
 }
 
 // ManagerStatusHello advertises support for live module and capability lists in manager.status.
@@ -383,6 +392,10 @@ const (
 	// CodeBodyIncomplete: MethodHTTPStreamed's body did not arrive whole (the relay was not there, broke or carried
 	// another size). Nothing ran: the hub sends the request again as MethodHTTP.
 	CodeBodyIncomplete = "body_incomplete"
+	// CodeDRQuarantined: the hub or manager is in disaster-recovery quarantine safe mode and refuses outbound side effects.
+	CodeDRQuarantined = "dr_quarantined"
+	// CodeDRSelfFenced: a stale primary detected a newer incarnation of the same hub identity and self-fenced.
+	CodeDRSelfFenced = "dr_self_fenced"
 )
 
 // HTTPRequest is http.request's params: an app's request on one of Routes, with an escaped URL path (header without

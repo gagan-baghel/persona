@@ -190,10 +190,10 @@ func (p *fakePlugin) messages() []map[string]any {
 func waitPolling(t *testing.T, n *Node, session string) {
 	t.Helper()
 	waitFor(t, "the plugin's poll", func() bool {
-		n.ccPlugins.mu.Lock()
-		defer n.ccPlugins.mu.Unlock()
-		s := n.ccPlugins.sessions[session]
-		return s != nil && s.poll != nil
+		n.ccPlugins.Mu.Lock()
+		defer n.ccPlugins.Mu.Unlock()
+		s := n.ccPlugins.Sessions[session]
+		return s != nil && s.Poll != nil
 	})
 }
 
@@ -415,9 +415,9 @@ func TestCCPluginDesktopEffortReadback(t *testing.T) {
 	n.mu.Lock()
 	delete(n.agents, sidA)
 	n.mu.Unlock()
-	n.ccPlugins.mu.Lock()
-	n.ccPlugins.sessions[sidA].effortSeen = now.Add(-ccPluginStale - time.Second)
-	n.ccPlugins.mu.Unlock()
+	n.ccPlugins.Mu.Lock()
+	n.ccPlugins.Sessions[sidA].EffortSeen = now.Add(-ccPluginStale - time.Second)
+	n.ccPlugins.Mu.Unlock()
 	check(sidA, "")
 
 	// Repeating a poll must not turn old evidence into a new step after an explicit pick.
@@ -428,21 +428,6 @@ func TestCCPluginDesktopEffortReadback(t *testing.T) {
 	check(sidA, "xhigh")
 	poll("auto", time.Now().Add(2*time.Second))
 	check(sidA, "auto")
-}
-
-func TestCCPluginSameEffortUpdatesTimeWithoutRebuildingList(t *testing.T) {
-	var r ccPluginRegistry
-	poll := func(level string, at int64) bool {
-		_, _, _, _, changed := r.polled(sidA, 1, "", "", ccPluginCaps{}, false, false, ccPluginEffort{Level: level, AtMS: at})
-		return changed
-	}
-	if !poll("high", 1) || poll("high", 2) || !poll("low", 3) {
-		t.Fatal("expected a list notification only for a new or changed level")
-	}
-	observed, _ := r.observedEffort(sidA)
-	if observed.Level != "low" || observed.AtMS != 3 {
-		t.Fatalf("last observation: %+v", observed)
-	}
 }
 
 func TestCCPluginDesktopEffortPollWhileListBlocked(t *testing.T) {
@@ -524,39 +509,8 @@ func TestCCPluginStatus(t *testing.T) {
 
 // Only Persona's own prompt submitted as the person's words counts as taken: not another plugin's, not one framed as
 // a plugin's message, not a peer's; Claude Code's queue entry for it does.
-func TestCCPluginLineSeen(t *testing.T) {
-	const needle = "merge it"
-	for _, c := range []struct {
-		line string
-		want bool
-	}{
-		{`{"type":"user","message":{"role":"user","content":"merge it now"},"origin":{"kind":"plugin","name":"persona","asUser":true}}`, true},
-		{`{"type":"user","message":{"role":"user","content":"The persona plugin sent a message:\nmerge it"},"origin":{"kind":"plugin","name":"persona"}}`, false},
-		{`{"type":"user","message":{"role":"user","content":"merge it"},"origin":{"kind":"plugin","name":"other","asUser":true}}`, false},
-		{`{"type":"user","message":{"role":"user","content":"merge it"},"isMeta":true,"origin":{"kind":"peer","name":"Persona"}}`, false},
-		{`{"type":"queue-operation","operation":"enqueue","content":"merge it"}`, true},
-		{`{"type":"queue-operation","operation":"dequeue","content":"merge it"}`, false},
-		{`{"type":"user","message":{"role":"user","content":"something else"},"origin":{"kind":"plugin","name":"persona","asUser":true}}`, false},
-	} {
-		if got := ccPluginLineSeen([]byte(c.line), needle); got != c.want {
-			t.Errorf("%s: %v", c.line, got)
-		}
-	}
-}
 
 // Only an HTTP request line is the plugin's; the JSON requests keep their way.
-func TestIsHTTPRequestLine(t *testing.T) {
-	for line, want := range map[string]bool{
-		"POST /claude-plugin/v1/poll HTTP/1.1\r\n": true,
-		"GET / HTTP/1.1\r\n":                       true,
-		`{"kind":"ping"}` + "\n":                   false,
-		"POSTAL\n":                                 false,
-	} {
-		if isHTTPRequestLine([]byte(line)) != want {
-			t.Errorf("%q", line)
-		}
-	}
-}
 
 // A 0.2.0 plugin advertising busy_input and interrupt queues owner follow-ups as user input while a turn runs (setting
 // queued: true without touching the peer inbox) and aborts the active turn on OwnerInterrupt.

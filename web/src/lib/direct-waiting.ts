@@ -17,6 +17,8 @@ function hasEscalationContext(ix: Interaction): boolean {
  *  supervisor (`delegating`), stay out. */
 export function directUserInteraction(ix: Interaction): boolean {
   return needsAnswer(ix) && !ix.delegating && (
+    // An unattributed, non-mirror card has no asking session and is owned by the person at the hub.
+    (!ix.session_id && !ix.mirror_of) ||
     ix.kind === "question" ||
     ix.kind === "elicitation" ||
     (ix.kind === "permission" && (
@@ -66,6 +68,7 @@ export function directUserWaiting(items: NeedsYouItem[], deferred: Record<string
     // still needs its owner's explicit Send authorization.
     if (item.kind === "plan") { out.push(item); continue; }
     if (item.kind === "message") { out.push(item); continue; }
+    // A sessionless owner card follows the same asks projection as other owner decisions (D20).
     // a to-do the hub sent a view of is the owner's exactly when the hub counts it in needs_you (assistant-entries
     // already left out a step its parent carries): the tray, the To-dos badge and the hub say one number
     // A closed task is never an open request, even if its cached hub view or cards still say Needs you. A failed start

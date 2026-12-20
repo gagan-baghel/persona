@@ -1,6 +1,6 @@
 // Loaded when a sidebar conversation menu opens; the first screen does not carry its delete and arrange controls (#12017).
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { COMPACT_FEATURE, NEW_MAIN_FEATURE } from "../lib/compaction";
+import { canStartFreshSession, COMPACT_FEATURE, NEW_MAIN_FEATURE } from "../lib/compaction";
 import { canConvertDirectionToPin, canPinConversation, endDirectionAndPin, setConversationPinned } from "../lib/assistant-conversation-pin-actions";
 import { conversationPinsOrthogonal, isConversationPinned } from "../lib/assistant-conversation-pins";
 import { groupOf } from "../lib/conversation-group-actions";
@@ -14,9 +14,11 @@ import { formerMainMenuItems, useFormerMainChats } from "../lib/former-main";
 import { leaderOrderAfterStep, saveLeaderOrder } from "../lib/leader-order-save";
 import { navigate, routeAt, type Route } from "../lib/router";
 import { sameValue } from "../lib/stable-lines";
+import { channelChoice } from "../lib/labs-catalog";
 import { getState, hubHas, useStore } from "../lib/store";
 import { hue } from "../lib/extension-ui-colors";
 import type { ConversationGroup, Session } from "../lib/types";
+import { useSidebarTimeSort } from "../lib/sidebar-time-sort";
 import { useConversationArrange } from "../lib/use-conversation-arrange";
 import { usePublicUIPlacements } from "../lib/ui-placements-client";
 import { NARROW, useMedia } from "../lib/viewport";
@@ -24,7 +26,9 @@ import { Dialog, Loading, Menu, type MenuItem, type ToastAction } from "../ui/at
 import type { MenuAt } from "../ui/menu-model";
 import { t } from "../i18n";
 import { groupMainSidebarMenu } from "./agent-menu-layout";
-import { conversationMenuDeps, type ConversationMenuDeps, type ConversationMenuOptions } from "./ConversationMenu";
+import { CONVERSATION_NEW_SEGMENT, resolveChatHeaderPlacement } from "./chat/conversation-header-placements";
+import { useAssistantMenu } from "./assistant/AssistantChat";
+import { assistantContextItems, conversationMenuDeps, type ConversationMenuDeps, type ConversationMenuOptions } from "./ConversationMenu";
 import { ConversationDeleteConfirmation, conversationMenuItems } from "./ConversationMenuItems";
 import {
   applySidebarConversationMenuPlacements,
@@ -623,6 +627,13 @@ function ConversationRowMenuBody({
     },
   };
 
+  const sideChat = useStore((st) => Boolean(!main && !builtIn && !hasCustomItems &&
+    canStartFreshSession(st.assistant, s) && !st.readOnlySession && !s.deleted && !s.read_only_reason &&
+    (!s.manager || !st.assistant?.manager || s.manager === st.assistant.manager)));
+  const assistantMenu = useAssistantMenu(sideChat ? s : undefined, {
+    scope: effectiveEpoch,
+    onClose: () => { if (isMenuCurrent()) onCloseRef.current(); },
+  });
   const baseItems: MenuItem[] = hasCustomItems
     ? [...(controlledItems ?? [])]
     : (deps?.buildItems ?? conversationMenuItems)(
@@ -648,6 +659,17 @@ function ConversationRowMenuBody({
         menuDeps,
       );
 
+  if (sideChat) {
+    const context = assistantContextItems(s, { canCompact: mainCaps.canCompact }, true, menuDeps);
+    const { newSegment } = assistantMenu;
+    if (newSegment && menuPlacements.showNewSegment) {
+      const { overflow } = resolveChatHeaderPlacement(0, { id: CONVERSATION_NEW_SEGMENT, ...newSegment });
+      for (const action of overflow) context.push({ ...action, keepOpen: true });
+    }
+    baseItems.unshift(...context);
+    const project = leader && menuPlacements.showProject && assistantMenu.items.find((item) => item.key === "conversation-project");
+    if (project) baseItems.unshift({ ...project, keepOpen: true });
+  }
   if (leader && !main && !builtIn && !orthogonalPins) {
     baseItems.unshift(
       // host-owned direction details shortcut
@@ -714,7 +736,7 @@ function ConversationRowMenuBody({
     baseItems.splice(at < 0 ? baseItems.length : at, 0, ...moves);
   }
 
-  const mainContextMenuOn = useStore((st) => Boolean(main && !builtIn && !hasCustomItems && st.assistant?.main_context_menu));
+  const mainContextMenuOn = useStore((st) => Boolean(main && !builtIn && !hasCustomItems && (st.assistant?.main_context_menu ?? channelChoice(st.assistant, "main_context_menu"))));
   const { items: priorMainSessions, loading: priorMainsLoading } = useFormerMainChats(mainContextMenuOn, s.manager, s.session_id);
   const priorMainItems = useMemo(
     () => formerMainMenuItems(priorMainSessions, s.manager, (to) => {
@@ -724,7 +746,7 @@ function ConversationRowMenuBody({
     [priorMainSessions, s.manager],
   );
   const projectedItems = applySidebarConversationMenuPlacements(baseItems, menuPlacements);
-  const groupedItems = mainContextMenuOn
+  const groupedItems = mainContextMenuOn || sideChat
     ? groupMainSidebarMenu(
         projectedItems,
         new Set(
@@ -735,8 +757,9 @@ function ConversationRowMenuBody({
             })
             .map((item) => item.key),
         ),
-        priorMainItems,
-        priorMainsLoading,
+        mainContextMenuOn ? priorMainItems : [],
+        mainContextMenuOn && priorMainsLoading,
+        mainContextMenuOn,
       )
     : projectedItems;
   const items = fenceMenuItems(groupedItems, effectiveEpoch, pendingActionsRef.current, isMenuCurrent, isOpCurrent);
@@ -775,6 +798,7 @@ function ConversationRowMenuBody({
     renderDeleteConfirmation: deps?.renderDeleteConfirmation,
     renderNewMainDialog: deps?.renderNewMainDialog,
   };
+  if (assistantMenu.dialogOpen) return <>{assistantMenu.dialogs}</>;
   if (deps?.renderView) return <>{deps.renderView(viewProps)}</>;
   return <ConversationRowMenuView {...viewProps} />;
 }
@@ -1063,7 +1087,7 @@ export function ConversationRowMenu({ s, main, leader, pinned, builtIn, anchor, 
   };
 
   const withMainCaps = (canDelete: boolean) => {
-    if (main && !builtIn && !hasCustomItems && mainCapsDep === undefined) {
+    if ((main || s.assistant) && !builtIn && !hasCustomItems && mainCapsDep === undefined) {
       return <DefaultMainCapabilitiesBridge s={s} render={(caps) => withMoveDirection(canDelete, caps)} />;
     }
     return withMoveDirection(canDelete, controlledMainCaps ?? NO_MAIN_CAPABILITIES);
@@ -1080,8 +1104,10 @@ export default ConversationRowMenu;
 /** Move up / Move down among `order` and, once the order is the user's own, Use activity time (#12017): what a press and
  *  hold on a row does (hold-arrange.ts), for the keyboard and a finger. */
 function useOrderItems(s: Session, order: readonly Session[] | undefined): MenuItem[] {
+  const timeSort = useSidebarTimeSort();
   const rows = order ?? NO_ROWS;
   const { saved, step, reset } = useConversationArrange(rows);
+  if (timeSort !== "off") return [];
   const index = rows.findIndex((row) => row.session_id === s.session_id);
   if (index < 0) return [];
   const tip = t("conversation-order.hold_hint");

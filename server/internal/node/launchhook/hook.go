@@ -1,6 +1,7 @@
 // Package launchhook implements the optional, product-neutral external
 // launch-exec hook (PERSONA_LAUNCH_EXEC_HOOK) invoked by `personad launch` and
-// `personad codex-start` immediately before exec.
+// `personad codex-start` immediately before exec, and the book of where the login
+// shell found each agent CLI to launch (agent_executable.go).
 //
 //persona:layer application
 package launchhook

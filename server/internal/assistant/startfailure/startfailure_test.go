@@ -112,6 +112,10 @@ func TestReadsPassing(t *testing.T) {
 	if !ReadsPassing("rpc: connection reset by peer") || ReadsPassing("directory /x does not exist") || ReadsPassing("the disk is full") {
 		t.Fatal("passing / definite words read wrong")
 	}
+	if !ReadsPermanent("open /usr/local/bin/codex: no such file or directory: connection reset by peer") ||
+		ReadsPermanent("rpc: connection reset by peer") {
+		t.Fatal("permanent words read wrong")
+	}
 }
 
 // The queued start's give-up sentence says its wait for people, in every language (never Go's "30m0s").
@@ -207,5 +211,21 @@ func TestSignedInAgainOffersRetry(t *testing.T) {
 	}
 	if got := (*Failure)(nil).SignedInAgain(t.Context(), after, "m1", &failedAt); got != nil {
 		t.Fatalf("no start failure: %+v", got)
+	}
+}
+
+func TestAdmissionQueueClaimRecoverableAndExpiry(t *testing.T) {
+	// Ordinary and budget-paused queue claims (special=false, noReplay=false) recover cleanly across restarts.
+	if !AdmissionQueueClaimRecoverable(true, false, false) {
+		t.Fatal("claimed non-special replayable queue entry must be recoverable after restart")
+	}
+	if AdmissionQueueClaimRecoverable(false, false, false) {
+		t.Fatal("unclaimed entry must not be reported as stale claim")
+	}
+	if AdmissionQueueClaimRecoverable(true, true, false) {
+		t.Fatal("specialized queue claim must remain untouched")
+	}
+	if AdmissionQueueClaimRecoverable(true, false, true) {
+		t.Fatal("no-replay queue claim must remain untouched")
 	}
 }

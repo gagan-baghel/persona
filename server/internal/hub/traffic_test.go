@@ -203,3 +203,22 @@ func trafficTestLog() (*Hub, *bytes.Buffer) {
 	output := new(bytes.Buffer)
 	return &Hub{logger: log.New(output, "", 0)}, output
 }
+
+// Only a request straight from one of the user's own full devices hands its trace on (telemetry.Request): not the master
+// token, a pairing code, an extension, a signed URL, a scoped device, a request a member hub forwarded or a socket.
+func TestOnlyOwnDevicesHandTheirTraceOn(t *testing.T) {
+	own := principal{ID: "d1", Role: roleFull, registeredDevice: true}
+	send, signed, scoped := httptest.NewRequest(http.MethodPost, "/api/v1/sessions/m1/s1/messages", nil), own, own
+	signed.signed, scoped.Role = &signedClient{}, roleScoped
+	for _, c := range []struct {
+		r    *http.Request
+		p    principal
+		want string
+	}{{send, own, "d1"}, {send, principal{Role: roleFull}, ""}, {send, principal{ID: "d1", Role: roleFull, PairHash: "unredeemed"}, ""},
+		{send, principal{ID: "e1", Role: roleExtension, Extension: "x"}, ""}, {send, signed, ""}, {send, scoped, ""},
+		{viaMember(), own, ""}, {httptest.NewRequest(http.MethodGet, "/api/v1/ws", nil), own, ""}} {
+		if got := ownDevice(c.r, c.p); got != c.want {
+			t.Errorf("%s from %+v: %q, want %q", c.r.URL.Path, c.p, got, c.want)
+		}
+	}
+}

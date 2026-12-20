@@ -16,7 +16,7 @@ import { SESSIONS_AGENTS_ONLY_FEATURE } from "../lib/runtime-list";
 import { STATE_LABEL } from "../lib/state-labels";
 import { connect, reset } from "../lib/store";
 import type { Interaction, Session } from "../lib/types";
-import { AgentsList, SessionRow } from "./Sidebar";
+import { AgentsList, SessionRow } from "./shell/navigation/Sidebar";
 import { SidebarRowHoverHost } from "./SidebarRowHover";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

@@ -410,9 +410,9 @@ func TestPaseoBridgeRunningButNotConnectedSaysSo(t *testing.T) {
 	}
 	defer n.runtimeHost.setPaseoBridge(false)
 	waitFor(t, "the bridge's line", func() bool {
-		n.runtimeHost.paseo.mu.Lock()
-		defer n.runtimeHost.paseo.mu.Unlock()
-		return len(n.runtimeHost.paseo.tail) == 1
+		n.runtimeHost.paseo().mu.Lock()
+		defer n.runtimeHost.paseo().mu.Unlock()
+		return len(n.runtimeHost.paseo().tail) == 1
 	})
 	if e := n.paseoEngine(context.Background()); !e.Available || e.Note != "" {
 		t.Fatalf("a bridge still starting: %+v", e)
@@ -423,9 +423,9 @@ func TestPaseoBridgeRunningButNotConnectedSaysSo(t *testing.T) {
 	if e := n.paseoEngine(context.Background()); !e.Available || e.Note != want {
 		t.Fatalf("a bridge that does not connect: %+v", e)
 	}
-	n.runtimeHost.paseo.mu.Lock()
-	n.runtimeHost.paseo.tail = nil // one that printed nothing
-	n.runtimeHost.paseo.mu.Unlock()
+	n.runtimeHost.paseo().mu.Lock()
+	n.runtimeHost.paseo().tail = nil // one that printed nothing
+	n.runtimeHost.paseo().mu.Unlock()
 	if e := n.paseoEngine(context.Background()); e.Note != i18n.T(i18n.Default, "node-engine.paseo_not_connected") {
 		t.Fatalf("a silent bridge: %+v", e)
 	}

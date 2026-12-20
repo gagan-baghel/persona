@@ -1,5 +1,5 @@
 [schedule_followup/en]
-Schedule one wake without a task; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repetition or overrides.
+Schedule one taskless wake; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repeats/overrides.
 {
   "type": "object",
   "required": [
@@ -64,11 +64,11 @@ Schedule one wake without a task; matching replies wake early. On tasks prefer m
   "additionalProperties": false
 }
 [schedule_routine/en]
-Create/edit routine (`id`: list_followups). `time`+`weekdays` or 5-field `cron` in the user's zone (>=5m; aliases; 0/7=Sun; Vixie OR; no seconds/@every/TZ=; check next runs).
+Create/edit routine (`id`: list_followups). `time` (HH:MM 24h)+`weekdays` (1=Mon-7=Sun; omit=daily) or `cron` (5-field or @hourly/@daily/@weekly/@monthly/@yearly) in the user's zone (≥5m; 0/7=Sun; Vixie OR; no seconds/@every/TZ=; check next runs).
 
 Use `every` (5m–7d) for interval follow-ups or `at` for a one-off with advanced options. `stall_policy`, `new_conversation` and `wake_on` select that path, which needs a prompt and time, interval or cron rule. Edit by `id` or set a clock time with `time` and optional `weekdays`.
 
-Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none.
+Inherits Main launcher/model/effort (`launcher` empty=Main; `model` id, empty=default); `tier` (role) replaces them. `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id` (pg_): immutable dashboard; options enforced. `report`: daily north-star lines. `until`: RFC3339 or 30m/2h/1d; null clears. `run_if`: owner-approved pre-run shell check (0 runs/1 skips; null removes). Recurring writes need a card unless `user_requested` or `autonomous`; pause/delete need none. Clear a resolved current radar alert: only `id`, `ack_alert` (row's alert_id), optional audit `ack_note`; responsible supervisor only; later occurrences alert again.
 
 Write newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.
 {
@@ -130,8 +130,7 @@ Write newly generated user-facing arguments, such as titles, reasons, criteria a
       "type": "string"
     },
     "page_id": {
-      "type": "string",
-      "description": "pg_ page"
+      "type": "string"
     },
     "fresh_each_run": {
       "type": "boolean"
@@ -159,8 +158,7 @@ Write newly generated user-facing arguments, such as titles, reasons, criteria a
       "type": "string"
     },
     "time": {
-      "type": "string",
-      "description": "HH:MM (24h)"
+      "type": "string"
     },
     "weekdays": {
       "type": "array",
@@ -168,19 +166,16 @@ Write newly generated user-facing arguments, such as titles, reasons, criteria a
         "type": "integer",
         "minimum": 1,
         "maximum": 7
-      },
-      "description": "1=Mon-7=Sun; omit=daily"
+      }
     },
     "cron": {
-      "type": "string",
-      "description": "5-field cron or @hourly/@daily/@weekly/@monthly/@yearly"
+      "type": "string"
     },
     "enabled": {
       "type": "boolean"
     },
     "report": {
-      "type": "boolean",
-      "description": "daily north-star lines"
+      "type": "boolean"
     },
     "push": {
       "type": "string",
@@ -197,7 +192,7 @@ Write newly generated user-facing arguments, such as titles, reasons, criteria a
         "worthy",
         "every"
       ],
-      "description": "off (default)/worthy/every"
+      "description": "default off"
     },
     "inbox_source": {
       "type": "string",
@@ -206,14 +201,14 @@ Write newly generated user-facing arguments, such as titles, reasons, criteria a
     },
     "inbox_folder": {
       "type": "string",
-      "description": "folder (\"\"=default; omit=keep)"
+      "description": "\"\"=default; omit=keep"
     },
     "delivery": {
       "type": [
         "object",
         "null"
       ],
-      "description": "Feishu result thread (ids from context); omit=DM",
+      "description": "Feishu result thread from context (oc_ chat_id; omt_ or om_ root thread_id); omit=DM",
       "required": [
         "channel",
         "chat_id",
@@ -227,12 +222,10 @@ Write newly generated user-facing arguments, such as titles, reasons, criteria a
           ]
         },
         "chat_id": {
-          "type": "string",
-          "description": "oc_ chat id"
+          "type": "string"
         },
         "thread_id": {
-          "type": "string",
-          "description": "omt_ thread or om_ root"
+          "type": "string"
         }
       }
     },
@@ -241,7 +234,6 @@ Write newly generated user-facing arguments, such as titles, reasons, criteria a
         "object",
         "null"
       ],
-      "description": "owner-approved pre-run shell check (0 runs/1 skips; null removes)",
       "properties": {
         "command": {
           "type": "string",
@@ -271,22 +263,19 @@ Write newly generated user-facing arguments, such as titles, reasons, criteria a
       "type": [
         "string",
         "null"
-      ],
-      "description": "RFC3339 or 30m/2h/1d; null clears"
+      ]
     },
     "catch_up_window_minutes": {
       "type": "integer",
       "minimum": 0,
       "maximum": 1440,
-      "description": "daily/cron: max late minutes (0=30m; 30-1440); one latest run only; omit=keep"
+      "description": "daily/cron: max late minutes (0=30m; 30-1440); latest run only; omit=keep"
     },
     "launcher": {
-      "type": "string",
-      "description": "own launcher; empty=Main"
+      "type": "string"
     },
     "model": {
-      "type": "string",
-      "description": "model id; empty=default"
+      "type": "string"
     },
     "effort": {
       "type": "string",
@@ -299,15 +288,21 @@ Write newly generated user-facing arguments, such as titles, reasons, criteria a
       ]
     },
     "tier": {
+      "type": "string"
+    },
+    "ack_alert": {
+      "type": "string"
+    },
+    "ack_note": {
       "type": "string",
-      "description": "role; replaces launcher/model/effort"
+      "maxLength": 300
     }
   }
 }
 [task_review/en]
 wake_on.source enum: ["lark","larkx","larkcli","whatsapp"]
 [schedule_followup/zh-Hans]
-Schedule one wake without a task; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repetition or overrides.
+Schedule one taskless wake; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repeats/overrides.
 {
   "type": "object",
   "required": [
@@ -372,11 +367,11 @@ Schedule one wake without a task; matching replies wake early. On tasks prefer m
   "additionalProperties": false
 }
 [schedule_routine/zh-Hans]
-Create/edit routine (`id`: list_followups). `time`+`weekdays` or 5-field `cron` in the user's zone (>=5m; aliases; 0/7=Sun; Vixie OR; no seconds/@every/TZ=; check next runs).
+Create/edit routine (`id`: list_followups). `time` (HH:MM 24h)+`weekdays` (1=Mon-7=Sun; omit=daily) or `cron` (5-field or @hourly/@daily/@weekly/@monthly/@yearly) in the user's zone (≥5m; 0/7=Sun; Vixie OR; no seconds/@every/TZ=; check next runs).
 
 Use `every` (5m–7d) for interval follow-ups or `at` for a one-off with advanced options. `stall_policy`, `new_conversation` and `wake_on` select that path, which needs a prompt and time, interval or cron rule. Edit by `id` or set a clock time with `time` and optional `weekdays`.
 
-Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none.
+Inherits Main launcher/model/effort (`launcher` empty=Main; `model` id, empty=default); `tier` (role) replaces them. `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id` (pg_): immutable dashboard; options enforced. `report`: daily north-star lines. `until`: RFC3339 or 30m/2h/1d; null clears. `run_if`: owner-approved pre-run shell check (0 runs/1 skips; null removes). Recurring writes need a card unless `user_requested` or `autonomous`; pause/delete need none. Clear a resolved current radar alert: only `id`, `ack_alert` (row's alert_id), optional audit `ack_note`; responsible supervisor only; later occurrences alert again.
 {
   "type": "object",
   "properties": {
@@ -436,8 +431,7 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
       "type": "string"
     },
     "page_id": {
-      "type": "string",
-      "description": "pg_ page"
+      "type": "string"
     },
     "fresh_each_run": {
       "type": "boolean"
@@ -465,8 +459,7 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
       "type": "string"
     },
     "time": {
-      "type": "string",
-      "description": "HH:MM (24h)"
+      "type": "string"
     },
     "weekdays": {
       "type": "array",
@@ -474,19 +467,16 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
         "type": "integer",
         "minimum": 1,
         "maximum": 7
-      },
-      "description": "1=Mon-7=Sun; omit=daily"
+      }
     },
     "cron": {
-      "type": "string",
-      "description": "5-field cron or @hourly/@daily/@weekly/@monthly/@yearly"
+      "type": "string"
     },
     "enabled": {
       "type": "boolean"
     },
     "report": {
-      "type": "boolean",
-      "description": "daily north-star lines"
+      "type": "boolean"
     },
     "push": {
       "type": "string",
@@ -503,7 +493,7 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
         "worthy",
         "every"
       ],
-      "description": "off (default)/worthy/every"
+      "description": "default off"
     },
     "inbox_source": {
       "type": "string",
@@ -512,14 +502,14 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
     },
     "inbox_folder": {
       "type": "string",
-      "description": "folder (\"\"=default; omit=keep)"
+      "description": "\"\"=default; omit=keep"
     },
     "delivery": {
       "type": [
         "object",
         "null"
       ],
-      "description": "Feishu result thread (ids from context); omit=DM",
+      "description": "Feishu result thread from context (oc_ chat_id; omt_ or om_ root thread_id); omit=DM",
       "required": [
         "channel",
         "chat_id",
@@ -533,12 +523,10 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
           ]
         },
         "chat_id": {
-          "type": "string",
-          "description": "oc_ chat id"
+          "type": "string"
         },
         "thread_id": {
-          "type": "string",
-          "description": "omt_ thread or om_ root"
+          "type": "string"
         }
       }
     },
@@ -547,7 +535,6 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
         "object",
         "null"
       ],
-      "description": "owner-approved pre-run shell check (0 runs/1 skips; null removes)",
       "properties": {
         "command": {
           "type": "string",
@@ -577,22 +564,19 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
       "type": [
         "string",
         "null"
-      ],
-      "description": "RFC3339 or 30m/2h/1d; null clears"
+      ]
     },
     "catch_up_window_minutes": {
       "type": "integer",
       "minimum": 0,
       "maximum": 1440,
-      "description": "daily/cron: max late minutes (0=30m; 30-1440); one latest run only; omit=keep"
+      "description": "daily/cron: max late minutes (0=30m; 30-1440); latest run only; omit=keep"
     },
     "launcher": {
-      "type": "string",
-      "description": "own launcher; empty=Main"
+      "type": "string"
     },
     "model": {
-      "type": "string",
-      "description": "model id; empty=default"
+      "type": "string"
     },
     "effort": {
       "type": "string",
@@ -605,15 +589,21 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
       ]
     },
     "tier": {
+      "type": "string"
+    },
+    "ack_alert": {
+      "type": "string"
+    },
+    "ack_note": {
       "type": "string",
-      "description": "role; replaces launcher/model/effort"
+      "maxLength": 300
     }
   }
 }
 [task_review/zh-Hans]
 wake_on.source enum: ["lark","larkx","larkcli","whatsapp"]
 [schedule_followup/ja]
-Schedule one wake without a task; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repetition or overrides.
+Schedule one taskless wake; matching replies wake early. On tasks prefer model-free hub watches. Discover schedule_routine for repeats/overrides.
 {
   "type": "object",
   "required": [
@@ -678,11 +668,11 @@ Schedule one wake without a task; matching replies wake early. On tasks prefer m
   "additionalProperties": false
 }
 [schedule_routine/ja]
-Create/edit routine (`id`: list_followups). `time`+`weekdays` or 5-field `cron` in the user's zone (>=5m; aliases; 0/7=Sun; Vixie OR; no seconds/@every/TZ=; check next runs).
+Create/edit routine (`id`: list_followups). `time` (HH:MM 24h)+`weekdays` (1=Mon-7=Sun; omit=daily) or `cron` (5-field or @hourly/@daily/@weekly/@monthly/@yearly) in the user's zone (≥5m; 0/7=Sun; Vixie OR; no seconds/@every/TZ=; check next runs).
 
 Use `every` (5m–7d) for interval follow-ups or `at` for a one-off with advanced options. `stall_policy`, `new_conversation` and `wake_on` select that path, which needs a prompt and time, interval or cron rule. Edit by `id` or set a clock time with `time` and optional `weekdays`.
 
-Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none.
+Inherits Main launcher/model/effort (`launcher` empty=Main; `model` id, empty=default); `tier` (role) replaces them. `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id` (pg_): immutable dashboard; options enforced. `report`: daily north-star lines. `until`: RFC3339 or 30m/2h/1d; null clears. `run_if`: owner-approved pre-run shell check (0 runs/1 skips; null removes). Recurring writes need a card unless `user_requested` or `autonomous`; pause/delete need none. Clear a resolved current radar alert: only `id`, `ack_alert` (row's alert_id), optional audit `ack_note`; responsible supervisor only; later occurrences alert again.
 
 タイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。
 {
@@ -744,8 +734,7 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
       "type": "string"
     },
     "page_id": {
-      "type": "string",
-      "description": "pg_ page"
+      "type": "string"
     },
     "fresh_each_run": {
       "type": "boolean"
@@ -773,8 +762,7 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
       "type": "string"
     },
     "time": {
-      "type": "string",
-      "description": "HH:MM (24h)"
+      "type": "string"
     },
     "weekdays": {
       "type": "array",
@@ -782,19 +770,16 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
         "type": "integer",
         "minimum": 1,
         "maximum": 7
-      },
-      "description": "1=Mon-7=Sun; omit=daily"
+      }
     },
     "cron": {
-      "type": "string",
-      "description": "5-field cron or @hourly/@daily/@weekly/@monthly/@yearly"
+      "type": "string"
     },
     "enabled": {
       "type": "boolean"
     },
     "report": {
-      "type": "boolean",
-      "description": "daily north-star lines"
+      "type": "boolean"
     },
     "push": {
       "type": "string",
@@ -811,7 +796,7 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
         "worthy",
         "every"
       ],
-      "description": "off (default)/worthy/every"
+      "description": "default off"
     },
     "inbox_source": {
       "type": "string",
@@ -820,14 +805,14 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
     },
     "inbox_folder": {
       "type": "string",
-      "description": "folder (\"\"=default; omit=keep)"
+      "description": "\"\"=default; omit=keep"
     },
     "delivery": {
       "type": [
         "object",
         "null"
       ],
-      "description": "Feishu result thread (ids from context); omit=DM",
+      "description": "Feishu result thread from context (oc_ chat_id; omt_ or om_ root thread_id); omit=DM",
       "required": [
         "channel",
         "chat_id",
@@ -841,12 +826,10 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
           ]
         },
         "chat_id": {
-          "type": "string",
-          "description": "oc_ chat id"
+          "type": "string"
         },
         "thread_id": {
-          "type": "string",
-          "description": "omt_ thread or om_ root"
+          "type": "string"
         }
       }
     },
@@ -855,7 +838,6 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
         "object",
         "null"
       ],
-      "description": "owner-approved pre-run shell check (0 runs/1 skips; null removes)",
       "properties": {
         "command": {
           "type": "string",
@@ -885,22 +867,19 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
       "type": [
         "string",
         "null"
-      ],
-      "description": "RFC3339 or 30m/2h/1d; null clears"
+      ]
     },
     "catch_up_window_minutes": {
       "type": "integer",
       "minimum": 0,
       "maximum": 1440,
-      "description": "daily/cron: max late minutes (0=30m; 30-1440); one latest run only; omit=keep"
+      "description": "daily/cron: max late minutes (0=30m; 30-1440); latest run only; omit=keep"
     },
     "launcher": {
-      "type": "string",
-      "description": "own launcher; empty=Main"
+      "type": "string"
     },
     "model": {
-      "type": "string",
-      "description": "model id; empty=default"
+      "type": "string"
     },
     "effort": {
       "type": "string",
@@ -913,8 +892,14 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
       ]
     },
     "tier": {
+      "type": "string"
+    },
+    "ack_alert": {
+      "type": "string"
+    },
+    "ack_note": {
       "type": "string",
-      "description": "role; replaces launcher/model/effort"
+      "maxLength": 300
     }
   }
 }

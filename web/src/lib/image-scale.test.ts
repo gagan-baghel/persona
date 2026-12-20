@@ -84,6 +84,68 @@ describe("fitPicture", () => {
     expect(fills).toHaveBeenCalledTimes(1);
   });
 
+  describe("a long picture given a message's room (#35106)", () => {
+    const room = { count: 20, bytes: 31 * 1024 * 1024 };
+    const png = (size = 900_000) => new Blob([new Uint8Array(size)], { type: "image/png" });
+
+    it("cuts a 1080 × 8400 capture into six 1080 × 1600 JPEG slices at 0.75, in order", async () => {
+      globalThis.createImageBitmap = bitmap(1080, 8400) as unknown as typeof createImageBitmap;
+      const sources: number[][] = [];
+      vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(() => ({
+        fillRect() {},
+        drawImage: (_b: unknown, ...a: number[]) => sources.push(a),
+      }) as unknown as CanvasRenderingContext2D);
+      const fit = await fitPicture(png(), DEFAULT_IMAGE_LIMITS, undefined, room);
+      expect(fit).toMatchObject({ mime: "image/jpeg", sliceTotal: 6 });
+      expect(fit && "slices" in fit && fit.slices?.length).toBe(6);
+      expect(drawn).toEqual(Array(6).fill({ width: 1080, height: 1600, quality: 0.75 }));
+      expect(sources.map((a) => a[1])).toEqual([0, 1552, 3104, 4656, 6208, 6800]);
+      expect(sources[5]).toEqual([0, 6800, 1080, 1600, 0, 0, 1080, 1600]);
+    });
+
+    it("sends only the first slices when the message has too little room, and none when it has none", async () => {
+      globalThis.createImageBitmap = bitmap(1080, 8400) as unknown as typeof createImageBitmap;
+      const fit = await fitPicture(png(), DEFAULT_IMAGE_LIMITS, undefined, { ...room, count: 3 });
+      expect(fit).toMatchObject({ sliceTotal: 4 });
+      expect(fit && "slices" in fit && fit.slices?.length).toBe(3);
+      expect(drawn).toEqual(Array(3).fill({ width: 720, height: 1600, quality: 0.6 }));
+      expect(await fitPicture(png(), DEFAULT_IMAGE_LIMITS, undefined, { ...room, count: 0 })).toEqual({ overflow: "count", sliceTotal: 4 });
+    });
+
+    it("scales a moderately long capture whole even when a slice room is given (#36170)", async () => {
+      // 1080 × 2300 is only 2.13:1, under the tall 2.5 gate, so it takes the ordinary scaling path, not slices.
+      globalThis.createImageBitmap = bitmap(1080, 2300) as unknown as typeof createImageBitmap;
+      const fit = await fitPicture(png(), DEFAULT_IMAGE_LIMITS, undefined, { ...room, count: 1 });
+      expect(fit).toEqual({ mime: "image/jpeg", data: "300000" });
+      expect(drawn).toEqual([{ width: 751, height: 1600, quality: 0.75 }]);
+    });
+
+    it.each([
+      { what: "a camera photo", width: 4032, height: 3024 },
+      { what: "a picture exactly twice as tall as wide", width: 1000, height: 2000 },
+      { what: "a moderate landscape diagram", width: 1800, height: 850 },
+      { what: "an ultrawide diagram under the 3:1 gate", width: 2560, height: 1080 },
+      { what: "a moderately tall capture under the 2.5 gate", width: 1080, height: 2600 },
+      { what: "a strip already within max_side", width: 600, height: 1500 },
+    ])("leaves $what on the ordinary path", async ({ width, height }) => {
+      globalThis.createImageBitmap = bitmap(width, height) as unknown as typeof createImageBitmap;
+      const file = png(5_000_000);
+      const plain = await fitPicture(file, DEFAULT_IMAGE_LIMITS);
+      const plainDrawn = [...drawn];
+      drawn.length = 0;
+      expect(await fitPicture(file, DEFAULT_IMAGE_LIMITS, undefined, room)).toEqual(plain);
+      expect(drawn).toEqual(plainDrawn);
+    });
+
+    it("scales a long picture whole without a room, and keeps a long GIF for a file", async () => {
+      globalThis.createImageBitmap = bitmap(1080, 8400) as unknown as typeof createImageBitmap;
+      expect(await fitPicture(png(), DEFAULT_IMAGE_LIMITS)).toEqual({ mime: "image/jpeg", data: "300000" });
+      expect(drawn).toEqual([{ width: 206, height: 1600, quality: 0.75 }]);
+      const gif = new Blob([new Uint8Array(2000)], { type: "image/gif" });
+      expect(await fitPicture(gif, DEFAULT_IMAGE_LIMITS, undefined, room)).toBeNull();
+    });
+  });
+
   it("gives up on a picture the page cannot read", async () => {
     globalThis.createImageBitmap = vi.fn(async () => Promise.reject(new Error("unsupported"))) as unknown as typeof createImageBitmap;
     expect(await fitPicture(new Blob([new Uint8Array(10)], { type: "image/heic" }), DEFAULT_IMAGE_LIMITS)).toBeNull();

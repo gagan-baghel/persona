@@ -15,7 +15,7 @@ import { contextMenuProps } from "../ui/context-menu";
 import type { MenuAt } from "../ui/menu-model";
 import { lazyDialog } from "./LazyOverlay";
 import { pageLabel, type GoFn, type NavPage, type RegFn } from "./SidebarParts";
-import { NavRow } from "./SidebarRows";
+import { NavRow } from "./shell/navigation/SidebarRows";
 
 const PageGroupNameDialog = lazyDialog(() => import("./PageGroupNameDialog").then((m) => m.PageGroupNameDialog));
 
@@ -71,7 +71,7 @@ export function resetPagesWithUndo() {
  *  over (`heading`). */
 type PageDrop = { k: string; over?: string; after?: boolean; heading?: string };
 
-/** The 2 px line where a dragged page lands, as the Pinned Agents' (views/Sidebar.tsx PinnedRows; inline: no class for
+/** The 2 px line where a dragged page lands, as the Pinned Agents' (views/shell/navigation/Sidebar.tsx PinnedRows; inline: no class for
  *  the first screen's CSS). */
 const DROP_LINE = { position: "absolute", left: 8, right: 8, height: 2, borderRadius: 1, background: "var(--color-accent)", zIndex: 30, pointerEvents: "none" } as const;
 

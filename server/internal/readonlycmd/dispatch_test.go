@@ -528,3 +528,300 @@ func TestReadonlyFindFalsePositives(t *testing.T) {
 		t.Error("expected find -P without explicit path inside guarded .ssh dir to be blocked")
 	}
 }
+
+func TestDispatchManagedScratchWorkspace(t *testing.T) {
+	runCase := func(t *testing.T, stateName string, useSymlinkedHome bool) {
+		t.Helper()
+		base := t.TempDir()
+		realHome := filepath.Join(base, "real-home")
+		home := realHome
+		if useSymlinkedHome {
+			home = filepath.Join(base, "link-home")
+			if err := os.MkdirAll(realHome, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(realHome, home); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err := os.MkdirAll(home, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("HOME", home)
+		t.Setenv("PERSONA_HOME", "")
+
+		state := filepath.Join(home, stateName)
+		realState := filepath.Join(realHome, stateName)
+		scratchParent := filepath.Join(state, "scratch")
+		scratchRoot := filepath.Join(scratchParent, "todo_alpha123")
+		scratchSub := filepath.Join(scratchRoot, "sub")
+		otherTodo := filepath.Join(scratchParent, "todo_other456")
+		metaDir := filepath.Join(scratchParent, ".persona-managed")
+		logsDir := filepath.Join(state, "logs")
+		extDir := filepath.Join(state, "extensions", "demo")
+		configDir := filepath.Join(state, "config")
+		outsideDir := filepath.Join(base, "outside")
+		nestedPersona := filepath.Join(scratchRoot, ".persona")
+		nestedSSH := filepath.Join(scratchRoot, ".ssh")
+		nestedClaude := filepath.Join(scratchRoot, ".claude")
+
+		for _, dir := range []string{
+			scratchSub, otherTodo, metaDir, logsDir, extDir, configDir, outsideDir,
+			nestedPersona, nestedSSH, nestedClaude,
+		} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		files := map[string]string{
+			filepath.Join(scratchRoot, "note.txt"):         "hello scratch\n",
+			filepath.Join(scratchSub, "data.txt"):          "needle in sub\n",
+			filepath.Join(scratchRoot, ".env"):             "SECRET=1\n",
+			filepath.Join(scratchRoot, "credentials.json"): "{}\n",
+			filepath.Join(nestedPersona, "hub.json"):       "{}\n",
+			filepath.Join(nestedSSH, "id_rsa"):             "key\n",
+			filepath.Join(nestedClaude, "settings.json"):   "{}\n",
+			filepath.Join(otherTodo, "other.txt"):          "other todo\n",
+			filepath.Join(metaDir, "todo_alpha123.json"):   "{}\n",
+			filepath.Join(state, "hub.json"):               "{}\n",
+			filepath.Join(logsDir, "node.log"):             "log line\n",
+			filepath.Join(extDir, "ext.json"):              "{}\n",
+			filepath.Join(configDir, "app.json"):           "{}\n",
+			filepath.Join(outsideDir, "outside.txt"):       "outside\n",
+		}
+		for p, content := range files {
+			if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Symlinks inside scratch pointing inside, to state siblings, and outside state.
+		links := map[string]string{
+			filepath.Join(scratchRoot, "link_in.txt"):      filepath.Join(scratchRoot, "note.txt"),
+			filepath.Join(scratchRoot, "link_logs"):        filepath.Join(logsDir, "node.log"),
+			filepath.Join(scratchRoot, "link_ext"):         extDir,
+			filepath.Join(scratchRoot, "link_other"):       filepath.Join(otherTodo, "other.txt"),
+			filepath.Join(scratchRoot, "link_meta"):        filepath.Join(metaDir, "todo_alpha123.json"),
+			filepath.Join(scratchRoot, "link_outside"):     filepath.Join(outsideDir, "outside.txt"),
+			filepath.Join(scratchRoot, "link_outside_dir"): outsideDir,
+			filepath.Join(scratchRoot, "link_env"):         filepath.Join(scratchRoot, ".env"),
+			// Symlinks at the scratch entry level escaping to outside or state siblings.
+			filepath.Join(scratchParent, "todo_sym_outside"): outsideDir,
+			filepath.Join(scratchParent, "todo_sym_logs"):    logsDir,
+			filepath.Join(scratchParent, "todo_sym_other"):   otherTodo,
+		}
+		for link, dest := range links {
+			if err := os.Symlink(dest, link); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		eval := func(cwd, cmd string) Verdict {
+			raw, _ := json.Marshal(map[string]string{"command": cmd})
+			return EvaluateForDispatch(raw, cwd, nil, state)
+		}
+
+		// Read-only commands inside the assigned scratch root must be allowed.
+		for _, cmd := range []string{
+			"echo ok",
+			"pwd",
+			"ls",
+			"ls -la",
+			"ls -la sub",
+			"cat note.txt",
+			"cat sub/data.txt",
+			"cat link_in.txt",
+			"cat '" + filepath.Join(scratchRoot, "note.txt") + "'",
+			"cat '" + filepath.Join(realState, "scratch", "todo_alpha123", "note.txt") + "'",
+			"rg -n needle .",
+			"grep -rn needle sub",
+			"find . -maxdepth 2 -type f -print",
+			"cd ./sub && pwd && cat data.txt",
+			"cd ./sub && cd .. && ls",
+		} {
+			if v := eval(scratchRoot, cmd); !v.Allowed {
+				t.Errorf("EvaluateForDispatch(%q, %q) = %+v, want allowed", cmd, scratchRoot, v)
+			}
+		}
+		if stateName == ".persona" {
+			rawEcho, _ := json.Marshal(map[string]string{"command": "echo ok"})
+			if v := EvaluateForDispatch(rawEcho, scratchRoot, nil); !v.Allowed {
+				t.Errorf("EvaluateForDispatch(default stateDirs) = %+v, want allowed", v)
+			}
+			rawLogs, _ := json.Marshal(map[string]string{"command": "cat ../../logs/node.log"})
+			if v := EvaluateForDispatch(rawLogs, scratchRoot, nil); v.Allowed {
+				t.Errorf("EvaluateForDispatch(default stateDirs, logs) = allowed, want denied")
+			}
+		} else {
+			t.Setenv("PERSONA_HOME", state)
+			rawEcho, _ := json.Marshal(map[string]string{"command": "echo ok"})
+			if v := EvaluateForDispatch(rawEcho, scratchRoot, nil); !v.Allowed {
+				t.Errorf("EvaluateForDispatch(PERSONA_HOME) = %+v, want allowed", v)
+			}
+			rawLogs, _ := json.Marshal(map[string]string{"command": "cat ../../logs/node.log"})
+			if v := EvaluateForDispatch(rawLogs, scratchRoot, nil); v.Allowed {
+				t.Errorf("EvaluateForDispatch(PERSONA_HOME, logs) = allowed, want denied")
+			}
+			t.Setenv("PERSONA_HOME", "")
+		}
+
+		// Subdirectory inside the assigned scratch root is also valid for read-only inspection.
+		for _, cmd := range []string{"echo ok", "pwd", "ls", "cat data.txt"} {
+			if v := eval(scratchSub, cmd); !v.Allowed {
+				t.Errorf("EvaluateForDispatch(%q, %q) = %+v, want allowed", cmd, scratchSub, v)
+			}
+		}
+		// Subdirectory cwd cannot traverse upward to sibling scratch or state paths.
+		for _, cmd := range []string{"cat ../../todo_other456/other.txt", "ls ../../..", "cat ../../../logs/node.log"} {
+			if v := eval(scratchSub, cmd); v.Allowed {
+				t.Errorf("EvaluateForDispatch(%q, %q) = allowed, want denied", cmd, scratchSub)
+			}
+		}
+
+		// Reading sibling state directories, sibling scratch entries, metadata, symlinks
+		// escaping scratch, nested credentials, and any mutating commands must stay denied.
+		deniedInScratch := []string{
+			"cat ../todo_other456/other.txt",
+			"ls ../todo_other456",
+			"ls ..",
+			"cat ../.persona-managed/todo_alpha123.json",
+			"cat ../../hub.json",
+			"cat ../../logs/node.log",
+			"ls ../../logs",
+			"cat ../../extensions/demo/ext.json",
+			"ls ../../extensions",
+			"cat ../../config/app.json",
+			"cat '" + filepath.Join(logsDir, "node.log") + "'",
+			"cat '" + filepath.Join(extDir, "ext.json") + "'",
+			"cat '" + filepath.Join(otherTodo, "other.txt") + "'",
+			"cat '" + filepath.Join(scratchRoot, "..", "todo_other456", "other.txt") + "'",
+			"find .. -print",
+			"rg needle ..",
+			"ls -R ../..",
+			"cd .. && ls",
+			"cd ../todo_other456 && ls",
+			"cd ../../logs && ls",
+			// Symlink escapes from inside scratch (to state siblings or outside state dir).
+			"cat link_logs",
+			"ls link_ext",
+			"cat link_other",
+			"cat link_meta",
+			"cat link_outside",
+			"cat link_outside_dir/outside.txt",
+			"cat '" + filepath.Join(scratchRoot, "link_outside") + "'",
+			"cd ./link_outside_dir && ls",
+			"cat link_env",
+			// Nested credentials / state directories inside scratch remain protected.
+			"cat .env",
+			"cat credentials.json",
+			"cat .persona/hub.json",
+			"cat .ssh/id_rsa",
+			"cat .claude/settings.json",
+			// Mutating commands must remain denied.
+			"touch out.txt",
+			"echo hi > out.txt",
+			"rm note.txt",
+			"mkdir extra",
+		}
+		for _, cmd := range deniedInScratch {
+			if v := eval(scratchRoot, cmd); v.Allowed {
+				t.Errorf("EvaluateForDispatch(%q, %q) = allowed, want denied", cmd, scratchRoot)
+			}
+		}
+
+		// Invalid or escaped scratch cwds must fail closed with deny_protected_path.
+		badCwds := []string{
+			state,
+			scratchParent,
+			metaDir,
+			logsDir,
+			extDir,
+			scratchRoot + "/..",
+			scratchRoot + "/../todo_other456",
+			scratchRoot + "/../../logs",
+			filepath.Join(scratchParent, "todo_sym_outside"),
+			filepath.Join(scratchParent, "todo_sym_logs"),
+			filepath.Join(scratchParent, "todo_sym_other"),
+			filepath.Join(scratchRoot, "link_outside_dir"),
+			nestedPersona,
+			nestedSSH,
+			nestedClaude,
+		}
+		for _, badCwd := range badCwds {
+			v := eval(badCwd, "echo ok")
+			if v.Allowed || v.Code != "deny_protected_path" {
+				t.Errorf("EvaluateForDispatch(echo ok, %q) = %+v, want deny_protected_path", badCwd, v)
+			}
+		}
+
+		// A symlinked scratch parent itself (<state>/scratch -> outside) must be rejected.
+		altState := filepath.Join(base, "alt-"+stateName)
+		if err := os.MkdirAll(altState, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(altState, "scratch")); err != nil {
+			t.Fatal(err)
+		}
+		symScratchChild := filepath.Join(altState, "scratch", "todo_symroot")
+		if err := os.MkdirAll(filepath.Join(outsideDir, "todo_symroot"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rawEcho, _ := json.Marshal(map[string]string{"command": "echo ok"})
+		if v := EvaluateForDispatch(rawEcho, symScratchChild, nil, altState); v.Allowed || v.Code != "deny_protected_path" {
+			t.Errorf("symlinked scratch parent cwd = %+v, want deny_protected_path", v)
+		}
+	}
+
+	t.Run("default_dot_persona", func(t *testing.T) {
+		runCase(t, ".persona", false)
+	})
+	t.Run("default_dot_persona_symlinked_home", func(t *testing.T) {
+		runCase(t, ".persona", true)
+	})
+	t.Run("custom_state_dir", func(t *testing.T) {
+		runCase(t, "custom-state", false)
+	})
+
+	// A rogue .persona/scratch/<id> directory outside the node's real stateDirs must not be exempted.
+	t.Run("unregistered_dot_persona_rejected", func(t *testing.T) {
+		base := t.TempDir()
+		home := filepath.Join(base, "home")
+		realState := filepath.Join(home, ".persona")
+		rogueScratch := filepath.Join(base, "rogue", ".persona", "scratch", "todo_fake1")
+		for _, dir := range []string{realState, rogueScratch} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		t.Setenv("HOME", home)
+		t.Setenv("PERSONA_HOME", "")
+		raw, _ := json.Marshal(map[string]string{"command": "echo ok"})
+		if v := EvaluateForDispatch(raw, rogueScratch, nil, realState); v.Allowed || v.Code != "deny_protected_path" {
+			t.Errorf("rogue .persona scratch = %+v, want deny_protected_path", v)
+		}
+	})
+
+	// Non-local Safe (card) checks also recognize valid <state>/scratch/<id> while rejecting scratch parent.
+	t.Run("card_safe_scratch", func(t *testing.T) {
+		rawCat, _ := json.Marshal(map[string]string{"command": "cat note.txt"})
+		rawLs, _ := json.Marshal(map[string]string{"command": "ls"})
+		rawEscape, _ := json.Marshal(map[string]string{"command": "cat ../other/note.txt"})
+		if !Safe(rawCat, "/home/u/.persona/scratch/todo_card1") || !Safe(rawLs, "/home/u/.persona/scratch/todo_card1") {
+			t.Error("expected Safe to allow read-only commands in managed scratch root")
+		}
+		if Safe(rawEscape, "/home/u/.persona/scratch/todo_card1") {
+			t.Error("expected Safe to deny parent traversal out of managed scratch root")
+		}
+		for _, bad := range []string{
+			"/home/u/.persona/scratch",
+			"/home/u/.persona/scratch/.persona-managed",
+			"/home/u/.persona/scratch/todo_card1/..",
+			"/home/u/.persona/scratch/todo_card1/../todo_card2",
+			"/home/u/.persona/scratch/todo_card1/.ssh",
+		} {
+			if Safe(rawCat, bad) || Safe(rawLs, bad) {
+				t.Errorf("expected Safe to deny %q", bad)
+			}
+		}
+	})
+}

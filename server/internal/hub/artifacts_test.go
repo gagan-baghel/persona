@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
@@ -320,80 +321,6 @@ func TestArtifactsEndToEndServingIsolationHKDFAndHumanOnly(t *testing.T) {
 	if r := doReq("pages.example.com", http.MethodGet, newSitePath, "", "", nil); r.Code != http.StatusOK {
 		t.Fatalf("republished link = %d, want 200", r.Code)
 	}
-}
-
-func TestArtifactsSecretScanAndBundleValidation(t *testing.T) {
-	// Secret-looking content detection produces masked warnings.
-	findings := scanArtifactSecrets([]artifactFileInput{
-		{Path: "index.html", ContentType: "text/html; charset=utf-8", Bytes: []byte("<html>\nconst k = 'ghp_1234567890abcdef1234567890abcdef1234';\n</html>")},
-		{Path: "key.txt", ContentType: "text/plain; charset=utf-8", Bytes: []byte("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQE...")},
-	})
-	if len(findings) < 2 {
-		t.Fatalf("expected >= 2 secret findings, got %+v", findings)
-	}
-	for _, f := range findings {
-		if strings.Contains(f.Snippet, "1234567890abcdef1234567890abcdef") {
-			t.Fatalf("secret snippet was not masked: %+v", f)
-		}
-	}
-
-	// Path traversal, disallowed extension, and credential filename must be rejected.
-	limits := defaultArtifactLimits()
-	for _, bad := range []artifactFileInput{
-		{Path: "../etc/passwd", Bytes: []byte("x")},
-		{Path: "script.sh", Bytes: []byte("#!/bin/sh")},
-		{Path: ".env", Bytes: []byte("SECRET=1")},
-		{Path: "nested/id_rsa", Bytes: []byte("key")},
-	} {
-		files := []artifactFileInput{
-			{Path: "index.html", Bytes: []byte("<html></html>")},
-			bad,
-		}
-		if _, _, err := validateArtifactFiles(files, limits, "path"); err == nil {
-			t.Errorf("expected validation error for bad file %q, got nil", bad.Path)
-		}
-	}
-
-	// Root-relative /assets/ path emits a non-blocking warning in path mode.
-	_, warnings, err := validateArtifactFiles([]artifactFileInput{
-		{Path: "index.html", Bytes: []byte(`<script src="/assets/index-abc.js"></script>`)},
-		{Path: "assets/index-abc.js", Bytes: []byte(`console.log(1)`)},
-	}, limits, "path")
-	if err != nil {
-		t.Fatalf("validateArtifactFiles valid: %v", err)
-	}
-	foundAbsWarn := false
-	for _, w := range warnings {
-		if w.Kind == "absolute_asset_path" {
-			foundAbsWarn = true
-		}
-	}
-	if !foundAbsWarn {
-		t.Fatalf("expected absolute_asset_path warning in path mode, got %+v", warnings)
-	}
-}
-
-func TestArtifactsRateLimitExcludesSubresources(t *testing.T) {
-	var lim artifactIngress
-	now := time.Unix(1700000000, 0)
-	limits := defaultArtifactLimits()
-	limits.RateLimitIPPerMin = 60
-	limits.RateLimitTokenPerMin = 120
-
-	// 50 asset requests must NOT exhaust the HTML page-open bucket.
-	for i := range 50 {
-		rel, ok := lim.enter("2001:db8:abcd:0012::"+fmt.Sprintf("%x", i+1), "tokhash", false, limits, now)
-		if !ok {
-			t.Fatalf("asset request %d unexpectedly rate-limited", i)
-		}
-		rel()
-	}
-	// HTML page open must still succeed immediately afterwards.
-	rel, ok := lim.enter("2001:db8:abcd:0012::99", "tokhash", true, limits, now)
-	if !ok {
-		t.Fatalf("HTML page open after 50 assets should not be rate-limited")
-	}
-	rel()
 }
 
 func TestArtifactsHumanOnlyRefusalsAllSixActionsAndBus(t *testing.T) {
@@ -960,7 +887,7 @@ func TestArtifactsQuotasAndZipBomb(t *testing.T) {
 	_ = zw.Close()
 
 	tight := ArtifactsLimitsConfig{MaxSiteBytes: 64 << 10, MaxFileBytes: 64 << 10, MaxFilesPerSite: 10}
-	if _, err := extractArtifactZip(zb.Bytes(), tight); err == nil {
+	if _, err := artifactrules.ExtractZip(zb.Bytes(), artifactBundleLimits(tight)); err == nil {
 		t.Fatalf("expected zip bomb / oversized entry error, got nil")
 	}
 
@@ -1111,9 +1038,9 @@ func TestArtifactsMemberHubForwardingAndAdmin409(t *testing.T) {
 	member.mesh.running = true
 	member.mesh.group = meshGroup{Center: "center-hub", Term: 1}
 	setAdmin(member, AdminConfig{Access: accessAny})
-	link := &peerLink{h: member, hubID: "center-hub", ctx: ctx}
+	link := &peerLink{H: member, HubID: "center-hub", Ctx: ctx}
 	member.setupPeerHTTP(link)
-	link.proxy.Transport = registrationTransport(func(req *http.Request) (*http.Response, error) {
+	link.Proxy.Transport = registrationTransport(func(req *http.Request) (*http.Response, error) {
 		rw := httptest.NewRecorder()
 		center.servePeerHTTP(rw, req)
 		return rw.Result(), nil
@@ -1405,7 +1332,9 @@ func TestArtifactsPermanentDeleteUniform404GCAndAudit(t *testing.T) {
 		gotHdr := got.Header().Clone()
 		wantHdr := want.Header().Clone()
 		gotHdr.Del("X-Request-Id")
+		gotHdr.Del("X-Persona-Trace-Id")
 		wantHdr.Del("X-Request-Id")
+		wantHdr.Del("X-Persona-Trace-Id")
 		if fmt.Sprintf("%v", gotHdr) != fmt.Sprintf("%v", wantHdr) {
 			t.Fatalf("%s: header mismatch got=%v want=%v", label, gotHdr, wantHdr)
 		}

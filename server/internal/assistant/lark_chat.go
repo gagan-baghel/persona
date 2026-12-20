@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/devicelist"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -56,6 +57,9 @@ func (s *Service) FeishuAction(ctx context.Context, p FeishuAction) (*botcard.Ca
 	if err := json.Unmarshal(p.Event, &a); err != nil {
 		return nil, badRequest(err)
 	}
+	if p.VerifiedOwnerButton {
+		ctx = botcard.WithVerifiedOwnerProof(ctx)
+	}
 	if p.VerifiedOwnerButton && a.Str("a") == "accept" && a.Context.MessageID != "" && a.Str("asked_at") == "" {
 		ctx = withOwnerFindingDrop(ctx)
 	}
@@ -82,16 +86,7 @@ func (s *Service) FeishuView(ctx context.Context) FeishuView { return s.larkModu
 // feishuChannelTarget is the Feishu channel's target as the channels' page shows it.
 func (s *Service) feishuChannelTarget(ctx context.Context) channel.Target {
 	cur := s.larkModule().Route("", "")
-	t := channel.Target{Kind: channel.TargetMain}
-	switch cur.Kind {
-	case targetPersona:
-		t = channel.Target{Kind: channel.TargetConversation, MachineID: cur.MachineID, SessionID: cur.SessionID}
-		if cur.SessionID == "" {
-			t = channel.Target{Kind: channel.TargetNew}
-		}
-	case targetAgent:
-		t = channel.Target{Kind: channel.TargetAgent, MachineID: cur.MachineID, SessionID: cur.SessionID}
-	}
+	t := botcard.ChannelTargetFromChat(cur)
 	if t.Kind != channel.TargetMain {
 		t.Title = s.targetLabel(ctx, cur)
 	}
@@ -115,14 +110,7 @@ func (s *Service) updateFeishuChannel(ctx context.Context, enabled *bool, target
 		s.larkModule().ForgetStatus()
 	}
 	if target != nil {
-		t := botTarget{Kind: targetMain}
-		switch target.Kind {
-		case channel.TargetNew:
-			t = botTarget{Kind: targetPersona}
-		case channel.TargetConversation:
-			t = botTarget{Kind: targetPersona, MachineID: target.MachineID, SessionID: target.SessionID}
-		}
-		s.larkModule().SetTarget(t)
+		s.larkModule().SetTarget(botcard.ChatTargetFromChannel(*target))
 	}
 	return nil
 }
@@ -222,8 +210,11 @@ func (h larkHost) Allowed(l i18n.Lang, f FeishuFeatures, t botTarget) error {
 func (h larkHost) StartRun(ctx context.Context, rt assistantwire.ChatResolved, t botTarget, messageID, text string, images []proto.Image, probe, reaction string, ext map[string]string, start *proto.ExecutionSpec) error {
 	r := resolvedTarget{machine: rt.Machine, machineName: rt.MachineName, session: rt.Session, label: rt.Label, secondary: rt.Secondary,
 		main: rt.Main, isNew: rt.IsNew}
-	return h.s.startBotRun(ctx, r, t, messageID, text, images, probe, reaction, ext, start)
+	return h.s.startBotRun(ctx, r, t, messageID, botcard.PVactReplyTo(messageID, ext), text, images, probe, reaction, ext, start)
 }
+
+// PVactKey derives the pvact callback HMAC key from the models secret box (nil = fail closed: no buttons, presses rejected).
+func (h larkHost) PVactKey(context.Context) []byte { return h.s.models().PVactSigningKey() }
 
 func (h larkHost) Hello(ctx context.Context) Hello        { return h.s.hello(ctx) }
 func (h larkHost) AnswerLanguage(locale string) string    { return answerLanguage(locale) }
@@ -668,4 +659,23 @@ func (h larkHost) StartGroupGuest(ctx context.Context, group, text, launcher str
 // SendGroupGuest sends a later question into the conversation that already answers the group.
 func (h larkHost) SendGroupGuest(ctx context.Context, machine, session, turn, text string) error {
 	return h.s.SendGroupGuest(ctx, machine, session, turn, text)
+}
+
+func (h larkHost) HubConnected() bool { return devicelist.HubConnected(h.s.hub) }
+
+func (h larkHost) WaitHubConnected(ctx context.Context) error {
+	return devicelist.WaitHubConnected(ctx, h.s.hub)
+}
+
+func (h larkHost) AlertLarkUndelivered(ctx context.Context, chatID, threadID, messageID, space, code string) {
+	s, main := h.s, h.s.settings(ctx).Main
+	devicelist.AlertUndelivered(s.lang(ctx), main, chatID, threadID, messageID, space, code,
+		space != "" && s.trackPolicy(ctx, space).Redact, s.logf,
+		func(body string) error {
+			_, err := s.appendFeed(ctx, main, feedNotice, messageID, noticeBody{Text: body})
+			return err
+		},
+		func(title, body string) {
+			s.push(withCard(ctx, cardLarkUndelivered), Notification{Kind: NotifyPush, Subtitle: "Persona", SessionID: main, Title: title, Body: body})
+		})
 }

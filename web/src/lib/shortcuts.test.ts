@@ -3,21 +3,13 @@ import {
   activeBindings,
   ariaKeyshortcuts,
   bindingsOf,
-  clearBinding,
-  conflictOf,
   EMPTY_PREFS,
   getBindings,
   getConfigured,
   getShortcutPrefs,
-  isDefault,
-  replaceBinding,
-  resetAllBindings,
-  resetBinding,
   sanitizePrefs,
-  setBinding,
-  setShortcutEnabled,
-  setShortcutsOn,
   canonChord,
+  currentWindowKind,
   chordOfEvent,
   chordParts,
   dispatchKey,
@@ -28,7 +20,7 @@ import {
   holdShortcuts,
   isShortcutsHeld,
   jumpHint,
-  LOCAL_SHORTCUTS,
+  machineChord,
   matchShortcut,
   parseChord,
   passesToApp,
@@ -38,11 +30,25 @@ import {
   RESERVED,
   runShortcut,
   sanitizeOverrides,
+  shortcutDef,
   SHORTCUTS,
+  windowKindOf,
   type Bindings,
   type Dispatchable,
   type KeyEventLike,
 } from "./shortcuts";
+import {
+  clearBinding,
+  conflictOf,
+  isDefault,
+  LOCAL_SHORTCUTS,
+  replaceBinding,
+  resetAllBindings,
+  resetBinding,
+  setBinding,
+  setShortcutEnabled,
+  setShortcutsOn,
+} from "./shortcuts-edit";
 import { checkBinding, SHORTCUTS as CATALOG_SHORTCUTS } from "./shortcut-catalog";
 
 const key = (k: string, mods: Partial<Pick<KeyEventLike, "ctrlKey" | "metaKey" | "altKey" | "shiftKey">> = {}, extra: Partial<KeyEventLike> = {}): KeyEventLike => ({
@@ -163,8 +169,12 @@ describe("the registry", () => {
     const chords = new Set<string>();
     for (const s of CATALOG_SHORTCUTS) {
       expect(s.label).toMatch(/[一-鿿]/);
-      expect(parseChord(s.chord), s.id).not.toBeNull();
-      expect(canonChord(s.chord)).toBe(s.chord);
+      // no default only where the window decides it (the computers', in a browser tab: machineChord)
+      if (s.chord === "") expect(s.byWindow, s.id).toBe(true);
+      else {
+        expect(parseChord(s.chord), s.id).not.toBeNull();
+        expect(canonChord(s.chord)).toBe(s.chord);
+      }
       expect(["global", "session", "sidebar"]).toContain(s.scope);
       expect(ids.has(s.id)).toBe(false);
       ids.add(s.id);
@@ -192,7 +202,8 @@ describe("the registry", () => {
       "prev-row": "Mod+Alt+Up",
       "next-row": "Mod+Alt+Down",
       settings: "Mod+,",
-      machine: "Mod+1-9",
+      // the tests run as a browser tab, where ⌘/Ctrl+1–9 stay the browser's (#23189); an app window has Mod+1-9
+      machine: "",
       "prev-tab": "Mod+Alt+Left",
       "next-tab": "Mod+Alt+Right",
       help: "Mod+/",
@@ -233,6 +244,8 @@ describe("reserved chords", () => {
 
 describe("rebinding", () => {
   const defaults = bindingsOf({});
+  // the desktop app's and an installed window's: the computers on Mod+1-9
+  const app = bindingsOf({ machine: "Mod+1-9" });
   const pressed = (k: string, more: Partial<KeyEventLike> = {}, mod = true) => eventChord(mod ? ctrl(k, more) : key(k, more), "other");
 
   it("accepts a free chord and says it canonically", () => {
@@ -262,13 +275,22 @@ describe("rebinding", () => {
     expect(checkBinding("jump", null, defaults, "other")).toMatchObject({ ok: false, reason: "key" });
   });
   it("binds the digits command to the nine digits, whatever one it was pressed on", () => {
-    expect(checkBinding("machine", pressed("3", { altKey: true }), defaults, "other")).toEqual({ ok: true, chord: "Mod+Alt+1-9" });
-    expect(checkBinding("machine", pressed("k"), defaults, "other")).toMatchObject({ ok: false, reason: "digits" });
+    // by the command, not its default: in a browser tab it has none and still takes only the digits
+    expect(defaults.machine).toBe("");
+    for (const bindings of [defaults, app]) {
+      expect(checkBinding("machine", pressed("3", { altKey: true }), bindings, "other")).toEqual({ ok: true, chord: "Mod+Alt+1-9" });
+      expect(checkBinding("machine", pressed("k"), bindings, "other")).toMatchObject({ ok: false, reason: "digits" });
+    }
+    // the browser's ⌘/Ctrl+1–9 is not reserved: a user in a browser tab may still choose it
+    expect(checkBinding("machine", pressed("1"), defaults, "other")).toEqual({ ok: true, chord: "Mod+1-9" });
+    expect(checkBinding("machine", eventChord(cmd("1", {}, { code: "Digit1" }), "mac"), defaults, "mac")).toEqual({ ok: true, chord: "Mod+1-9" });
   });
   it("sees a digit chord taking one of another command's digits as a conflict", () => {
     const withDigit: Bindings = { ...defaults, jump: "Mod+Alt+4" };
     expect(checkBinding("machine", pressed("1", { altKey: true }), withDigit, "other")).toMatchObject({ ok: false, reason: "conflict", with: "jump" });
-    expect(checkBinding("jump", pressed("5"), defaults, "other")).toMatchObject({ reason: "conflict", with: "machine" });
+    expect(checkBinding("jump", pressed("5"), app, "other")).toMatchObject({ reason: "conflict", with: "machine" });
+    // a browser tab's digits are no command's until the user gives them one
+    expect(checkBinding("jump", pressed("5"), defaults, "other")).toEqual({ ok: true, chord: "Mod+5" });
   });
 });
 
@@ -281,6 +303,14 @@ describe("stored bindings", () => {
     expect(sanitizeOverrides("x")).toEqual({});
     expect(sanitizeOverrides(null)).toEqual({});
     expect(sanitizeOverrides({ jump: 3 })).toEqual({});
+  });
+  it("keeps the computers' stored chord as written, even one that is this window's default (#23189)", () => {
+    // a browser tab and an installed window of one browser share it, and their defaults differ
+    expect(sanitizeOverrides({ machine: "Mod+1-9" }, "other")).toEqual({ machine: "Mod+1-9" });
+    expect(sanitizeOverrides({ machine: "ctrl+alt+shift+1-9" }, "other")).toEqual({ machine: "Mod+Alt+Shift+1-9" });
+    expect(sanitizeOverrides({ machine: "" }, "other")).toEqual({ machine: "" });
+    // and it fires where the user put it
+    expect(matchShortcut(ctrl("4", {}, { code: "Digit4" }), bindingsOf({ machine: "Mod+1-9" }), "other")).toMatchObject({ def: { id: "machine" }, digit: 4 });
   });
   it("lets only one command keep a chord stored twice", () => {
     const out = sanitizeOverrides({ jump: "Mod+Shift+O", help: "Mod+Shift+O" }, "other");
@@ -416,13 +446,33 @@ describe("dispatching a key", () => {
     expect(e.prevented).toBe(false);
     expect(e.stopped).toBe(false);
   });
-  it("hands the digit to the machine command", () => {
+  it("hands the digit to the machine command (Mod+1–9: the desktop app, an installed window)", () => {
     const run = vi.fn();
     on("machine", run);
-    expect(dispatchKey(event(ctrl("3", {}, { code: "Digit3" }), page), { platform: "other" })).toBe(true);
+    const bindings = bindingsOf({ machine: "Mod+1-9" });
+    expect(dispatchKey(event(ctrl("3", {}, { code: "Digit3" }), page), { platform: "other", bindings })).toBe(true);
     expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ digit: 3 }));
-    expect(dispatchKey(event(ctrl("0", {}, { code: "Digit0" }), page), { platform: "other" })).toBe(false);
-    expect(dispatchKey(event(ctrl("3", { altKey: true }, { code: "Digit3" }), page), { platform: "other" })).toBe(false);
+    expect(dispatchKey(event(ctrl("0", {}, { code: "Digit0" }), page), { platform: "other", bindings })).toBe(false);
+    expect(dispatchKey(event(ctrl("3", { altKey: true }, { code: "Digit3" }), page), { platform: "other", bindings })).toBe(false);
+  });
+  it("leaves ⌘1–9 / Ctrl+1–9 to the browser's tab switching in a browser tab (#23189)", () => {
+    const run = vi.fn();
+    on("machine", run);
+    for (let n = 1; n <= 9; n++) {
+      const mac = event(cmd(String(n), {}, { code: `Digit${n}` }), page);
+      expect(dispatchKey(mac, { platform: "mac" })).toBe(false);
+      expect(mac.prevented || mac.stopped).toBe(false);
+      const other = event(ctrl(String(n), {}, { code: `Digit${n}` }), input);
+      expect(dispatchKey(other, { platform: "other" })).toBe(false);
+      expect(other.prevented || other.stopped).toBe(false);
+      // nor does the terminal hand it to the app
+      expect(passesToApp(ctrl(String(n), {}, { code: `Digit${n}` }), undefined, "other")).toBe(false);
+    }
+    expect(run).not.toHaveBeenCalled();
+    // a key the user gives it works as anywhere
+    const bindings = bindingsOf({ machine: "Mod+Alt+Shift+1-9" });
+    expect(dispatchKey(event(ctrl("2", { altKey: true, shiftKey: true }, { code: "Digit2" }), page), { platform: "other", bindings })).toBe(true);
+    expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ digit: 2 }));
   });
   it("focuses the waiting card on its default chord, Mod+Alt+Enter — free of the reserved and the other commands", () => {
     const run = vi.fn();
@@ -771,5 +821,98 @@ describe("opening the Terminal page", () => {
   it("does not take the chords of the system's own terminal and window keys as defaults", () => {
     const chords = new Set(SHORTCUTS.map((s) => s.chord));
     for (const taken of ["Mod+`", "Mod+Alt+T"]) expect(chords.has(taken)).toBe(false);
+  });
+});
+
+describe("the computers' default key follows the window (#23189)", () => {
+  it("tells a browser tab from a window without browser tabs", () => {
+    expect(windowKindOf(undefined)).toBe("tab");
+    expect(windowKindOf({ desktop: false, standalone: false })).toBe("tab");
+    expect(windowKindOf({ desktop: true })).toBe("app");
+    expect(windowKindOf({ standalone: true })).toBe("app");
+  });
+  it("gives the computers no key in a browser tab and Mod+1–9 in the desktop app or an installed window", () => {
+    expect(machineChord("tab")).toBe("");
+    expect(machineChord("app")).toBe("Mod+1-9");
+    // the tests run as a browser tab
+    expect(currentWindowKind()).toBe("tab");
+    expect(shortcutDef("machine")).toMatchObject({ chord: "", digits: true, byWindow: true });
+  });
+  it("never defaults to the Labs workspace tabs' Mod+Alt+1–9 or macOS's ⌘⇧3 / 4 / 5", () => {
+    for (const kind of ["tab", "app"] as const) {
+      const keys = expandChord(machineChord(kind));
+      for (let n = 1; n <= 9; n++) expect(keys.filter((k) => k === `Mod+Alt+${n}` || k === `Mod+Shift+${n}`), kind).toEqual([]);
+    }
+  });
+
+  describe("as each window loads the registry", () => {
+    // a fresh copy of the module for each window: the kind is read once, when it loads
+    const load = async (globals: Record<string, unknown>) => {
+      vi.resetModules();
+      for (const [name, value] of Object.entries(globals)) vi.stubGlobal(name, value);
+      return import("./shortcuts");
+    };
+    const standalone = (query: string) => ({ matches: query === "(display-mode: standalone)" });
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    });
+
+    const digitOne = async (m: Awaited<ReturnType<typeof load>>) => {
+      const run = vi.fn();
+      const off = m.registerShortcut("machine", run);
+      const e = event(cmd("1", {}, { code: "Digit1" }), page);
+      const taken = m.dispatchKey(e, { platform: "mac" });
+      off();
+      return { taken, prevented: e.prevented, run };
+    };
+
+    it("a browser tab: no default, ⌘1 is the browser's", async () => {
+      const m = await load({ window: {}, matchMedia: () => ({ matches: false }) });
+      expect(m.currentWindowKind()).toBe("tab");
+      expect(m.shortcutDef("machine")?.chord).toBe("");
+      expect(m.getBindings().machine).toBe("");
+      const { taken, prevented, run } = await digitOne(m);
+      expect([taken, prevented]).toEqual([false, false]);
+      expect(run).not.toHaveBeenCalled();
+    });
+    it("the desktop app: Mod+1–9, ⌘1 opens computer 1", async () => {
+      const m = await load({ window: { personaDesktop: {} } });
+      expect(m.currentWindowKind()).toBe("app");
+      expect(m.shortcutDef("machine")?.chord).toBe("Mod+1-9");
+      const { taken, prevented, run } = await digitOne(m);
+      expect([taken, prevented]).toEqual([true, true]);
+      expect(run).toHaveBeenCalledWith(expect.objectContaining({ digit: 1 }));
+    });
+    it("an installed window (display-mode: standalone): Mod+1–9", async () => {
+      const m = await load({ window: {}, matchMedia: standalone });
+      expect(m.currentWindowKind()).toBe("app");
+      expect(m.getBindings().machine).toBe("Mod+1-9");
+      expect((await digitOne(m)).taken).toBe(true);
+    });
+    it("a Home Screen web app on iOS (navigator.standalone): Mod+1–9", async () => {
+      const m = await load({ window: {}, navigator: { standalone: true, platform: "iPad", userAgent: "" } });
+      expect(m.currentWindowKind()).toBe("app");
+      expect(m.shortcutDef("machine")?.chord).toBe("Mod+1-9");
+    });
+    it("bindings a user stored apply unchanged in either window", async () => {
+      const stored = [
+        { overrides: { machine: "Mod+Alt+Shift+1-9" }, disabled: [], off: false },
+        { overrides: { machine: "Mod+1-9" }, disabled: [], off: false },
+        { overrides: { machine: "" }, disabled: [], off: false },
+        { overrides: {}, disabled: ["machine"], off: false },
+        { overrides: {}, disabled: [], off: true },
+      ];
+      const tab = await load({ window: {} });
+      const tabActive = stored.map((p) => tab.activeBindings(tab.sanitizePrefs(p, "other")).machine);
+      const inApp = await load({ window: {}, matchMedia: standalone });
+      const appActive = stored.map((p) => inApp.activeBindings(inApp.sanitizePrefs(p, "other")).machine);
+      expect(tabActive).toEqual(["Mod+Alt+Shift+1-9", "Mod+1-9", "", "", ""]);
+      expect(appActive).toEqual(["Mod+Alt+Shift+1-9", "Mod+1-9", "", "", ""]);
+      // the installed window keeps the tab's Mod+1-9 as stored, so saving there does not drop it for the tab
+      expect(inApp.sanitizePrefs(stored[1], "other").overrides).toEqual({ machine: "Mod+1-9" });
+      // as long as nothing is stored, each window has its own default
+      expect([tab.activeBindings(tab.sanitizePrefs(null, "other")).machine, inApp.activeBindings(inApp.sanitizePrefs(null, "other")).machine]).toEqual(["", "Mod+1-9"]);
+    });
   });
 });

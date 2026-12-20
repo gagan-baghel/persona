@@ -1,6 +1,7 @@
 package persona.core.domain
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -121,6 +122,26 @@ class MessageContextsTest {
         val similar = parseContexts("<persona-context kind=\"context\" title=\"插话记录\" url=\"\">x</persona-context>问").first
         assertEquals(1, similar.size)
         assertTrue(similar.none { it.isInterjectContext() })
+    }
+
+    @Test fun decodesEscapedBlockOuterContextTagsLikeWeb() {
+        // A block-outer guest question neutralized by the hub (GuestQuestionBody / ContextBody) keeps '&lt;'.
+        // Android must restore it in the outside text for copy/share/export, matching web unescapeContextBody.
+        // ContextBody escapes only the opening '<'; the '>' stays literal.
+        val escaped = "said &lt;persona-context title=\"x\">hi&lt;/persona-context> literally"
+        val (contexts, rest) = parseContexts(escaped)
+        assertEquals(emptyList<MessageContext>(), contexts)
+        assertFalse(rest.contains("&lt;"))
+        assertTrue(rest.contains("<persona-context"))
+        assertTrue(rest.contains("</persona-context"))
+        assertEquals("said <persona-context title=\"x\">hi</persona-context> literally", rest.zhAny())
+
+        // With a real folded block present, only the block is folded; the escaped outer tag is restored.
+        val mixed = "<persona-context kind=\"context\" title=\"Rules\">r</persona-context>\n" +
+            "outer &lt;/persona-context> text"
+        val (contexts2, rest2) = parseContexts(mixed)
+        assertEquals(1, contexts2.size)
+        assertEquals("outer </persona-context> text", rest2.zhAny())
     }
 
     @Test fun escapedAndHistoricalLiteralContextTagsInsideQuotesParseCleanly() {

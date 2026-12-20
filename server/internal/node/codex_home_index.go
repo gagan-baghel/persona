@@ -96,10 +96,10 @@ func (n *Node) codexHomeListBudget() time.Duration {
 	return n.codices.index.listBudget()
 }
 
+// Recheck the default home quickly (e.g. before first Codex use); back off
+// remembered non-default absent homes so vanished temporary directories do not
+// churn scan slots every second.
 func (n *Node) codexAbsentBackoff(home string, misses int) time.Duration {
-	// Recheck the default home quickly (e.g. before first Codex use); back off
-	// remembered non-default absent homes so vanished temporary directories do not
-	// churn scan slots every second.
 	return codexhome.AbsentBackoff(sameDir(home, n.codexHome()), misses)
 }
 
@@ -289,7 +289,7 @@ func (i *codexHomeIndex) rolloutSnapshotFailure(home string, refresh *rolloutRef
 		runStart = s.run.started
 	}
 	facts := codexhome.NewSnapshotFacts(
-		now, refresh.started, i.refreshGraceLocked(), i.scanBudgetLocked(),
+		now, refresh.started, i.refreshGraceLocked(), codexhome.Budget(i.scanWait, codexHomeScanWait),
 		s != nil, s != nil && s.ok, s != nil && s.absent, freshUntil,
 		failure.probe != nil, hasRun, runStart, hasRun && s.run == refresh.indexRun)
 	i.mu.Unlock()
@@ -354,10 +354,7 @@ func (i *codexHomeIndex) logUnavailable(home string, failure codexHomeFailure) {
 // codexHomeStalled reports whether home already has a scan or probe that overran its wait
 // budget and has not completed yet.
 func (n *Node) codexHomeStalled(home string) bool {
-	if n == nil || n.codices == nil || home == "" {
-		return false
-	}
-	return n.codices.index.stalled(home)
+	return n != nil && n.codices != nil && home != "" && n.codices.index.stalled(home)
 }
 
 // codexHomeKnownAbsent reports whether a fresh bounded scan already confirmed home does not exist.
@@ -374,10 +371,8 @@ func (n *Node) codexHomeKnownAbsent(home string) bool {
 
 // codexHomeOf returns the registered home for id, falling back to the node's default Codex home.
 func (n *Node) codexHomeOf(id string) string {
-	if src, ok := n.codexSource(id); ok && src.home != "" {
-		return src.home
-	}
-	return n.codexHome()
+	src, _ := n.codexSource(id)
+	return firstNonEmpty(src.home, n.codexHome())
 }
 
 // A live pane is decorated before the history rows, sometimes between host refreshes.
@@ -480,7 +475,7 @@ func (i *codexHomeIndex) scan(home string, deadline time.Time, fn func(*codexHom
 		i.homes[home] = s
 	}
 	now := time.Now()
-	scanWait := i.scanBudgetLocked()
+	scanWait := codexhome.Budget(i.scanWait, codexHomeScanWait)
 	if p := i.probes[home]; p != nil {
 		reason := codexHomeProbeRunning
 		if now.Sub(p.started) >= scanWait {
@@ -514,18 +509,10 @@ func (i *codexHomeIndex) scan(home string, deadline time.Time, fn func(*codexHom
 			run.ok = ok
 			run.absent = absent
 			i.mu.Lock()
-			if ok && freshFor > 0 {
-				if absent {
-					s.misses = prevMisses + 1
-				} else {
-					s.misses = 0
-				}
-				s.fresh = time.Now().Add(freshFor)
-			} else {
-				// Never cache failed scans as fresh: a transient error must recover on the next bounded scan.
-				s.fresh = time.Time{}
-				s.misses = 0
-			}
+			// The cache-transition rule lives in codexhome (W9-A5a).
+			completion := codexhome.ApplyScanResult(ok, absent, freshFor, prevMisses, time.Now())
+			s.fresh = completion.FreshUntil
+			s.misses = completion.Misses
 			s.ok = ok
 			s.absent = absent
 			if s.run == run {
@@ -538,7 +525,7 @@ func (i *codexHomeIndex) scan(home string, deadline time.Time, fn func(*codexHom
 	run := s.run
 	i.mu.Unlock()
 	if !localpath.WaitWithin(run.done, run.started, deadline, scanWait) {
-		return false, false, codexHomeFailure{reason: codexHomeWaitFailure(run, deadline, scanWait), scan: run}
+		return false, false, codexHomeFailure{reason: codexhome.WaitReason(run.started, deadline, scanWait), scan: run}
 	}
 	// The caller that started a cold scan can see its initial title within the same
 	// budget. This wait never changes the verified home result.
@@ -548,18 +535,10 @@ func (i *codexHomeIndex) scan(home string, deadline time.Time, fn func(*codexHom
 	return run.ok, run.absent, codexHomeFailure{reason: codexhome.CompletedReason(run.ok)}
 }
 
-func codexHomeWaitFailure(run *codexHomeRun, deadline time.Time, scanWait time.Duration) string {
-	return codexhome.WaitReason(run.started, deadline, scanWait)
-}
-
-func (i *codexHomeIndex) scanBudgetLocked() time.Duration {
-	return codexhome.Budget(i.scanWait, codexHomeScanWait)
-}
-
 func (i *codexHomeIndex) stalled(home string) bool {
 	i.mu.Lock()
 	defer i.mu.Unlock()
-	scanWait := i.scanBudgetLocked()
+	scanWait := codexhome.Budget(i.scanWait, codexHomeScanWait)
 	now := time.Now()
 	if s := i.homes[home]; s != nil && s.run != nil && codexhome.Overdue(s.run.started, now, scanWait) {
 		return true
@@ -580,12 +559,12 @@ func (i *codexHomeIndex) probe(home string, deadline time.Time, fn func() []stri
 
 func (i *codexHomeIndex) probeWithFailure(home string, deadline time.Time, fn func() []string) ([]string, codexHomeFailure) {
 	i.mu.Lock()
-	scanWait := i.scanBudgetLocked()
+	scanWait := codexhome.Budget(i.scanWait, codexHomeScanWait)
 	if s := i.homes[home]; s != nil && s.run != nil {
 		run := s.run
 		i.mu.Unlock()
 		if !localpath.WaitWithin(run.done, run.started, deadline, scanWait) {
-			return nil, codexHomeFailure{reason: codexHomeWaitFailure(run, deadline, scanWait), scan: run}
+			return nil, codexHomeFailure{reason: codexhome.WaitReason(run.started, deadline, scanWait), scan: run}
 		}
 		if !run.ok {
 			return nil, codexHomeFailure{reason: codexHomeError}
@@ -624,13 +603,9 @@ func (i *codexHomeIndex) probeWithFailure(home string, deadline time.Time, fn fu
 		i.mu.Unlock()
 	}()
 	if !localpath.WaitWithin(run.done, run.started, deadline, scanWait) {
-		return nil, codexHomeFailure{reason: codexHomeWaitFailure(run, deadline, scanWait), probe: run}
+		return nil, codexHomeFailure{reason: codexhome.WaitReason(run.started, deadline, scanWait), probe: run}
 	}
 	return out, codexHomeFailure{}
-}
-
-func waitCodexScan(done <-chan struct{}, started, deadline time.Time) bool {
-	return localpath.WaitWithin(done, started, deadline, codexHomeScanWait)
 }
 
 // A home which is slow to scan retains the identity and context the node last confirmed.

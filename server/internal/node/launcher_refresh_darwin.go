@@ -1,6 +1,10 @@
 package node
 
-import "golang.org/x/sys/unix"
+import (
+	"golang.org/x/sys/unix"
+
+	"github.com/nwverse/persona/server/internal/agentexec/termhost"
+)
 
 func managedLauncherProcessEnv(pid int) map[string]string {
 	const kernProcArgs2 = 49
@@ -8,7 +12,7 @@ func managedLauncherProcessEnv(pid int) map[string]string {
 	if err != nil {
 		return nil
 	}
-	env, ok := orcaDarwinProcessEnv(raw)
+	env, ok := termhost.OrcaDarwinProcessEnv(raw)
 	if !ok {
 		return nil
 	}

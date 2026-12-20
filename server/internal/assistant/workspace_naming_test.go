@@ -21,11 +21,7 @@ import (
 )
 
 func TestWorkspaceNamingSettingsWireRoundTrip(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	f := newFakeHub()
 	s := newServiceOn(t, f, database)
 	check := func(t *testing.T, s *Service, method, body string, saved, effective map[string]string) {
@@ -109,11 +105,7 @@ func TestWorkspaceNamingSampleUsesRepositoryDefaultAndDescribesOldNode(t *testin
 
 func namingHTTPFixture(t *testing.T) (*Service, *repositorystore.Store, *atomic.Int32) {
 	t.Helper()
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
+	database := managerDB(t)
 	f := newFakeHub()
 	f.sessions["box"] = nil
 	calls := new(atomic.Int32)
@@ -199,11 +191,7 @@ func TestWorkspaceNamingCrossTodoOperationConflictsBeforeNode(t *testing.T) {
 }
 
 func TestWorkspaceNamingSettingsPersistAndOldClientsKeepWorking(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	f := newFakeHub()
 	s := newServiceOn(t, f, database)
 	put := func(body string, owner bool) *httptest.ResponseRecorder {
@@ -238,11 +226,7 @@ func TestWorkspaceNamingSettingsPersistAndOldClientsKeepWorking(t *testing.T) {
 }
 
 func TestWorkspaceNamingAndDispatchPolicySettingsAreAtomic(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	f := newFakeHub()
 	s := newServiceOn(t, f, database)
 	put := func(body string, owner bool) *httptest.ResponseRecorder {
@@ -294,11 +278,7 @@ func TestWorkspaceNamingAndDispatchPolicySettingsAreAtomic(t *testing.T) {
 }
 
 func TestWorkspaceNamingHTTPOverridesAndStableOperationRetry(t *testing.T) {
-	database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer database.Close()
+	database := managerDB(t)
 	f := newFakeHub()
 	f.sessions["box"] = nil
 	calls := 0
@@ -345,11 +325,7 @@ func TestWorkspaceNamingHTTPOverridesAndStableOperationRetry(t *testing.T) {
 func TestWorkspaceNamingLegacyImportBeforeResolution(t *testing.T) {
 	for _, edit := range []string{"none", "links", "selected ref"} {
 		t.Run(edit, func(t *testing.T) {
-			database, err := db.Open(t.Context(), newMigratedDatabase(t, db.ManagerSet), db.ManagerSet)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(database.Close)
+			database := managerDB(t)
 			store := repositorystore.New(database)
 			const id = "todo_legacy_naming"
 			now := time.Now().UTC()

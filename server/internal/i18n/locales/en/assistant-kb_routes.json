@@ -3,6 +3,7 @@
   "disabled": "This assistant has turned off the knowledge base.",
   "read_only": "The knowledge base is read-only. Changes are unavailable.",
   "source_settings_forbidden": "Only the owner can change a project’s source settings.",
+  "refresh_forbidden": "Only the owner can ask for a project’s summary to be rewritten now.",
   "unknown_kind": "Unknown kind: search one of projects, chats, people, docs, meetings, events, recordings or topics.",
   "parent_self": "A project can’t sit under itself.",
   "parent_cycle": "That project is already under this one, so this one can’t go under it.",

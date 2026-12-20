@@ -146,6 +146,9 @@ type trJob struct {
 	noInterim bool
 	firstErr  error
 	behindAt  time.Time
+	prevWin   int     // live window with a matched caption tail, or -1
+	prevItem  *trItem // actual caption, since the service may reuse an ID
+	prevUsed  bool    // the last verbatim sentence covered this item
 
 	// replay
 	refs     []trRef

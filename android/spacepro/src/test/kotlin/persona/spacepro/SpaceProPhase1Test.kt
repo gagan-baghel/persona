@@ -94,7 +94,7 @@ class SpaceProPhase1Test {
     fun explicitRemoteScreenTargetWinsOverHydration() {
         val explicit = RemoteScreenTarget(machineId = "mac-a", machineName = "Pinned", viewOnly = false)
         val state = SpatialUiState(
-            machines = listOf(Machine(id = "mac-a", name = "Studio A")),
+            machines = listOf(Machine(id = "mac-a", name = "Studio A", online = true)),
             remoteScreenTargets = mapOf("mac-a" to explicit),
             remoteScreenCredentials = liveCredentials,
         )
@@ -106,16 +106,16 @@ class SpaceProPhase1Test {
         val beforeMachines = SpatialUiState(remoteScreenCredentials = liveCredentials)
         assertNull(beforeMachines.remoteScreenTargetFor("mac-a"))
 
-        val otherMachineOnly = beforeMachines.copy(machines = listOf(Machine(id = "mac-b", name = "Other")))
+        val otherMachineOnly = beforeMachines.copy(machines = listOf(Machine(id = "mac-b", name = "Other", online = true)))
         assertNull(otherMachineOnly.remoteScreenTargetFor("mac-a"))
 
-        val arrived = otherMachineOnly.copy(machines = otherMachineOnly.machines + Machine(id = "mac-a", name = "Studio A"))
+        val arrived = otherMachineOnly.copy(machines = otherMachineOnly.machines + Machine(id = "mac-a", name = "Studio A", online = true))
         assertEquals("mac-a", arrived.remoteScreenTargetFor("mac-a")?.machineId)
     }
 
     @Test
     fun remoteScreenTargetNeedsAConnection() {
-        val unpaired = SpatialUiState(machines = listOf(Machine(id = "mac-a")))
+        val unpaired = SpatialUiState(machines = listOf(Machine(id = "mac-a", online = true)))
         assertNull(unpaired.remoteScreenTargetFor("mac-a"))
     }
 
@@ -134,7 +134,7 @@ class SpaceProPhase1Test {
     @Test
     fun unboundRemoteScreenFallsBackToTheActiveMachine() {
         val state = SpatialUiState(
-            machines = listOf(Machine(id = "mac-a", name = "Studio A")),
+            machines = listOf(Machine(id = "mac-a", name = "Studio A", online = true)),
             remoteScreenCredentials = liveCredentials,
             activeRemoteScreenMachineId = "mac-a",
         )

@@ -81,6 +81,24 @@ func TestSessionWorkRateLimitMetadataJSON(t *testing.T) {
 	}
 }
 
+// SettledTurnAt is manager-only JSON inside the existing work jsonb: it round-trips
+// through marshal/unmarshal and is absent (zero) for rows written before it existed.
+func TestSessionWorkSettledTurnAtJSON(t *testing.T) {
+	turn := time.Date(2026, 12, 18, 3, 4, 5, 0, time.UTC)
+	encoded, err := json.Marshal(sessionWorkJSON{SettledTurnAt: turn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored sessionWorkJSON
+	if err := json.Unmarshal(encoded, &restored); err != nil || !restored.SettledTurnAt.Equal(turn) {
+		t.Fatalf("settled turn not restored: %+v err=%v", restored.SettledTurnAt, err)
+	}
+	var legacy sessionWorkJSON
+	if err := json.Unmarshal([]byte(`{"phase":"blocked"}`), &legacy); err != nil || !legacy.SettledTurnAt.IsZero() {
+		t.Fatalf("legacy row should have no settled turn: %+v err=%v", legacy.SettledTurnAt, err)
+	}
+}
+
 func TestSessionWorkRestoresOldModelRetry(t *testing.T) {
 	d, ctx := open(t), context.Background()
 	_, _ = d.pool.Exec(ctx, `TRUNCATE session_work, session_work_events`)

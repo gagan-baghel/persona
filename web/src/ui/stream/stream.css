@@ -6,7 +6,7 @@
 /* ::marker animates color only; the end is the marker's own color. */
 @keyframes stream-marker-in { from { color: transparent; } }
 /* The running status bar breathes once per change in its words or token count. "Done" scales into place,
-   leaving opacity to the row's fade (views/chat/RunningStatusBar.tsx). */
+   leaving opacity to the row's fade (views/shell/chat/RunningStatusBar.tsx). */
 .status-breath { animation: status-breath 1.5s steps(18, end) 1; }
 @keyframes status-breath { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }
 @keyframes status-breath-again { 0%, 100% { opacity: 1; } 50% { opacity: .45; } }

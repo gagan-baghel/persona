@@ -54,9 +54,9 @@ func (rh *RuntimeHost) orcaBridgeInstance() string {
 	if rh == nil {
 		return ""
 	}
-	rh.orca.mu.Lock()
-	defer rh.orca.mu.Unlock()
-	return rh.orca.instance
+	rh.orca().mu.Lock()
+	defer rh.orca().mu.Unlock()
+	return rh.orca().instance
 }
 
 // setOrcaBridge runs the bridge (on) or stops it (off). Called whenever a hub connection says which engine the
@@ -66,7 +66,7 @@ func (rh *RuntimeHost) setOrcaBridge(on bool) {
 		rh.stopOrcaBridge("the engine is not Orca any more")
 		return
 	}
-	b := &rh.orca
+	b := rh.orca()
 	b.lifecycleMu.Lock()
 	defer b.lifecycleMu.Unlock()
 	b.mu.Lock()
@@ -74,34 +74,15 @@ func (rh *RuntimeHost) setOrcaBridge(on bool) {
 	if b.cancel != nil {
 		return
 	}
-	base := rh.ctx
-	if base == nil {
-		base = context.Background()
-	}
-	ctx, cancel := context.WithCancel(base)
+	ctx, cancel := rh.bridgeContext()
 	done := make(chan struct{})
 	b.cancel, b.done = cancel, done
 	go rh.orcaBridgeLoop(ctx, done)
 }
 
 func (rh *RuntimeHost) stopOrcaBridge(reason string) {
-	b := &rh.orca
-	b.lifecycleMu.Lock()
-	defer b.lifecycleMu.Unlock()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.cancel == nil {
-		return
-	}
-	b.cancel()
-	b.cancel = nil
-	done := b.done
-	b.mu.Unlock()
-	<-done
-	b.mu.Lock()
-	if reason != "" {
-		rh.logger.Printf("orca bridge: stopped (%s)", reason)
-	}
+	b := rh.orca()
+	rh.stopEngineBridge("orca", &b.lifecycleMu, &b.mu, &b.cancel, &b.done, reason)
 }
 
 // orcaBridgeLoop runs the bridge until ctx ends, again after its connection ends.
@@ -127,22 +108,22 @@ func (rh *RuntimeHost) runOrcaBridge(ctx context.Context, c *orcahost.Runtime) e
 	defer cancel()
 	hostEnd, bridgeEnd := net.Pipe()
 	go func() {
-		rh.serveConn(ctx, hostEnd, "")
+		rh.serveConn(ctx, hostEnd, "", "")
 		cancel()
 	}()
 	instance := newUUID()
 	local := orcaBridgeLocal{loadOrcaBook(orcaBookPath()), rh}
 	defer rh.setOrcaBotHomes(nil) // the bridge's connection ended: nothing folds until it reads the bots again
 	defer rh.setOrcaChats(nil)    // and no worker folds under a chat until it lists them again
-	rh.orca.mu.Lock()
-	rh.orca.instance = instance
-	rh.orca.mu.Unlock()
+	rh.orca().mu.Lock()
+	rh.orca().instance = instance
+	rh.orca().mu.Unlock()
 	defer func() {
-		rh.orca.mu.Lock()
-		if rh.orca.instance == instance {
-			rh.orca.instance = ""
+		rh.orca().mu.Lock()
+		if rh.orca().instance == instance {
+			rh.orca().instance = ""
 		}
-		rh.orca.mu.Unlock()
+		rh.orca().mu.Unlock()
 	}()
 	bridge := orcahost.NewBridge(c, bridgeEnd, local, rh.logger.Printf)
 	return bridge.Run(ctx, rh.version, instance, orcaBridgePoll, orcaTabsPoll, orcaBotsPoll)

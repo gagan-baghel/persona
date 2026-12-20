@@ -20,7 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/acceptloop"
 	"github.com/nwverse/persona/server/internal/clitext"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/node"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/osproc"
@@ -392,8 +392,8 @@ func runNetExpose(ctx context.Context, env netEnv, args []string) int {
 		printNetError(env.stderr, env.prog, err)
 		return 1
 	}
-	path := node.NetExposePath(dir)
-	ports, err := node.LoadNetExpose(path)
+	path := netdiag.NetExposePath(dir)
+	ports, err := netdiag.LoadNetExpose(path)
 	if err != nil {
 		printNetError(env.stderr, env.prog, err)
 		return 1
@@ -406,12 +406,12 @@ func runNetExpose(ctx context.Context, env netEnv, args []string) int {
 	if len(removes) > 0 {
 		next = slices.DeleteFunc(next, func(p int) bool { return slices.Contains(removes, p) })
 	}
-	next, err = node.NormalizeNetPorts(next)
+	next, err = netdiag.NormalizeNetPorts(next)
 	if err != nil {
 		printNetError(env.stderr, env.prog, err)
 		return 1
 	}
-	if err := node.SaveNetExpose(path, next); err != nil {
+	if err := netdiag.SaveNetExpose(path, next); err != nil {
 		printNetError(env.stderr, env.prog, err)
 		return 1
 	}

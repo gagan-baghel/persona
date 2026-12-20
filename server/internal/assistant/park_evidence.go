@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
+	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -206,7 +207,7 @@ func readParkEvidence(input *ParkEvidence, waitingOn, until string, now time.Tim
 	}
 	if e.PREvent != "" && (!(e.Kind == parkExternalEvent && externalPREvent(e.PREvent) ||
 		e.Kind == "merge_review" && (e.PREvent == prEventMerged || e.PREvent == prEventTerminalOrReview && schedule.BareMergeRequestURL(e.URL))) ||
-		githubParkPRURL(e.URL) == "" && !schedule.BareMergeRequestURL(e.URL) && (!otherReviewLink(e.URL) || e.PREvent == prEventTerminalOrReview)) {
+		githubParkPRURL(e.URL) == "" && !schedule.BareMergeRequestURL(e.URL) && (!repository.OtherReviewLink(e.URL) || e.PREvent == prEventTerminalOrReview)) {
 		missing = append(missing, "evidence.pr_event (PR/MR URL: merged or terminal states; terminal_or_review requires GitHub, otherwise use watch)")
 	}
 	if d := e.Deploy; d != nil {

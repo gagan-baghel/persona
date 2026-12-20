@@ -43,7 +43,7 @@ func TestPageSlotSchema(t *testing.T) {
 }
 
 func TestPageSlotDeclarations(t *testing.T) {
-	page := &db.AssistantPageRow{View: json.RawMessage(`{"sections":[{"items":[
+	page := &db.AssistantPageRow{OwnerKind: db.AssistantPageOwnerMain, View: json.RawMessage(`{"sections":[{"items":[
 		{"key":"count","type":"metric","value":"1","label":"Count"},
 		{"key":"click","type":"text","text":"Click","action":{"id":"click"}},
 		{"key":"url","type":"text","text":"https://example.com"},
@@ -74,7 +74,7 @@ func (h slotHost) PageRoutineOf(context.Context, string, string) (string, string
 }
 
 func (h slotHost) PageRoutineGrant(context.Context, string, string, string, string, string, string, bool) (*db.AssistantPageRow, string, string, string, error) {
-	return nil, "server", "slot-run", "run-1", nil
+	return &db.AssistantPageRow{ID: h.id, OwnerKind: db.AssistantPageOwnerMain}, "server", "slot-run", "run-1", nil
 }
 
 type refreshSlotHost struct {

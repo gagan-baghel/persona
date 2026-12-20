@@ -132,4 +132,14 @@ func TestCheckPassesBodiesThrough(t *testing.T) {
 			}
 		})
 	}
+	chunked := httptest.NewRequest(http.MethodPost, "/api/v1/inbox/x/handoff", io.NopCloser(strings.NewReader(`{"text":"hi"}`)))
+	chunked.ContentLength = -1
+	cw := httptest.NewRecorder()
+	if withImages, ok := Check(cw, chunked, limit); !ok || withImages || chunked.ContentLength != 13 {
+		t.Fatalf("chunked body: images=%v ok=%v len=%d, want false true 13", withImages, ok, chunked.ContentLength)
+	}
+	empty := httptest.NewRequest(http.MethodPost, "/api/v1/inbox/x/handoff", http.NoBody)
+	if withImages, ok := Check(httptest.NewRecorder(), empty, limit); !ok || withImages {
+		t.Fatalf("empty body: images=%v ok=%v, want false true", withImages, ok)
+	}
 }

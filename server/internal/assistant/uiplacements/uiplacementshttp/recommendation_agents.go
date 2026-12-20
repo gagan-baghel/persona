@@ -25,6 +25,7 @@ func globalAgentBuckets() []assistantwire.UIPlacementBucket {
 			Scope: "global", RegionID: "core/agents.row-menu",
 			Entries: []assistantwire.UIPlacementEntry{
 				hostedPlacement("core/agents.row-seen", more, "web", "android", "harmony", "ios"),
+				web("core/agents.row-promote-unread", hidden),
 				hostedPlacement("core/agents.row-attach", more, "web", "android", "ios"),
 				web("core/agents.row-open-spatial", more),
 				web("core/agents.row-open-split", more),

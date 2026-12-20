@@ -14,7 +14,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"golang.org/x/net/http/httpguts"
@@ -23,19 +26,20 @@ import (
 // ---- the app's API ----
 
 type LauncherInput struct {
-	Kind                   string   `json:"kind"`
-	Agent                  string   `json:"agent"`
-	API                    string   `json:"api"`
-	Name                   string   `json:"name"`
-	BaseURL                string   `json:"base_url"`
-	Model                  string   `json:"model"`
-	SmallModel             string   `json:"small_model"`
-	SubagentModel          string   `json:"subagent_model"`
-	CustomModel            string   `json:"custom_model"`
-	CustomModelName        string   `json:"custom_model_name"`
-	CustomModelDescription string   `json:"custom_model_description"`
-	Args                   []string `json:"args"`
-	APIKey                 *string  `json:"api_key"` // nil or "" on an update keeps the key
+	Kind                   string                  `json:"kind"`
+	Agent                  string                  `json:"agent"`
+	API                    string                  `json:"api"`
+	Name                   string                  `json:"name"`
+	Fallbacks              *[]proto.FallbackTarget `json:"fallbacks"`
+	BaseURL                string                  `json:"base_url"`
+	Model                  string                  `json:"model"`
+	SmallModel             string                  `json:"small_model"`
+	SubagentModel          string                  `json:"subagent_model"`
+	CustomModel            string                  `json:"custom_model"`
+	CustomModelName        string                  `json:"custom_model_name"`
+	CustomModelDescription string                  `json:"custom_model_description"`
+	Args                   []string                `json:"args"`
+	APIKey                 *string                 `json:"api_key"` // nil or "" on an update keeps the key
 	// APIKeyReference is a reference to a provider extension's secret in place of the key (launcher_secrets.go); nil
 	// or "" keeps the key, and a key given later replaces it.
 	APIKeyReference *string `json:"api_key_reference"`
@@ -328,6 +332,26 @@ func (in LauncherInput) Check() error {
 	if proto.IsExternalLauncher(in.Name) {
 		return i18n.Err("external-adapter.purpose_unsupported")
 	}
+	if in.Kind == proto.KindFallback {
+		if !managedLauncherName.MatchString(in.Name) || slices.Contains(ReservedLauncherNames, in.Name) {
+			return i18n.Err("assistant-models_launchers.err_name")
+		}
+		if in.DisplayName != nil {
+			if d := strings.TrimSpace(*in.DisplayName); utf8.RuneCountInString(d) > maxDisplayName || strings.IndexFunc(d, unicode.IsControl) >= 0 {
+				return i18n.Err("assistant-models_launchers.err_display_name")
+			}
+		}
+		if in.hasNonFallbackFields() {
+			return fallback.ErrUnsupportedFields
+		}
+		if in.Fallbacks != nil {
+			return fallback.ValidateTargets(in.Name, *in.Fallbacks)
+		}
+		return nil
+	}
+	if in.Fallbacks != nil && len(*in.Fallbacks) > 0 {
+		return fallback.ErrUnsupportedFields
+	}
 	if in.Kind != "" && in.Kind != "api" && in.Kind != "launcher" {
 		return i18n.Err("assistant-models_launchers.err_kind")
 	}
@@ -470,6 +494,12 @@ func (c *Component) SaveLauncher(ctx context.Context, in LauncherInput, old *Sto
 		if old.API == "chat" && in.API != "chat" {
 			return StoredLauncher{}, errChatProtocolChange
 		}
+		if (old.Kind == proto.KindFallback) != (in.Kind == proto.KindFallback) {
+			return StoredLauncher{}, fallback.ErrKindChange
+		}
+	}
+	if in.Kind == proto.KindFallback {
+		return c.saveFallbackLauncherLocked(ctx, in, old, list)
 	}
 	if in.Kind == "api" || in.API == "chat" {
 		var proxy, noProxy string
@@ -699,3 +729,131 @@ func (c *Component) storeManagedWithKeys(ctx context.Context, list []StoredLaunc
 
 // keyGiven: a key or reference that is there (nil and blank are not).
 func keyGiven(v *string) bool { return v != nil && strings.TrimSpace(*v) != "" }
+
+func (in LauncherInput) hasNonFallbackFields() bool {
+	return in.Agent != "" || in.API != "" || strings.TrimSpace(in.BaseURL) != "" || strings.TrimSpace(in.Model) != "" ||
+		in.SmallModel != "" || in.SubagentModel != "" || in.CustomModel != "" || in.CustomModelName != "" ||
+		in.CustomModelDescription != "" || len(in.Args) > 0 || keyGiven(in.APIKey) || keyGiven(in.APIKeyReference) ||
+		in.Auth != "" || in.Preset != "" || in.DefaultPermissionMode != nil || in.Models != nil ||
+		in.OpusModel != nil || in.SonnetModel != nil || in.HaikuModel != nil || in.FableModel != nil ||
+		in.SubagentForce != nil || in.Headers != nil || in.Env != nil || in.Proxy != nil || in.NoProxy != nil ||
+		in.TimeoutMS != nil || in.CompactWindow != nil || in.MaxContext != nil ||
+		in.DisableOneMillionSuffix != nil || in.Effort != nil ||
+		(in.ViaMachine != nil && strings.TrimSpace(*in.ViaMachine) != "") || in.Share != nil ||
+		in.ScopeMachines != nil || in.Delivery != nil || in.OwnService != nil ||
+		len(in.MachineKeys) > 0 || len(in.MachineKeyReferences) > 0
+}
+
+func (c *Component) saveFallbackLauncherLocked(ctx context.Context, in LauncherInput, old *StoredLauncher, list []StoredLauncher) (StoredLauncher, error) {
+	now := time.Now().UTC()
+	l := StoredLauncher{Created: now, Updated: now}
+	if old != nil {
+		l = *old
+		l.Updated = now
+	}
+	l.Name, l.Kind = in.Name, proto.KindFallback
+	if in.DisplayName != nil {
+		l.DisplayName = strings.TrimSpace(*in.DisplayName)
+	}
+	if in.Fallbacks != nil {
+		l.Fallbacks = fallback.NormalizeTargets(*in.Fallbacks)
+	}
+	if err := fallback.ValidateTargets(l.Name, l.Fallbacks); err != nil {
+		return StoredLauncher{}, err
+	}
+	candidate := slices.Clone(list)
+	if i := slices.IndexFunc(candidate, func(x StoredLauncher) bool { return x.Name == l.Name }); i >= 0 {
+		candidate[i] = l
+	} else {
+		candidate = append(candidate, l)
+	}
+	managedCand := managedLaunchersOf(candidate)
+	if err := fallback.ValidateGraph(managedCand); err != nil {
+		return StoredLauncher{}, err
+	}
+	candCtx := WithManagedSnapshot(ctx, candidate)
+	candProviders := c.ModelProviders(candCtx)
+	for _, t := range l.Fallbacks {
+		if strings.HasPrefix(t.Provider, "legacy.") {
+			if c.legacyModelConfig(candCtx, t.Provider).BaseURL == "" {
+				return StoredLauncher{}, fallback.InvalidTarget()
+			}
+			continue
+		}
+		ln, ok := strings.CutPrefix(t.Provider, "launcher.")
+		if !ok || ln == "" {
+			return StoredLauncher{}, fallback.InvalidTarget()
+		}
+		if !slices.ContainsFunc(candidate, func(x StoredLauncher) bool { return x.Name == ln }) &&
+			!slices.ContainsFunc(candProviders, func(p ModelProvider) bool { return p.ID == t.Provider }) {
+			return StoredLauncher{}, fallback.InvalidTarget()
+		}
+	}
+	if old != nil {
+		if err := c.checkFallbackEditImpactLocked(candCtx, l.Name, candidate, managedCand, candProviders); err != nil {
+			return StoredLauncher{}, err
+		}
+	}
+	if err := c.storeManagedLaunchers(ctx, candidate); err != nil {
+		return l, err
+	}
+	return l, nil
+}
+
+func (c *Component) checkFallbackEditImpactLocked(candCtx context.Context, name string, candidate []StoredLauncher, managedCand []proto.ManagedLauncher, candProviders []ModelProvider) error {
+	affected := fallback.TransitiveDependents(managedCand, name)
+	checked := map[string]bool{}
+	var roomHere []assistantwire.ConfiguredLauncher
+	roomLoaded := false
+	checkPurpose := func(id string) error {
+		if checked[id] {
+			return nil
+		}
+		checked[id] = true
+		eff, err := c.ResolveModel(candCtx, id)
+		if err != nil {
+			return err
+		}
+		if !affected[eff.Provider] {
+			return nil
+		}
+		p, err := c.ModelPurposeDef(candCtx, id)
+		if err != nil {
+			return err
+		}
+		var rh []assistantwire.ConfiguredLauncher
+		if p.ID == kb.PurposeMeetingRoom {
+			if !roomLoaded {
+				roomHere = c.roomLaunchers(candCtx, p.MachineID, "", false)
+				roomLoaded = true
+			}
+			rh = roomHere
+		}
+		if !slices.Contains(c.purposeProviderIDs(p, candProviders, candidate, rh), eff.Provider) {
+			return fallback.InvalidEdit(i18n.Err("assistant-models.err_provider_unsupported"))
+		}
+		if id == "inbox.triage" || TriageOperation(id) {
+			if err := c.requireUsableTriage(candCtx, eff); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	ids := slices.Clone(ModelConfigIDs)
+	for _, x := range c.ModelExtensions(candCtx) {
+		ids = append(ids, assistantwire.ExtensionPurposePrefix+x.StorageKey())
+	}
+	for _, id := range ids {
+		if err := checkPurpose(id); err != nil {
+			return err
+		}
+	}
+	for _, mp := range ModelPurposes {
+		if OwnModelRecord(mp.ID) {
+			if err := checkPurpose(mp.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

@@ -2,8 +2,6 @@ package hub
 
 import (
 	"context"
-	"crypto/aes"
-	"crypto/cipher"
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
@@ -11,7 +9,6 @@ import (
 	"crypto/subtle"
 	"encoding/base32"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,8 +25,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/previeworigin"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/streams"
 )
@@ -66,8 +63,11 @@ const (
 	// only when preview.domain is configured.
 	featurePreviewOrigin = "preview_origin"
 
-	previewAuthPath       = "/__persona_preview_auth"
-	previewCookieName     = "__Host-persona_preview"
+	// The wire path and cookie name are owned by the pure previeworigin rules package; these
+	// aliases keep the root handlers and white-box tests on the single canonical value.
+	previewAuthPath   = previeworigin.AuthPath
+	previewCookieName = previeworigin.CookieName
+
 	previewCodeTTL        = 30 * time.Second
 	previewSessionTTL     = 12 * time.Hour
 	previewCodeLimit      = 512
@@ -226,11 +226,6 @@ func (h *Hub) previewLabel(machineID string, port int) (string, error) {
 	return "p-" + encoded, nil
 }
 
-func previewMasterHash(token string) string {
-	sum := sha256.Sum256([]byte("persona-preview-master:" + token))
-	return hex.EncodeToString(sum[:16])
-}
-
 func (h *Hub) previewEffectivePort() int {
 	if h.cfg == nil {
 		return 443
@@ -297,39 +292,6 @@ func (h *Hub) previewFrameAncestors(extraOrigin string) []string {
 		add(extraOrigin, false)
 	}
 	return out
-}
-
-func previewCSPFrameAncestors(ancestors []string) string {
-	if len(ancestors) == 0 {
-		return "frame-ancestors 'none'"
-	}
-	return "frame-ancestors " + strings.Join(ancestors, " ")
-}
-
-// cleanPreviewPath validates a requested target path for preview/grant.
-// It preserves query strings and fragments while preventing open redirects, loops, and /api/ targets.
-func cleanPreviewPath(raw string) (string, error) {
-	if raw == "" {
-		return "/", nil
-	}
-	if strings.ContainsAny(raw, "\r\n\x00\\") {
-		return "", errors.New("path contains invalid characters")
-	}
-	if !strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "//") {
-		return "", errors.New("path must start with a single '/'")
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil {
-		return "", errors.New("path must be a relative path on the preview origin")
-	}
-	clean := path.Clean("/" + u.Path)
-	if clean == previewAuthPath || strings.HasPrefix(clean, previewAuthPath+"/") {
-		return "", errors.New("path cannot target the preview auth endpoint")
-	}
-	if clean == "/api" || strings.HasPrefix(clean, "/api/") {
-		return "", errors.New("path cannot target /api/")
-	}
-	return raw, nil
 }
 
 // grantAncestorOrigin returns the canonical Origin header of a preview/grant request only when it
@@ -414,51 +376,17 @@ func (h *Hub) sealPreviewSession(sess previewSession) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	block, err := aes.NewCipher(sessionKey)
-	if err != nil {
-		return "", err
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, gcm.NonceSize())
-	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
-		return "", err
-	}
-	aad := []byte("persona-preview-v1:" + sess.Label)
-	sealed := gcm.Seal(nonce, nonce, plain, aad)
-	return "v1." + base64.RawURLEncoding.EncodeToString(sealed), nil
+	return previeworigin.SealToken(sessionKey, sess.Label, plain)
 }
 
 // openPreviewSession verifies, decrypts, and validates a sealed session cookie for reqLabel.
 func (h *Hub) openPreviewSession(cookieVal, reqLabel string) (previewSession, bool) {
-	encoded, ok := strings.CutPrefix(cookieVal, "v1.")
-	if !ok || encoded == "" || len(encoded) > 4096 || reqLabel == "" {
-		return previewSession{}, false
-	}
 	_, sessionKey, err := h.previewKeys()
 	if err != nil {
 		return previewSession{}, false
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil {
-		return previewSession{}, false
-	}
-	block, err := aes.NewCipher(sessionKey)
-	if err != nil {
-		return previewSession{}, false
-	}
-	gcm, err := cipher.NewGCM(block)
-	if err != nil {
-		return previewSession{}, false
-	}
-	if len(raw) < gcm.NonceSize()+gcm.Overhead() {
-		return previewSession{}, false
-	}
-	aad := []byte("persona-preview-v1:" + reqLabel)
-	plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], aad)
-	if err != nil {
+	plain, ok := previeworigin.OpenToken(sessionKey, reqLabel, cookieVal)
+	if !ok {
 		return previewSession{}, false
 	}
 	var sess previewSession
@@ -496,7 +424,7 @@ func (h *Hub) previewDeviceValid(ctx context.Context, deviceID, masterHash strin
 		if masterHash == "" || h.cfg == nil || h.cfg.Token == "" {
 			return false, nil
 		}
-		want := previewMasterHash(h.cfg.Token)
+		want := previeworigin.MasterHash(h.cfg.Token)
 		return subtle.ConstantTimeCompare([]byte(masterHash), []byte(want)) == 1, nil
 	}
 	if h.isDeviceRevoked(deviceID) {
@@ -573,7 +501,7 @@ func (h *Hub) previewGrant(w http.ResponseWriter, r *http.Request, m *Machine) {
 		writeErr(w, http.StatusBadRequest, errors.New("bad port"))
 		return
 	}
-	targetPath, err := cleanPreviewPath(body.Path)
+	targetPath, err := previeworigin.CleanPath(body.Path)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err)
 		return
@@ -594,7 +522,7 @@ func (h *Hub) previewGrant(w http.ResponseWriter, r *http.Request, m *Machine) {
 	origin := h.previewOriginForLabel(label)
 	masterHash := ""
 	if p.ID == "" {
-		masterHash = previewMasterHash(h.cfg.Token)
+		masterHash = previeworigin.MasterHash(h.cfg.Token)
 	}
 	expiresAt := h.previewNow().Add(previewCodeTTL)
 	code, err := h.putPreviewCode(previewCode{
@@ -650,7 +578,7 @@ func (h *Hub) servePreviewHost(w http.ResponseWriter, r *http.Request, domain st
 	if h.cfg.Security.PrivateNetworkOnly && h.sourceOf(r) == sourcePublic {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Security-Policy", previewCSPFrameAncestors(h.previewFrameAncestors("")))
+		w.Header().Set("Content-Security-Policy", previeworigin.CSPFrameAncestors(h.previewFrameAncestors("")))
 		writeErrCode(w, http.StatusForbidden, codePrivateNetworkOnly, errors.New("private network only"))
 		return
 	}
@@ -689,7 +617,7 @@ func (h *Hub) servePreviewHost(w http.ResponseWriter, r *http.Request, domain st
 func (h *Hub) writePreviewPlainRefusal(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", previewCSPFrameAncestors(h.previewFrameAncestors("")))
+	w.Header().Set("Content-Security-Policy", previeworigin.CSPFrameAncestors(h.previewFrameAncestors("")))
 	writeErrCode(w, http.StatusForbidden, "tls_required", errors.New("TLS is required"))
 }
 
@@ -697,7 +625,7 @@ func (h *Hub) writePreviewNotFound(w http.ResponseWriter, extraAncestor string) 
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", previewCSPFrameAncestors(h.previewFrameAncestors(extraAncestor)))
+	w.Header().Set("Content-Security-Policy", previeworigin.CSPFrameAncestors(h.previewFrameAncestors(extraAncestor)))
 	writeErrCode(w, http.StatusNotFound, "not_found", errors.New("not found"))
 }
 
@@ -719,7 +647,7 @@ func (h *Hub) servePreviewAuth(w http.ResponseWriter, r *http.Request, label str
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	if r.Method != http.MethodGet {
-		w.Header().Set("Content-Security-Policy", previewCSPFrameAncestors(h.previewFrameAncestors("")))
+		w.Header().Set("Content-Security-Policy", previeworigin.CSPFrameAncestors(h.previewFrameAncestors("")))
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -767,7 +695,7 @@ func (h *Hub) servePreviewAuth(w http.ResponseWriter, r *http.Request, label str
 		h.writePreviewUnreachable(w, r, http.StatusInternalServerError, "bad_gateway", entry.ancestor)
 		return
 	}
-	w.Header().Set("Content-Security-Policy", previewCSPFrameAncestors(h.previewFrameAncestors(entry.ancestor)))
+	w.Header().Set("Content-Security-Policy", previeworigin.CSPFrameAncestors(h.previewFrameAncestors(entry.ancestor)))
 	setPreviewSessionCookie(w, sealed, int(previewSessionTTL.Seconds()))
 	w.Header().Set("Location", entry.path)
 	w.WriteHeader(http.StatusFound)
@@ -810,7 +738,7 @@ func (h *Hub) servePreviewProxy(w http.ResponseWriter, r *http.Request, label st
 		return
 	}
 
-	wsUpgrade := isWebSocketUpgrade(r)
+	wsUpgrade := previeworigin.IsWebSocketUpgrade(r)
 	if wsUpgrade {
 		if orig := r.Header.Get("Origin"); orig != "" && !h.isSamePreviewOrigin(orig, label, r.Host) {
 			w.Header().Set("Cache-Control", "no-store")
@@ -841,7 +769,7 @@ func (h *Hub) servePreviewProxy(w http.ResponseWriter, r *http.Request, label st
 
 	target := "localhost:" + strconv.Itoa(sess.Port)
 	ancestors := h.previewFrameAncestors(sess.Ancestor)
-	frameAncestorsHeader := previewCSPFrameAncestors(ancestors)
+	frameAncestorsHeader := previeworigin.CSPFrameAncestors(ancestors)
 
 	tr := &http.Transport{
 		Proxy:              nil,
@@ -859,7 +787,7 @@ func (h *Hub) servePreviewProxy(w http.ResponseWriter, r *http.Request, label st
 			pr.Out.URL.Scheme = "http"
 			pr.Out.URL.Host = target
 			pr.Out.Host = target
-			stripPreviewOutboundCredentials(pr.Out.Header)
+			previeworigin.StripOutboundCredentials(pr.Out.Header)
 			if wsUpgrade {
 				pr.Out.Header.Set("Origin", "http://"+target)
 			}
@@ -867,7 +795,7 @@ func (h *Hub) servePreviewProxy(w http.ResponseWriter, r *http.Request, label st
 		Transport:     tr,
 		FlushInterval: -1,
 		ModifyResponse: func(res *http.Response) error {
-			applyPreviewResponseHeaders(res.Header, frameAncestorsHeader)
+			previeworigin.ApplyResponseHeaders(res.Header, frameAncestorsHeader)
 			return nil
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, err error) {
@@ -961,20 +889,6 @@ func (c *previewStreamConn) Close() error {
 	return err
 }
 
-func isWebSocketUpgrade(r *http.Request) bool {
-	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
-		return false
-	}
-	for _, v := range r.Header.Values("Connection") {
-		for _, tok := range strings.Split(v, ",") {
-			if strings.EqualFold(strings.TrimSpace(tok), "upgrade") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func (h *Hub) isSamePreviewOrigin(orig, label, reqHost string) bool {
 	got := canonicalPreviewOrigin(orig, false)
 	if got == "" || !strings.HasPrefix(got, "https://") {
@@ -989,122 +903,16 @@ func (h *Hub) isSamePreviewOrigin(orig, label, reqHost string) bool {
 	return false
 }
 
-// previewStrippedCookies are Persona cookies (lowercased) that must never reach a proxied dev server.
-var previewStrippedCookies = func() map[string]bool {
-	out := map[string]bool{
-		strings.ToLower(previewCookieName):  true,
-		strings.ToLower(webShellHostCookie): true,
-		strings.ToLower(webShellCookie):     true,
-	}
-	for _, secure := range []bool{false, true} {
-		for _, name := range compat.AdminCookieNames(secure) {
-			out[strings.ToLower(name)] = true
-		}
-	}
-	return out
-}()
-
-// stripPreviewOutboundCredentials removes Authorization, Proxy-Authorization, internal Persona
-// headers, and hub/preview cookies before forwarding to the dev server, while keeping all
-// dev-server cookies verbatim.
-func stripPreviewOutboundCredentials(hdr http.Header) {
-	hdr.Del("Authorization")
-	hdr.Del("Proxy-Authorization")
-	for k := range hdr {
-		lk := strings.ToLower(k)
-		if strings.HasPrefix(lk, "x-persona-") || strings.HasPrefix(lk, strings.ToLower(compat.HeaderName("X-Persona-"))) {
-			hdr.Del(k)
-		}
-	}
-	cookieVals := hdr.Values("Cookie")
-	if len(cookieVals) == 0 {
-		return
-	}
-	var kept []string
-	for _, line := range cookieVals {
-		for _, part := range strings.Split(line, ";") {
-			trimmed := strings.TrimSpace(part)
-			if trimmed == "" {
-				continue
-			}
-			name, _, _ := strings.Cut(trimmed, "=")
-			if previewStrippedCookies[strings.ToLower(strings.TrimSpace(name))] {
-				continue
-			}
-			kept = append(kept, trimmed)
-		}
-	}
-	if len(kept) == 0 {
-		hdr.Del("Cookie")
-	} else {
-		hdr.Set("Cookie", strings.Join(kept, "; "))
-	}
-}
-
-// applyPreviewResponseHeaders enforces hub framing policy and prevents the dev server from
-// overwriting the hub's preview session cookie, while keeping all other headers untouched.
-func applyPreviewResponseHeaders(hdr http.Header, frameAncestors string) {
-	hdr.Del("X-Frame-Options")
-	if csps := hdr.Values("Content-Security-Policy"); len(csps) > 0 {
-		hdr.Del("Content-Security-Policy")
-		for _, v := range csps {
-			if stripped := stripCSPFrameAncestors(v); stripped != "" {
-				hdr.Add("Content-Security-Policy", stripped)
-			}
-		}
-	}
-	hdr.Add("Content-Security-Policy", frameAncestors)
-
-	if setCookies := hdr.Values("Set-Cookie"); len(setCookies) > 0 {
-		hdr.Del("Set-Cookie")
-		for _, sc := range setCookies {
-			name, _, _ := strings.Cut(sc, "=")
-			if strings.EqualFold(strings.TrimSpace(name), previewCookieName) {
-				continue
-			}
-			hdr.Add("Set-Cookie", sc)
-		}
-	}
-}
-
-func stripCSPFrameAncestors(policy string) string {
-	var kept []string
-	for _, directive := range strings.Split(policy, ";") {
-		trimmed := strings.TrimSpace(directive)
-		if trimmed == "" {
-			continue
-		}
-		fields := strings.Fields(trimmed)
-		if len(fields) > 0 && strings.EqualFold(fields[0], "frame-ancestors") {
-			continue
-		}
-		kept = append(kept, trimmed)
-	}
-	return strings.Join(kept, "; ")
-}
-
-func wantsPreviewHTML(r *http.Request) bool {
-	if r.Method != http.MethodGet || isWebSocketUpgrade(r) {
-		return false
-	}
-	dest := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Dest")))
-	if dest == "iframe" || dest == "document" {
-		return true
-	}
-	accept := strings.ToLower(r.Header.Get("Accept"))
-	return strings.Contains(accept, "text/html") || strings.Contains(accept, "application/xhtml+xml")
-}
-
 // writePreviewUnreachable renders either a small HTML fallback page (posting
 // {persona_preview: "unreachable", code} to the allowed hub parent origins) for iframe/document
 // navigations, or a minimal JSON error for subresources and non-GET requests.
 func (h *Hub) writePreviewUnreachable(w http.ResponseWriter, r *http.Request, status int, code, extraAncestor string) {
 	ancestors := h.previewFrameAncestors(extraAncestor)
-	frameAncestors := previewCSPFrameAncestors(ancestors)
+	frameAncestors := previeworigin.CSPFrameAncestors(ancestors)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if !wantsPreviewHTML(r) {
+	if !previeworigin.WantsHTML(r) {
 		w.Header().Set("Content-Security-Policy", frameAncestors)
 		writeErrCode(w, status, code, errors.New("preview unreachable: "+code))
 		return

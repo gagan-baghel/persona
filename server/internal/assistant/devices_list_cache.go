@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/devicelist"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/devices"
 )
 
 type devicesListReply struct {
@@ -66,13 +67,27 @@ func (s *Service) fetchDevicesList(ctx context.Context) (devicesListReply, error
 	return reply, err
 }
 
-func (s *Service) deviceInventory(ctx context.Context) devicesListReply {
+func (s *Service) deviceInventoryWithErr(ctx context.Context) (devicesListReply, error) {
 	if memo := requestDevicesMemo(ctx); memo != nil {
-		reply, _ := memo.Read(ctx, s.devicesList, s.fetchDevicesList)
-		return reply
+		return memo.Read(ctx, s.devicesList, s.fetchDevicesList)
 	}
-	reply, _ := s.devicesList.Read(ctx, s.fetchDevicesList)
+	return s.devicesList.Read(ctx, s.fetchDevicesList)
+}
+
+func (s *Service) deviceInventory(ctx context.Context) devicesListReply {
+	reply, _ := s.deviceInventoryWithErr(ctx)
 	return reply
+}
+
+func (s *Service) resolveDeviceForTarget(ctx context.Context, id string) (Device, bool, error) {
+	var local func(string) (devices.Summary, bool)
+	if s.devs != nil {
+		local = s.devs.Summary
+	}
+	return devicelist.Lookup(ctx, id, local, func(ctx context.Context) ([]Device, error) {
+		reply, err := s.deviceInventoryWithErr(ctx)
+		return reply.Devices, err
+	})
 }
 
 // devicesAndPhone is the hub's machine inventory, phone connection, and app versions.

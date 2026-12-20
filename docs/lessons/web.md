@@ -1,5 +1,15 @@
 # Lessons: web UI and interactions
 
+## An overlay over the macOS titlebar drags the window, whatever its z-index (#32694)
+
+Under the unified titlebar the window's top 44 px is a drag region (`-webkit-app-region: drag` on the sidebar's
+`::before` and the main headers), and Electron builds that region from `app-region` values without looking at what is
+stacked above them. A `fixed z-50` popover tall enough to reach the strip had its title covered by the traffic lights
+and its close button moved the window instead of closing it. A placed overlay keeps its top edge below
+`currentMacTitlebarInset()` / `--mac-titlebar-inset` (lib/mac-chrome.ts) and scrolls what does not fit; `placeMenu` and
+`placeSubmenu` do this for their callers. styles.css also marks dialogs, menus, listboxes and tooltips `no-drag` while
+windowed, for any that still end up there. `no-drag` alone fixes the click but not the covered title.
+
 ## Test local module loading separately from Electron request filtering (#31301)
 
 Electron 45.3.2 executed the opaque guest's `blob:null` imports without an `onBeforeRequest` event. A working
@@ -243,6 +253,15 @@ renames those imports and the locals that follow them. Six splits that left ever
 moved the idle count by −12 to +34 B a step and +49 B in all; in the +34 B step no idle chunk's raw size changed by
 more than 3 B. Before chasing such a change, check that the idle chunks hold the same modules (source maps) and compare
 their raw sizes.
+
+When the half a module's first-screen importers read cannot move, move the other half (#36006). `changed_ratchets.py
+--ui-only` keys a helper it reads as UI (an `out.push(…)` under an `if`, a `.filter` on items, an undo entry) by its
+file, so moving one into a new file reports a new item and a lost filter, however unchanged (#32943): moving
+`lib/inbox.ts`'s list out failed that way, moving its lazy-only half into `lib/inbox-more.ts` passed. The old module then
+exports the state and helpers the new one changes the list through, and re-exports nothing from it; functions the check
+reads, names an idle page imports (else the new module joins that idle chunk and the early catalog check fails) and
+state the module's test reset clears stay where they are. After the move, read the build's surplus line: a catalog key
+only the early chunks still read moves from the startup list to the early list.
 
 ## Split a click-only overlay without moving its owner state
 
@@ -729,6 +748,24 @@ refreshing it in place.
 
 Moving a lazy entry also moves its path in `web/src/i18n/early-entries.json`. Vitest can resolve the new import even
 while the production build rejects the old catalog entry.
+
+## Whatever the main conversation's first messages wait for must be an early entry (#35494)
+
+On a cold load of `/` the rest catalog waits for the first messages, and every lazy import not in `early-entries.json`
+waits for the rest catalog. #33477 made the transcript read its IndexedDB page cache before its first page, through a
+lazy `lib/feed-cache-idb.ts` that was not an early entry, so the two waited for each other until the gate's ten-second
+deadline: "Loading conversation" for ten seconds on every load, unless the user clicked or pressed a key first. Unit
+tests load all catalogs and cannot see it, and the main thread is idle meanwhile. A production build against the mock
+hub shows it as a gap with no requests; wrapping `globalThis.__personaI18nRest` to log each caller's stack names the
+held import.
+
+## A dynamic import of a first-screen module keeps all of its exports there (#34631)
+
+#34361 bound the recorder's triage loader in `App.tsx` with `const m = await import("./lib/todo-triage")` and read three
+names off `m`. The module was already on the first screen, so the import loaded nothing new, but the build keeps every
+export of a dynamically imported module, and the parts of `lib/todo-triage.ts` that only lazy pages use came back onto
+the first screen (+1,798 raw bytes, about 380 B counted for ja). Hand such a loader the statically imported bindings
+instead (`async () => ({ triage, … })`).
 
 ## A change's first-screen cost depends on the main it is measured on (#6348)
 
@@ -1264,6 +1301,7 @@ A successful new sign-in is a new generation even when the token is identical. A
 
 ## Modal focus and autoFocus (2026-11-09, #1822)
 
+- A dialog in a React root of its own (`askConfirm`, What's New, the export and fork dialogs) must not take the focus from a passive effect (#36199). React 19.1 and later can hold a Suspense reveal in the app's root on a timer, and that timer can fire before the dialog root's passive effects have run. React flushes them first, the focus move runs the app root's blur handlers (a synchronous update), and the held commit then throws #177 "Cannot commit the same tree as before" from the timer (react/react#37762). `useModalFocus` moves the focus in from a layout effect, inside the dialog's own commit. Giving it back stays in the passive cleanup. Right after a commit's DOM changes, React DOM focuses again whatever had the focus before them, if it is still in the document. So a focus move from a layout-effect cleanup is undone while the dialog is still mounted (its exit). The race only shows with real timers and two roots: `act()` runs everything in order (`web/src/ui/overlay.focus-roots.test.tsx`).
 - React focuses an `autoFocus` field (and runs a child's `useLayoutEffect` focus) while it commits, before any `useEffect`. A modal that reads `document.activeElement` in its effect to learn where focus goes back on close sees its own field, so a closed `Dialog` gave focus to that field during the exit and then to `<body>`. `useModalFocus` (`web/src/ui/overlay.ts`) notes the opener while rendering the first open frame. StrictMode then replays the effect of a dialog mounted open: its cleanup gives the focus to the opener and `autoFocus` does not run again, so the hook puts the focus back on what had it inside. A modal can open in the same render another closes (a Palette command such as Keyboard shortcuts, or a Dialog button that opens the next Dialog): the opener read while rendering is then inside the closing modal, which unmounts after its exit, so the closing modal's cleanup notes its own opener by element and the new one takes that over (every cleanup in a commit runs before any setup). A focus-return test needs a body with an `autoFocus` field (a plain button inside never takes the focus first), a case under `StrictMode` and a handoff case (`web/src/ui/dialog-focus.test.tsx`, `web/src/views/Palette.a11y.test.tsx`).
 
 ## New sessions and multimodal input
@@ -1478,6 +1516,22 @@ Six parallel lanes (chat rendering, message actions, Agents list / Machines, Ter
   A message that cannot pass 14 lines even in a bubble far narrower than any real one now skips the first read, and a block that is not folded skips the second. Skipping only the first moved the whole cost to the second read (in the profile `moreBelow` took what the bubble's effect had taken): after removing a forced layout, profile again, because the next read in the same commit pays for it.
   Two more reads remained in that frame (#2905): each table placed its copy button from `offsetTop` / `offsetWidth` in a mount effect, and the lazy highlighter read each code block's position. Place the button from the table's ResizeObserver, whose first report comes after layout and is not made for a table in a skipped exchange until that exchange is drawn (the synchronous placement stays only where there is no ResizeObserver). A block's own `getBoundingClientRect` inside a skipped exchange lays that exchange out; the exchange's own box does not, so read it first and leave the chat's blocks in a far exchange to the IntersectionObserver. A block in a box of its own (an open quote, a fold) is still read: it is near by its place in that box, and was colored before that box came into view.
 - Context that every row reads but only an open menu uses (why "Rewind to here" is off) belongs in a small store, read with `useSyncExternalStore` only while the menu is open. A set that every reader checks for its own id (fresh words) becomes a per-id subscription. With these, a send and a pushed item render the rows they touch instead of every exchange.
+
+## A node added anywhere can restyle the whole page through `:has()` (#35531, #35633)
+
+- In Chrome a `:has()` rule can turn each node added to or removed from the page into a style recalculation of every
+  element under its anchor. In a long chat that was about 2,000 elements for each streamed word, each row the virtual
+  list mounted while scrolling, and (#35531) each key in the composer, where React rewrote the controlled textarea's
+  `defaultValue`, its text child. Streaming and scrolling at 4× CPU went from 22–29 FPS to 39–53 FPS once it was gone.
+- Two shapes did it. Tailwind v4's `group-has-*` utilities come out as `.u:is(:where(.group\/n):has(…) *)`; the same
+  rule as `:where(.group\/n):has(…) .u` (the same elements, the same specificity) does not, so the build rewrites that
+  shape (`src/lib/has-selectors.ts`). A hand-written `[data-chat-call]:has(> [data-chat-stage-cover]:not(:empty))`
+  anchored on an ancestor of the chat did it in every selector shape tried; it now keys on an attribute set while the
+  cover holds anything (`ui/chat-stage-cover.ts`).
+- To find one: a trace with `disabled-by-default-devtools.timeline.invalidationTracking` shows "Affected by :has()" and
+  `UpdateLayoutTree` events with thousands of elements; delete every `:has()` rule from the page's style sheets
+  (CSSOM) to confirm, then put them back by halves while one DOM change repeats. Probe single mutations too: setting a
+  textarea's `.value` was free, its `defaultValue` was not.
 
 ## Opening and refreshing chats stays at latest (2026-11-04, #1340)
 
@@ -1732,7 +1786,7 @@ current sign-in. Test with a different assistant selected and let a retired read
 
 - A drag that sets React state on every `pointermove` re-renders whatever owns that state. The sidebar sits in the app shell, so keeping its width in shell state would re-render the whole app on every move. Instead, a leaf component (`views/SidebarResize.tsx`) writes the width straight to a CSS variable on the column (`--sidebar-w`, read by `lg:w-[var(--sidebar-w,284px)]`) while dragging, and writes the store (`lib/layout.ts`) once when the drag ends. To catch a regression, count renders or DOM mutations in the shell over a 30-step drag; it should stay at zero.
 - On the first commit a child's `useLayoutEffect` runs before React attaches its parent's ref, so a child that reads `parentRef.current` there gets `null` and the column renders without its width. Pass the column's `id` (`useId`) and look it up with `document.getElementById` instead.
-- Modules mocked by `AppShellRenders.test` (for example `views/SidePanel`) expose only the exports the mock defines, so a new shell component that imports a constant from such a module fails with `No "X" export is defined on the mock`. Shared layout constants (`CHAT_MIN`, `PANEL_MIN`) belong in `lib/layout.ts`.
+- Modules mocked by `AppShellRenders.test` (for example `views/shell/overlays/SidePanel`) expose only the exports the mock defines, so a new shell component that imports a constant from such a module fails with `No "X" export is defined on the mock`. Shared layout constants (`CHAT_MIN`, `PANEL_MIN`) belong in `lib/layout.ts`.
 
 ## Rows that keep their memo across pushes (2026-11-10, #2914)
 

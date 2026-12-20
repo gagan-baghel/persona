@@ -21,6 +21,7 @@ import {
   INTEGRATIONS_MANAGER_HEADER,
   parseSettingsMovedConflict
 } from '../core/IntegrationsV2';
+import { parseModelInheritanceCatalog } from '../core/ModelSwitchAll';
 
 function segment(value: string): string { return encodeURIComponent(value); }
 
@@ -151,6 +152,8 @@ export class ManagementModel {
   @Trace purpose: Record<string, Object> = {};
   @Trace providers: Record<string, Object>[] = [];
   @Trace catalogPurposes: Record<string, Object>[] = [];
+  @Trace modelInheritanceRevision: string = '';
+  @Trace modelSwitchAllSupported: boolean = false;
   @Trace purposeDraft: PurposeDraft = new PurposeDraft();
   @Trace purposeConflict:boolean=false;
   @Trace providerModels: Record<string, Object>[] = [];
@@ -351,6 +354,7 @@ export class ManagementModel {
     this.selectedTarget = target;
     this.error = ''; this.loading = true; this.saving = false; this.rows = []; this.data = {}; this.purpose = {}; this.providers = [];
     this.catalogPurposes = []; this.providerModels = []; this.selectedId = '';
+    this.modelInheritanceRevision = ''; this.modelSwitchAllSupported = false;
     this.catalogRows = []; this.catalogMarkets = []; this.preview = {}; this.operation = {}; this.extensionDetail = {}; this.extensionDetailMissing = false;
     this.extensionRevision = ''; this.extensionConfigConflict = undefined;
     this.extensionConfigFields = []; this.extensionSecretFields = []; this.extensionSecretUsers = []; this.extensionHandoffRules = []; this.auth = {}; this.authPrompt = {}; this.authFields = [];
@@ -365,6 +369,9 @@ export class ManagementModel {
         this.data = catalog;
         this.catalogPurposes = Wire.rows(catalog, 'purposes');
         this.providers = Wire.rows(catalog, 'providers');
+        const inheritance = parseModelInheritanceCatalog(catalog['inheritance']);
+        this.modelInheritanceRevision = inheritance ? inheritance.overridesRevision : '';
+        this.modelSwitchAllSupported = inheritance ? inheritance.switchAll : false;
         if (page==='models_catalog') return;
         if (page==='model_purpose') {
           const target=this.modelCatalogRows().find((row:Record<string,Object>)=>!!purposeID && Wire.text(row,'id')===purposeID);

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/task/workspace"
 	"github.com/nwverse/persona/server/internal/assistant/todo/journey"
 	"github.com/nwverse/persona/server/internal/assistant/todo/mergetrain"
@@ -155,7 +156,7 @@ func (h taskWorkspaceHost) PRExclusions(ctx context.Context, ids []string) (map[
 			return nil, err
 		}
 		for id, rows := range bindings {
-			out[id] = nonDeliveryPRKeys(rows)
+			out[id] = repository.ExcludedPRKeys(rows, nil, normalizePRKey)
 		}
 		return out, nil
 	}
@@ -165,7 +166,7 @@ func (h taskWorkspaceHost) PRExclusions(ctx context.Context, ids []string) (map[
 			if err != nil {
 				return nil, err
 			}
-			out[id] = nonDeliveryPRKeys(rows)
+			out[id] = repository.ExcludedPRKeys(rows, nil, normalizePRKey)
 		}
 	}
 	return out, nil

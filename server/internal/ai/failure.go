@@ -348,6 +348,10 @@ func failureKindForCode(code string) (kind FailureKind, recognized bool) {
 // recognized model/context/endpoint failure. Such a response must not trigger a modified compatibility request.
 func HasRecognizedErrorCode(raw []byte) bool {
 	code, _ := gatewayErrorDetails(raw)
+	return isRecognizedErrorCode(code)
+}
+
+func isRecognizedErrorCode(code string) bool {
 	if _, recognized := failureKindForCode(code); recognized {
 		return true
 	}

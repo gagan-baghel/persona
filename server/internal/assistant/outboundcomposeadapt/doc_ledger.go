@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/outboundcompose"
@@ -661,29 +662,37 @@ type larkSentDocParams struct {
 	Method       string `json:"method"`
 	Path         string `json:"path"`
 	MessageRef   string `json:"message_ref"`
+	DocRef       string `json:"doc_ref"`
 	Account      string `json:"account"`
 	AccountScope string `json:"account_scope"`
 }
 
-// extractNodeLarkDocWrite inspects MethodLarkSent raw JSON params for write calls targeting
-// `/open-apis/docx/...` or `/open-apis/doc/...` (or short `/docx/...` / `/docs/...` doc routes)
-// and returns the canonical normalized docKey, safe tool label, and optional account scope.
+// extractNodeLarkDocWrite inspects MethodLarkSent raw JSON params for document body write calls
+// targeting `/open-apis/docx/...`, `/open-apis/doc/...`, `/docx/...`, `/docs/...`, or
+// `/documents/...` (excluding comment routes) and returns the canonical normalized docKey, safe
+// tool label, and optional account scope.
 func extractNodeLarkDocWrite(rawParams json.RawMessage) (docKey, tool, accountScope string, ok bool) {
+	docKey, tool, accountScope, _, ok = extractNodeLarkDocEvent(rawParams)
+	return docKey, tool, accountScope, ok
+}
+
+// extractNodeLarkDocEvent separates document body writes (ok == true) from document comments
+// (isComment == true, ok == false) so commenting never resets DocWriteLedger freshness.
+func extractNodeLarkDocEvent(rawParams json.RawMessage) (docKey, tool, accountScope string, isComment, ok bool) {
 	if len(rawParams) == 0 {
-		return "", "", "", false
+		return "", "", "", false, false
 	}
 	var p larkSentDocParams
 	if err := json.Unmarshal(rawParams, &p); err != nil {
-		return "", "", "", false
+		return "", "", "", false, false
 	}
 	method := strings.ToUpper(strings.TrimSpace(p.Method))
 	if method != http.MethodPost && method != http.MethodPut && method != http.MethodPatch {
-		return "", "", "", false
+		return "", "", "", false, false
 	}
-	cleanPath, _, _ := strings.Cut(strings.TrimSpace(p.Path), "?")
-	segs := strings.FieldsFunc(cleanPath, func(r rune) bool { return r == '/' })
-	if len(segs) < 2 {
-		return "", "", "", false
+	segs, safe := parseSafeDocRouteSegments(p.Path)
+	if !safe || len(segs) == 0 {
+		return "", "", "", false, false
 	}
 	acct := strings.TrimSpace(p.AccountScope)
 	if acct == "" {
@@ -693,73 +702,200 @@ func extractNodeLarkDocWrite(rawParams json.RawMessage) (docKey, tool, accountSc
 	if cmd := sanitizeLedgerTool(p.Command); cmd != "" {
 		toolName = cmd + ":doc.write"
 	}
+	commentRoute := isNodeDocCommentPath(segs)
 
 	// Pattern 1: /open-apis/docx/<ver>/documents/<doc_token>[/...]
-	//            /open-apis/docx/<ver>/documents (with MessageRef as newly created doc_token)
+	//            /open-apis/docx/<ver>/documents (with DocRef or MessageRef as newly created doc_token)
 	if len(segs) >= 3 && strings.EqualFold(segs[0], "open-apis") && strings.EqualFold(segs[1], "docx") {
+		if commentRoute {
+			return "", toolName, acct, true, false
+		}
 		for i := 2; i < len(segs); i++ {
 			if strings.EqualFold(segs[i], "documents") {
 				if i+1 < len(segs) {
 					cand := segs[i+1]
 					if isLarkDocReservedSegment(cand) {
-						return "", "", "", false
+						return "", "", "", false, false
 					}
 					if tok := cleanDocToken(cand); tok != "" {
-						return "feishu:docx/" + tok, toolName, acct, true
+						return "feishu:docx/" + tok, toolName, acct, false, true
 					}
-					return "", "", "", false
+					return "", "", "", false, false
+				}
+				if key := normalizeRouteDocRef(p.DocRef, "docx"); key != "" {
+					return key, toolName, acct, false, true
 				}
 				if !isLarkDocReservedSegment(p.MessageRef) {
 					if tok := cleanDocToken(p.MessageRef); tok != "" {
-						return "feishu:docx/" + tok, toolName, acct, true
+						return "feishu:docx/" + tok, toolName, acct, false, true
 					}
 				}
 			}
 		}
-		return "", "", "", false
+		return "", "", "", false, false
 	}
 
 	// Pattern 2: /open-apis/doc/<ver>/<doc_token>/... or /open-apis/doc/<ver>/documents/<doc_token>/...
 	if len(segs) >= 3 && strings.EqualFold(segs[0], "open-apis") && strings.EqualFold(segs[1], "doc") {
+		if commentRoute {
+			return "", toolName, acct, true, false
+		}
 		for i := 2; i < len(segs); i++ {
-			if strings.EqualFold(segs[i], "documents") && i+1 < len(segs) {
-				cand := segs[i+1]
-				if isLarkDocReservedSegment(cand) {
-					return "", "", "", false
+			if strings.EqualFold(segs[i], "documents") {
+				if i+1 < len(segs) {
+					cand := segs[i+1]
+					if isLarkDocReservedSegment(cand) {
+						return "", "", "", false, false
+					}
+					if tok := cleanDocToken(cand); tok != "" {
+						return "feishu:docs/" + tok, toolName, acct, false, true
+					}
+					return "", "", "", false, false
 				}
-				if tok := cleanDocToken(cand); tok != "" {
-					return "feishu:docs/" + tok, toolName, acct, true
+				if key := normalizeRouteDocRef(p.DocRef, "docs"); key != "" {
+					return key, toolName, acct, false, true
 				}
-				return "", "", "", false
+				if !isLarkDocReservedSegment(p.MessageRef) {
+					if tok := cleanDocToken(p.MessageRef); tok != "" {
+						return "feishu:docs/" + tok, toolName, acct, false, true
+					}
+				}
+				return "", "", "", false, false
 			}
 		}
 		// /open-apis/doc/v2/<doc_token>/batch_update (skip version segment v1/v2 and action keywords).
-		if len(segs) >= 4 {
-			cand := segs[3]
-			if !isLarkDocReservedSegment(cand) {
-				if tok := cleanDocToken(cand); tok != "" {
-					return "feishu:docs/" + tok, toolName, acct, true
+		if len(segs) >= 4 && !isLarkDocReservedSegment(segs[3]) {
+			if tok := cleanDocToken(segs[3]); tok != "" {
+				return "feishu:docs/" + tok, toolName, acct, false, true
+			}
+			return "", "", "", false, false
+		}
+		if len(segs) == 3 || (len(segs) >= 4 && strings.EqualFold(segs[3], "create")) {
+			if key := normalizeRouteDocRef(p.DocRef, "docs"); key != "" {
+				return key, toolName, acct, false, true
+			}
+			if !isLarkDocReservedSegment(p.MessageRef) {
+				if tok := cleanDocToken(p.MessageRef); tok != "" {
+					return "feishu:docs/" + tok, toolName, acct, false, true
 				}
 			}
 		}
-		if !isLarkDocReservedSegment(p.MessageRef) {
-			if tok := cleanDocToken(p.MessageRef); tok != "" {
-				return "feishu:docs/" + tok, toolName, acct, true
-			}
-		}
-		return "", "", "", false
+		return "", "", "", false, false
 	}
 
-	// Pattern 3: short Lark/Feishu gate routes strictly anchored at /docx/<token> or /docs/<token>
-	// (rejecting non-Lark gate paths such as GitHub /repos/acme/docs/issues or /open-apis/wiki/...).
-	if isLarkOrFeishuCommand(p.Command) && (strings.EqualFold(segs[0], "docx") || strings.EqualFold(segs[0], "docs")) {
+	// Pattern 3: generic /documents/... routes (edit/*, comments/*, or /documents with DocRef).
+	if strings.EqualFold(segs[0], "documents") {
+		if commentRoute {
+			return "", toolName, acct, true, false
+		}
+		if len(segs) >= 2 && strings.EqualFold(segs[1], "edit") {
+			if key := normalizeRouteDocRef(p.DocRef, "docx"); key != "" {
+				return key, toolName, acct, false, true
+			}
+			return "", "", "", false, false
+		}
+		if len(segs) == 1 {
+			if key := normalizeRouteDocRef(p.DocRef, "docx"); key != "" {
+				return key, toolName, acct, false, true
+			}
+			return "", "", "", false, false
+		}
 		if !isLarkDocReservedSegment(segs[1]) {
 			if tok := cleanDocToken(segs[1]); tok != "" {
-				return "feishu:" + strings.ToLower(segs[0]) + "/" + tok, toolName, acct, true
+				return "feishu:docx/" + tok, toolName, acct, false, true
+			}
+		}
+		if strings.EqualFold(segs[1], "create") {
+			if key := normalizeRouteDocRef(p.DocRef, "docx"); key != "" {
+				return key, toolName, acct, false, true
+			}
+		}
+		return "", "", "", false, false
+	}
+
+	// Pattern 4: short Lark/Feishu gate routes strictly anchored at /docx/<token> or /docs/<token>
+	// (rejecting non-Lark gate paths such as GitHub /repos/acme/docs/issues or /open-apis/wiki/...).
+	if len(segs) >= 2 && isLarkOrFeishuCommand(p.Command) && (strings.EqualFold(segs[0], "docx") || strings.EqualFold(segs[0], "docs")) {
+		if commentRoute {
+			return "", toolName, acct, true, false
+		}
+		if strings.EqualFold(segs[1], "+create") || strings.EqualFold(segs[1], "+update") || strings.EqualFold(segs[1], "create") {
+			if key := normalizeRouteDocRef(p.DocRef, "docx"); key != "" {
+				return key, toolName, acct, false, true
+			}
+			return "", "", "", false, false
+		}
+		if !isLarkDocReservedSegment(segs[1]) {
+			if tok := cleanDocToken(segs[1]); tok != "" {
+				return "feishu:" + strings.ToLower(segs[0]) + "/" + tok, toolName, acct, false, true
 			}
 		}
 	}
-	return "", "", "", false
+	return "", "", "", false, false
+}
+
+func parseSafeDocRouteSegments(rawPath string) ([]string, bool) {
+	if rawPath == "" || !utf8.ValidString(rawPath) || strings.ContainsAny(rawPath, "#\\") {
+		return nil, false
+	}
+	for _, r := range rawPath {
+		if unicode.IsControl(r) {
+			return nil, false
+		}
+	}
+	beforeQuery, _, _ := strings.Cut(rawPath, "?")
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(beforeQuery, "/"), "/")
+	if trimmed == "" {
+		return nil, false
+	}
+	rawSegs := strings.Split(trimmed, "/")
+	segs := make([]string, 0, len(rawSegs))
+	for _, rawSeg := range rawSegs {
+		if rawSeg == "" || rawSeg == "." || rawSeg == ".." {
+			return nil, false
+		}
+		unesc, err := url.PathUnescape(rawSeg)
+		if err != nil || unesc == "" || unesc == "." || unesc == ".." || strings.ContainsAny(unesc, "/\\") {
+			return nil, false
+		}
+		for _, r := range unesc {
+			if unicode.IsControl(r) {
+				return nil, false
+			}
+		}
+		segs = append(segs, unesc)
+	}
+	return segs, true
+}
+
+func isNodeDocCommentPath(segs []string) bool {
+	for _, seg := range segs {
+		if strings.EqualFold(seg, "comments") {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeRouteDocRef(rawRef, defaultKind string) string {
+	s := strings.TrimSpace(rawRef)
+	if s == "" || !utf8.ValidString(s) {
+		return ""
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return ""
+		}
+	}
+	if key := NormalizeDocKey(s); key != "" {
+		return key
+	}
+	if defaultKind != "" && !isLarkDocReservedSegment(s) {
+		if tok := cleanDocToken(s); tok != "" {
+			return "feishu:" + defaultKind + "/" + tok
+		}
+	}
+	return ""
 }
 
 func isLarkOrFeishuCommand(cmd string) bool {
@@ -778,7 +914,9 @@ func isLarkDocReservedSegment(seg string) bool {
 	case "v1", "v2", "v3", "v4",
 		"space", "spaces", "settings", "blocks", "create", "documents",
 		"convert", "nodes", "get_node", "edit", "new", "list", "search",
-		"batch_update", "content", "meta", "raw_content":
+		"batch_update", "content", "meta", "raw_content",
+		"comments", "comment", "replies", "reply", "resolve", "share", "password", "table", "update",
+		"export", "import", "permissions", "copy", "move", "download":
 		return true
 	}
 	return false

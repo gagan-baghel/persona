@@ -136,8 +136,7 @@ type directionTreeResult struct {
 // directionTreeRoutes: GET /api/v1/assistant/directions/tree is the tree as it is now.
 func (s *Service) directionTreeRoutes() {
 	s.handle("GET /api/v1/assistant/directions/tree", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.ensureTodosLoaded(r.Context()); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(r.Context(), w) {
 			return
 		}
 		if _, scoped := r.Context().Value(extensionReaderKey{}).(extensionGrant); scoped {

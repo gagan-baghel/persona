@@ -85,8 +85,9 @@ var (
 	outdatedWords = lazyre.New(`(?i)unknown option|unrecognized option|unexpected argument|method not found|` +
 		`please (update|upgrade)|(update|upgrade) (claude|codex|your)|` +
 		`version[^.\n]{0,40}(too old|no longer supported|not supported|outdated)|minimum (required )?version|requires (a )?newer`)
-	timeoutWords = lazyre.New(`(?i)deadline exceeded|timed? ?out|秒内没有回答`) // i18n-ignore: legacy node timeout
-	quotaWords   = lazyre.New(`(?i)quota|credit|billing|budget`)
+	timeoutWords             = lazyre.New(`(?i)deadline exceeded|timed? ?out|秒内没有回答`) // i18n-ignore: legacy node timeout
+	incompatibleRuntimeWords = lazyre.New(`(?i)\bis not compatible with this Persona\b|\bno longer serves\b.*\bon its language server\b|\bagy_incompatible\b`)
+	quotaWords               = lazyre.New(`(?i)quota|credit|billing|budget`)
 )
 
 func hintFact(text string) Fact {
@@ -110,6 +111,9 @@ func hintFact(text string) Fact {
 }
 
 func launcherHint(text string, exhausted bool) Fact {
+	if incompatibleRuntimeWords.MatchString(text) {
+		return Fact{}
+	}
 	f := Fact{evidence: EvidenceHint()}
 	switch {
 	case strings.Contains(text, "hasCompletedOnboarding"), strings.Contains(text, "first-run setup"):

@@ -214,6 +214,8 @@ func (s *Service) taskInboxTurnEnded(ctx context.Context, t Todo, last proto.Ses
 			return a.MachineID == e.Machine && a.SessionID == e.Session && a.ReleasedAt == nil && a.DismissedAt == nil
 		}):
 			sendErr = errors.New("the event's agent is no longer assigned to the task")
+		case s.inboxForeignPR(ctx, current, e.Inbox.Item, s.inboxItemLinksNow(e.Inbox.Item, e.Inbox.URL, e.Inbox.PRs...)):
+			sendErr = errors.New("the task no longer delivers the event's pull request")
 		default:
 			_, sendErr = s.sendTaskInput(ctx, current, e.Prompt, true, &e, false, nil)
 		}

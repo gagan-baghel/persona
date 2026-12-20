@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -205,16 +206,16 @@ func TestModelRunAgyWarmManagedConfigDirAndHome(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("agyWarmKeyFor failed: ok=%v err=%v", ok, err)
 		}
-		if key.realDataRoot != acct2Data {
-			t.Fatalf("key.realDataRoot = %q, want %q", key.realDataRoot, acct2Data)
+		if key.RealDataRoot() != acct2Data {
+			t.Fatalf("key.realDataRoot = %q, want %q", key.RealDataRoot(), acct2Data)
 		}
-		iso, _ := agygeminidir.Prepare(t.TempDir(), acct2Data, "", agySignInFiles, true)
+		iso, _ := agygeminidir.Prepare(t.TempDir(), acct2Data, "", agy.SignInFiles, true)
 		cmd, err := fx.node.buildAgyWarmCmd(req, false, launch, t.TempDir(), iso)
 		if err != nil {
 			t.Fatalf("buildAgyWarmCmd failed: %v", err)
 		}
-		if !slices.Contains(cmd.Env, agyFileSignInEnv+"=1") {
-			t.Fatalf("expected %s=1 in warm worker env when managed data root has token file", agyFileSignInEnv)
+		if !slices.Contains(cmd.Env, agy.FileSignInEnv+"=1") {
+			t.Fatalf("expected %s=1 in warm worker env when managed data root has token file", agy.FileSignInEnv)
 		}
 		for _, kv := range cmd.Env {
 			if strings.HasPrefix(kv, "ANTIGRAVITY_CLI_CONFIG_DIR=") {
@@ -277,7 +278,7 @@ func TestModelRunAgyWarmManagedConfigDirAndHome(t *testing.T) {
 		}
 
 		for _, byFlag := range []bool{true, false} {
-			iso, err := agygeminidir.Prepare(t.TempDir(), gotData, gotHome, agySignInFiles, byFlag)
+			iso, err := agygeminidir.Prepare(t.TempDir(), gotData, gotHome, agy.SignInFiles, byFlag)
 			tok, readErr := os.ReadFile(filepath.Join(iso.DataDir(), "antigravity-oauth-token"))
 			if err != nil || readErr != nil || string(tok) != "alt-tok" {
 				t.Fatalf("flag=%v: cold isolated token = %q, %v %v, want alt-tok", byFlag, tok, err, readErr)

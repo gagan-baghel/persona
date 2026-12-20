@@ -13,7 +13,6 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -123,7 +122,7 @@ func TestScopedDeviceToken(t *testing.T) {
 	defer cancel()
 	dial := func(token string) (*websocket.Conn, *http.Response, error) {
 		return websocket.Dial(ctx, "wss"+strings.TrimPrefix(srv.URL, "https")+"/api/v1/ws?features=sessions_delta,session_live",
-			&websocket.DialOptions{HTTPClient: srv.Client(), HTTPHeader: http.Header{"Authorization": {"Bearer " + token}}})
+			&websocket.DialOptions{HTTPClient: srv.Client(), HTTPHeader: http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}})
 	}
 	if conn, res, err := dial(writeToken); err == nil || res == nil || res.StatusCode != http.StatusForbidden {
 		if conn != nil {
@@ -179,7 +178,7 @@ func TestScopedDeviceToken(t *testing.T) {
 		{SessionID: "s1", Title: "Changed title", Cwd: "/private-dir", Status: proto.StatusWorking},
 		{SessionID: "health", Space: "health"},
 	}})
-	h.toSubscribers("m1", "s1", map[string]any{"type": "items", "machine_id": "m1", "session_id": "s1",
+	h.toSubscribers("m1", "s1", map[string]any{"type": "items", "machine_id": "m1", "session_id": "s1", "fallback": true, "partial": true, "stale": true,
 		"items": []proto.Item{
 			{ID: "chat", Kind: "text", Role: "assistant", Text: "Visible reply", From: "private sender"},
 			{ID: "tool", Kind: "tool_result", Role: "tool", Text: "private result", ToolInput: json.RawMessage(`{"data":"private data"}`)},
@@ -202,7 +201,7 @@ func TestScopedDeviceToken(t *testing.T) {
 		case "sessions":
 			gotSessions = len(event.Sessions) == 1 && event.Sessions[0].Title == "Changed title"
 		case "items":
-			gotItems = len(event.Items) == 2 && event.Items[0].Text == "Visible reply" && event.Items[1].ID == "tool" && event.Items[1].Text == ""
+			gotItems = len(event.Items) == 2 && event.Items[0].Text == "Visible reply" && event.Items[1].ID == "tool" && event.Items[1].Text == "" && strings.Contains(string(raw), `"fallback":true`) && strings.Contains(string(raw), `"partial":true`) && strings.Contains(string(raw), `"stale":true`)
 		}
 	}
 	if code, out := call(t, mux, "DELETE", "/api/v1/auth/tokens/"+readID, master, ""); code != http.StatusOK {
@@ -218,37 +217,6 @@ func TestScopedDeviceToken(t *testing.T) {
 	}
 	if code, out := call(t, mux, "GET", "/api/v1/sessions", readToken, ""); code != http.StatusUnauthorized {
 		t.Fatalf("revoked token: %d %v", code, out)
-	}
-}
-
-func TestScopedDeviceAgentRouteScopes(t *testing.T) {
-	h := &Hub{apiMux: http.NewServeMux()}
-	h.extensionRoutesRelayed(h.apiMux)
-	// The triage's switches are the assistant's route, not a personal Agent's: an extension's agents.read reads them
-	// (#17851), a scoped device does not.
-	const triage = "GET /api/v1/agents/triage"
-	h.apiMux.HandleFunc(triage, func(http.ResponseWriter, *http.Request) {})
-	if extwire.RouteScopes[triage] != extwire.ScopeAgentsRead {
-		t.Fatalf("%s needs %q for an extension, want %s", triage, extwire.RouteScopes[triage], extwire.ScopeAgentsRead)
-	}
-	if got := h.scopedDeviceRoute(httptest.NewRequest(http.MethodGet, "/api/v1/agents/triage", nil)); got != "" {
-		t.Errorf("%s: a scoped device is let in with %q, want no scope", triage, got)
-	}
-	checked := 0
-	for pattern, want := range extwire.RouteScopes {
-		method, path, _ := strings.Cut(pattern, " ")
-		if pattern == triage || path != "/api/v1/agents" && !strings.HasPrefix(path, "/api/v1/agents/") {
-			continue
-		}
-		path = strings.NewReplacer("{id}", "src%3Ak1", "{source}", "src", "{accountId}", "acct-1").Replace(path)
-		r := httptest.NewRequest(method, path, nil)
-		if got := h.scopedDeviceRoute(r); got != want {
-			t.Errorf("%s: got scope %q, want %q", pattern, got, want)
-		}
-		checked++
-	}
-	if checked != 8 {
-		t.Fatalf("checked %d Agent routes, want all 8", checked)
 	}
 }
 

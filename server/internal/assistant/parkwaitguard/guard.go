@@ -13,7 +13,8 @@ import (
 )
 
 // strongSystems name external systems that run jobs. A mention is itself enough: the wait is on that system,
-// not on the supervisor's own schedule. Latin names match whole tokens.
+// not on the supervisor's own schedule. Latin names match whole tokens. The CJK phrases in these match tables are
+// compared with user and Agent prose rather than displayed, so their lines carry i18n-ignore annotations.
 var strongSystems = []string{
 	"hive", "hadoop", "spark", "flink", "mapreduce", "yarn", "dorado", "airflow", "azkaban", "oozie",
 	"dolphinscheduler", "dagster", "prefect", "jenkins", "github actions", "gitlab ci", "circleci", "circle ci",
@@ -21,8 +22,8 @@ var strongSystems = []string{
 	"tekton", "cicd", "jira", "servicenow", "external script", "external job", "external task",
 	"external process", "external system",
 	// Chinese external job systems and batch work.
-	"跑批", "批处理", "流水线", "工单", "外部脚本", "外部作业", "外部任务", "外部系统", "数据任务", "调度任务",
-	"定时任务", "离线任务", "数据管道", "构建任务", "部署任务", "发布任务", "编译任务", "数据开发",
+	"跑批", "批处理", "流水线", "工单", "外部脚本", "外部作业", "外部任务", "外部系统", "数据任务", "调度任务", // i18n-ignore: literal match data
+	"定时任务", "离线任务", "数据管道", "构建任务", "部署任务", "发布任务", "编译任务", "数据开发", // i18n-ignore: literal match data
 }
 
 // jobWords name a job-like activity. They only count inside a wait/active frame, so
@@ -30,36 +31,36 @@ var strongSystems = []string{
 // the first clause says the queue is done and the second waits on a clock, not on the deployment.
 var jobWords = []string{
 	"ci", "build", "deploy", "deployment", "release", "pipeline", "job", "batch", "workflow",
-	"构建", "编译", "部署", "发布", "上线", "批次", "作业", "脚本",
+	"构建", "编译", "部署", "发布", "上线", "批次", "作业", "脚本", // i18n-ignore: literal match data
 }
 
 // waitMarkers frame the job as the thing being waited for.
 var waitMarkers = []string{
 	"wait for", "waiting for", "waited for", "awaiting", "await ", "blocked on", "blocked by",
 	"pending", "waiting on", "wait until", "waiting until", "wait till",
-	"等待", "等", "待", "等候",
+	"等待", "等", "待", "等候", // i18n-ignore: literal match data
 }
 
 // activeMarkers frame a job as still running / unfinished.
 var activeMarkers = []string{
 	"still running", "in progress", "is running", "are running", "running", "not done", "not finished",
 	"not complete", "has not finished", "yet to finish", "pending", "in flight", "ongoing",
-	"还在跑", "还在运行", "仍在运行", "进行中", "没跑完", "未跑完", "未完成", "还没完成", "尚未完成", "等待中",
+	"还在跑", "还在运行", "仍在运行", "进行中", "没跑完", "未跑完", "未完成", "还没完成", "尚未完成", "等待中", // i18n-ignore: literal match data
 }
 
 // terminalMarkers name an observed end/result state, which keeps a time-anchored clause about an external result.
 var terminalMarkers = []string{
 	"finish", "finished", "complete", "completed", "success", "succeeded", "pass", "passed", "green", "result",
-	"完成", "结束", "跑完", "跑好", "通过", "成功", "结果", "就绪",
+	"完成", "结束", "跑完", "跑好", "通过", "成功", "结果", "就绪", // i18n-ignore: literal match data
 }
 
 // timeScheduleMarkers name a clock/calendar slot the supervisor itself will act on later. A clause that only says
 // "do the job tomorrow/morning/tonight" is an internal postponement, not a wait on an external system.
 var timeScheduleMarkers = []string{
 	"tomorrow", "tonight", "this morning", "this evening", "next week", "after lunch", "in the morning",
-	"in the evening", "later today", "明天", "明早", "早上", "早晨", "上午", "中午", "下午", "傍晚", "晚上",
-	"今晚", "夜里", "凌晨", "后天", "下周", "下周一", "本周", "周末", "一个小时后", "一小时后", "半小时后",
-	"分钟后", "小时后", "点钟", "点左右",
+	"in the evening", "later today", "明天", "明早", "早上", "早晨", "上午", "中午", "下午", "傍晚", "晚上", // i18n-ignore: literal match data
+	"今晚", "夜里", "凌晨", "后天", "下周", "下周一", "本周", "周末", "一个小时后", "一小时后", "半小时后", // i18n-ignore: literal match data
+	"分钟后", "小时后", "点钟", "点左右", // i18n-ignore: literal match data
 }
 
 // ExternalJobText reports whether any supplied prose field clearly names a wait on an external job or system. It is

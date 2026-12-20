@@ -207,6 +207,11 @@
     },
     {
       "client": "android",
+      "root": "android/feature/assistant/src/main/kotlin/persona/feature/assistant/health/",
+      "rationale": "Android Health space sections (Today intake, items editor, trends, checkup and workout reports, Health memory), matching the web/src/modules/health/ and apple/Modules/Health/ roots. The directory holds only Health page bodies and their store: the Assistant shell and its registered slot hosts and bindings (AssistantScreen.kt, including the governed ConversationRow that the past-chats list reuses) stay outside it, chats open only through host callbacks (onOpenChat, onQuickPrompt), and no file under it carries a protected shell or conversation symbol."
+    },
+    {
+      "client": "android",
       "root": "android/feature/files/",
       "rationale": "Files feature screens and viewers, isolated as a Gradle feature module; the FilesNavigation scaffold is protected by its navigation name and is carved out.",
       "exclude": [
@@ -278,6 +283,35 @@
       "rationale": "Weekly review module screens in an isolated Gradle module; WeeklyReviewModule is the PersonaModule registrar declaring the settings and full-screen review places and services, so it is carved out and stays governed while the review screens remain exempt.",
       "exclude": [
         "android/module/weekly-review/src/main/kotlin/persona/module/weeklyreview/WeeklyReviewModule.kt"
+      ]
+    },
+    {
+      "client": "android",
+      "root": "android/spacepro/",
+      "rationale": "The PICO Space Pro headset client is in a staged fast catch-up period. Its independent workbench bodies, secondary read-only panels, status and tool catalogs, theme/markdown/entry helpers and pure state, pairing, photo, remote, tunnel, hook and voice layers are admitted as one broad directory root so new non-core headset controls can iterate without per-file page audits. This is a temporary, narrowing-ready relaxation, not a permanent exemption. The fail-closed core boundary is carved out explicitly: (1) the eleven slots.json-registered android-spacepro window hosts (cockpit, Agents pane, quick switcher, detached/overview/remote/voice-orb windows, agent subwindow, workbenches and session review/dictation surfaces); (2) the conversation/composer core surface AssistantPane (ConversationPane transcript plus the private SessionComposer and photo composer actions) and SpatialSavedPromptsPalette (the composer footer entry and palette actions); (3) the top-level Settings category switcher SettingsPane mounted in the cockpit MainContentSlot.Settings; (4) the optional-control builders supplied to registered Agent windows under the builder-and-caller rule, SpatialAgentLifecycleUi and SpatialAgentModesUi (header actions and trays mounted by AgentSubwindowContent and DetachedAgentWindow) and SpatialPermissionAndItemsUi (the approval/permission/items controls mounted by AgentSubwindowContent); and (5) the five production sources whose names hit the protected shell/conversation/message/main rule (Main, PhotoMessage, SpatialMessageSendCoordinator, SpatialStarredMessagesCoordinator, SpatialStarredMessagesUi). Pure data catalogs (SpatialEntries), design primitives and tokens (SpatialThemeTokens), the markdown renderer (SpatialMarkdown), read-only status banners (SpatialConnectionStatus, AppFunctionsStatus), the bounded image cache, the 3D orb scene, atomic-only inspector/workbench bodies (SpatialSessionFilesPane, SpatialKnowledgeWorkbench, SpatialUsageAndExtensionsWorkbenches), the web-parity content pane with atomic back/reload/open-settings chrome (HubParityWebPane) and the SSH tunnel secondary settings body (SshTunnelSection, part of the required pairing/connection path) remain covered by the root. Any future file carrying a protected Chat/Conversation/Message/Navigation/Shell/Main name or a shared symbol is likewise never covered and must be excluded or registered. Once the headset surfaces stabilize, new shared shell controls should be folded into slots.json and the root narrowed.",
+      "exclude": [
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/AgentSubwindowContent.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/AgentsPane.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/DetachedAgentWindow.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/MainCockpitWindow.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/OverviewGlanceWindow.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/RemoteScreenWindow.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialDictationBar.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialQuickSwitcher.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialSessionReviewCard.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialWorkbenches.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/VoiceOrbVolumeWindow.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/AssistantPane.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialSavedPromptsPalette.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SettingsPane.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialAgentLifecycleUi.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialAgentModesUi.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialPermissionAndItemsUi.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/Main.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/photo/PhotoMessage.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/state/SpatialMessageSendCoordinator.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/state/SpatialStarredMessagesCoordinator.kt",
+        "android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialStarredMessagesUi.kt"
       ]
     },
     {

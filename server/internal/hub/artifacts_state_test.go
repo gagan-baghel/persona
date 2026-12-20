@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/pageruntime"
 )
 
@@ -104,7 +105,7 @@ func (f *pageStateFixture) api(method, path string, body any) *httptest.Response
 	if body != nil {
 		raw, _ = json.Marshal(body)
 	}
-	return f.do(method, appOrigin+path, raw, map[string]string{"Authorization": "Bearer " + f.ownerTok, "Content-Type": "application/json", "Origin": appOrigin})
+	return f.do(method, appOrigin+path, raw, map[string]string{"Authorization": "Bearer " + f.ownerTok, "X-Persona-Client-Protocol": "2", "X-Persona-Min-Hub-Protocol": "1", "Content-Type": "application/json", "Origin": appOrigin})
 }
 
 // state is a page runtime request: the custom header, the publishing origin, and the owner cookie when given.
@@ -197,7 +198,7 @@ func (f *pageStateFixture) mint(body map[string]any) (ownerSessionOut, *httptest
 
 func ownerCookieOf(res *httptest.ResponseRecorder) *http.Cookie {
 	for _, c := range res.Result().Cookies() {
-		if c.Name == artifactOwnerCookie {
+		if c.Name == artifactrules.OwnerCookie {
 			return c
 		}
 	}
@@ -567,13 +568,8 @@ func TestArtifactStateCSRFAndDispatcher(t *testing.T) {
 	if decodeJSON(t, other)["mode"] != "owner" {
 		t.Fatalf("owner cookie among page cookies = %s", other.Body.String())
 	}
-	if dev := f.state(http.MethodGet, page.path("__state/_session"), nil, &http.Cookie{Name: artifactOwnerDevCookie, Value: owner.Value}, nil); decodeJSON(t, dev)["mode"] != "visitor" {
+	if dev := f.state(http.MethodGet, page.path("__state/_session"), nil, &http.Cookie{Name: artifactrules.DevOwnerCookie, Value: owner.Value}, nil); decodeJSON(t, dev)["mode"] != "visitor" {
 		t.Fatalf("the plain-HTTP cookie name on HTTPS = %s", dev.Body.String())
-	}
-	hdr := http.Header{"Cookie": {"a=1; " + owner.Name + "=" + owner.Value + "; b=2", "c=3"}}
-	onlyArtifactOwnerCookie(hdr, pagesOrigin)
-	if got := hdr.Values("Cookie"); len(got) != 1 || got[0] != owner.Name+"="+owner.Value {
-		t.Fatalf("onlyArtifactOwnerCookie = %v", got)
 	}
 
 	// Methods: writes only on __state and the sign-out; everything else is a uniform 404.
@@ -739,38 +735,10 @@ func TestArtifactStateRateLimits(t *testing.T) {
 	if !seen {
 		t.Fatal("sign-in was not limited")
 	}
-	// The limiter spends from all buckets or none.
-	var l artifactStateLimiter
-	now := time.Now()
-	small := artifactRate{perMin: 60, burst: 1}
-	if _, ok := l.take(now, artifactRateKey{"a", small}, artifactRateKey{"b", small}); !ok {
-		t.Fatal("first take")
-	}
-	if _, ok := l.take(now, artifactRateKey{"c", small}, artifactRateKey{"b", small}); ok {
-		t.Fatal("b should be empty")
-	}
-	if _, ok := l.take(now, artifactRateKey{"c", small}); !ok {
-		t.Fatal("c was spent by a refused take")
-	}
 }
 
 func TestArtifactRuntimeInjection(t *testing.T) {
-	for name, tc := range map[string]struct{ in, want string }{
-		"head":            {`<!doctype html><html><head><title>x</title></head><body></body></html>`, `<!doctype html><html><head>S<title>x</title></head><body></body></html>`},
-		"head attributes": {"<!DOCTYPE html>\n<HTML lang=en>\n<HEAD data-x='1'>\n<meta charset=utf-8>", "<!DOCTYPE html>\n<HTML lang=en>\n<HEAD data-x='1'>S\n<meta charset=utf-8>"},
-		"comment head":    {`<!-- <head> --><html><head></head></html>`, `<!-- <head> --><html><head>S</head></html>`},
-		"no head":         {`<!doctype html><html><body><p>x</p></body></html>`, `<!doctype html><html>S<body><p>x</p></body></html>`},
-		"fragment":        {`  <div>x</div>`, `  S<div>x</div>`},
-		"text first":      {`hello <b>x</b>`, `Shello <b>x</b>`},
-		"script first":    {`<script>a()</script><head></head>`, `S<script>a()</script><head></head>`},
-		"bom":             {"\ufeff<html><head></head></html>", "\ufeff<html><head>S</head></html>"},
-		"empty":           {``, `S`},
-		"comment only":    {`<!-- x -->`, `<!-- x -->S`},
-	} {
-		if got := string(injectArtifactHeadScript([]byte(tc.in), []byte("S"))); got != tc.want {
-			t.Errorf("%s: got %q, want %q", name, got, tc.want)
-		}
-	}
+	// The pure head-insertion table lives in artifactrules/inject_test.go; this test covers the served pages.
 	f := newPageStateFixture(t)
 	page := f.publish(map[string]string{
 		"index.html":    "<!doctype html><html><head><title>t</title></head><body></body></html>",
@@ -817,7 +785,7 @@ func TestArtifactRuntimeInjection(t *testing.T) {
 			t.Fatalf("upload of %s = %d %s", path, res.Code, res.Body.String())
 		}
 	}
-	if _, err := cleanArtifactRelPath("docs/__state/x.html"); err != nil {
+	if _, err := artifactrules.CleanRelPath("docs/__state/x.html"); err != nil {
 		t.Fatalf("a nested __state folder is not reserved: %v", err)
 	}
 }

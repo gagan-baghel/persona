@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -73,6 +74,11 @@ func checkMCPTool(t MCPToolItem) error {
 	if t.Access != wire.MCPToolAccessRead && t.Audience == wire.VisibleWriteAudienceReadOnly {
 		return fmt.Errorf("mcp_tools %s: write tool cannot declare audience read_only", id)
 	}
+	// external_data says what a call returns is third-party content, so the hub taints the calling turn once it
+	// returns; a write-only tool returns no data to taint with.
+	if t.ExternalData && t.Access == wire.MCPToolAccessWrite {
+		return fmt.Errorf("mcp_tools %s: external_data is for read and mixed tools", id)
+	}
 	if len(t.VisibleTextFields) > 0 {
 		if t.Audience == wire.VisibleWriteAudienceReadOnly {
 			return fmt.Errorf("mcp_tools %s: read_only tool cannot declare visible_text_fields", id)
@@ -108,13 +114,59 @@ func checkMCPTool(t MCPToolItem) error {
 	return nil
 }
 
-// MCPTools are the manifest's contributions to mcp_tools.
+// MCPTools are the manifest's contributions to mcp_tools, a copy the caller may change. Every discovery pass reads
+// them (extmgr's ReadTool), mostly of a manifest it read before: the decoded tools are kept by the exact bytes of the
+// declaration, so an unchanged manifest is not parsed again and a changed one (a new version, a switched
+// contribution) is a new key (#34657).
 func (m *Manifest) MCPTools() []MCPToolItem {
 	if m == nil {
 		return nil
 	}
-	var out []MCPToolItem
-	_ = json.Unmarshal(m.Contributes["mcp_tools"], &out)
+	raw := m.Contributes["mcp_tools"]
+	tools, ok := mcpToolsDecoded.get(raw)
+	if !ok {
+		_ = json.Unmarshal(raw, &tools)
+		mcpToolsDecoded.put(raw, tools)
+	}
+	return cloneMCPTools(tools)
+}
+
+// mcpToolsDecodedMost bounds the kept declarations: one per installed extension's manifest, all dropped once it is
+// reached.
+const mcpToolsDecodedMost = 64
+
+// mcpToolsBook is the decoded mcp_tools declarations by their bytes. What it keeps is never handed out: each read
+// answers a copy (cloneMCPTools).
+type mcpToolsBook struct {
+	mu sync.Mutex
+	m  map[string][]MCPToolItem
+}
+
+var mcpToolsDecoded mcpToolsBook
+
+func (b *mcpToolsBook) get(raw []byte) ([]MCPToolItem, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tools, ok := b.m[string(raw)]
+	return tools, ok
+}
+
+func (b *mcpToolsBook) put(raw []byte, tools []MCPToolItem) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.m == nil || len(b.m) >= mcpToolsDecodedMost {
+		b.m = make(map[string][]MCPToolItem, mcpToolsDecodedMost)
+	}
+	b.m[string(raw)] = cloneMCPTools(tools)
+}
+
+// cloneMCPTools copies tools down to their schemas and field lists, so no caller shares bytes with the book.
+func cloneMCPTools(tools []MCPToolItem) []MCPToolItem {
+	out := slices.Clone(tools)
+	for i := range out {
+		out[i].InputSchema = slices.Clone(out[i].InputSchema)
+		out[i].VisibleTextFields = slices.Clone(out[i].VisibleTextFields)
+	}
 	return out
 }
 

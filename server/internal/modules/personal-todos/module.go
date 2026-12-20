@@ -35,22 +35,22 @@ func (Module) Register(h modapi.Host) error {
 		pattern string
 		handle  http.HandlerFunc
 	}{
-		{"GET " + items, s.list},
-		{"POST " + items, s.create},
-		{"GET " + items + "/{id}", s.get},
-		{"PATCH " + items + "/{id}", s.edit},
-		{"DELETE " + items + "/{id}", s.delete},
-		{"PUT " + items + "/{id}/someday", s.someday},
-		{"DELETE " + items + "/{id}/someday", s.clearSomeday},
-		{"PUT " + items + "/{id}/restored", s.restore},
-		{"POST " + items + "/{id}/delegate", s.delegate},
-		{"GET " + items + "/{id}/handoff", s.handoffOffers},
-		{"POST " + items + "/{id}/handoff", s.handoff},
-		{"GET " + modapi.PersonalTodosPath + "/calendar", s.calendar},
-		{"POST " + modapi.PersonalTodosPath + "/import/reminders", s.importReminders},
+		{"GET " + items, s.readRoute(s.list)},
+		{"POST " + items, s.ownerRoute(s.create)},
+		{"GET " + items + "/{id}", s.ownerRoute(s.get)},
+		{"PATCH " + items + "/{id}", s.ownerRoute(s.edit)},
+		{"DELETE " + items + "/{id}", s.ownerRoute(s.delete)},
+		{"PUT " + items + "/{id}/someday", s.ownerRoute(s.someday)},
+		{"DELETE " + items + "/{id}/someday", s.ownerRoute(s.clearSomeday)},
+		{"PUT " + items + "/{id}/restored", s.ownerRoute(s.restore)},
+		{"POST " + items + "/{id}/delegate", s.ownerRoute(s.delegate)},
+		{"GET " + items + "/{id}/handoff", s.ownerRoute(s.handoffOffers)},
+		{"POST " + items + "/{id}/handoff", s.ownerRoute(s.handoff)},
+		{"GET " + modapi.PersonalTodosPath + "/calendar", s.ownerRoute(s.calendar)},
+		{"POST " + modapi.PersonalTodosPath + "/import/reminders", s.ownerRoute(s.importReminders)},
 	}
 	for _, r := range routes {
-		if err := h.AddHubRoute(r.pattern, s.ownerRoute(r.handle)); err != nil {
+		if err := h.AddHubRoute(r.pattern, r.handle); err != nil {
 			return err
 		}
 	}

@@ -40,7 +40,7 @@ func searchRuntime(t *testing.T, h *Hub, query string) runtimeSearchPage {
 		t.Fatalf("missing/extraneous authority: %s", w.Body)
 	}
 	for _, s := range out.Sessions {
-		if s.Assistant || out.Hits[runtimeListID(s.MachineID, s.SessionID)].Score == 0 {
+		if s.Assistant || out.Hits[sessionlist.ListID(s.MachineID, s.SessionID)].Score == 0 {
 			t.Fatalf("invalid Agent search row: %+v", s)
 		}
 	}
@@ -60,7 +60,7 @@ func TestRuntimeSearchBeyondLoadedRowsAndTruncatedPreview(t *testing.T) {
 	if page.Total != 1 || page.Sessions[0].SessionID != "s259" || strings.Contains(page.Sessions[0].LastText, "Needle") {
 		t.Fatalf("did not search complete indexed row: %+v", page)
 	}
-	hit := page.Hits[runtimeListID(m.cfg.ID, "s259")]
+	hit := page.Hits[sessionlist.ListID(m.cfg.ID, "s259")]
 	if hit.Score != 45 || hit.Evidence == nil || hit.Evidence.Role != "agent" || hit.Evidence.Match != "Needle" || !utf8.ValidString(hit.Evidence.Before+hit.Evidence.After) || len([]rune(hit.Evidence.Before)) != 64 || len([]rune(hit.Evidence.After)) != 160 {
 		t.Fatalf("bad bounded evidence: %+v", hit)
 	}
@@ -169,7 +169,7 @@ func TestRuntimeSearchExtensionScopeBeforeRankAndCounts(t *testing.T) {
 		if !allowed || row.SessionID != "same" || row.Title != title || row.Assistant || row.Space != "" {
 			t.Fatalf("page %d leaked an unauthorized or private row: %+v", i, row)
 		}
-		hit, ok := page.Hits[runtimeListID(row.MachineID, row.SessionID)]
+		hit, ok := page.Hits[sessionlist.ListID(row.MachineID, row.SessionID)]
 		if len(page.Hits) != 1 || !ok || hit.Score <= 0 || hit.Evidence != nil {
 			t.Fatalf("page %d leaked or mismatched search evidence: %+v", i, page.Hits)
 		}

@@ -76,7 +76,7 @@ func (s *server) handle(ctx context.Context, method string, params json.RawMessa
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, err
 		}
-		return l.LoginStep(ctx, p.Step, p.Values)
+		return l.LoginStep(connectorwire.WithLoginCallbackURL(ctx, p.CallbackURL), p.Step, p.Values)
 	case MLogout:
 		l, ok := connector.As[connector.Login](c)
 		if !ok {

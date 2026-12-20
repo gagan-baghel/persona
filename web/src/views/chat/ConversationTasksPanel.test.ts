@@ -19,4 +19,11 @@ describe("conversation tasks", () => {
     expect(conversationTasks(todos, "main", "home", "home").map((todo) => todo.id))
       .toEqual(["dispatched", "supervised", "both"]);
   });
+
+  it("homes an expired todo_ask_ question in its asking conversation only (#1617)", () => {
+    const asked = task("todo_ask_ix1", { ask: { verdict: "Q", asked_at: "", ask_conversation: "c-asker" } });
+    const todos = [asked, task("todo_ask_ix2", { ask: { verdict: "Q2", asked_at: "", ask_conversation: "c-other" } })];
+    expect(conversationTasks(todos, "c-asker", "home", "home").map((todo) => todo.id)).toEqual(["todo_ask_ix1"]);
+    expect(conversationTasks(todos, "c-other", "home", "home").map((todo) => todo.id)).toEqual(["todo_ask_ix2"]);
+  });
 });

@@ -75,4 +75,38 @@ describe("pin change observation", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onChange).toHaveBeenCalledTimes(calls);
   });
+
+  // #35531: each key in the composer (outside the transcript) fired input and selectionchange, and each re-rendered the
+  // whole virtual transcript.
+  it("ignores typing outside its root, and notices a selection entering and leaving it", async () => {
+    const transcript = row("<p>words in a message</p>");
+    const composer = document.createElement("textarea");
+    document.body.append(composer);
+    const onChange = vi.fn();
+    const off = observePinChanges(transcript, onChange);
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    composer.dispatchEvent(new Event("input", { bubbles: true }));
+    composer.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+    document.dispatchEvent(new Event("selectionchange"));
+    await frame();
+    expect(onChange).not.toHaveBeenCalled();
+    const range = document.createRange();
+    range.selectNodeContents(transcript.querySelector("p")!);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    document.dispatchEvent(new Event("selectionchange"));
+    await frame();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    window.getSelection()!.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    await frame();
+    expect(onChange).toHaveBeenCalledTimes(2);
+    document.dispatchEvent(new Event("selectionchange"));
+    await frame();
+    expect(onChange).toHaveBeenCalledTimes(2);
+    transcript.querySelector("p")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    await frame();
+    expect(onChange).toHaveBeenCalledTimes(3);
+    off();
+  });
 });

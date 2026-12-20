@@ -15,6 +15,7 @@ import { onNodeChanged, setKnownTree } from "../../lib/node-palette";
 import { Icon } from "../../ui/icons";
 import { HistoryBrowser } from "../agents/HistoryBrowser";
 import { Empty } from "../session/files/parts";
+import { KeptPanelShownContext, useKeptPanelShown } from "../KeptPanelShown";
 import { TerminalPanel } from "../session/TerminalPanel";
 import { ShellHeaderSlots } from "../ShellSwitch";
 import { projectTerminalActions, TERMINAL_HISTORY } from "./terminal-actions-placements";
@@ -36,6 +37,7 @@ export function TerminalPage({ route, onToggleSidebar, onNewAgent, detail, onWor
   detail?: { selected?: { mid: string; sid: string }; render: (terminalAvailable: boolean) => ReactNode };
   onWorkPane?: (pane?: { mid: string; sid: string }) => void;
 }) {
+  const parentShown = useKeptPanelShown();
   const machines = useScopedMachines();
   const allMachines = useStore((s) => s.machines);
   const sessions = useStore((s) => s.sessions);
@@ -111,17 +113,19 @@ export function TerminalPage({ route, onToggleSidebar, onNewAgent, detail, onWor
           const context = [info.workspace, machineName].filter(Boolean).join(" / ");
           return (
             <div key={`${item.mid}\n${item.id}`} inert={!on || undefined} className={cx("absolute inset-0 flex flex-col", !on && "pointer-events-none invisible")}>
-              <TerminalPanel
-                standalone
-                onToggleSidebar={onToggleSidebar}
-                mid={item.mid}
-                sid={item.id}
-                label={info.title || undefined}
-                context={context || undefined}
-                cwd={cwd}
-                onFiles={() => openPanel({ kind: "files", mid: item.mid, sid: item.id.startsWith("pane:") ? "" : item.id, cwd })}
-                onClose={() => close(item)}
-              />
+              <KeptPanelShownContext.Provider value={parentShown && on}>
+                <TerminalPanel
+                  standalone
+                  onToggleSidebar={onToggleSidebar}
+                  mid={item.mid}
+                  sid={item.id}
+                  label={info.title || undefined}
+                  context={context || undefined}
+                  cwd={cwd}
+                  onFiles={() => openPanel({ kind: "files", mid: item.mid, sid: item.id.startsWith("pane:") ? "" : item.id, cwd })}
+                  onClose={() => close(item)}
+                />
+              </KeptPanelShownContext.Provider>
             </div>
           );
         }) : (

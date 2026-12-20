@@ -261,7 +261,7 @@ def redact_sources(sources, out, redactor, skip_types):
         ranges = iter(want or ())
         active = next(ranges, None)
         i = 0
-        with open(path, errors="replace") as f:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
             for i, line in enumerate(f, 1):
                 if want is not None:
                     while active is not None and i >= active.stop:
@@ -307,7 +307,7 @@ def main():
                 ap.error("output must not refer to an input transcript")
         with tempfile.TemporaryDirectory(prefix=".redact-", dir=os.path.dirname(output)) as directory:
             pending = os.path.join(directory, "output.jsonl")
-            with open(pending, "w") as out:
+            with open(pending, "w", encoding="utf-8") as out:
                 n = redact_sources(sources, out, r, args.skip_type)
             if mode is not None:
                 os.chmod(pending, stat.S_IMODE(mode))

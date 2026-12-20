@@ -81,4 +81,16 @@ struct ConnectorPromptTests {
         let b = try prompt(#"{"step":"qr","kind":"qr","qr":{"size":1,"rows":["0"]}}"#)
         #expect(a.pollKey != b.pollKey)
     }
+    @Test func fixedOAuthBrowserStep() throws {
+        let p = try prompt(#"{"kind":"oauth2","step":"oauth","url":"https://accounts.example.com/authorize","state":"synthetic-state","expires_at":"2026-12-18T00:00:00Z","link":"https://example.com/api/v1/auth/oauth/callback"}"#)
+        #expect(p.isOAuth2 && p.polls && !p.cannotDraw)
+        #expect(p.pollKey == "synthetic-state")
+        #expect(p.expiresAt == "2026-12-18T00:00:00Z")
+        for json in [#"{"kind":"oauth2","url":"https://accounts.example.com/authorize"}"#,
+                     #"{"kind":"oauth2","url":"javascript:alert(1)","state":"synthetic-state"}"#,
+                     #"{"kind":"oauth2","url":"https://user:password@example.com/authorize","state":"synthetic-state"}"#] {
+            let invalid = try prompt(json)
+            #expect(!invalid.polls && invalid.cannotDraw)
+        }
+    }
 }

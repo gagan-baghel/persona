@@ -2,7 +2,7 @@
 // going, as the sidebar's 常驻 rows show it, and a task's state word. Text where a state needs words, so it never rides
 // on color alone.
 import { memo } from "react";
-import { t } from "../i18n";
+import { formatLocale, t } from "../i18n";
 import { countsLabel, userCheckLabel } from "../lib/direction-names";
 import { DIRECTION_STATE_TONE, directionStateName, type Direction, type DirectionTaskState } from "../lib/direction-tree";
 import type { WaitReason } from "../lib/state-labels";
@@ -27,7 +27,29 @@ export const DirectionCountsText = memo(function DirectionCountsText({ direction
   );
 });
 
-/** The task's projected state, in the same words as To-dos. */
-export const DirectionStateText = memo(function DirectionStateText({ state, waitKind }: { state: DirectionTaskState; waitKind?: WaitReason }) {
-  return <span data-task-state={state} className={cx("shrink-0 text-[11px] font-semibold whitespace-nowrap", DIRECTION_STATE_TONE[state])}>{directionStateName(state, waitKind)}</span>;
+function stateSlotClass(): string {
+  const locale = formatLocale();
+  if (locale.startsWith("en")) return "basis-[5.25rem]";
+  if (locale.startsWith("ja")) return "basis-[4.75rem]";
+  return "basis-[3.75rem]";
+}
+
+/** The task's projected state, in the same words as To-dos. When `aligned` is set (sidebar direction trees), reserve a
+ *  locale-sized right-aligned flex-basis slot so preceding single-agent icons and multi-agent counts form one vertical
+ *  column across short and long state words while still shrinking cleanly in ultra-narrow sidebars. */
+export const DirectionStateText = memo(function DirectionStateText({ state, waitKind, aligned = false }: { state: DirectionTaskState; waitKind?: WaitReason; aligned?: boolean }) {
+  const label = directionStateName(state, waitKind);
+  return (
+    <span
+      data-task-state={state}
+      title={aligned ? label : undefined}
+      className={cx(
+        "text-[11px] font-semibold whitespace-nowrap",
+        aligned ? cx("min-w-0 shrink truncate text-right", stateSlotClass()) : "shrink-0",
+        DIRECTION_STATE_TONE[state],
+      )}
+    >
+      {label}
+    </span>
+  );
 });

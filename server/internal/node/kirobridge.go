@@ -62,9 +62,9 @@ type kiroBridge struct {
 }
 
 func (rh *RuntimeHost) builtinKiroInstance() string {
-	rh.kiro.mu.Lock()
-	defer rh.kiro.mu.Unlock()
-	return rh.kiro.instance
+	rh.kiro().mu.Lock()
+	defer rh.kiro().mu.Unlock()
+	return rh.kiro().instance
 }
 
 // noteKiroHello records that the built-in companion's current instance reached runtime.sock, so its exit is not
@@ -73,17 +73,17 @@ func (rh *RuntimeHost) noteKiroHello(instance string) {
 	if instance == "" {
 		return
 	}
-	rh.kiro.mu.Lock()
-	if rh.kiro.instance == instance {
-		rh.kiro.hello.receive()
+	rh.kiro().mu.Lock()
+	if rh.kiro().instance == instance {
+		rh.kiro().hello.receive()
 	}
-	rh.kiro.mu.Unlock()
+	rh.kiro().mu.Unlock()
 }
 
 func (rh *RuntimeHost) wakeKiroBridge() {
-	rh.kiro.mu.Lock()
-	wake := rh.kiro.wakeCh
-	rh.kiro.mu.Unlock()
+	rh.kiro().mu.Lock()
+	wake := rh.kiro().wakeCh
+	rh.kiro().mu.Unlock()
 	select {
 	case wake <- struct{}{}:
 	default:
@@ -91,7 +91,7 @@ func (rh *RuntimeHost) wakeKiroBridge() {
 }
 
 func (rh *RuntimeHost) setKiroBridge(on bool) {
-	b := &rh.kiro
+	b := rh.kiro()
 	b.lifecycleMu.Lock()
 	defer b.lifecycleMu.Unlock()
 	b.mu.Lock()
@@ -109,11 +109,7 @@ func (rh *RuntimeHost) setKiroBridge(on bool) {
 		b.mu.Lock()
 		return
 	}
-	base := rh.ctx
-	if base == nil {
-		base = context.Background()
-	}
-	ctx, cancel := context.WithCancel(base)
+	ctx, cancel := rh.bridgeContext()
 	done := make(chan struct{})
 	wakeCh := make(chan struct{}, 1)
 	b.cancel, b.done, b.wakeCh = cancel, done, wakeCh
@@ -145,15 +141,25 @@ var kiroBridgeCommand = func(ctx context.Context, rh *RuntimeHost, kiroBin, inst
 	if err != nil {
 		return nil, err
 	}
-	args := []string{filepath.Join(dir, "kiro", "companion.mjs"),
-		"--socket", rh.dialPath(), "--kiro-bin", kiroBin, "--parent-stdin"}
-	if instance != "" {
-		args = append(args, "--instance", instance)
-	}
+	args := kiroBridgeArgs(dir, rh.dialPath(), kiroBin, instance)
 	cmd := exec.Command(js.Path, args...)
 	cmd.Env = withOpGuardEnv(js.env(append(os.Environ(), "PERSONA_RUNTIME_SOCKET="+rh.dialPath())), rh.dataDir)
 	cmd.Dir = dir
 	return cmd, nil
+}
+
+func kiroBridgeArgs(dir, socket, kiroBin, instance string) []string {
+	args := []string{filepath.Join(dir, "kiro", "companion.mjs"),
+		"--socket", socket, "--kiro-bin", kiroBin, "--parent-stdin"}
+	if instance != "" {
+		args = append(args, "--instance", instance)
+	}
+	// The companion attaches `<this program> mcp` to its chats for Persona's tools, and is told which program that is:
+	// a Persona Link install calls it persona-node, which a lookup for personad does not find (#14582, #35857).
+	if bin := ownProgram(); bin != "" {
+		args = append(args, "--personad-bin", bin)
+	}
+	return args
 }
 
 func isKiroRuntimeHello(hello runtimeHello) bool { return hello.Runtime == kiroRuntimeID }
@@ -245,22 +251,22 @@ type kiroRun struct {
 
 func (rh *RuntimeHost) runKiroBridge(ctx context.Context, kiroBin string, wake <-chan struct{}) (kiroRun, error) {
 	instance := fmt.Sprintf("builtin-kiro-%d-%d", os.Getpid(), kiroInstanceSeq.Add(1))
-	rh.kiro.mu.Lock()
-	rh.kiro.instance = instance
-	rh.kiro.hello = companionHello{}
-	rh.kiro.mu.Unlock()
+	rh.kiro().mu.Lock()
+	rh.kiro().instance = instance
+	rh.kiro().hello = companionHello{}
+	rh.kiro().mu.Unlock()
 	defer func() {
-		rh.kiro.mu.Lock()
-		if rh.kiro.instance == instance {
-			rh.kiro.instance = ""
-			rh.kiro.hello = companionHello{}
+		rh.kiro().mu.Lock()
+		if rh.kiro().instance == instance {
+			rh.kiro().instance = ""
+			rh.kiro().hello = companionHello{}
 		}
-		rh.kiro.mu.Unlock()
+		rh.kiro().mu.Unlock()
 	}()
 	connected := func() bool {
-		rh.kiro.mu.Lock()
-		defer rh.kiro.mu.Unlock()
-		return rh.kiro.instance == instance && rh.kiro.hello.received
+		rh.kiro().mu.Lock()
+		defer rh.kiro().mu.Unlock()
+		return rh.kiro().instance == instance && rh.kiro().hello.received
 	}
 
 	cmd, err := kiroBridgeCommand(ctx, rh, kiroBin, instance)
@@ -281,9 +287,9 @@ func (rh *RuntimeHost) runKiroBridge(ctx context.Context, kiroBin string, wake <
 	if err := cmd.Start(); err != nil {
 		return kiroRun{}, fmt.Errorf("start: %w", err)
 	}
-	rh.kiro.mu.Lock()
-	stopHelloWait := rh.kiro.hello.watch(ctx, rh, nil)
-	rh.kiro.mu.Unlock()
+	rh.kiro().mu.Lock()
+	stopHelloWait := rh.kiro().hello.watch(ctx, rh, nil)
+	rh.kiro().mu.Unlock()
 	defer stopHelloWait()
 	rh.logger.Printf("kiro runtime: running (pid %d, kiro-cli %s)", cmd.Process.Pid, kiroBin)
 	logged := make(chan struct{})

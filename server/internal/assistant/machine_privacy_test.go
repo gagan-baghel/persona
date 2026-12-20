@@ -364,8 +364,8 @@ func TestCustomCwdHubStartedAssistantAuthorization(t *testing.T) {
 	checkAuth := func(svc *Service, machine, sid string, want bool) {
 		t.Helper()
 		fm, _ := svc.fleetMachine(machine)
-		row, found := svc.fleetSessionRow(ctx, fm, sid)
-		if svc.assistantCaller(ctx, machine, sid) != want || svc.assistantDiscovery(ctx, machine, sid) != want ||
+		row, found, err := svc.fleetSessionRow(ctx, fm, sid)
+		if err != nil || svc.assistantCaller(ctx, machine, sid) != want || svc.assistantDiscovery(ctx, machine, sid) != want ||
 			slices.Contains(privacyTools(t, svc, machine, sid, true), "kb_search") != want ||
 			privacyCall(t, svc, machine, sid, "lark_chats", true).IsError == want ||
 			svc.listedAssistant(machine, sid) != want || !found || row.Assistant != want {

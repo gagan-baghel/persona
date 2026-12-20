@@ -127,7 +127,7 @@ func TestProjectCoverageSurvivesFailureAndReopen(t *testing.T) {
 	}
 	p, _ := e.Store.Project("example")
 	p.Dirty = false
-	if err := e.Store.PutProject(p); err != nil {
+	if err := e.Store.writeProjectReplayMetadata(p); err != nil { // the mark cleared as a rewrite clears it
 		t.Fatal(err)
 	}
 	store, err := NewStore(e.Store.Dir)

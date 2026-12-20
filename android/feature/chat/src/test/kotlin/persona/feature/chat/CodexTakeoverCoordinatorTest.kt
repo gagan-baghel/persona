@@ -692,4 +692,116 @@ class CodexTakeoverCoordinatorTest {
         store.clearScope(null)
         assertNull(store.get("hub-c/gen-3", keyC))
     }
+
+    @Test fun unifiedTakeoverCapabilityHandlesDriverTakeoverAndRejectsUnsupportedOrUnknown() {
+        val calls = mutableListOf<String>()
+        val driverDescriptor = DriverDescriptorWire(
+            family = DriverFamily.Unknown("acme/custom"),
+            displayName = "Custom Agent",
+            takeover = DriverTakeoverWire(supported = true, kind = DriverTakeoverKind.Driver),
+        )
+        val source = Session(
+            machineId = "m1",
+            sessionId = "ext-1",
+            title = "Custom CLI",
+            cwd = "/work",
+            status = "working",
+            agent = "acme/custom",
+            sourceKind = "runtime",
+            driver = driverDescriptor,
+            capabilities = SessionCapabilities(
+                read = true,
+                send = false,
+                takeover = CodexTakeoverCapability(running = true, canResume = true),
+            ),
+        )
+        val client = object : CodexTakeoverClient {
+            // This test exercises a transport that explicitly implements generic driver takeover (future Wave 7-2).
+            override fun supports(kind: DriverTakeoverKind): Boolean = true
+            override suspend fun takeoverInfo(session: Session): CodexTakeoverInfo {
+                calls += "GET:${session.sessionId}"
+                return plan(running = true, canResume = true)
+            }
+            override suspend fun takeover(session: Session, token: String, confirmStop: Boolean): Session = error("unused")
+            override suspend fun startContinuation(session: Session, info: CodexTakeoverInfo, operationId: String): AgentStartResult = error("unused")
+            override suspend fun continuationOperation(session: Session, operationId: String): AgentStartResult = error("unused")
+        }
+        val coordinator = CodexTakeoverCoordinator(
+            res = context.resources,
+            client = client,
+            scope = scope,
+            onAdopted = { _, _ -> },
+            onFailure = { msg, _, _ -> fail("Unexpected failure: $msg") },
+            onSuccessToast = {},
+        )
+
+        val cap = coordinator.takeoverFor(source)
+        assertNotNull(cap)
+        assertEquals(DriverTakeoverKind.Driver, cap!!.kind)
+        coordinator.takeOver(source)
+        assertEquals(listOf("GET:ext-1"), calls)
+        val pendingTakeover = coordinator.pending as CodexTakeoverCoordinator.Pending.Takeover
+        assertEquals(DriverTakeoverKind.Driver, pendingTakeover.kind)
+        coordinator.dismiss()
+
+        // Unsupported or unknown takeover kind fails closed and makes no network call.
+        val unsupported = source.copy(driver = driverDescriptor.copy(takeover = DriverTakeoverWire(supported = false, kind = DriverTakeoverKind.Driver)))
+        assertNull(coordinator.takeoverFor(unsupported))
+        coordinator.takeOver(unsupported)
+
+        val unknownKind = source.copy(driver = driverDescriptor.copy(takeover = DriverTakeoverWire(supported = true, kind = DriverTakeoverKind.Unknown("future"))))
+        assertNull(coordinator.takeoverFor(unknownKind))
+        coordinator.takeOver(unknownKind)
+        assertEquals(listOf("GET:ext-1"), calls)
+    }
+
+    // #33387 review P2: the shipped Android transport only implements Codex endpoints, so the default client must
+    // fail closed for generic takeover.kind=driver and never surface Take over / Continue actions for it.
+    @Test fun defaultClientSupportsCodexButNotGenericDriverTakeover() {
+        val defaultClient = object : CodexTakeoverClient {
+            override suspend fun takeoverInfo(session: Session): CodexTakeoverInfo = error("unused")
+            override suspend fun takeover(session: Session, token: String, confirmStop: Boolean): Session = error("unused")
+            override suspend fun startContinuation(session: Session, info: CodexTakeoverInfo, operationId: String): AgentStartResult = error("unused")
+            override suspend fun continuationOperation(session: Session, operationId: String): AgentStartResult = error("unused")
+        }
+        assertTrue(defaultClient.supports(DriverTakeoverKind.Codex))
+        assertFalse(defaultClient.supports(DriverTakeoverKind.Driver))
+        assertFalse(defaultClient.supports(DriverTakeoverKind.Claude))
+
+        val driverDescriptor = DriverDescriptorWire(
+            family = DriverFamily.Unknown("acme/custom"),
+            takeover = DriverTakeoverWire(supported = true, kind = DriverTakeoverKind.Driver),
+        )
+        val driverSession = Session(
+            machineId = "m1",
+            sessionId = "ext-driver",
+            cwd = "/work",
+            status = "working",
+            agent = "acme/custom",
+            sourceKind = "runtime",
+            driver = driverDescriptor,
+            capabilities = SessionCapabilities(
+                read = true,
+                send = false,
+                takeover = CodexTakeoverCapability(running = true, canResume = true),
+            ),
+        )
+        val failures = mutableListOf<String>()
+        val coordinator = CodexTakeoverCoordinator(
+            res = context.resources,
+            client = defaultClient,
+            scope = scope,
+            onAdopted = { _, _ -> },
+            onFailure = { message, _, _ -> failures += message },
+            onSuccessToast = {},
+        )
+        // No capability resolved: the menu actions are absent and takeOver is a no-op.
+        assertNull(coordinator.takeoverFor(driverSession))
+        coordinator.takeOver(driverSession)
+        coordinator.continueInNewSession(driverSession)
+        assertTrue(failures.isEmpty())
+
+        // The same coordinator still offers Codex takeover.
+        assertNotNull(coordinator.takeoverFor(codexSession()))
+    }
 }

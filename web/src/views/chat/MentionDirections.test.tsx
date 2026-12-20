@@ -11,8 +11,8 @@ import { loadPages } from "../../lib/lazy-page";
 import { applyCompleteSessions, reset } from "../../lib/store";
 import { parseUserText } from "../../lib/turns";
 import type { Session } from "../../lib/types";
-import { Composer, type Outgoing } from "./Composer";
-import type { MentionSource } from "./ComposerPanel";
+import { Composer, type Outgoing } from "../shell/chat/Composer";
+import type { MentionSource } from "../shell/chat/ComposerPanel";
 import { changeComposerField, composerField, composerFieldText } from "./composer-test-field";
 
 const row = (session_id: string, title: string, rest: Partial<Session> = {}): Session => ({

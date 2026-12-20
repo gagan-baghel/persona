@@ -1,16 +1,11 @@
 package writers
 
 import (
-	"bytes"
-	"fmt"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
-	"net/url"
 	"os"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -91,99 +86,35 @@ func (e *engine) ArtifactTexts(rawID string) []ArtifactText {
 	return out
 }
 
+// checkArtifact validates and normalizes one artifact upsert. The rule is
+// materialalgo.CheckArtifact; the sentinel is bridged onto ErrBadArtifact so
+// errors.Is keeps matching the writers' value while the message is unchanged.
+// The normalized value (and the partial one returned with an error) maps back.
 func checkArtifact(in ArtifactUpsert) (ArtifactUpsert, error) {
-	bad := func(f string, a ...any) error { return fmt.Errorf("%w: %s", ErrBadArtifact, fmt.Sprintf(f, a...)) }
-	in.ID = ArtifactID(strings.TrimSpace(string(in.ID)))
-	if in.ID == "" {
-		return in, bad("id is required")
+	out, err := materialalgo.CheckArtifact(toAlgoArtifactUpsert(in))
+	if err != nil {
+		return fromAlgoArtifactUpsert(out), bridgeAlgoError(err, ErrBadArtifact, materialalgo.ErrBadArtifact)
 	}
-	if !in.Kind.Valid() {
-		return in, bad("unknown kind %q", in.Kind)
-	}
-	if !in.Source.Valid() {
-		return in, bad("unknown source %q", in.Source)
-	}
-	in.Sharer = clip(strings.Join(strings.Fields(in.Sharer), " "), MaxArtifactSharer)
-	in.Title = clip(strings.Join(strings.Fields(in.Title), " "), MaxArtifactTitle)
-	in.URL = cleanArtifactURL(in.URL)
-	in.Caption = clip(strings.TrimSpace(in.Caption), MaxArtifactCaption)
-	in.Note = clip(strings.TrimSpace(in.Note), MaxArtifactNote)
-	in.Content = clip(strings.TrimSpace(in.Content), MaxArtifactContent)
-	in.UnreadableReason = clip(strings.Join(strings.Fields(in.UnreadableReason), " "), MaxArtifactReason)
-	in.ShareID = recordingwire.ArtifactShareID(strings.TrimSpace(string(in.ShareID)))
-	in.MessageID = recordingwire.ArtifactMessageID(strings.TrimSpace(string(in.MessageID)))
-	in.ResourceKey = recordingwire.ArtifactResourceKey(strings.TrimSpace(string(in.ResourceKey)))
-	if len(in.ImageData) > 0 {
-		if len(in.ImageData) > MaxArtifactImageBytes {
-			return in, bad("image exceeds %d bytes", MaxArtifactImageBytes)
-		}
-		cfg, format, err := image.DecodeConfig(bytes.NewReader(in.ImageData))
-		if err != nil || cfg.Width <= 0 || cfg.Height <= 0 {
-			return in, bad("invalid image data")
-		}
-		mime := "image/" + format
-		if mime != PhotoJPEG && mime != PhotoPNG {
-			return in, bad("image mime must be %s or %s", PhotoJPEG, PhotoPNG)
-		}
-		if max(cfg.Width, cfg.Height) > MaxArtifactImageSide {
-			return in, bad("image side exceeds %d pixels", MaxArtifactImageSide)
-		}
-		if _, _, err := image.Decode(bytes.NewReader(in.ImageData)); err != nil {
-			return in, bad("truncated or corrupt image data")
-		}
-		in.Mime = mime
-		in.Width = cfg.Width
-		in.Height = cfg.Height
-	} else {
-		in.Mime, in.Width, in.Height = "", 0, 0
-	}
-	return in, nil
+	return fromAlgoArtifactUpsert(out), nil
 }
 
+// cleanArtifactURL is the materialalgo.CleanArtifactURL rule.
 func cleanArtifactURL(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return ""
-	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
-		return ""
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return ""
-	}
-	return clip(u.String(), MaxArtifactURL)
+	return materialalgo.CleanArtifactURL(raw)
 }
 
 // ArtifactRoomCoalesceWindow bounds how frequently repeated content updates to an already-delivered
 // shared artifact start a new live meeting room turn (stored content and Version still update at once).
 var ArtifactRoomCoalesceWindow = 2 * time.Minute
 
+// sameArtifactURL is the materialalgo.SameArtifactURL rule.
 func sameArtifactURL(a, b string) bool {
-	return recordingwire.SameArtifactURL(a, b)
+	return materialalgo.SameArtifactURL(a, b)
 }
 
+// findExistingArtifact is the materialalgo.FindExistingArtifact deduplication rule.
 func findExistingArtifact(list []storedArtifact, in ArtifactUpsert) int {
-	for i, a := range list {
-		if a.ID == in.ID {
-			return i
-		}
-	}
-	if in.ShareID != "" {
-		for i, a := range list {
-			if a.ShareID == in.ShareID {
-				return i
-			}
-		}
-	}
-	if in.URL != "" {
-		for i, a := range list {
-			if a.URL != "" && sameArtifactURL(a.URL, in.URL) {
-				return i
-			}
-		}
-	}
-	return -1
+	return materialalgo.FindExistingArtifact(toAlgoStoredArtifacts(list), toAlgoArtifactUpsert(in))
 }
 
 func (e *engine) artifactUpsert(id string, in ArtifactUpsert, now time.Time) (art Artifact, revMoved, material bool, err error) {
@@ -401,17 +332,32 @@ func (s *store) putArtifactWithImageLocked(id string, a storedArtifact, imageDat
 	return s.putArtifactsLocked(id, b, start, zone)
 }
 
-func artifactCitedChanged(b artifactBook, before, after map[int]bool) bool {
-	for _, a := range b.Artifacts {
-		if before[a.N] != after[a.N] {
-			return true
-		}
+// bumpArtifactsRev moves recording id's PartArtifacts revision (its minutes changed which artifacts they cite). The
+// caller holds recMu; the files write lock is held across the read-modify-write with the same gone-recording and
+// fail-closed rules as bumpPhotosRev, so a concurrent CAS book commit cannot be overwritten.
+func (s *store) bumpArtifactsRev(id string, start time.Time) error {
+	zone := s.Zone()
+	s.recFilesMu.Lock()
+	defer s.recFilesMu.Unlock()
+	if !s.photosHereLocked(id) {
+		return nil
 	}
-	return false
+	b, err := s.readArtifactsBookLocked(id)
+	if err != nil {
+		return err
+	}
+	b.Rev++
+	return s.putArtifactsLocked(id, &b, start, zone)
+}
+
+// artifactCitedChanged is the materialalgo.ArtifactCitedChanged rule.
+func artifactCitedChanged(b artifactBook, before, after map[int]bool) bool {
+	return materialalgo.ArtifactCitedChanged(toAlgoArtifactBook(b), before, after)
 }
 
 // ArtifactsForRoom returns recording rawID's shared artifacts queued for delivery to its live meeting room,
-// oldest first, whose latest Version has not yet been delivered.
+// oldest first, whose latest Version has not yet been delivered. The pure eligibility/coalesce mapping is
+// materialalgo.RoomArtifacts with the host's mutable ArtifactRoomCoalesceWindow.
 func (e *engine) ArtifactsForRoom(rawID string) []recordingwire.RoomArtifact {
 	id, ok := RecordingID(rawID)
 	if !ok {
@@ -425,29 +371,7 @@ func (e *engine) ArtifactsForRoom(rawID string) []recordingwire.RoomArtifact {
 		return nil
 	}
 	cited := st.citedArtifacts(id)
-	var out []recordingwire.RoomArtifact
-	for _, a := range b.Artifacts {
-		ver := max(a.Version, 1)
-		if !a.RoomQueued || a.RoomSentVersion >= ver {
-			continue
-		}
-		var notBefore time.Time
-		if ArtifactRoomCoalesceWindow > 0 && !a.RoomNotBefore.IsZero() {
-			notBefore = a.RoomNotBefore
-			if !a.LastRoomQueuedAt.IsZero() {
-				if capAt := a.LastRoomQueuedAt.Add(ArtifactRoomCoalesceWindow).UTC(); capAt.Before(notBefore) {
-					notBefore = capAt
-				}
-			}
-		}
-		out = append(out, recordingwire.RoomArtifact{
-			Artifact:  a.Artifact(cited),
-			Version:   ver,
-			Updated:   a.RoomSentVersion > 0,
-			NotBefore: notBefore,
-		})
-	}
-	return out
+	return fromAlgoRoomArtifacts(materialalgo.RoomArtifacts(toAlgoArtifactBook(b), cited, ArtifactRoomCoalesceWindow))
 }
 
 // ArtifactForwarded records that version of artifact n was delivered to recording rawID's meeting room.
@@ -491,4 +415,73 @@ func (e *engine) ArtifactForwarded(rawID string, n, version int) error {
 	st.recFilesMu.Lock()
 	defer st.recFilesMu.Unlock()
 	return st.putArtifactsLocked(id, &b, r.StartedAt, zone)
+}
+
+// ---- materialalgo bridge: recordingwire artifact shapes <-> strong wire ----
+
+func toAlgoArtifactUpsert(in ArtifactUpsert) materialalgo.ArtifactUpsert {
+	return materialalgo.ArtifactUpsert{
+		ID: materialalgo.ArtifactID(in.ID), Kind: materialalgo.ArtifactKind(in.Kind), Source: materialalgo.ArtifactSource(in.Source),
+		At: in.At, SharedAt: in.SharedAt, EndedAt: in.EndedAt, Sharer: in.Sharer,
+		ShareID: materialalgo.ArtifactShareID(in.ShareID), MessageID: materialalgo.ArtifactMessageID(in.MessageID),
+		ResourceKey: materialalgo.ArtifactResourceKey(in.ResourceKey), Title: in.Title, URL: in.URL, Content: in.Content,
+		Caption: in.Caption, Note: in.Note, UnreadableReason: in.UnreadableReason, ImageData: in.ImageData,
+		Mime: materialalgo.MIME(in.Mime), Width: in.Width, Height: in.Height, UsedOwnerToken: in.UsedOwnerToken, OwnerShared: in.OwnerShared}
+}
+
+func fromAlgoArtifactUpsert(in materialalgo.ArtifactUpsert) ArtifactUpsert {
+	return ArtifactUpsert{
+		ID: recordingwire.ArtifactID(in.ID), Kind: recordingwire.ArtifactKind(in.Kind), Source: recordingwire.ArtifactSource(in.Source),
+		At: in.At, SharedAt: in.SharedAt, EndedAt: in.EndedAt, Sharer: in.Sharer,
+		ShareID: recordingwire.ArtifactShareID(in.ShareID), MessageID: recordingwire.ArtifactMessageID(in.MessageID),
+		ResourceKey: recordingwire.ArtifactResourceKey(in.ResourceKey), Title: in.Title, URL: in.URL, Content: in.Content,
+		Caption: in.Caption, Note: in.Note, UnreadableReason: in.UnreadableReason, ImageData: in.ImageData,
+		Mime: string(in.Mime), Width: in.Width, Height: in.Height, UsedOwnerToken: in.UsedOwnerToken, OwnerShared: in.OwnerShared}
+}
+
+func toAlgoStoredArtifact(a storedArtifact) materialalgo.StoredArtifact {
+	return materialalgo.StoredArtifact{
+		N: a.N, ID: materialalgo.ArtifactID(a.ID), Kind: materialalgo.ArtifactKind(a.Kind), Source: materialalgo.ArtifactSource(a.Source),
+		At: a.At, SharedAt: a.SharedAt, EndedAt: a.EndedAt, Sharer: a.Sharer,
+		ShareID: materialalgo.ArtifactShareID(a.ShareID), MessageID: materialalgo.ArtifactMessageID(a.MessageID),
+		ResourceKey: materialalgo.ArtifactResourceKey(a.ResourceKey), Title: a.Title, URL: a.URL, Content: a.Content,
+		Caption: a.Caption, Note: a.Note, UnreadableReason: a.UnreadableReason, HasImage: a.HasImage,
+		Mime: materialalgo.MIME(a.Mime), Width: a.Width, Height: a.Height, AddedAt: a.AddedAt, Version: a.Version,
+		RoomQueued: a.RoomQueued, RoomSentVersion: a.RoomSentVersion, LastRoomQueuedAt: a.LastRoomQueuedAt,
+		RoomNotBefore: a.RoomNotBefore, OwnerShared: a.OwnerShared}
+}
+
+func toAlgoStoredArtifacts(in []storedArtifact) []materialalgo.StoredArtifact {
+	if in == nil {
+		return nil
+	}
+	out := make([]materialalgo.StoredArtifact, len(in))
+	for i, a := range in {
+		out[i] = toAlgoStoredArtifact(a)
+	}
+	return out
+}
+
+func toAlgoArtifactBook(b artifactBook) materialalgo.ArtifactBook {
+	return materialalgo.ArtifactBook{Next: b.Next, Rev: b.Rev, Artifacts: toAlgoStoredArtifacts(b.Artifacts)}
+}
+
+func fromAlgoArtifact(a materialalgo.Artifact) recordingwire.Artifact {
+	return recordingwire.Artifact{
+		N: a.N, ID: recordingwire.ArtifactID(a.ID), Kind: recordingwire.ArtifactKind(a.Kind), Source: recordingwire.ArtifactSource(a.Source),
+		At: a.At, SharedAt: a.SharedAt, EndedAt: a.EndedAt, Sharer: a.Sharer, ShareID: recordingwire.ArtifactShareID(a.ShareID),
+		Title: a.Title, URL: a.URL, Content: a.Content, Caption: a.Caption, Note: a.Note, UnreadableReason: a.UnreadableReason,
+		HasImage: a.HasImage, Mime: string(a.Mime), Width: a.Width, Height: a.Height, Cited: a.Cited, AddedAt: a.AddedAt, OwnerShared: a.OwnerShared}
+}
+
+func fromAlgoRoomArtifacts(in []materialalgo.RoomArtifact) []recordingwire.RoomArtifact {
+	if in == nil {
+		return nil
+	}
+	out := make([]recordingwire.RoomArtifact, len(in))
+	for i, r := range in {
+		out[i] = recordingwire.RoomArtifact{Artifact: fromAlgoArtifact(r.Artifact),
+			Version: r.Version, Updated: r.Updated, NotBefore: r.NotBefore}
+	}
+	return out
 }

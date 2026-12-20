@@ -62,6 +62,7 @@ server/internal/extension/denohost/adapter.mjs linguist-generated=true
 server/internal/pageruntime/runtime.min.js linguist-generated=true
 # integrations/antigravity/scripts/build.mjs (cd integrations/antigravity && npm run build)
 integrations/antigravity/lib/cold-history.js linguist-generated=true
+integrations/antigravity/lib/desktop.js linguist-generated=true
 integrations/antigravity/lib/errors.js linguist-generated=true
 integrations/antigravity/lib/file-links.js linguist-generated=true
 integrations/antigravity/lib/live-tps.js linguist-generated=true

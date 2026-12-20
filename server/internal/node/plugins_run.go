@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/node/runtimerelay"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -30,17 +31,16 @@ func specSum(s proto.PluginNodeStart) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (ph *pluginHost) lease(s proto.PluginNodeStart) time.Time {
+func (ph *pluginHost) lease(s proto.PluginNodeStart, relay *runtimerelay.Relay) time.Time {
 	d := time.Duration(s.LeaseSeconds) * time.Second
 	if d <= 0 {
 		d = pluginLeaseDefault
 	}
-	return ph.now().Add(d)
+	return relay.RenewDeadline(ph.now().Add(d)) // nil relay: no-op, deadline unchanged
 }
 
-// start runs s: nothing changes when it runs already as s says (the lease is renewed); another version or other
-// settings stop the one running first. A new version that does not come up within ReadyWithin is stopped, and the
-// version that ran before it is started again.
+// start runs s: nothing changes when it already runs as s says (lease renewed); another version/settings stop the
+// running one first. A new version not ready within ReadyWithin is stopped and the previous version is started again.
 func (ph *pluginHost) start(ctx context.Context, s proto.PluginNodeStart) (proto.PluginNodeState, error) {
 	ph.lifecycle.Lock()
 	defer ph.lifecycle.Unlock()
@@ -67,7 +67,7 @@ func (ph *pluginHost) start(ctx context.Context, s proto.PluginNodeStart) (proto
 	ph.mu.Lock()
 	cur := ph.running[id]
 	if cur != nil && cur.sum == sum && !cur.expired {
-		cur.leaseUntil = ph.lease(s)
+		cur.leaseUntil = ph.lease(s, cur.runtimeRelay)
 		st, why := cur.proc.Status()
 		ph.mu.Unlock()
 		state.State, state.Error = st, why
@@ -139,17 +139,28 @@ func (ph *pluginHost) run(s proto.PluginNodeStart, sum string) (*pluginRun, erro
 		}
 		spec.Env = append(spec.Env, k+"="+v)
 	}
-	// The macOS privacy attribution the node itself runs under, so a package that takes over a built-in program
-	// (#16271) names the same Full Disk Access program in its denial guide. Empty off darwin / when unknown. These
-	// PERSONA_* names are reserved (compat.ReservedEnv), so no manifest env can set or override them.
+	// macOS privacy attribution the node runs under, so a package taking over a built-in (#16271) names the same Full
+	// Disk Access program in its denial guide; empty off darwin/unknown. PERSONA_* names are reserved (compat.ReservedEnv).
 	privacy := nodePrivacyValues()
 	spec.Env = append(spec.Env, nodePrivacyEnv(runtime.GOOS, privacy.via, privacy.program)...)
 	if s.HTTP {
 		spec.Socket = filepath.Join(ph.dir, s.StorageKey(), "run.sock")
 		spec.Env = append(spec.Env, "PERSONA_PLUGIN_SOCKET="+spec.Socket, "PERSONA_EXTENSION_SOCKET="+spec.Socket)
 	}
+	var rtRelay *runtimerelay.Relay
+	if s.AgentRuntimes {
+		if ph.runtimeRelayTarget == nil {
+			return nil, errors.New("plugin runtime relay target is unavailable")
+		}
+		relay, env, rerr := runtimerelay.StartForPlugin(id, s.StorageKey(), s.Revision, filepath.Join(ph.dir, s.StorageKey()), ph.runtimeRelayTarget(id))
+		if rerr != nil {
+			return nil, fmt.Errorf("plugin %s: runtime relay: %w", id, rerr)
+		}
+		rtRelay = relay
+		spec.Env = append(spec.Env, env...)
+	}
 	spec.Init = func(context.Context) (extension.InitializeParams, error) { return params, nil }
-	r := &pluginRun{spec: s, sum: sum, leaseUntil: ph.lease(s)}
+	r := &pluginRun{spec: s, sum: sum, leaseUntil: ph.lease(s, rtRelay), runtimeRelay: rtRelay}
 	spec.Handle = ph.programCalls(r)
 	spec.OnEvent = func(event string, params json.RawMessage) {
 		ph.sendRun(r, "plugin.node.event", proto.PluginNodeEvent{ID: s.ID, Revision: s.Revision, Event: event, Params: proto.PluginNodeEventParams(params)})
@@ -221,6 +232,7 @@ func (ph *pluginHost) stop(id string) {
 	delete(ph.running, id)
 	ph.mu.Unlock()
 	if r != nil {
+		_ = r.runtimeRelay.Close() // nil-safe: no relay unless agent_runtimes
 		r.proc.Stop()
 	}
 }
@@ -231,7 +243,7 @@ func (ph *pluginHost) renew(p proto.PluginNodeRenew) {
 	for _, id := range p.IDs {
 		if r := ph.running[id.String()]; r != nil && !r.expired {
 			r.spec.LeaseSeconds = p.LeaseSeconds
-			r.leaseUntil = ph.lease(r.spec)
+			r.leaseUntil = ph.lease(r.spec, r.runtimeRelay)
 		}
 	}
 }
@@ -253,10 +265,9 @@ func (ph *pluginHost) status() proto.PluginNodeStates {
 	return out
 }
 
-// pluginCallRevisionCurrent enforces the optional release fence on plugin.node.call. The Hub sends Version and
-// Revision only for a method whose behavior changed across package releases (op.authorize); empty fields keep every
-// older call and older Hub unchanged. A mismatch is explicit: the old program must not silently answer with the old
-// behavior while the Hub already speaks the new contract.
+// pluginCallRevisionCurrent enforces the optional release fence on plugin.node.call: the Hub sends Version/Revision
+// only for a method whose behavior changed across releases (op.authorize); empty fields keep old calls/hubs working.
+// A mismatch fails explicitly so the old program cannot silently answer with old behavior to a new Hub.
 func pluginCallRevisionCurrent(r *pluginRun, p proto.PluginNodeCall) error {
 	if r == nil || p.ProgramMatches(r.spec.Version, r.spec.Revision) {
 		return nil
@@ -267,17 +278,15 @@ func pluginCallRevisionCurrent(r *pluginRun, p proto.PluginNodeCall) error {
 	}
 }
 
-// callHandoff asks an installed package that has taken over a built-in program's id (#16271). ok is false when no
-// package of that id is running with a live lease, so the caller falls back to the built-in answer. When a package
-// is running, its raw answer and its error are returned exactly as the ordinary package path does, including RPC
-// error codes the package produced.
+// callHandoff asks an installed package that took over a built-in program id (#16271). ok is false when no package of
+// that id is running with a live lease, so the caller falls back to built-in; a running package's raw answer/error and
+// RPC codes are returned exactly as the ordinary package path does.
 func (ph *pluginHost) callHandoff(ctx context.Context, p proto.PluginNodeCall) (json.RawMessage, bool, error) {
 	id := p.ID.String()
 	ph.mu.Lock()
 	r := ph.running[id]
-	// Snapshot the expiration flag under the same lock expireLeases writes it under; reading it after unlocking is a
-	// data race and can call a package that is being stopped instead of falling back to the built-in reader (#22643
-	// follow-up, Refs #16271).
+	// Snapshot expired under the same lock expireLeases writes it under; reading after unlock races and could call a
+	// package being stopped instead of falling back (#22643, Refs #16271).
 	expired := r == nil || r.expired
 	ph.mu.Unlock()
 	if expired {
@@ -353,6 +362,7 @@ func (ph *pluginHost) expireLeases() {
 	ph.mu.Unlock()
 	for _, r := range due {
 		ph.logf("plugin %s: the hub did not renew its lease; stopped until it is back", r.spec.ID)
+		_ = r.runtimeRelay.Close() // nil-safe: withdraw the relay grant before stopping
 		r.proc.Stop()
 		ph.send("plugin.node.state", proto.PluginNodeState{ID: r.spec.ID, Version: r.spec.Version, Revision: r.spec.Revision, State: pluginLeaseExpired})
 	}

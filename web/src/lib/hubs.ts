@@ -4,7 +4,6 @@
 // address (`#hubs=`, never sent to a server) so the next hub's page knows the same hubs. Each page keeps its own copy,
 // so a removal travels the same way, as a dated marker (#1917): without it the next page's copy put the hub back.
 
-import { t } from "../i18n";
 import { BASE } from "./base";
 
 export interface SavedHub {
@@ -38,30 +37,31 @@ const PAGE_SEGMENTS = new Set(["s", "t", "j", "a", "overview", "history", "assis
 /** This page's hub: its origin and the sub-path it is served under. */
 export const here = () => (typeof location === "undefined" ? "" : location.origin + BASE);
 
-/** The address for what the user typed (an origin, or one with the sub-path a proxy serves the hub under), or why
- * it is not one. No scheme means https. */
-export function normalizeHubURL(input: string): { url: string } | { error: string } {
+export type HubURLError = "url_empty" | "url_invalid" | "url_scheme" | "url_credentials" | "url_path";
+
+/** Parse and normalize a hub URL without localized messages (lib/hubs-manage.ts formats errors for Settings). */
+export function parseHubURL(input: string): { url: string } | { reason: HubURLError } {
   const raw = input.trim();
-  if (!raw) return { error: t("lib-hubs.url_empty") };
+  if (!raw) return { reason: "url_empty" };
   // An address has no spaces. Chrome's parser takes "not a url" as the host "not%20a%20url" (others refuse it).
-  if (/\s/.test(raw)) return { error: t("lib-hubs.url_invalid") };
+  if (/\s/.test(raw)) return { reason: "url_invalid" };
   let u: URL;
   try {
     u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`);
   } catch {
-    return { error: t("lib-hubs.url_invalid") };
+    return { reason: "url_invalid" };
   }
-  if (u.protocol !== "http:" && u.protocol !== "https:") return { error: t("lib-hubs.url_scheme") };
-  if (u.username || u.password) return { error: t("lib-hubs.url_credentials") };
-  if (u.search || u.hash) return { error: t("lib-hubs.url_path") };
+  if (u.protocol !== "http:" && u.protocol !== "https:") return { reason: "url_scheme" };
+  if (u.username || u.password) return { reason: "url_credentials" };
+  if (u.search || u.hash) return { reason: "url_path" };
   // A host is a name (letters, digits, "-", "_", dots; another script's letters come out of URL as xn--…), an IPv4
   // address or a bracketed IPv6 one: nothing escaped (%), which Chrome lets through.
-  if (!/^(\[[0-9a-f:.]+\]|[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?)$/i.test(u.hostname)) return { error: t("lib-hubs.url_invalid") };
+  if (!/^(\[[0-9a-f:.]+\]|[a-z0-9_-]+(\.[a-z0-9_-]+)*\.?)$/i.test(u.hostname)) return { reason: "url_invalid" };
   const path = u.pathname.replace(/\/+$/, "");
   // only plain path segments, what the hub takes as X-Forwarded-Prefix (URL has already resolved any "..")
-  if (path && !/^(\/[A-Za-z0-9._~-]+)+$/.test(path)) return { error: t("lib-hubs.url_path") };
+  if (path && !/^(\/[A-Za-z0-9._~-]+)+$/.test(path)) return { reason: "url_path" };
   // a page's address pasted whole (…/settings, …/s/<machine>/<session>) is not where the hub is
-  if (path.split("/").some((seg) => PAGE_SEGMENTS.has(seg.toLowerCase()))) return { error: t("lib-hubs.url_path") };
+  if (path.split("/").some((seg) => PAGE_SEGMENTS.has(seg.toLowerCase()))) return { reason: "url_path" };
   return { url: u.origin + path };
 }
 
@@ -86,7 +86,7 @@ function clean(list: unknown): SavedHub[] {
     if (!e || typeof e !== "object") continue;
     const r = e as Record<string, unknown>;
     if (typeof r.url !== "string") continue;
-    const n = normalizeHubURL(r.url);
+    const n = parseHubURL(r.url);
     if (!("url" in n) || out.some((h) => h.url === n.url)) continue;
     const h: SavedHub = { url: n.url };
     if (typeof r.name === "string" && r.name.trim()) h.name = r.name.trim().slice(0, 80);
@@ -108,7 +108,7 @@ function cleanRemoved(list: unknown, field: "url" | "removed"): RemovedHub[] {
     const r = e as Record<string, unknown>;
     const raw = r[field];
     if (typeof raw !== "string" || typeof r.at !== "number" || !Number.isFinite(r.at) || r.at <= 0) continue;
-    const n = normalizeHubURL(raw);
+    const n = parseHubURL(raw);
     if ("url" in n) out.push({ url: n.url, at: r.at });
   }
   return newestRemoved(out);
@@ -136,7 +136,7 @@ export function loadRemoved(): RemovedHub[] {
   }
 }
 
-function saveRemoved(list: RemovedHub[]) {
+export function saveRemoved(list: RemovedHub[]) {
   const kept = newestRemoved(list);
   try {
     if (kept.length) localStorage.setItem(REMOVED_KEY, JSON.stringify(kept));
@@ -147,7 +147,7 @@ function saveRemoved(list: RemovedHub[]) {
 }
 
 /** A hub added again since: an add newer than the marker wins over it. */
-const forget = (url: string) => saveRemoved(loadRemoved().filter((r) => r.url !== url));
+export const forgetRemovedHub = (url: string) => saveRemoved(loadRemoved().filter((r) => r.url !== url));
 
 /** The list without the hubs a marker removed after they went in. */
 function withoutRemoved(list: SavedHub[], removed: RemovedHub[]): SavedHub[] {
@@ -156,7 +156,7 @@ function withoutRemoved(list: SavedHub[], removed: RemovedHub[]): SavedHub[] {
 
 const listeners = new Set<() => void>();
 
-function saveHubs(list: SavedHub[]): SavedHub[] {
+export function saveHubs(list: SavedHub[]): SavedHub[] {
   const kept = clean(list);
   try {
     localStorage.setItem(KEY, JSON.stringify(kept));
@@ -175,51 +175,17 @@ export function onHubsChange(fn: () => void): () => void {
 
 /** Note the hub this page is on, with the name it gave itself (empty keeps what was known). */
 export function rememberHub(origin: string, name = ""): SavedHub[] {
-  const n = normalizeHubURL(origin);
+  const n = parseHubURL(origin);
   if (!("url" in n)) return loadHubs();
   const list = loadHubs();
   const i = list.findIndex((h) => h.url === n.url);
   if (i < 0) {
-    forget(n.url); // the page is on it: it is in use again
+    forgetRemovedHub(n.url); // the page is on it: it is in use again
     return saveHubs([...list, { url: n.url, ...(name.trim() ? { name: name.trim() } : {}), added: Date.now() }]);
   }
   if (!name.trim() || list[i].name === name.trim()) return list;
   list[i] = { ...list[i], name: name.trim() };
   return saveHubs(list);
-}
-
-/** Add a hub by the address the user typed; the error is shown under the field. */
-export function addHub(input: string, label = ""): { list: SavedHub[] } | { error: string } {
-  const n = normalizeHubURL(input);
-  if (!("url" in n)) return n;
-  const list = loadHubs();
-  if (list.some((h) => h.url === n.url)) return { error: t("lib-hubs.already_added") };
-  if (list.length >= MAX_HUBS) return { error: t("lib-hubs.too_many", { count: MAX_HUBS }) };
-  forget(n.url);
-  return { list: saveHubs([...list, { url: n.url, ...(label.trim() ? { label: label.trim() } : {}), added: Date.now() }]) };
-}
-
-export function renameHub(url: string, label: string): SavedHub[] {
-  return saveHubs(loadHubs().map((h) => (h.url === url ? { url: h.url, ...(h.name ? { name: h.name } : {}), ...(label.trim() ? { label: label.trim() } : {}), ...(h.added ? { added: h.added } : {}) } : h)));
-}
-
-/** Remove a hub from this page's list, and mark it removed so the next switch takes the removal to the other pages. */
-export function removeHub(url: string): SavedHub[] {
-  saveRemoved([{ url, at: Date.now() }, ...loadRemoved()]);
-  return saveHubs(loadHubs().filter((h) => h.url !== url));
-}
-
-/** Undo of removeHub (#18014): the hub goes back where it was, with its label and name, and its removal marker goes
- *  (it counts as added again now, so a marker another page already took loses to it). */
-export function restoreHub(hub: SavedHub, index: number): SavedHub[] {
-  const list = loadHubs();
-  if (list.some((h) => h.url === hub.url)) return list;
-  if (list.length >= MAX_HUBS) throw new Error(t("lib-hubs.too_many", { count: MAX_HUBS }));
-  const marker = loadRemoved().find((r) => r.url === hub.url);
-  const added = Math.max(Date.now(), (marker?.at ?? 0) + 1);
-  forget(hub.url);
-  const at = Math.max(0, Math.min(index, list.length));
-  return saveHubs([...list.slice(0, at), { ...hub, added }, ...list.slice(at)]);
 }
 
 /** Union by address: what this browser already has keeps its place and its label; new hubs go at the end. */

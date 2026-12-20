@@ -262,7 +262,7 @@ func TestSecretStartListsNoAnswers(t *testing.T) {
 	withPaneShell(t, "/bin/zsh")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, time.Second, time.Second)
-	n.secrets, n.keeper = newSecretStage(), newAssistantKeeper()
+	n.secrets, n.keeperState = newSecretStage(), newAssistantKeeper()
 	staged, err := stageForTest(t, n, envVar("GITHUB_TOKEN", handoffTestValue))
 	if err != nil {
 		t.Fatal(err)

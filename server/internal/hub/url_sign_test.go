@@ -369,7 +369,7 @@ func TestURLSignRejectsManagerHeaderReplay(t *testing.T) {
 
 		sign := func(target string) string {
 			t.Helper()
-			signed, _, err := h.signURLForPrincipal(principal{Role: roleFull}, requestClient{}, target, time.Now().UTC())
+			signed, _, err := h.signURLForPrincipal(principal{Role: roleFull}, requestClient{ClientProtocol: 2, MinHubProtocol: 1}, target, time.Now().UTC())
 			if err != nil {
 				t.Fatalf("sign %s: %v", target, err)
 			}

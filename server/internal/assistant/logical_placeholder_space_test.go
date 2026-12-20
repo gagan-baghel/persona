@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -104,7 +105,7 @@ func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.
 		t.Fatal(err)
 	}
 	s := New(Options{Hub: f, Devices: physical, Store: func() Store { return st }, Logf: t.Logf})
-	s.devs = &logicalDevices{Devices: physical, s: s}
+	s.devs = logicalTestDevices(physical, s)
 	s.logicalChanged()
 	s.fleet.rep.got, s.fleet.rep.sessions = true, map[string]SessionView{
 		"main":               {Title: "Persona"},
@@ -237,6 +238,16 @@ func TestLogicalDevicesOfflinePlaceholderSpaceIsolationAndFailClosed(t *testing.
 	st.mu.Unlock()
 	if poisoned {
 		t.Fatalf("conversationSpacesListed poisoned unknown-offline into assistant_conversation_spaces")
+	}
+	// 5b. Direction-level notices (#35196): the unresolved placeholder is an unknown space, so its leader_down and
+	// direction_idle lines are masked (leader_stuck renders through the same noticePrivate); dir-7, noted main, is not.
+	for id, masked := range map[string]bool{"unknown-offline": true, "dir-7": false} {
+		for _, kind := range []string{sigLeaderDown, sigDirectionIdle} {
+			g := superviseSignal{To: "main", RaisedBy: id, Kind: kind, Key: kind, Detail: "Secret " + kind}
+			if e, ok, _ := s.digestEntryRecheck(ctx, g, "", true); !ok || s.noticePrivate(ctx, "", id) != masked || strings.Contains(e.Detail, "Secret") == masked {
+				t.Fatalf("%s %s: masked %v, entry %+v", id, kind, s.noticePrivate(ctx, "", id), e)
+			}
+		}
 	}
 	// 6. Store lookup failure fails closed for uncached logical placeholders (never treated as default space "").
 	st.mu.Lock()

@@ -35,6 +35,7 @@
   "delivery_failed": "Couldn't queue messages for delivery. Try again.",
   "drag": "Drag queued message {n} to reorder",
   "send_now": "Send now",
+  "send_now_unavailable": "Send now isn’t available in this chat.",
   "send_now_tip": "Send all queued messages now, without waiting for {agent}'s next step",
   "send_now_tip_runtime": "Send the next queued message right away",
   "edit": "Edit",

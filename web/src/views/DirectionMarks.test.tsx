@@ -56,6 +56,35 @@ describe("DirectionStateText", () => {
       }
     }
   });
+  it("applies right-aligned locale-sized flex-basis slots only when aligned is set", async () => {
+    const cases = [
+      { locale: "zh-Hans" as const, basis: "basis-[3.75rem]", label: "等外部进展" },
+      { locale: "en" as const, basis: "basis-[5.25rem]", label: "Waiting on external update" },
+      { locale: "ja" as const, basis: "basis-[4.75rem]", label: "外部の進展待ち" },
+    ];
+    for (const tc of cases) {
+      await initI18n(tc.locale);
+      act(() => root.render(
+        <div key={tc.locale}>
+          <DirectionStateText state="waiting" waitKind="external_event" />
+          <DirectionStateText state="waiting" waitKind="external_event" aligned />
+        </div>,
+      ));
+      const [plain, aligned] = [...host.querySelectorAll<HTMLElement>("[data-task-state]")];
+      expect(plain!.className.split(/\s+/)).toContain("shrink-0");
+      expect(plain!.className).not.toContain("text-right");
+      expect(plain!.getAttribute("title")).toBeNull();
+
+      const alignedClasses = aligned!.className.split(/\s+/);
+      expect(alignedClasses).toContain("text-right");
+      expect(alignedClasses).toContain("min-w-0");
+      expect(alignedClasses).toContain("shrink");
+      expect(alignedClasses).toContain("truncate");
+      expect(alignedClasses).toContain(tc.basis);
+      expect(alignedClasses).not.toContain("shrink-0");
+      expect(aligned!.getAttribute("title")).toBe(tc.label);
+    }
+  });
 });
 
 describe("DirectionCountsText", () => {

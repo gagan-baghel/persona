@@ -240,17 +240,18 @@ func (s *Component) ExecDeclOf(ctx context.Context, computers bool, purpose stri
 	ctx = WithSettingsMemo(ctx)
 	modelCtx := WithLauncherPurpose(ctx, cmp.Or(purpose, launcherPurpose(ctx)))
 	d := ExecDecl{
-		Runtimes:             MergeRuntimeCaps(BuiltinRuntimeCaps(), s.executionSettings(ctx).Runtimes),
-		Channels:             map[string]proto.ChannelSupply{},
-		Machines:             map[string]proto.MachineReadiness{},
-		purpose:              purpose,
-		modelAliases:         map[execModelScope]execModelAliases{},
-		agyCatalogs:          map[execModelScope][]proto.AgentModel{},
-		noAliasContextMarker: map[string]bool{},
-		machineChannels:      map[string]map[string]proto.ChannelSupply{},
-		readonlyUnsupported:  map[string][]string{},
-		unhydratedChannels:   map[string]proto.ChannelSupply{},
-		skippedOwnService:    map[execModelScope]bool{},
+		Runtimes:                 MergeRuntimeCaps(BuiltinRuntimeCaps(), s.executionSettings(ctx).Runtimes),
+		Channels:                 map[string]proto.ChannelSupply{},
+		Machines:                 map[string]proto.MachineReadiness{},
+		purpose:                  purpose,
+		modelAliases:             map[execModelScope]execModelAliases{},
+		agyCatalogs:              map[execModelScope][]proto.AgentModel{},
+		noAliasContextMarker:     map[string]bool{},
+		machineChannels:          map[string]map[string]proto.ChannelSupply{},
+		readonlyUnsupported:      map[string][]string{},
+		enforcedReadonlyRuntimes: map[string][]string{},
+		unhydratedChannels:       map[string]proto.ChannelSupply{},
+		skippedOwnService:        map[execModelScope]bool{},
 	}
 	addRuntime := func(r string) {
 		if _, ok := d.Runtimes[r]; !ok && r != "" {
@@ -276,8 +277,8 @@ func (s *Component) ExecDeclOf(ctx context.Context, computers bool, purpose stri
 	}
 	storedByName := map[string]StoredLauncher{}
 	for _, l := range stored {
-		if l.Kind == "api" && !MessagesAPI(l.API) {
-			continue // a Responses or Chat Completions connection runs no runtime: the API purposes call it
+		if l.Kind == proto.KindFallback || (l.Kind == "api" && !MessagesAPI(l.API)) {
+			continue // virtual fallback providers and non-Messages API connections run no runtime
 		}
 		storedByName[l.Name] = l
 		runtime := l.AgentType()
@@ -360,7 +361,7 @@ func (s *Component) ExecDeclOf(ctx context.Context, computers bool, purpose stri
 			}
 		}
 		for _, l := range stored {
-			if l.Kind == "api" && !MessagesAPI(l.API) || s.ScopeReason(l, dev.ID) != "" {
+			if l.Kind == proto.KindFallback || (l.Kind == "api" && !MessagesAPI(l.API)) || s.ScopeReason(l, dev.ID) != "" {
 				continue
 			}
 			if !s.usableOnAsking(ctx, l, dev.ID, false) {
@@ -384,6 +385,9 @@ func (s *Component) ExecDeclOf(ctx context.Context, computers bool, purpose stri
 			for _, l := range z.Launchers {
 				if l.ReadonlyUnsupported {
 					d.readonlyUnsupported[dev.ID] = execAdd(d.readonlyUnsupported[dev.ID], l.Name)
+				}
+				if l.Agent == "agy" && l.EnforceReadonly {
+					d.enforcedReadonlyRuntimes[dev.ID] = execAdd(d.enforcedReadonlyRuntimes[dev.ID], "agy")
 				}
 				if l.Source == "persona" || proto.IsExternalLauncher(l.Name) {
 					continue // a managed one is listed above; an external adapter is not a runtime
@@ -560,6 +564,14 @@ func (d *ExecDecl) foldDispatchHealth(rec LauncherHealth, now time.Time) {
 	}
 	d.unhealthyPairs[rec.Machine] = append(d.unhealthyPairs[rec.Machine], [2]string{rt, channel})
 	d.unhealthyPairKinds[rec.Machine] = append(d.unhealthyPairKinds[rec.Machine], kind)
+	if d.unhealthyPairRoutes == nil {
+		d.unhealthyPairRoutes = map[string][]LauncherHealth{}
+	}
+	var route LauncherHealth
+	if rec.RouteModelOnly() {
+		route = rec
+	}
+	d.unhealthyPairRoutes[rec.Machine] = append(d.unhealthyPairRoutes[rec.Machine], route)
 }
 
 // unhealthyPairOf maps one failing LauncherHealth record to the (runtime, channel) pair it affects,

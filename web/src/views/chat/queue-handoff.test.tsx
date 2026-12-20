@@ -32,8 +32,8 @@ const captured = vi.hoisted(() => ({
   interrupt: undefined as undefined | (() => Promise<void> | void),
 }));
 const transcript = vi.hoisted(() => ({ items: [] as Item[], firstRead: true, loading: false, error: "", hasMore: false, streaming: "", streamEnded: false, streamEndedThrough: undefined as number | undefined }));
-vi.mock("./Composer", async (importOriginal) => ({
-  ...await importOriginal<typeof import("./Composer")>(),
+vi.mock("../shell/chat/Composer", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../shell/chat/Composer")>(),
   Composer: ({ onSend, onStop, top }: { onSend: NonNullable<typeof captured.send>; onStop?: () => Promise<void> | void; top?: ReactNode }) => {
     captured.send = onSend;
     captured.interrupt = onStop;
@@ -54,9 +54,9 @@ vi.mock("../../lib/panel", async (importOriginal) => ({ ...await importOriginal<
 vi.mock("../../lib/router", async (importOriginal) => ({ ...await importOriginal<typeof import("../../lib/router")>(), useRoute: () => ({ name: "session", mid: "hub", id: "c1" }) }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
 
-const { ChatView } = await import("./ChatView");
-const { QueuePanel } = await import("./QueuePanel");
-const { preloadQueuePanel } = await import("./QueueStrip");
+const { ChatView } = await import("../shell/chat/ChatView");
+const { QueuePanel } = await import("../shell/chat/QueuePanel");
+const { preloadQueuePanel } = await import("../shell/chat/QueueStrip");
 const { configureMessageFeedback, resetMessageFeedback } = await import("../../lib/message-send");
 const { resetOutboxClaimsForTests, SENT_GRACE_MS } = await import("../../lib/outbox");
 await preloadQueuePanel();

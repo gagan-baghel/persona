@@ -117,6 +117,16 @@ func TestRepoAdaptersCapabilityRequiresLocalRegistration(t *testing.T) {
 }
 
 // node_instance_v1 is announced: every node built from this code reports its instance in node.info.
+// A node answers its manager's telemetry.spans (proto.MethodTelemetrySpans): the manager asks only a node that says so.
+func TestTelemetryRelayIsAnnounced(t *testing.T) {
+	if !slices.Contains(Announced, TelemetryRelay) {
+		t.Fatal("telemetry_relay is not announced")
+	}
+	if slices.Contains(Required, TelemetryRelay) {
+		t.Fatal("telemetry_relay is required: managers must keep driving nodes from before it")
+	}
+}
+
 func TestNodeInstanceIsAnnounced(t *testing.T) {
 	if !slices.Contains(Announced, NodeInstance) {
 		t.Fatalf("Announced lacks %q", NodeInstance)
@@ -183,5 +193,21 @@ func TestComputerInspectCapabilityAnnouncedAndOptional(t *testing.T) {
 	}
 	if slices.Contains(Required, ComputerInspect) {
 		t.Fatalf("%q is required: managers must keep driving older nodes without it", ComputerInspect)
+	}
+}
+
+func TestFallsBackToLegacyCallAndRetireCancel(t *testing.T) {
+	for _, m := range []string{StopIfIdle, RetireGuarded, SessionClose, SessionArchiveGuarded} {
+		if !SupportsRetireCancel(m) {
+			t.Fatalf("SupportsRetireCancel(%q) = false, want true", m)
+		}
+	}
+	if !FallsBackToLegacyCall(SessionClose) {
+		t.Fatal("FallsBackToLegacyCall(SessionClose) = false, want true")
+	}
+	for _, m := range []string{StopIfIdle, RetireGuarded, SessionArchiveGuarded, "session.send"} {
+		if FallsBackToLegacyCall(m) {
+			t.Fatalf("FallsBackToLegacyCall(%q) = true, want false", m)
+		}
 	}
 }

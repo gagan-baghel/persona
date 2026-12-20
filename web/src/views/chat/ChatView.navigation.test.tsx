@@ -43,7 +43,7 @@ const transcript = vi.hoisted(() => ({
   expandFold: vi.fn<() => Promise<boolean>>(),
 }));
 vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
-const { ChatView } = await import("./ChatView");
+const { ChatView } = await import("../shell/chat/ChatView");
 const { ReadOnlyChatView } = await import("./ReadOnlyChatView");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -306,7 +306,26 @@ function directionChats(scope: string) {
   return { open, read, jump };
 }
 
+it("opens a direction at the latest message by default and offers its previous reading position", async () => {
+  const { open, read } = directionChats("latest");
+  await imports();
+  await open("one");
+  read(430);
+  await open("two");
+  await open("one");
+  await imports();
+  const back = [...host.querySelectorAll("button")].find((button) =>
+    button.textContent === t("chat-chatview.return_to_reading_position"));
+  expect(scroller().scrollTop).not.toBe(430);
+  expect(back).toBeDefined();
+  await act(async () => back!.click());
+  await advance(800);
+  expect(scroller().scrollTop).toBe(430);
+  await imports();
+});
+
 it("remembers each direction across sidebar switches and forgets the position after jumping to latest", async () => {
+  setMainChatReturnPosition("restore");
   const { open, read, jump } = directionChats("switch");
   await open("one");
   read(430);
@@ -330,6 +349,7 @@ it("remembers each direction across sidebar switches and forgets the position af
 });
 
 it("restores within a direction’s clear boundary and drops positions from before a new clear", async () => {
+  setMainChatReturnPosition("restore");
   const { open, read, jump } = directionChats("clear");
   Object.assign(transcript, { clearFloorSeq: 0 });
   try {
@@ -349,6 +369,7 @@ it("restores within a direction’s clear boundary and drops positions from befo
 });
 
 it("pages back to a direction’s saved row after the first read and yields to an explicit message link", async () => {
+  setMainChatReturnPosition("restore");
   const { open, read } = directionChats("page");
   await open("one");
   read(540);

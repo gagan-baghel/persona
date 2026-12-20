@@ -173,6 +173,26 @@ func TestNewerVersion(t *testing.T) {
 	}
 }
 
+func TestAtLeastVersion(t *testing.T) {
+	for _, c := range []struct {
+		running, minimum string
+		atLeast          bool
+	}{
+		{"v0.20.0", "v0.20.0", true},
+		{"0.22.0", "v0.20.0", true},
+		{"v0.20.1", "v0.20.0", true},
+		{"v0.19.9", "v0.20.0", false},
+		{"v0.20.0-beta.1", "v0.20.0", false},
+		{"dev", "v0.20.0", false},
+		{"v0.22.0-12-gabc1234", "v0.20.0", false},
+		{"v0.22.0", "dev", false},
+	} {
+		if got := AtLeastVersion(c.running, c.minimum); got != c.atLeast {
+			t.Errorf("AtLeastVersion(%s, %s) = %v, want %v", c.running, c.minimum, got, c.atLeast)
+		}
+	}
+}
+
 // registry is a fake registry with ghcr.io's bearer flow: tags on two pages, a pull token from /token (anonymous
 // unless private, then only for the password "secret").
 func registry(t *testing.T, private bool) *httptest.Server {

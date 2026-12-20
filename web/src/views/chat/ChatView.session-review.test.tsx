@@ -27,7 +27,7 @@ import { applyCompleteSessions, reset } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { t } from "../../i18n";
 import { toast } from "../../ui/atoms";
-import { ChatView } from "./ChatView";
+import { ChatView } from "../shell/chat/ChatView";
 import en from "../../i18n/locales/en/chat-session-review.json";
 import zhHans from "../../i18n/locales/zh-Hans/chat-session-review.json";
 import ja from "../../i18n/locales/ja/chat-session-review.json";

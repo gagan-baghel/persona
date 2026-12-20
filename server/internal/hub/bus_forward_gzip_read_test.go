@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/inboxdelta"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -120,12 +121,12 @@ func TestBusReadGzipMergedInbox(t *testing.T) {
 	t.Run("merged cursor", func(t *testing.T) {
 		plain := read(t, "&since=", "identity", false)
 		packed := read(t, "&since=", "packed", false)
-		var reply inboxSinceHead
+		var reply assistantwire.InboxSinceHead
 		if plain.Code != http.StatusOK || packed.Code != http.StatusOK || !bytes.Equal(plain.Body.Bytes(), packed.Body.Bytes()) ||
 			json.Unmarshal(packed.Body.Bytes(), &reply) != nil {
 			t.Fatalf("merged cursor: identity %d, gzip %d", plain.Code, packed.Code)
 		}
-		cursors := inboxCursors(reply.Cursor, true, []string{busAssistant, other})
+		cursors := inboxdelta.Split(reply.Cursor, true, []string{busAssistant, other})
 		if cursors[busAssistant] != "first-cursor" || cursors[other] != "second-cursor" {
 			t.Fatalf("merged cursor: %+v", cursors)
 		}
@@ -140,7 +141,7 @@ func TestBusReadGzipMergedInbox(t *testing.T) {
 		}
 	})
 	t.Run("corrupt full reply after a delta", func(t *testing.T) {
-		cursor := inboxCursor([]string{busAssistant, other}, []string{"first-cursor", "second-cursor"}, true)
+		cursor := inboxdelta.Join([]string{busAssistant, other}, []string{"first-cursor", "second-cursor"}, true)
 		rec := getInbox(t.Context(), h, routes, query+"&fixture=truncated-retry&since="+url.QueryEscape(cursor), i18n.En, true)
 		requireReadGzipExchange(t, first, "gzip")
 		requireReadGzipExchange(t, second, "gzip")

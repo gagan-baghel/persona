@@ -875,7 +875,7 @@ func TestRuntimeInteractionGoesToThePhone(t *testing.T) {
 	var res proto.Resolution
 	err := host.peer.Call(ctx, "interaction.create", map[string]any{"interaction": map[string]any{
 		"kind": "permission", "session_id": "session-6", "tool_name": "bash", "tool_use_id": "call_1",
-		"tool_input": map[string]any{"command": "rm -rf build"}, "summary": "rm -rf build", "workspace_write_verified": true, "loop_paths_verified": true}}, &res)
+		"tool_input": map[string]any{"command": "rm -rf build"}, "summary": "rm -rf build", "workspace_write_verified": true, "loop_paths_verified": true, "read_paths_verified": true, "read_paths_unconfirmed": true}}, &res)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -885,7 +885,7 @@ func TestRuntimeInteractionGoesToThePhone(t *testing.T) {
 	hub.mu.Lock()
 	ix := hub.asked[0]
 	hub.mu.Unlock()
-	if ix.LoopPathsVerified || ix.WorkspaceWriteVerified || ix.ID == "" || ix.SessionTitle != "deploy" || ix.Cwd != "/w/app" || !ix.Resumable || ix.ExpiresAt.IsZero() {
+	if ix.LoopPathsVerified || ix.WorkspaceWriteVerified || ix.ReadPathsVerified || ix.ReadPathsUnconfirmed || ix.ID == "" || ix.SessionTitle != "deploy" || ix.Cwd != "/w/app" || !ix.Resumable || ix.ExpiresAt.IsZero() {
 		t.Fatalf("asked %+v", ix)
 	}
 	if ix.Agent != "dsh" || ix.AgentLabel != "DSH" { // drawn as DSH's card, not Claude's (whose "Always Allow in Session" DSH cannot keep)
@@ -1000,14 +1000,7 @@ func TestRuntimeStartFromTheLauncher(t *testing.T) {
 		}
 		return map[string]any{"ok": true}, nil
 	}
-	launcherCache.Lock()
-	launcherCache.at, launcherCache.list = time.Now(), []proto.Launcher{{Name: "claude"}}
-	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = time.Time{}, nil
-		launcherCache.Unlock()
-	})
+	shellLaunchersOf(t, proto.Launcher{Name: "claude"})
 	raw, err := nodeCall(t, n, "launchers.list", map[string]any{})
 	if err != nil {
 		t.Fatal(err)

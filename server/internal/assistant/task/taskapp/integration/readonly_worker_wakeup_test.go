@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/capability/capabilityadapt"
-	"github.com/nwverse/persona/server/internal/node/readonlyguard"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/readonlycmd"
 )
@@ -31,7 +31,7 @@ func TestReadonlyWorkerPromptAndCLIReportingConsistency(t *testing.T) {
 		`personad tool a2a_report '{"text":"Audit finished"}'`,
 	} {
 		raw, _ := json.Marshal(map[string]string{"command": cmd})
-		if readonlyguard.ShouldDeny("Bash", raw, cwd) {
+		if secgate.ShouldDeny("Bash", raw, cwd) {
 			t.Fatalf("node readonlyguard denied safe CLI report %q", cmd)
 		}
 		safe := readonlycmd.Safe(raw, cwd)
@@ -50,7 +50,7 @@ func TestReadonlyWorkerPromptAndCLIReportingConsistency(t *testing.T) {
 		`personad tool --cli telegram send hello`,
 	} {
 		raw, _ := json.Marshal(map[string]string{"command": cmd})
-		if !readonlyguard.ShouldDeny("Bash", raw, cwd) {
+		if !secgate.ShouldDeny("Bash", raw, cwd) {
 			t.Fatalf("node readonlyguard allowed non-readonly CLI tool %q", cmd)
 		}
 		safe := readonlycmd.Safe(raw, cwd)

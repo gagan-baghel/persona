@@ -6,9 +6,10 @@
 // once, its detail alone. Nothing here opens the session, so a hover never counts as having seen it.
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
-import { getCachedTaskDetail, readTaskDetail, setCachedTaskDetail } from "../../features/tasks";
+import { getCachedTaskDetail, readTaskDetail, readTaskTimeline, setCachedTaskDetail, setCachedTaskTimeline } from "../../features/tasks";
 import { t } from "../../i18n";
-import { onCredentialChange } from "../../lib/api";
+import { credentialOwner, onCredentialChange } from "../../lib/api";
+import { dataSaverEnabled } from "../../lib/lazy-page";
 import { sessionHarnessLabel } from "../../lib/agent-chatlist-filter";
 import { sessionPreview } from "../../lib/format";
 import { executionMachineId, machineWithHub } from "../../lib/mesh";
@@ -27,6 +28,31 @@ import { latestHistoryAgent, primaryActiveAgent, splitLinkedAgents } from "./tas
 
 /** How long the pointer rests on a row before its card shows. */
 export const TASK_ROW_HOVER_DWELL_MS = 500;
+const TASK_PREFETCH_FRESH_MS = 5_000;
+
+/** Warms detail and timeline on pointer-down so TaskDetailView can reuse the in-flight deduped reads on click. */
+export function prefetchTaskDetail(target: { id: string; manager?: string }): void {
+  if (!target.id || dataSaverEnabled()) return;
+  const cached = getCachedTaskDetail(target.manager, target.id);
+  if (cached?.timeline && Date.now() - cached.fetchedAt < TASK_PREFETCH_FRESH_MS) return;
+  const owner = credentialOwner();
+  let detailDone = false;
+  let earlyTimeline: Awaited<ReturnType<typeof readTaskTimeline>> | undefined;
+  void readTaskDetail(target.id, { manager: target.manager, dedupe: true, owner })
+    .then((detail) => {
+      if (credentialOwner() !== owner) return;
+      detailDone = true;
+      setCachedTaskDetail(detail.task.manager || target.manager, target.id, detail, earlyTimeline);
+    })
+    .catch(() => {});
+  void readTaskTimeline(target.id, { manager: target.manager, dedupe: true, owner })
+    .then((timeline) => {
+      if (credentialOwner() !== owner) return;
+      earlyTimeline = timeline;
+      if (detailDone) setCachedTaskTimeline(target.manager, target.id, timeline);
+    })
+    .catch(() => {});
+}
 
 export interface TaskRowHoverTarget {
   id: string;
