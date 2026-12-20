@@ -35,5 +35,5 @@ func hidIdle(out string) (time.Duration, bool) { return desktop.HIDIdle(out) }
 // is kept, and it is not unread. The decision and the seen record live in the
 // desktop package's SeenStore.
 func (n *Node) desktopTurnUnread(id string, x claudeDesktopIndex) bool {
-	return n.desktopSeen.TurnUnread(n.dir, id, x, claudeAppAttended(), time.Now().UnixMilli())
+	return n.desktopSeen.TurnUnread(n.dir, id, x, claudeAppAttended, func() int64 { return time.Now().UnixMilli() })
 }

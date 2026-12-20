@@ -35,19 +35,21 @@ const (
 )
 
 // SelectThreadOwner applies the codexSourceOwner rules over candidates. It
-// returns OwnerAmbiguous as soon as two qualifying owners exist.
+// returns OwnerAmbiguous as soon as two qualifying owners exist. A candidate's
+// ID is only reported back, never used to tell whether an owner was found: an
+// app-server spec may leave its ID empty, and such an owner still owns the thread.
 func SelectThreadOwner(home, thread string, candidates []RemoteOwnerFact) (selection int, ownerID string) {
-	owner := ""
+	found, owner := false, ""
 	for _, c := range candidates {
 		if c.Home != home || !c.ThreadKnown || !c.Ready || c.Provisional {
 			continue
 		}
-		if owner != "" {
+		if found {
 			return OwnerAmbiguous, ""
 		}
-		owner = c.ID
+		found, owner = true, c.ID
 	}
-	if owner == "" {
+	if !found {
 		return OwnerNone, ""
 	}
 	return OwnerOne, owner

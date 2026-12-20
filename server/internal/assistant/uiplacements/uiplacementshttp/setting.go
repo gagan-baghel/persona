@@ -119,12 +119,11 @@ func (s Setting) Prepare(ctx context.Context, action string, value json.RawMessa
 		if restore.revision() != p.base {
 			return nil, errLayoutChanged
 		}
-		var row map[string]json.RawMessage
-		if err := json.Unmarshal(restore.Previous, &row); err != nil {
+		rebound, err := uiplacementsadapt.RebindRevision(uiplacementsadapt.Record{Stored: restore.Previous}, p.next)
+		if err != nil {
 			return nil, err
 		}
-		row["revision"], _ = json.Marshal(p.next)
-		p.stored, err = json.Marshal(row)
+		p.stored = rebound.Stored
 	} else {
 		req := w.UIPlacementPatch{Owner: p.owner, Revision: p.base, Operations: ops}
 		result, err := uiplacementsadapt.Patch(uiplacementsadapt.Record{Stored: raw, EntryPresentation: true}, state.Recommendation, req, p.next)

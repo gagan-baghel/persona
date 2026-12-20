@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/clitext"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -149,7 +150,9 @@ func (p *ClientPreflight) Render(lang i18n.Lang) string {
 }
 
 func renderFinding(lang i18n.Lang, f clientFinding) string {
-	name := strings.TrimSpace(f.name)
+	// Device names and app-reported platform/version/build are untrusted terminal text: escape control sequences
+	// (ESC, CR/LF, tabs) before they reach the operator's terminal. Inert keeps CJK/emoji and readable layout.
+	name := clitext.Inert(strings.TrimSpace(f.name))
 	if name == "" {
 		name = i18n.T(lang, "upgrade-recovery.client_compat_unnamed")
 	}
@@ -157,7 +160,7 @@ func renderFinding(lang i18n.Lang, f clientFinding) string {
 	if !f.lastSeen.IsZero() {
 		seen = f.lastSeen.UTC().Format("2006-01-02 15:04 MST")
 	}
-	build := strings.TrimSpace(f.build)
+	build := clitext.Inert(strings.TrimSpace(f.build))
 	if build == "" {
 		build = "-"
 	}
@@ -167,8 +170,8 @@ func renderFinding(lang i18n.Lang, f clientFinding) string {
 	}
 	fields := []string{
 		i18n.T(lang, "upgrade-recovery.client_compat_field_name") + ": " + name,
-		i18n.T(lang, "upgrade-recovery.client_compat_field_platform") + ": " + valueOrDash(f.platform),
-		i18n.T(lang, "upgrade-recovery.client_compat_field_version") + ": " + valueOrDash(f.version),
+		i18n.T(lang, "upgrade-recovery.client_compat_field_platform") + ": " + inertOrDash(f.platform),
+		i18n.T(lang, "upgrade-recovery.client_compat_field_version") + ": " + inertOrDash(f.version),
 		i18n.T(lang, "upgrade-recovery.client_compat_field_build") + ": " + build,
 		i18n.T(lang, "upgrade-recovery.client_compat_field_protocol") + ": " + strconv.Itoa(f.clientProtocol),
 		i18n.T(lang, "upgrade-recovery.client_compat_field_seen") + ": " + seen,
@@ -177,9 +180,9 @@ func renderFinding(lang i18n.Lang, f clientFinding) string {
 	return strings.Join(fields, "; ")
 }
 
-func valueOrDash(v string) string {
+func inertOrDash(v string) string {
 	if strings.TrimSpace(v) == "" {
 		return "-"
 	}
-	return v
+	return clitext.Inert(v)
 }

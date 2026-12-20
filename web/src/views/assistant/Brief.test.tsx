@@ -77,6 +77,20 @@ const clickAccept = (button: HTMLButtonElement) => act(async () => {
 });
 
 describe("a brief item", () => {
+  it("directs a live execution decision to its preview and offers no unqualified take button", async () => {
+    const task: Todo = { id: "review", title: "Review", created_at: ASKED, updated_at: ASKED,
+      ask: { asked_at: ASKED, outcome: "decide", verdict: "Begin fixes?", recommend: "Start fixes", options: [
+        { label: "Start fixes", leads_to: "Apply changes", grants_execute: true,
+          execution_permission: { mode: "auto", source: "role", allowed_modes: ["auto"], revision: "v1" } },
+        { label: "Keep report", leads_to: "" },
+      ] } };
+    await act(async () => root.render(<AcceptRow row={askRow(task, task.ask!)} verification={task} />));
+    const labels = [...host.querySelectorAll("button")].map((button) => button.textContent);
+    expect(labels).toContain(t("assistant-decisionrow.execution_review"));
+    expect(labels).not.toContain(t("assistant-brief.take"));
+    expect(api.mock.calls.filter(([path]) => path.endsWith("/accept"))).toHaveLength(0);
+  });
+
   it("keeps changed delivery with its reason, blocks Pass and restores it only after fresh review", async () => {
     const row: BriefRow = { id: "recheck", title: "Report", asked_at: ASKED, waited_s: 10 };
     const task: Todo = { id: row.id, title: row.title, created_at: ASKED, updated_at: ASKED,

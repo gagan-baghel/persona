@@ -54,10 +54,12 @@ func watchHubUpdate(ctx context.Context, p update.Pending, pendingPath string, d
 // rolling_back. Once granted, the commit fence can no longer advance (may_commit/committed reject the
 // rolling_back phase), so the rename cannot interleave with a candidate's RecordCommitted and leave its
 // confirm() looking for a pending.json that vanished. A fence-crossed or retired attempt is denied and
-// pending.json is left untouched. An ordinary update has no controlled attempt and keeps its simple path.
+// pending.json is left untouched. An ordinary update has no controlled attempt: CheckRollback("") still
+// fails closed on an unreadable/damaged journal or an active, fence-crossed controlled attempt that owns
+// the program group, while a missing journal (no controlled switch ever ran) passes.
 func claimWatchRollback(journal upgrade.InstallState, attempt string) error {
 	if attempt == "" {
-		return nil
+		return journal.CheckRollback("")
 	}
 	id, err := upgrade.ParseAttemptID(attempt)
 	if err != nil {

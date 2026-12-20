@@ -161,6 +161,8 @@ data class AssistantConfig(
     @SerialName("schedule_launcher_fallback") val scheduleLauncherFallback: Boolean? = null,
     /** Supervisor scope for ordinary Agents' cards (`agent_card_supervision` on `GET` / `PUT /api/v1/assistant`). */
     @SerialName("agent_card_supervision") val agentCardSupervision: String? = null,
+    /** Legacy boolean mirrored with `agent_card_supervision` (`true` == `"off"`). */
+    @SerialName("agent_cards_to_owner") val agentCardsToOwner: Boolean? = null,
     /** Automatic learning of task lessons from accepted tasks (`task_lessons` on `GET` / `PUT /api/v1/assistant`). */
     @SerialName("task_lessons") val taskLessons: Boolean? = null,
     /** Opt-in idle direction autopull under autonomous (`autopull_idle_directions` on `GET` / `PUT /api/v1/assistant`). */
@@ -410,6 +412,8 @@ data class AssistantConfigUpdate(
     @SerialName("main_supervises_own_tasks") val mainSupervisesOwnTasks: Boolean? = null,
     @SerialName("close_ended_terminals") val closeEndedTerminals: Boolean? = null,
     @SerialName("default_permission_mode") val defaultPermissionMode: String? = null,
+    @SerialName("agent_card_supervision") val agentCardSupervision: String? = null,
+    @SerialName("agent_cards_to_owner") val agentCardsToOwner: Boolean? = null,
     @SerialName("owner_reply_approval") val ownerReplyApproval: Boolean? = null,
     @SerialName("persistent_owner_action_cards") val persistentOwnerActionCards: Boolean? = null,
     @SerialName("owner_reply_approval_phrases") val ownerReplyApprovalPhrases: List<String>? = null,

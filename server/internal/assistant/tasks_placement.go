@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
@@ -307,6 +308,13 @@ type deferredTaskStart struct {
 
 // startTaskAgent starts t and returns the machine and session it reached.
 func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (mid, sid string, err error) {
+	if err := permconfirm.CheckStartPreconditions(t.PermissionDeferred, t.PermissionConfirmation, t.Permission, t.CallerPermission); err != nil {
+		return "", "", err
+	}
+	if t.PermissionConfirmation != nil {
+		t.preservePermission = true
+	}
+	t.NativePermission = ""
 	ctx = requestrole.WithVisitor(context.WithValue(ctx, placementTaskKey{}, t.TodoID), s.visitorTodo(ctx, t.TodoID)) // a visitor's to-do's Agent is theirs, whatever its node takes
 	if t.OwnerStep == ownerStepIrreversible && !t.OwnerStarted {
 		return "", "", i18n.Err("assistant-tasks.irreversible_plan_owner_start")
@@ -572,6 +580,12 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	if !t.preservePermission && t.CallerPermission != nil && t.Permission == "" && modes {
 		t.Permission = s.taskPermission(ctx, t.Machine, nil)
 	}
+	if t.PermissionSource == "native" && (configuredMode != "" || dispatchcap.ExplicitCallerPermission(t.CallerPermission)) {
+		return "", "", permconfirm.ErrExecutionPermissionChanged
+	}
+	if t.ExecutionDecisionID == "" && t.PermissionConfirmation == nil && t.Permission != "" && t.PermissionSource != "native" {
+		t.PermissionSource = permconfirm.TaskModeSource(resolved, fit, t.Permission, s.settings(ctx).DefaultPermissionMode)
+	}
 	if !models.StartTakesEffort(fit.Agent) {
 		delete(params, "effort")
 		t.Effort = ""
@@ -582,7 +596,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	defaultGoal := s.applyStartGoal(ctx, t, defaults, withDefaults, fit.Agent, defaultGoalRefusedOn(m, params, fit), params)
 	if t.startAttempt == nil && (placementrank.IsFixed(t.MachinePolicy) || (t.Tier != "" && !t.startFilled.Preset) || retry || t.autoRetrying) {
 		launcher := s.models().StartLauncher(ctx, t.Launcher)
-		r, bad := s.models().LauncherUnusableNow(ctx, m.ID, launcher)
+		r, bad := s.models().LauncherUnusableNowFor(ctx, m.ID, launcher, t.Model)
 		if bad && r.Kind == models.ErrKindUsageLimit && tierPickRes != nil {
 			available, _, _ := s.models().AvailabilityOn(m.ID).Check(ctx, launcher)
 			bad = !available
@@ -598,6 +612,14 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	}
 	if err := s.checkRequestStart(ctx, *t); err != nil {
 		return "", "", err
+	}
+	if err := permconfirm.ValidateTaskPermissionStart(t.PermissionConfirmation, t.Readonly, t.Permission, m.ID, m.Engine, permissionWorkspace(*t), t.backendHost(), resolved, fit); err != nil {
+		return "", "", err
+	}
+	if t.ExecutionDecisionID != "" {
+		if err := s.checkExecutionStart(ctx, t, m, resolved, fit); err != nil {
+			return "", "", err
+		}
 	}
 	sourceCwd, sourceRunDir := t.Cwd, taskRunDir(*t)
 	if err := s.admitTaskWorkspace(ctx, t); err != nil {
@@ -884,6 +906,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		}
 		params["permission_mode"] = mode
 	} // else none, plan included: a read-only task's first message carries the constraint (above)
+	if err := permconfirm.CheckLaunchParams(t.ExecutionDecisionID, t.PermissionConfirmation, sourceCwd, t.Permission, params); err != nil {
+		return "", "", err
+	}
 	if t.Ultracode != nil && *t.Ultracode {
 		params["ultracode"] = true
 	}
@@ -1040,7 +1065,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		}
 		// The companion the hub picked went away before the start reached it: nothing ran, and the start goes to the
 		// computer's default host instead (a pane), never for a read-only task, which does not fall back to a pane.
-		if companionAway(err, companion) && !t.Readonly {
+		if companionAway(err, companion) && !t.Readonly && t.PermissionConfirmation == nil && t.ExecutionDecisionID == "" {
 			companion = false
 			delete(params, "host")
 			delete(params, "defer_mcp")
@@ -1057,6 +1082,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		break
 	}
 	finish := func(mid string, sess proto.Session) (string, string, error) {
+		t.NativePermission = sess.PermissionMode
 		resolved.DelegatedReadScopes = t.DelegatedReadScopes
 		resolved.Agent, resolved.ActualModel = cmp.Or(sess.Agent, resolved.Agent), sess.Model
 		t.Resolved = &resolved
@@ -1301,6 +1327,8 @@ func (s *Service) updatePlanTask(ctx context.Context, planID string, i int, t Pl
 		pt.LauncherDefaultModel = t.LauncherDefaultModel
 		pt.Permission = launch.Permission
 		pt.StartPermission = t.Permission
+		pt.PermissionSource = t.PermissionSource
+		pt.NativePermission = t.NativePermission
 	}); err != nil {
 		s.logf("plan %s: %v", planID, err)
 	}

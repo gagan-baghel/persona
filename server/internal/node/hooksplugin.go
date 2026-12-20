@@ -114,7 +114,7 @@ func (n *Node) setAgyLiveReplies(on bool) {
 		return
 	}
 	for _, sig := range n.signalSnapshot() {
-		sig.poke(false)
+		sig.Poke(false)
 	}
 }
 

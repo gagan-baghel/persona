@@ -321,7 +321,7 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 	if isText && strings.TrimSpace(text) != "" || p["images"] != nil {
 		r = h.captureHumanSubmission(r, text)
 	}
-	indirect := viaMarked(p["via"]) // Siri or the share sheet: delivered, but not the owner's own input for project review
+	indirect := viaMarked(p["via"]) // Siri or the share sheet: delivered, but not the owner's own input (project review, user_spoke)
 	stripReservedSendFields(p)
 	var start freshStart
 	fresh := false
@@ -372,15 +372,15 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 			SessionRef: assistantwire.SessionRef{MachineID: m.cfg.ID, SessionID: sid},
 			At:         time.Now().UTC(),
 			Sender:     assistantwire.UserSpokeSenderOther,
+			Indirect:   indirect,
 		}
 		if person && !terminal {
 			spoke.Sender = assistantwire.UserSpokeSenderPerson
 		}
-		// A person's own app supplies the text for every conversation, including a supervisor / direction
-		// conversation: its needs_user decision cards are answered there too, and this event reaches the manager
-		// before the message is persisted, so the text cannot be recovered from transcript history at this point.
-		// The text carries the send's client_msg_id, the same id its session.assistant_sent names: a choice that
-		// must not settle before delivery waits for it (#13041).
+		// A person's own app supplies the text for every conversation, a supervisor or direction one too (its needs_user
+		// cards are answered there): this event reaches the manager before the message is persisted, so the text cannot
+		// be recovered from transcript history yet. It carries the send's client_msg_id, the id its
+		// session.assistant_sent names: a choice that must not settle before delivery waits for it (#13041).
 		if isText && person {
 			spoke.Text = text
 			spoke.ClientMsgID = wireids.ClientMsgID(clientMsgID)

@@ -189,6 +189,11 @@ type BusLanesHello struct {
 	BusLanes bool `json:"bus_lanes,omitempty"`
 }
 
+// BusEpochHello carries the hub-assigned monotonic bus_epoch for the accepted connection.
+type BusEpochHello struct {
+	BusEpoch int64 `json:"bus_epoch,omitempty"`
+}
+
 // ManagerStatusHello advertises support for live module and capability lists in manager.status.
 type ManagerStatusHello struct {
 	LiveManagerStatus bool `json:"live_manager_status,omitempty"`

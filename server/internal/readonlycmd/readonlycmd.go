@@ -50,6 +50,9 @@ func (policy scope) evaluatePaths(raw json.RawMessage, cwd string, external Exte
 	if !ok || json.Unmarshal(value, &line) != nil {
 		return syntax
 	}
+	if shellread.PersonadJSONRPCBypass(line) {
+		return Verdict{Code: "deny_command_unproven", Subject: "personad"}
+	}
 	segments, ok := shellread.CheckedPipeline(line, stdinStage, check)
 	if !ok {
 		return syntax

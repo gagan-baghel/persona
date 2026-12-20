@@ -501,10 +501,12 @@ func TestDevelopmentPreflightEligible(t *testing.T) {
 	}{
 		{"nil", nil, false},
 		{"no floors and no source", &Published{Manifest: &Manifest{}}, false},
-		{"compiled source", &Published{Manifest: &Manifest{}, Source: "file:///x"}, true},
+		{"compiled source without protocol", &Published{Manifest: &Manifest{}, Source: "file:///x"}, true},
 		{"protocol floor", &Published{Manifest: &Manifest{Protocol: 1}}, true},
-		{"client protocol floor", &Published{Manifest: &Manifest{MinClientProtocol: 1}}, true},
-		{"app build floor", &Published{Manifest: &Manifest{MinAppBuild: 1}}, true},
+		{"protocol floor without client floors", &Published{Manifest: &Manifest{Protocol: 3}}, true},
+		{"client protocol floor only", &Published{Manifest: &Manifest{MinClientProtocol: 1}}, false},
+		{"app build floor only", &Published{Manifest: &Manifest{MinAppBuild: 1}}, false},
+		{"client and app floors but zero protocol", &Published{Manifest: &Manifest{MinClientProtocol: 2, MinAppBuild: 9}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := DevelopmentPreflightEligible(tc.r); got != tc.want {
@@ -512,6 +514,42 @@ func TestDevelopmentPreflightEligible(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRefreshDevelopmentResolveFloors(t *testing.T) {
+	fresh := &Published{Manifest: &Manifest{Protocol: 3, MinClientProtocol: 2, MinAppBuild: 9}}
+	base := func() *Published {
+		return &Published{Manifest: &Manifest{Protocol: 0, MinClientProtocol: 0, MinAppBuild: 0}}
+	}
+	t.Run("refreshes an unbuilt floor-only preview", func(t *testing.T) {
+		existing := base()
+		if got := RefreshDevelopmentResolveFloors(existing, fresh); got != existing {
+			t.Fatal("RefreshDevelopmentResolveFloors must return the retained candidate")
+		}
+		if existing.Manifest.Protocol != 3 || existing.Manifest.MinClientProtocol != 2 || existing.Manifest.MinAppBuild != 9 {
+			t.Fatalf("resolve floors were not refreshed: %+v", existing.Manifest)
+		}
+	})
+	t.Run("keeps a compiled feed authoritative", func(t *testing.T) {
+		existing := base()
+		existing.Source = "file:///built"
+		RefreshDevelopmentResolveFloors(existing, fresh)
+		if existing.Manifest.Protocol != 0 || existing.Manifest.MinClientProtocol != 0 || existing.Manifest.MinAppBuild != 0 {
+			t.Fatalf("compiled feed floors must not be overwritten: %+v", existing.Manifest)
+		}
+	})
+	t.Run("keeps an authoritative preflight authoritative", func(t *testing.T) {
+		existing := base()
+		existing.Manifest.HubPreflight = json.RawMessage(`{"format":1}`)
+		RefreshDevelopmentResolveFloors(existing, fresh)
+		if existing.Manifest.Protocol != 0 || existing.Manifest.MinClientProtocol != 0 || existing.Manifest.MinAppBuild != 0 {
+			t.Fatalf("authoritative preflight floors must not be overwritten: %+v", existing.Manifest)
+		}
+	})
+	t.Run("missing inputs are a no-op", func(t *testing.T) {
+		RefreshDevelopmentResolveFloors(nil, fresh)
+		RefreshDevelopmentResolveFloors(base(), nil)
+	})
 }
 
 func TestDevelopmentCandidateOmitsZeroResolveFloors(t *testing.T) {

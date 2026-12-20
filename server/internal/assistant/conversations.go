@@ -362,6 +362,8 @@ type relayState struct {
 	KeptNotes []keptwatch.Note `json:"kept_notes,omitempty"`
 	// SetupNotified records setup failure codes already reported once to the owner per conversation.
 	SetupNotified map[string][]string `json:"setup_notified,omitempty"`
+	// ConsumedConclusions durably remembers consumed routine_done OnceIDs when schedule marker persistence fails.
+	ConsumedConclusions map[string]time.Time `json:"consumed_conclusions,omitempty"`
 }
 type relayBook struct {
 	timingOverride  atomic.Pointer[relayTimings]
@@ -484,6 +486,7 @@ func (s *Service) relayLocked(ctx context.Context) bool {
 				// Keep the ID an older manager may already have sent. New
 				q[i].OnceID = legacyRelayMsgID(to, q[i])
 			}
+			s.autonomyEngine().RestoreRelayMark(to, relayMsgID(to, q[i]), q[i].Text, q[i].source(), q[i].DeliveryQueued, q[i].TriedAt, q[i].DoubtedAt) // a restart's taint (autonomy/taint)
 		}
 		rs.Queue[to] = q
 	}
@@ -913,7 +916,7 @@ func (p conversationPatrolSource) ListPatrolSnapshots(ctx context.Context) ([]re
 			}
 			seen[c.SessionID] = true
 			m := cmp.Or(c.MachineID, machine)
-			qCount, oldest, hasInDoubt, hasUnsafe := reconcile.InspectPatrolManagerQueue(queues[c.SessionID],
+			mgr := reconcile.InspectPatrolManagerQueue(queues[c.SessionID],
 				func(item relayMsg) reconcile.WakeMeta { return relayWakeMeta(c.SessionID, item, doubted) },
 				func(item relayMsg) time.Time { return cmp.Or(item.QueuedAt, item.At) })
 			hasPending := slices.ContainsFunc(pending, func(ix proto.Interaction) bool {
@@ -921,9 +924,8 @@ func (p conversationPatrolSource) ListPatrolSnapshots(ctx context.Context) ([]re
 			})
 			_, guest, guestErr := p.s.guestOf(ctx, m, c.SessionID)
 			_, ownerTurn := ownerTurns[c.SessionID]
-			snaps = append(snaps, reconcile.NewConversationPatrolSnapshot(m, c.SessionID, c,
-				hasPending, qCount, relayOK, oldest, time.Time{}, draining[c.SessionID], false, ownerTurn, hasInDoubt, hasUnsafe,
-				c.Origin == OriginInbox || guest || guestErr != nil, false))
+			snaps = append(snaps, reconcile.NewConversationPatrolSnapshot(m, c.SessionID, c, hasPending, mgr, relayOK,
+				time.Time{}, draining[c.SessionID], false, ownerTurn, c.Origin == OriginInbox || guest || guestErr != nil, false))
 		}
 	}
 	return snaps, complete

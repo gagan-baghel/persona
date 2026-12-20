@@ -126,7 +126,9 @@ identity file, so a companion restart still treats it as an assistant conversati
   which levels a model takes, so the companion uses its own table. The chosen level is passed as
   `--effort <level>` to the session's worker when its model accepts it, including when an idle conversation is
   loaded again; a model not in the table, a level it does not accept, or a missing level is ignored and Kiro
-  uses its default. Changing reasoning effort in a running chat is not supported and is ignored.
+  uses its default. The session row reports the level in effect, cleared when the model no longer accepts it,
+  and a request to change it in a running chat is refused (`unsupported`) because it can only be chosen when
+  starting a session.
 - The permission mode is held in memory; after the companion restarts, sessions start on Kiro's own
   approval (**Launcher default**). Kiro does not remember the selected model across processes, so the
   companion reapplies the chat's choice when it loads a conversation again; after a companion restart the

@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("./store", () => ({ onHubEvent: () => () => {} }));
 vi.mock("../ui/atoms", () => ({ toast: vi.fn() }));
 
-import { getInbox, itemKey, itemRoute, muteItem, reloadInbox, replaceItem, resetInboxForTests, saveInboxPolicy, setAllDone, setDone, type InboxItem } from "./inbox";
+import { getInbox, itemKey, itemRoute, reloadInbox, replaceItem, resetInboxForTests, setDone, type InboxItem } from "./inbox";
+import { muteItem, saveInboxPolicy, setAllDone } from "./inbox-writes";
 import { fetchInboxTree, listInboxMutes, listInboxPolicies, removeInboxPolicy, unmuteInbox } from "./inbox-page";
 import { resetManagerChoice, setRosterDefault } from "./manager-choice";
 

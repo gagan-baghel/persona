@@ -144,6 +144,46 @@ func TestCollectClientPreflightOtherErrorsPropagate(t *testing.T) {
 	}
 }
 
+func TestRenderClientPreflightEscapesUnsafeDeviceFields(t *testing.T) {
+	// A malicious device name and app-reported fields carry ESC/CR/LF injection; rendering must neutralize every
+	// control sequence so it cannot rewrite the terminal or break the one-line-per-device layout.
+	p := &ClientPreflight{findings: []clientFinding{{
+		name:           "evil\x1b[2JPhone\nnext-line",
+		platform:       "ios\x1b[31m",
+		version:        "1.0\r\nFAKE",
+		build:          "10\x07",
+		clientProtocol: 1,
+		lastSeen:       time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC),
+		reason:         ClientTooOld(),
+	}}}
+	out := p.Render(i18n.En)
+	if strings.Contains(out, "\x1b") {
+		t.Errorf("render contains raw ESC:\n%q", out)
+	}
+	if strings.Contains(out, "\x07") {
+		t.Errorf("render contains raw BEL:\n%q", out)
+	}
+	if strings.Contains(out, "evil\x1b[2JPhone") || !strings.Contains(out, "evil<ESC>[2JPhone") {
+		t.Errorf("device name ESC sequence not inert-escaped:\n%s", out)
+	}
+	if !strings.Contains(out, "next-line") || !strings.Contains(out, "<U+000A>next-line") {
+		t.Errorf("embedded newline not escaped as a visible marker:\n%s", out)
+	}
+	if !strings.Contains(out, "ios<ESC>[31m") {
+		t.Errorf("platform ESC sequence not escaped:\n%s", out)
+	}
+	if !strings.Contains(out, "1.0<U+000D><U+000A>FAKE") {
+		t.Errorf("version CR/LF not escaped:\n%s", out)
+	}
+	if !strings.Contains(out, "10<U+0007>") {
+		t.Errorf("build BEL not escaped:\n%s", out)
+	}
+	// The malicious payload cannot add a second device bullet line.
+	if strings.Count(out, "  - ") != 1 {
+		t.Errorf("render has %d device bullets, want exactly 1 (embedded newline must not inject a row):\n%s", strings.Count(out, "  - "), out)
+	}
+}
+
 func TestRenderClientPreflightLocalized(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	p := &ClientPreflight{findings: []clientFinding{{

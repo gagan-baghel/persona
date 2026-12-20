@@ -62,7 +62,7 @@ func (s *Component) NodeEvent(machine, event string, raw json.RawMessage) bool {
 		}
 	}
 	if event == "sessions.changed" {
-		if s.w.Devices() == nil {
+		if s.w.DeviceLayer() == nil {
 			return s.w.NodeEvent(machine, event, raw)
 		}
 		s.logical.index.InvalidateCoalesced()
@@ -79,8 +79,8 @@ func (s *Component) NodeEvent(machine, event string, raw json.RawMessage) bool {
 			}
 		}
 		// Project all affected roots from the same snapshot as the alias lookup.
-		sessions := s.w.Devices().Sessions
-		if d, ok := s.w.Devices().(*LogicalDevices); ok {
+		sessions := s.w.DeviceLayer().Sessions
+		if d, ok := s.w.DeviceLayer().(*LogicalDevices); ok {
 			sessions = func(root string) ([]proto.Session, bool) {
 				list, known, _ := d.projectSessions(nil, root, rows, index)
 				return list, known
@@ -221,8 +221,8 @@ func (s *Component) LogicalRebind(ctx context.Context, c *db.LogicalConversation
 		_ = s.PhysicalDevices().Follow(ctx, a.MachineID, a.SessionID, true)
 	}
 	s.LogicalEmit(c.MachineID, "session.items", histguard.BridgeEvent(c.SessionID, c.History, a.Offset, c.ClearFloorSeq))
-	if s.w.Devices() != nil {
-		if list, known := s.w.Devices().Sessions(c.MachineID); known {
+	if s.w.DeviceLayer() != nil {
+		if list, known := s.w.DeviceLayer().Sessions(c.MachineID); known {
 			s.w.SetSessions(c.MachineID, list)
 		}
 	}

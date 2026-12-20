@@ -43,6 +43,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -400,14 +401,12 @@ func (rh *RuntimeHost) dialDaemon(ctx context.Context, c daemonConfig) (connecte
 	defer lcancel()
 	nodeEnd, linkEnd := net.Pipe()
 	stream := &wsStream{c: ws, ctx: lctx}
-	l := &daemonLink{cfg: c}
-	l.dp = rpc.New("n", stream)
+	l := &daemonLink{cfg: c, dp: rpc.New("n", stream), rp: rpc.New("d", linkEnd)}
+	runtimeextras.ApplyRuntimeLimits(l.dp, "daemon:"+c.ID, rh.logger.Printf)
+	runtimeextras.ApplyRuntimeLimits(l.rp, "daemon-link:"+c.ID, rh.logger.Printf)
 	l.dp.Cancels = map[string]bool{"session.start": true, "session.items": true, "session.item": true, "session.image": true}
-	l.rp = rpc.New("d", linkEnd)
-	l.dp.OnRequest = l.fromDaemon
-	l.dp.OnEvent = l.fromDaemonEvent
-	l.rp.OnRequest = l.toDaemon
-	l.rp.OnEvent = l.toDaemonEvent
+	l.dp.OnRequest, l.dp.OnEvent = l.fromDaemon, l.fromDaemonEvent
+	l.rp.OnRequest, l.rp.OnEvent = l.toDaemon, l.toDaemonEvent
 	var why error
 	var whyOnce sync.Once
 	end := func(err error) {

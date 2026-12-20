@@ -68,7 +68,7 @@ Create/edit routine (`id`: list_followups). `time`+`weekdays` or 5-field `cron` 
 
 Use `every` (5m–7d) for interval follow-ups or `at` for a one-off with advanced options. `stall_policy`, `new_conversation` and `wake_on` select that path, which needs a prompt and time, interval or cron rule. Edit by `id` or set a clock time with `time` and optional `weekdays`.
 
-Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none.
+Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none. To explicitly clear a current radar alert after resolving it, call with only `id`, the row's `ack_alert` value and an optional `ack_note`; only the responsible supervisor may acknowledge it, and later occurrences alert again.
 
 Write newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.
 {
@@ -301,6 +301,15 @@ Write newly generated user-facing arguments, such as titles, reasons, criteria a
     "tier": {
       "type": "string",
       "description": "role; replaces launcher/model/effort"
+    },
+    "ack_alert": {
+      "type": "string",
+      "description": "clear this current radar alert_id; requires id and no routine changes"
+    },
+    "ack_note": {
+      "type": "string",
+      "maxLength": 300,
+      "description": "optional audit note for ack_alert"
     }
   }
 }
@@ -376,7 +385,7 @@ Create/edit routine (`id`: list_followups). `time`+`weekdays` or 5-field `cron` 
 
 Use `every` (5m–7d) for interval follow-ups or `at` for a one-off with advanced options. `stall_policy`, `new_conversation` and `wake_on` select that path, which needs a prompt and time, interval or cron rule. Edit by `id` or set a clock time with `time` and optional `weekdays`.
 
-Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none.
+Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none. To explicitly clear a current radar alert after resolving it, call with only `id`, the row's `ack_alert` value and an optional `ack_note`; only the responsible supervisor may acknowledge it, and later occurrences alert again.
 {
   "type": "object",
   "properties": {
@@ -607,6 +616,15 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
     "tier": {
       "type": "string",
       "description": "role; replaces launcher/model/effort"
+    },
+    "ack_alert": {
+      "type": "string",
+      "description": "clear this current radar alert_id; requires id and no routine changes"
+    },
+    "ack_note": {
+      "type": "string",
+      "maxLength": 300,
+      "description": "optional audit note for ack_alert"
     }
   }
 }
@@ -682,7 +700,7 @@ Create/edit routine (`id`: list_followups). `time`+`weekdays` or 5-field `cron` 
 
 Use `every` (5m–7d) for interval follow-ups or `at` for a one-off with advanced options. `stall_policy`, `new_conversation` and `wake_on` select that path, which needs a prompt and time, interval or cron rule. Edit by `id` or set a clock time with `time` and optional `weekdays`.
 
-Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none.
+Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none. To explicitly clear a current radar alert after resolving it, call with only `id`, the row's `ack_alert` value and an optional `ack_note`; only the responsible supervisor may acknowledge it, and later occurrences alert again.
 
 タイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。
 {
@@ -915,6 +933,15 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
     "tier": {
       "type": "string",
       "description": "role; replaces launcher/model/effort"
+    },
+    "ack_alert": {
+      "type": "string",
+      "description": "clear this current radar alert_id; requires id and no routine changes"
+    },
+    "ack_note": {
+      "type": "string",
+      "maxLength": 300,
+      "description": "optional audit note for ack_alert"
     }
   }
 }

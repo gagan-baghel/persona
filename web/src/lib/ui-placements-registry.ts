@@ -138,6 +138,14 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
       ),
       migratedHosts: ["web/src/views/chat/CheckpointForkBar.tsx"],
     },
+    {
+      ...items(
+        "core/conversation.background-drawer",
+        "core/conversation.background-mark-seen",
+        "core/conversation.background-open-routines",
+      ),
+      migratedHosts: ["web/src/views/chat/BackgroundActivity.tsx"],
+    },
     items(
       "core/conversation.task-tray",
       "core/conversation.task-tray-bar",
@@ -628,6 +636,20 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "web/src/views/assistant/ExternalWatches.tsx",
         "web/src/views/subscriptions/SubscriptionsPage.tsx",
         "web/src/views/subscriptions/SourcesGraph.tsx",
+      ],
+    },
+    {
+      ...items(
+        "core/schedules.attention",
+        "core/schedules.attention-open-chat",
+        "core/schedules.attention-discuss-main",
+        "core/schedules.attention-mark-handled",
+        "core/schedules.attention-mark-seen",
+        "core/schedules.attention-toggle-quiet",
+      ),
+      migratedHosts: [
+        "web/src/views/assistant/Routines.tsx",
+        "web/src/views/assistant/RoutinesAttentionSection.tsx",
       ],
     },
   ],

@@ -93,6 +93,9 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			newTurn := prev == proto.StatusDone || prev == proto.StatusIdle || prev == proto.StatusInterrupted
 			s.deliveryFollowupTurnStarted(sess.SessionID, newTurn)
 			s.justMeStarted(machine, sess.SessionID, newTurn, sess.WokeByTask) // meeting_justme.go
+			if prev != proto.StatusBlocked && !wasWorking {
+				s.autonomyEngine().NoteExternalDataTurnListed(s.canonical(machine), sess.SessionID, newTurn) // a meeting's batch's too (autonomy/taint)
+			}
 			if s.meetingTurnStarted(machine, sess.SessionID, newTurn) {
 				break // a meeting's batch: a side exchange, neither the turn tracker's nor a task's or the Agents' (meeting_turns.go)
 			}
@@ -151,6 +154,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			// An interruption can stop the node without a done edge.
 			if wasWorking && sess.Status == proto.StatusInterrupted {
 				s.endSupervisionTurn(context.Background(), sess.SessionID, now, false)
+				s.autonomyEngine().ClearExternalDataTurnOnTurnEnded(s.canonical(machine), sess.SessionID) // its turn is over (autonomy/taint)
 			}
 			// Stopped with no end seen (a restart, an interrupt, a card): a meeting turn there is over (meeting_turns.go).
 			s.clearDeliveryFollowupTurn(sess.SessionID)
@@ -230,6 +234,7 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time)
 	}
 	b.mu.Unlock()
 	ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
+	s.autonomyEngine().ClearExternalDataTurnOnTurnEnded(s.canonical(ref.MachineID), ref.SessionID)
 	if s.meetingTurnEnded(machine, sess.SessionID) { // no finished push, and the other turns' stay as they were
 		s.inOrder(func() { go s.turnEnded(context.Background(), ref, true) })
 		return

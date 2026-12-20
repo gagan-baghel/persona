@@ -91,5 +91,12 @@ func (b *runtimeRegistry) unlistedTranscripts() map[string]bool {
 	for id, u := range b.unlisted {
 		in[id] = runtimereg.Unlisted{Set: u.set, Gone: u.gone}
 	}
-	return runtimereg.AllTranscripts(in, time.Now())
+	out := runtimereg.AllTranscripts(in, time.Now())
+	// Expired keys were deleted from in; remove them from b.unlisted as well.
+	for id := range b.unlisted {
+		if _, kept := in[id]; !kept {
+			delete(b.unlisted, id)
+		}
+	}
+	return out
 }

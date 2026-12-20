@@ -415,7 +415,7 @@ sealed interface UIPlacementOp {
     data class Unknown(override val op: String, val raw: JsonObject = JsonObject(emptyMap())) : UIPlacementOp
 
     companion object {
-        val OPS = listOf("set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation")
+        val OPS = listOf("set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "undo_grouped_adoption")
     }
 }
 
@@ -438,6 +438,7 @@ object UIPlacementOpSerializer : KSerializer<UIPlacementOp> {
                 "set_indent" -> input.json.decodeFromJsonElement(UIPlacementSetIndent.serializer(), obj)
                 "clear_override" -> input.json.decodeFromJsonElement(UIPlacementClearOverride.serializer(), obj)
                 "adopt_recommendation" -> input.json.decodeFromJsonElement(UIPlacementAdoptRecommendation.serializer(), obj)
+                "undo_grouped_adoption" -> input.json.decodeFromJsonElement(UIPlacementUndoGroupedAdoption.serializer(), obj)
                 else -> UIPlacementOp.Unknown(tag, obj)
             }
         } catch (_: SerializationException) {
@@ -459,6 +460,7 @@ object UIPlacementOpSerializer : KSerializer<UIPlacementOp> {
             is UIPlacementSetIndent -> output.json.encodeToJsonElement(UIPlacementSetIndent.serializer(), value) as JsonObject
             is UIPlacementClearOverride -> output.json.encodeToJsonElement(UIPlacementClearOverride.serializer(), value) as JsonObject
             is UIPlacementAdoptRecommendation -> output.json.encodeToJsonElement(UIPlacementAdoptRecommendation.serializer(), value) as JsonObject
+            is UIPlacementUndoGroupedAdoption -> output.json.encodeToJsonElement(UIPlacementUndoGroupedAdoption.serializer(), value) as JsonObject
             is UIPlacementOp.Unknown -> value.raw
         }
         output.encodeJsonElement(JsonObject(obj + ("op" to JsonPrimitive(value.op))))
@@ -547,6 +549,17 @@ data class UIPlacementAdoptRecommendation(
     val confirmed: List<UIPlacementConfirmation> = emptyList(),
 ) : UIPlacementOp
 
+/**
+ * Restore the exact pre-image of the latest explicit grouped adoption. The server accepts it only while the supplied
+ * revision equals both the current layout revision and the adoption commit revision; any concurrent edit fails with
+ * revision_conflict and reread.
+ */
+@Serializable
+data class UIPlacementUndoGroupedAdoption(
+    override val op: String = "undo_grouped_adoption",
+    val revision: UIPlacementRevision = UIPlacementRevision(""),
+) : UIPlacementOp
+
 @Serializable
 data class UIPlacementPatch(
     val owner: UIPlacementOwnerRef = UIPlacementOwnerRef(),
@@ -555,11 +568,30 @@ data class UIPlacementPatch(
 )
 
 /**
+ * The one protected undo currently available for this owner's latest grouped recommendation adoption. It is emitted
+ * only while the layout revision still equals the adoption commit revision, so it doubles as the availability flag.
+ * The large previous image stays server-side and is never projected. Older clients ignore the member.
+ */
+@Serializable
+data class UIPlacementProtectedUndo(
+    /**
+     * The committed revision of the grouped adoption the undo restores; the undo operation must carry this same
+     * revision.
+     */
+    val revision: UIPlacementRevision = UIPlacementRevision(""),
+    /**
+     * Scopes the grouped batch changed; the undo broadcast invalidates them.
+     */
+    val scopes: List<UIPlacementScope>? = null,
+)
+
+/**
  * The owner's canonical layout and new revision after the whole batch commits.
  */
 @Serializable
 data class UIPlacementReceipt(
     val layout: UIPlacementLayout = UIPlacementLayout(),
+    @SerialName("protected_undo") val protectedUndo: UIPlacementProtectedUndo? = null,
 )
 
 /**

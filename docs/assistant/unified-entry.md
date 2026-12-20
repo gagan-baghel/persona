@@ -1596,7 +1596,7 @@ for a later small tool result or the end-of-turn delivery. Receipt events for on
 `resumed work` receipt. Several
 kept for one conversation come together as one block, and a wake that delivers one report to an idle conversation
 carries the report/card entries kept for it (conversation relays stay for the tool-result path)
-(`server/internal/assistant/a2a_inturn.go`, `server/internal/assistant/inturn`, `server/internal/assistant/relaypriority/conv_inturn.go`). A
+(`server/internal/assistant/a2ahop/inturn.go`, `server/internal/assistant/inturn`, `server/internal/assistant/relaypriority/conv_inturn.go`). A
 dispatched task's end notice names the conversation supervising it.
 
 #### Repeated card burst coalescing and fail-closed circuit breaker

@@ -89,9 +89,16 @@ func (h *Hub) initMesh(ctx context.Context) {
 	ms := &h.mesh
 	ms.mu.Lock()
 	ms.running, ms.ctx, ms.started, ms.epoch = true, ctx, time.Now(), time.Now().UnixNano()
+	// The federation Mesh view holds pointers to these exact fields, so
+	// replacing the map/channel headers here is visible to it through the
+	// pointers; no map-header reuse workaround is needed.
 	ms.links, ms.records, ms.seenAt = map[string]*peerLink{}, map[string]*hubRecord{}, map[string]time.Time{}
 	ms.peers, ms.dialers = map[string]db.Peer{}, map[string]*peerDialer{}
 	ms.committedPeers = make(map[string]string)
+	ms.peerReadRetry = map[string]struct{}{}
+	ms.seenPending = map[string]db.Peer{}
+	ms.dialErr = map[string]peerDialState{}
+	ms.proxied = map[*context.CancelFunc]struct{}{}
 	ms.changed, ms.kick = make(chan struct{}), make(chan struct{}, 1)
 	ms.seenWake = make(chan struct{}, 1)
 	ms.mu.Unlock()
@@ -241,7 +248,7 @@ func (h *Hub) meshPublishRecord(force bool, build func() *hubRecord) {
 		links := ms.linkList()
 		ms.mu.Unlock()
 		for _, l := range links {
-			l.sendRecord(rec)
+			l.SendRecord(rec)
 		}
 		h.meshRebuild()
 		return
@@ -257,7 +264,7 @@ func (h *Hub) buildRecord() *hubRecord {
 	ms := &h.mesh
 	ms.mu.Lock()
 	for _, l := range ms.linkList() {
-		rec.Neighbors = append(rec.Neighbors, recNeighbor{HubID: l.hubID, RTTMS: l.rttMS()})
+		rec.Neighbors = append(rec.Neighbors, recNeighbor{HubID: l.HubID, RTTMS: l.RTTMS()})
 	}
 	if !ms.groupUnread {
 		rec.Center, rec.Term = ms.group.Center, ms.group.Term
@@ -286,7 +293,7 @@ func (h *Hub) buildRecord() *hubRecord {
 // linkList is the live links (ms.mu held).
 func (ms *meshState) linkList() []*peerLink {
 	out := slices.AppendSeq(make([]*peerLink, 0, len(ms.links)), maps.Values(ms.links))
-	slices.SortFunc(out, func(a, b *peerLink) int { return cmp.Compare(a.hubID, b.hubID) })
+	slices.SortFunc(out, func(a, b *peerLink) int { return cmp.Compare(a.HubID, b.HubID) })
 	return out
 }
 
@@ -298,7 +305,7 @@ func (h *Hub) meshRecord(from *peerLink, rec *hubRecord) {
 	ms := &h.mesh
 	ms.mu.Lock()
 	cur := ms.records[rec.HubID]
-	if !rec.newer(cur) || from != nil && !h.activePeerLocked(from) {
+	if !rec.Newer(cur) || from != nil && !h.activePeerLocked(from) {
 		ms.mu.Unlock()
 		return
 	}
@@ -315,9 +322,9 @@ func (h *Hub) meshRecord(from *peerLink, rec *hubRecord) {
 	}
 	ms.mu.Unlock()
 	for _, l := range others {
-		l.sendRecord(rec)
+		l.SendRecord(rec)
 	}
-	h.adoptPeerGroup(from, meshGroup{rec.Center, rec.Term}, "the record of "+shortID(rec.HubID)) // a larger term elsewhere wins (mesh_group.go)
+	h.adoptPeerGroup(from, meshGroup{Center: rec.Center, Term: rec.Term}, "the record of "+shortID(rec.HubID)) // a larger term elsewhere wins (mesh_group.go)
 	h.meshRebuild()
 }
 
@@ -361,10 +368,16 @@ func (h *Hub) peerSeenLoop(ctx context.Context) {
 		case <-h.mesh.seenWake:
 			ms := &h.mesh
 			ms.mu.Lock()
-			retries := ms.peerReadRetry
-			ms.peerReadRetry = nil
+			// Snapshot keys then clear the shared map in place: the federation
+			// Mesh handle shares this map header, and deleting while ranging
+			// the same map would empty the follow-up iteration.
+			retries := make([]string, 0, len(ms.peerReadRetry))
+			for id := range ms.peerReadRetry {
+				retries = append(retries, id)
+				delete(ms.peerReadRetry, id)
+			}
 			ms.mu.Unlock()
-			for id := range retries {
+			for _, id := range retries {
 				h.confirmPeer(ctx, id)
 			}
 			h.flushPeerSeen(ctx)
@@ -376,8 +389,13 @@ func (h *Hub) peerSeenLoop(ctx context.Context) {
 func (h *Hub) flushPeerSeen(ctx context.Context) {
 	ms := &h.mesh
 	ms.mu.Lock()
-	pending := ms.seenPending
-	ms.seenPending = nil
+	// Copy first: clear empties the shared map, so ranging it afterwards would
+	// see zero entries.
+	pending := make(map[string]db.Peer, len(ms.seenPending))
+	for id, update := range ms.seenPending {
+		pending[id] = update
+	}
+	clear(ms.seenPending)
 	ms.mu.Unlock()
 	ps := h.peerStore()
 	if ps == nil {
@@ -449,7 +467,7 @@ func (h *Hub) meshRebuild() {
 	// Only the published record needs a stable neighbor order. Routes resolve ties by ID.
 	own.Neighbors = make([]recNeighbor, 0, len(ms.links))
 	for _, l := range ms.links {
-		own.Neighbors = append(own.Neighbors, recNeighbor{HubID: l.hubID, RTTMS: l.rttMS()})
+		own.Neighbors = append(own.Neighbors, recNeighbor{HubID: l.HubID, RTTMS: l.RTTMS()})
 	}
 	v := computeView(&own, ms.records)
 	for id, vh := range v.hubs {
@@ -739,4 +757,11 @@ func (h *Hub) hubNameOf(id string) string {
 		return r.Name
 	}
 	return ""
+}
+
+func (ms *meshState) confirmedPairing(id, credential string) bool {
+	// Inline the generation check against the root field directly; the
+	// federation pointer-view uses the same map under the same lock.
+	current, found := ms.committedPeers[id]
+	return ms.committedPeers == nil || found && current == credential
 }

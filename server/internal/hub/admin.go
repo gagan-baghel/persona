@@ -498,8 +498,10 @@ func (h *Hub) machineDeps() httpauth.MachineDeps {
 			}
 			return h.addOwnedLocalMachine(ctx, machineConfigFromHTTP(mc), manager)
 		},
-		AddSSHMachine: func(ctx context.Context, mc *httpauth.MachineConfigView, actor string) error {
-			return h.addSSHMachine(ctx, machineConfigFromHTTP(mc), actor)
+		AddSSHMachine: func(ctx context.Context, mc *httpauth.MachineConfigView, actor string) (string, error) {
+			cfg := machineConfigFromHTTP(mc)
+			err := h.addSSHMachine(ctx, cfg, actor)
+			return cfg.ID, err
 		},
 		AddMachine: func(ctx context.Context, mc *httpauth.MachineConfigView, by string) error {
 			return h.addMachine(machineConfigFromHTTP(mc), by)

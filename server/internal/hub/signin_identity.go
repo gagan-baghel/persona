@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"html"
 	"io"
 	"mime"
@@ -35,10 +36,7 @@ const (
 var signInHexColorRe = lazyre.New(`^#[0-9a-fA-F]{6}$`)
 
 // signInAccent is the chosen look's light/dark accent color pair (#rrggbb).
-type signInAccent struct {
-	Light string `json:"light"`
-	Dark  string `json:"dark"`
-}
+type signInAccent = federation.SignInAccent
 
 // signInIdentity is the minimal unauthenticated identity exposed for the signed-out web sign-in page.
 // Nothing else (no owner name, machines, conversations, settings, or extra IDs) belongs here.
@@ -51,18 +49,8 @@ type signInIdentity struct {
 	Accent        *signInAccent `json:"accent,omitempty"`
 }
 
-// meshSignInIdentity carries the center hub's minimal sign-in branding inside hubRecord so member hubs
-// can server-render matching title, favicon, and bootstrap metadata with zero first-paint flash.
-type meshSignInIdentity struct {
-	AssistantName string            `json:"assistant_name,omitempty"`
-	LookName      string            `json:"look_name,omitempty"`
-	LookNames     map[string]string `json:"look_names,omitempty"`
-	LookID        string            `json:"look_id"`
-	LookRev       string            `json:"look_rev,omitempty"`
-	LightSVG      bool              `json:"light_svg,omitempty"`
-	DarkSVG       bool              `json:"dark_svg,omitempty"`
-	Accent        *signInAccent     `json:"accent,omitempty"`
-}
+// meshSignInIdentity is the federation wire DTO alias.
+type meshSignInIdentity = federation.SignInIdentity
 
 // indexSignInMeta holds everything serveIndex needs to personalize index.html before first paint.
 type indexSignInMeta struct {

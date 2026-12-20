@@ -439,6 +439,11 @@ class WebHostTests(unittest.TestCase):
             # The unified fold decision must stay derived from the hub policy, not hard-coded.
             (chat_path("message-display-mode.ts"),
              "assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain", "true"),
+            # `undefined`/`void 0` disable folding just as surely as `false`; they are constants too.
+            (chat_path("message-display-mode.ts"),
+             "assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain", "undefined"),
+            (chat_path("message-display-mode.ts"),
+             "assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain", "void 0"),
             (chat_path("message-display-mode.ts"), 'placements.visibility[id] === "pinned"', "true"),
             (chat_path("ChatView.tsx"), "main: isMain, leaderTimelineMode,", 'main: isMain, leaderTimelineMode: "full",'),
             (CHAT + "SegmentView.tsx", "useMessageProcessBlocks()", "DEFAULT_MESSAGE_PROCESS_BLOCKS"),
@@ -446,6 +451,8 @@ class WebHostTests(unittest.TestCase):
             (SHELL_CHAT + "ReplyBar.tsx", "showsTurnUsage(placements)", "override || showsTurnUsage(placements)"),
             (chat_path("LeaderTimelineBar.tsx"), "</Button>", "</Button><Button onClick={expand}>Extra</Button>"),
             ("web/src/lib/turns.ts", "mainFullFold || leaderFold", "true"),
+            ("web/src/lib/turns.ts", "mainFullFold || leaderFold", "undefined"),
+            ("web/src/lib/turns.ts", "mainFullFold || leaderFold", "!true"),
         ):
             with self.subTest(path=path, old=old):
                 source = (ROOT / path).read_text(encoding="utf-8")
@@ -566,6 +573,42 @@ class WebHostTests(unittest.TestCase):
             "return { foldRoutineRelayReplies, leaderTimelineMode, leaderControls };", 1)
         self.assertNotEqual(dropped_return, model_source)
         self.assertTrue(self.page_diff({model: model_source}, {model: dropped_return}))
+
+    def test_retained_chat_options_cannot_be_dropped_but_retired_ones_can(self):
+        view = chat_path("ChatView.tsx")
+        source = (ROOT / view).read_text(encoding="utf-8")
+        first = "background: foldBackground, main: isMain, leaderTimelineMode,"
+        second = "collaborationRoles, foldRoutineRelayReplies, pushGrading,"
+        self.assertIn(first, source)
+        self.assertIn(second, source)
+
+        # Dropping any retained fold input silently disables folding: each loses its presence filter.
+        for label, old, new in (
+            ("background", first, "main: isMain, leaderTimelineMode,"),
+            ("main", first, "background: foldBackground, leaderTimelineMode,"),
+            ("pushGrading", second, "collaborationRoles, foldRoutineRelayReplies,"),
+        ):
+            with self.subTest(dropped=label):
+                edited = source.replace(old, new, 1)
+                self.assertNotEqual(edited, source)
+                diff = self.page_diff({view: source}, {view: edited})
+                self.assertTrue(diff, f"removing {label} must fail the guard")
+                # Lost-filter failures surface as (path, filter) Counter keys; entries failures as strings.
+                self.assertIn("chat-option:" + label, " ".join(str(item) for item in diff))
+
+        # The two legacy options the convergence retires stay removal-tolerant (the Phase 3B edit).
+        retired = source.replace(first, "background: foldBackground, main: isMain,", 1)
+        retired = retired.replace(second, "collaborationRoles, pushGrading,", 1)
+        self.assertNotEqual(retired, source)
+        self.assertFalse(self.page_diff({view: source}, {view: retired}))
+
+        # A derived complement of a reference is still a derived fold decision, not a hard-coded one.
+        model = chat_path("message-display-mode.ts")
+        model_source = (ROOT / model).read_text(encoding="utf-8")
+        derived = model_source.replace(
+            "assistantInfo ? foldsBackgroundRounds(sid, assistantInfo) : isMain", "!isMain", 1)
+        self.assertNotEqual(derived, model_source)
+        self.assertFalse(self.page_diff({model: model_source}, {model: derived}))
 
     def test_message_hosts_reject_extra_buttons_even_with_a_borrowed_id(self):
         button = '<button data-ui-placement="core/message.share-image" onClick={share} />'

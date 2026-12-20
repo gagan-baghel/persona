@@ -441,7 +441,7 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 	// No tier alias on the command line for a gateway provider (#10365): its model for that tier, else its default.
 	mcpPolicy := n.agentMCPolicyForStart(id, resume, launcher, cwd)
 	mcpPolicy = n.withResolvedConfigFile(ctx, mcpPolicy, launcher, execution.ConfigDir)
-	spec := claudeLaunch{Source: execution.Source, Launcher: launcher, ConfigDir: execution.ConfigDir, Settings: settings, Hooks: hooks, Display: n.liveRepliesPlugin(hooks), Model: modelArg, Effort: effort, managed: managedRestart,
+	spec := claudeLaunch{Source: execution.Source, Launcher: launcher, ConfigDir: execution.ConfigDir, Settings: settings, Hooks: hooks, Display: n.liveRepliesPlugin(hooks), Model: modelArg, Effort: effort, Managed: managedRestart,
 		Plugins: n.claudeLoadsPlugins(ctx), TaskInstructionFile: instructionFile, Cwd: cwd, MCPPolicy: mcpPolicy}
 	// A managed Space task runs in a sibling isolation directory: authorize its Space data root and exclude the
 	// Space assistant instructions and control tree. Ordinary cwds return unchanged.

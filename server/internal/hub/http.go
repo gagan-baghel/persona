@@ -92,7 +92,7 @@ func (h *Hub) routes() http.Handler {
 	shared := h.artifactsDispatcher(h.sharingDispatcher(local))
 	root := h.previewDispatcher(h.outerLayers(h.privateNetworkOnly(shared)))
 	tunnelBase := idleBodies(root)
-	h.tunnel.handler.Store(&tunnelBase)
+	h.setTunnelBaseHandler(tunnelBase)
 	return root
 }
 

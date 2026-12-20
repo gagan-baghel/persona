@@ -13,21 +13,22 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
-// A group elects one center. A higher term wins, with the smaller center ID breaking ties.
-type meshGroup struct {
-	Center string `json:"center"`
-	Term   int64  `json:"term"`
-}
+// meshGroup is the federation Group wire type alias: the pending/committed
+// election value is shared by pointer between the root and federation cores.
+type meshGroup = federation.Group
 
-func (g meshGroup) newerThan(old meshGroup) bool {
+// meshGroupNewer reports whether g is a newer election than old. A higher term
+// wins; ties break by the smaller center ID.
+func meshGroupNewer(g, old meshGroup) bool {
 	return g.Center != "" && (g.Term > old.Term || g.Term == old.Term && (old.Center == "" || g.Center < old.Center))
 }
 
 var errCenterOffline = i18n.Err("hub-mesh_group.center_offline")
-var errMeshElection = errors.New("mesh election could not be committed")
+var errMeshElection = federation.ErrMeshElection
 
 // loadGroup reads the group's center from the database (a hub that never had one is its own, term 0).
 func (h *Hub) loadGroup(ctx context.Context) {
@@ -82,7 +83,7 @@ func (h *Hub) isMember() bool { return !h.isCenter() }
 
 // Adopt a newer remote election and remember a failed durable write for the next refresh.
 func (h *Hub) adoptGroup(center string, term int64, why string) bool {
-	return h.adoptPeerGroup(nil, meshGroup{center, term}, why)
+	return h.adoptPeerGroup(nil, meshGroup{Center: center, Term: term}, why)
 }
 
 func (h *Hub) adoptPeerGroup(from *peerLink, proposal meshGroup, why string) bool {
@@ -94,11 +95,11 @@ func (h *Hub) adoptPeerGroup(from *peerLink, proposal meshGroup, why string) boo
 	}
 	_, changed, err := h.changeGroupLocked(proposal.Center, proposal.Term, false, why)
 	if err != nil {
-		if proposal.newerThan(ms.pendingGroup) {
+		if meshGroupNewer(proposal, ms.pendingGroup) {
 			ms.pendingGroup = proposal
 			ms.pendingPeer, ms.pendingCredential = "", ""
 			if from != nil {
-				ms.pendingPeer, ms.pendingCredential = from.hubID, from.credential
+				ms.pendingPeer, ms.pendingCredential = from.HubID, from.Credential
 			}
 		}
 		h.logf("mesh: adopt group: %v", err)
@@ -119,7 +120,7 @@ func (h *Hub) selectPairedGroupLocked(center string, term int64, why string) (me
 	cur := h.group()
 	g, _, err := h.changeGroupLocked(center, term, true, why)
 	if err != nil {
-		h.mesh.pendingLocal = meshGroup{center, term}
+		h.mesh.pendingLocal = meshGroup{Center: center, Term: term}
 		if g.Center == center && g.Term > cur.Term {
 			// The last peer is already gone. Serve locally while persistence retries.
 			h.mesh.pendingLocal = g
@@ -135,7 +136,7 @@ func (h *Hub) proposeGroupLocked(cur, g meshGroup, promote bool) (meshGroup, err
 	if cur.Center == "" {
 		return cur, errors.New("mesh: group has not been loaded")
 	}
-	if g.Center == "" || !promote && !g.newerThan(cur) {
+	if g.Center == "" || !promote && !meshGroupNewer(g, cur) {
 		return cur, nil
 	}
 	if promote {
@@ -156,7 +157,7 @@ func (h *Hub) proposeGroupLocked(cur, g meshGroup, promote bool) (meshGroup, err
 func (h *Hub) changeGroupLocked(center string, term int64, promote bool, why string) (meshGroup, bool, error) {
 	ms := &h.mesh
 	cur := h.group()
-	g, err := h.proposeGroupLocked(cur, meshGroup{center, term}, promote)
+	g, err := h.proposeGroupLocked(cur, meshGroup{Center: center, Term: term}, promote)
 	if err != nil || g == cur {
 		return cur, false, err
 	}
@@ -289,7 +290,7 @@ func (h *Hub) leftGroup() {
 	cur, remote := h.group(), ms.pendingGroup
 	term := max(remote.Term, ms.pendingLocal.Term)
 	ms.pendingGroup = meshGroup{}
-	if cur.Center != h.hubID() || remote.newerThan(cur) {
+	if cur.Center != h.hubID() || meshGroupNewer(remote, cur) {
 		_, _ = h.selectPairedGroupLocked(h.hubID(), term, "no other hub is paired")
 	} else if ms.pendingLocal.Center != h.hubID() {
 		ms.pendingLocal = meshGroup{}

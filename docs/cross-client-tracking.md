@@ -85,6 +85,7 @@
 | [lark-meeting-join](#lark-meeting-join) | `P2` | `feature` | `experiment` | `experiment` | `experiment` | `gap` | `experiment` |
 | [live-swarm-board](#live-swarm-board) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `gap` |
 | [long-picture-slices](#long-picture-slices) | `P2` | `feature` | `n/a` | `shipped` | `gap` | `shipped` | `gap` |
+| [main-background-to-notifications](#main-background-to-notifications) | `P1` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
 
 ## Item profiles
 
@@ -1445,3 +1446,24 @@
 6. **Evidence**:
    - Issues: [#35106](https://github.com/nwverse/persona/issues/35106), [#35218](https://github.com/nwverse/persona/issues/35218), [#35244](https://github.com/nwverse/persona/issues/35244)
    - Paths: `android/feature/chat/src/main/kotlin/persona/feature/chat/LongImageSlices.kt`, `web/src/lib/image-slices.ts`, `docs/protocol/protocol.md`
+
+### main-background-to-notifications
+
+**Title:** Opt-in detachment of routine background rounds and scheduled conclusions from Main Chat · **Priority:** `P1` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Gate detachment behind `assistant.main_background_to_notifications` (default false) so default-off timelines remain unchanged.
+   - Move verified routine non-owner background rounds off the Main Chat timeline into Background Activity with a per-conversation monotonic `main_seen_by_session` watermark (`POST /api/v1/assistant/notifications/seen`), while keeping owner provenance, pending interactions, errors/refusals, and attempted owner-facing alerts/reviews/escalations inline.
+   - Surface attention-first scheduled-task failures and completed non-quiet updates in Scheduled tasks with monotonic `routines_seen_at`, backed by atomic `ScheduleRun.Summary` and `CompletedAt` persistence.
+2. **Impact**: Main Chat stays focused on interactive owner conversation and agent dispatch instead of recurring background patrol/relay chatter, while scheduled-task exceptions remain immediately actionable.
+3. **Rollout**: Opt-in behind `assistant.main_background_to_notifications` (default false). Turning it off restores every round inline without mutating transcript items.
+4. **Client status**:
+   - **Server** (`shipped`): Setting, settings tool/profile wiring, strict fail-open transcript classifier (with `owner_alert` and `unrecovered_error` fold enums), atomic `ScheduleRun.Summary`/`CompletedAt` conclusion detachment, per-conversation `main_seen_by_session` and `routines_seen_at` watermarks, and `unhandled_routine_count` / `schedule_incomplete` / `handled_run_ids_complete` completeness signals (#24004).
+   - **Web** (`shipped`): Strict Main Chat projection detachment, per-conversation Background Activity unseen badges and explicit Mark seen, attention-first Scheduled tasks tiers and quiet-run toggle, and Settings › Automation preview toggle (#24004).
+   - **iOS** (`gap`): Follow-up needed to read `main_background_to_notifications`, `background_seen`, `owner_alert`, and `unrecovered_error`, detach eligible Main Chat rounds, and expose per-conversation Mark seen (#24004).
+   - **Android** (`gap`): Follow-up needed to read `main_background_to_notifications`, `background_seen`, `owner_alert`, and `unrecovered_error`, detach eligible Main Chat rounds, and expose per-conversation Mark seen (#24004).
+   - **Harmony** (`gap`): Not yet implemented on HarmonyOS (#24004).
+5. **Exit bar**: Server, Web, iOS, and Android honor `assistant.main_background_to_notifications`, the shared `spec/fixtures/main-chat-background/cases.json` fail-open rules, and server-backed per-conversation seen watermarks.
+6. **Evidence**:
+   - Issues: [#24004](https://github.com/nwverse/persona/issues/24004)
+   - Paths: `spec/fixtures/main-chat-background/cases.json`, `server/internal/assistantwire/background_seen.go`, `server/internal/assistant/scheduledrun/detach_policy.go`, `server/internal/transcript/background_reply.go`, `server/internal/assistant/schedule/schedule_conclusion_relay.go`, `server/internal/assistant/notifylog/notifications_log.go`, `web/src/lib/main-chat-fold.ts`, `web/src/lib/background-seen.ts`, `web/src/views/chat/BackgroundActivity.tsx`, `web/src/views/assistant/RoutinesAttentionSection.tsx`

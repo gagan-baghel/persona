@@ -381,12 +381,16 @@ export interface TodoAsk extends TodoDecisionAsk {
 /** The fixed answers of a decision the web app knows (`TodoAsk.responses`); views/assistant/DecisionRow lists them. */
 export type AskResponse = "decide_yourself" | "not_what_i_asked" | "explain_first";
 
-/** The options of a decision that can be answered on its row: a decision with at least two of them, each with a label.
- *  None for any other ask, which keeps its one button (askTake). */
+/** Compact actions cannot accept a writable continuation without showing its execution permissions. */
+export function hasExecutionOffer(ask?: TodoAsk | null): boolean {
+  return ask?.outcome === "decide" && Array.isArray(ask.options) && ask.options.some((option) => option?.execution_permission);
+}
+
+/** A decision normally needs at least two choices. Even a single execution option needs its permission preview. */
 export function askOptions(ask: TodoAsk): TodoDecisionOption[] {
   if (ask.outcome !== "decide" || !Array.isArray(ask.options)) return [];
   const list = ask.options.filter((o) => o && typeof o.label === "string" && o.label.trim());
-  return list.length >= 2 ? list : [];
+  return list.length >= 2 || list[0]?.execution_permission ? list : [];
 }
 
 /** What the one button of an ask does: take a decision's recommendation, acknowledge a conclusion that only tells, or
@@ -415,7 +419,7 @@ export function taskReviewDecisionAsk(todo: Todo): TodoAsk | undefined {
 /** What the ask's button does; none for a decision that recommends nothing: nothing for one tap to take, so it is
  *  answered in its conversation (or on its Lark card). */
 export function askTake(ask: TodoAsk): AskTake | undefined {
-  if (ask.outcome === "decide") return ask.recommend ? "take" : undefined;
+  if (ask.outcome === "decide") return ask.recommend || hasExecutionOffer(ask) ? "take" : undefined;
   return ask.outcome ? "ack" : "accept";
 }
 

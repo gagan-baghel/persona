@@ -1,3 +1,4 @@
+import { agentApprovalModeTitle, CODING_AGENT_PERMISSION_ANCHOR, ROLE_PERMISSIONS_ANCHOR } from "../../lib/agent-permission-copy";
 import { mailReading } from "../../lib/mail";
 import { t } from "../../i18n";
 import { LOCAL_SHORTCUTS, SHORTCUTS } from "../../lib/shortcut-catalog";
@@ -213,7 +214,7 @@ const SHARED_INDEX: SearchGroup[] = [
     group: t("settings-assistantsettings.agents_title"),
     hint: words(
       t("settings-assistantsettings.auto_naming"), t("settings-assistantsettings.auto_naming_max"), t("settings-assistantsettings.auto_naming_periodic"),
-      t("settings-assistantsettings.auto_naming_interval"), t("settings-assistantsettings.agent_tasks"), t("settings-assistantsettings.close_ended_terminals"), t("settings-assistantsettings.agent_card_supervision"),
+      t("settings-assistantsettings.auto_naming_interval"), t("settings-assistantsettings.agent_tasks"), t("settings-assistantsettings.close_ended_terminals"),
       t("settings-assistantsettings.inbox_signals"), t("settings-assistantsettings.idle_close"), t("settings-assistantsettings.done_close"), t("settings-assistantsettings.archive_closed"),
     ),
     anchor: "agents",
@@ -264,6 +265,9 @@ const SHARED_INDEX: SearchGroup[] = [
     hint: words(t(`settings-assistantsettings.${key}_hint`), t("settings-assistantsettings.prompt_slim_with_autonomous")),
     anchor,
   })),
+  { tab: "persona", group: t("settings-agent-permissions.manual_title"), hint: words(agentApprovalModeTitle("default"), agentApprovalModeTitle("auto"), agentApprovalModeTitle("bypassPermissions")), anchor: CODING_AGENT_PERMISSION_ANCHOR },
+  { tab: "persona", group: t("settings-agent-permissions.role_title"), anchor: ROLE_PERMISSIONS_ANCHOR },
+  { tab: "persona", group: t("settings-agent-approval-routing.title"), hint: t("settings-assistantsettings.agent_card_supervision"), anchor: "agent-approval-routing" },
   { tab: "persona", group: t("settings-assistantsettings.default_permissions"), hint: words(t("settings-directionnotes.title"), t("settings-directionnotes.permissions")), anchor: "default-permissions" },
   { tab: "persona", group: t("settings-assistantsettings.readonly_mode"), anchor: "readonly-mode" },
   { tab: "persona", group: t("settings-assistantsettings.approval_mirror_main"), anchor: "approval-mirror-main" },

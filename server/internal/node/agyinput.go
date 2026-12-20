@@ -504,7 +504,7 @@ func (n *Node) agyScanPane(ctx context.Context, pane string, now time.Time) (agy
 		return agyPaneScan{}, fmt.Errorf("the process table: %w", err)
 	}
 	children := procChildren(procs)
-	return agyinput.ScanProcessTreeAt(ctx, roots, children, agyProcEnv, now), nil
+	return agyinput.ScanProcessTreeAt(ctx, roots, children, agyProcEnv, now)
 }
 
 // agyPaneScanKept is a reading of pane's processes for the card list, at most agyInputScanKeep old. A reading that

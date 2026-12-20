@@ -444,9 +444,7 @@ func (n *Node) useEngineChoice(ctx context.Context, c proto.EngineChoice) error 
 // finishTermStreams stops detached streams and tells the hub why. It runs outside the engine and node locks.
 func (n *Node) finishTermStreams(terms map[string]*termStream, why string) {
 	for id, s := range terms {
-		s.mu.Lock()
-		control := s.ctl != nil || s.fit != nil // a fit gives its size back as its drive ends (terminal_fit.go)
-		s.mu.Unlock()
+		control := s.Driver() != nil || s.IsFit() // a fit gives its size back as its drive ends (terminal_fit.go)
 		n.stopTermStream(s)
 		if n.peer != nil {
 			_ = n.peer.Notify("terminal.end", map[string]any{"session_id": id, "error": why, "control": control})

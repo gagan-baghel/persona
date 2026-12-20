@@ -144,6 +144,15 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 			},
 		},
 		{
+			// Detached background-activity drawer controls (#24004): opt-in behind
+			// assistant.main_background_to_notifications and registered hidden by default.
+			Scope: "global", RegionID: "core/conversation.background-drawer",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/conversation.background-mark-seen", hidden),
+				web("core/conversation.background-open-routines", hidden),
+			},
+		},
+		{
 			// AGY multi-account picker: selecting an account is the essential model
 			// path, while the shortcut to the machine account-management destination
 			// is an optional entry that defaults hidden on Web and iOS.

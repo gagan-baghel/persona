@@ -256,8 +256,8 @@ func (s *Service) devicePassesPlacementHardConstraints(ctx context.Context, pt P
 	}
 	// Resolve the effective launcher on this computer even when the task names no launcher: a default- or
 	// tier-launcher task otherwise skips both checks here and gets rejected by assignPendingPlacement on every
-	// retry, livelocking until the 30m deadline (#15953).
-	resolved, err := s.fallbackTaskLauncher(checkCtx, pt, d.ID)
+	// retry, livelocking until the 30m deadline (#15953). The model is the one the start runs: a tier task's preset's.
+	resolved, model, err := s.models().TaskStartCompatibilityModel(checkCtx, s.planTaskLaunchReq(checkCtx, &pt), d.ID)
 	if err != nil {
 		var line *i18n.Message
 		if errors.As(err, &line) {
@@ -277,7 +277,7 @@ func (s *Service) devicePassesPlacementHardConstraints(ctx context.Context, pt P
 	// The same on-the-spot probe assignPendingPlacement runs: a stale failing record clears here too instead
 	// of requeuing a task a healthy computer could start. A transient launcher failure leaves the computer
 	// structurally eligible so online non-hub workers still protect the hub from unintended fallback.
-	if h, bad := s.models().LauncherUnusableNow(checkCtx, d.ID, resolved); bad {
+	if h, bad := s.models().LauncherUnusableNowFor(checkCtx, d.ID, resolved, model); bad {
 		pl.hit(d.ID, "launcher_unhealthy", i18n.Args{"launcher": resolved, "kind": cmp.Or(h.Kind, "unhealthy")})
 		return false, true
 	}
@@ -593,27 +593,10 @@ func (s *Service) fallbackTaskLauncher(ctx context.Context, pt PlanTask, machine
 	return s.models().TaskStartCompatibility(ctx, s.planTaskLaunchReq(ctx, &pt), machine)
 }
 
-func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int, pt PlanTask, version int, now time.Time) {
-	s.placementSched.mu.Lock()
-	if s.placementSched.inFlight == nil {
-		s.placementSched.inFlight = map[string]bool{}
-	}
-	if s.placementSched.inFlight[pt.TodoID] {
-		s.placementSched.mu.Unlock()
-		return
-	}
-	s.placementSched.inFlight[pt.TodoID] = true
-	s.placementSched.mu.Unlock()
-	defer func() {
-		s.placementSched.mu.Lock()
-		delete(s.placementSched.inFlight, pt.TodoID)
-		s.placementSched.mu.Unlock()
-	}()
-
-	pl := newPlacement("auto", "enforce")
-	pl.TaskID = pt.TodoID
+// recommendPlanMachine is the read-only portion of placement. An owner
+// reviewing permissions and a queued task use the same constraints and ranking.
+func (s *Service) recommendPlanMachine(ctx context.Context, pt PlanTask, pl *placement) (Device, bool, bool) {
 	pctx := context.WithValue(ctx, placementKey{}, pl)
-
 	nonHubEligible := false
 	// Candidate filtering must match what assignPendingPlacement enforces. checkPresence is only relaxed on a second
 	// pass for tasks without any launcher or tier: fitLauncher swaps a default launcher a computer lacks instead of
@@ -667,6 +650,31 @@ func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int
 		}
 	}
 
+	return alt, ok, hubFallback
+}
+
+func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int, pt PlanTask, version int, now time.Time) {
+	s.placementSched.mu.Lock()
+	if s.placementSched.inFlight == nil {
+		s.placementSched.inFlight = map[string]bool{}
+	}
+	if s.placementSched.inFlight[pt.TodoID] {
+		s.placementSched.mu.Unlock()
+		return
+	}
+	s.placementSched.inFlight[pt.TodoID] = true
+	s.placementSched.mu.Unlock()
+	defer func() {
+		s.placementSched.mu.Lock()
+		delete(s.placementSched.inFlight, pt.TodoID)
+		s.placementSched.mu.Unlock()
+	}()
+
+	pl := newPlacement("auto", "enforce")
+	pl.TaskID = pt.TodoID
+	pctx := context.WithValue(ctx, placementKey{}, pl)
+
+	alt, ok, hubFallback := s.recommendPlanMachine(pctx, pt, pl)
 	var failReason string
 	var assignErr error
 	if ok {
@@ -913,17 +921,17 @@ func (s *Service) assignPendingPlacementWith(
 	if candidate.Permission == "" && takesModes {
 		candidate.Permission = s.taskPermission(ctx, m.ID, nil)
 	}
-	// Name the resolved launcher, not the task's possibly empty field: a default-launcher task must never format a
-	// blank launcher in fixed_launcher_unhealthy.
-	checkedLauncher := s.models().StartLauncher(ctx, cmp.Or(candidate.Launcher, resolvedLauncher))
+	// Name the resolved launcher and model, not the task's possibly empty fields: a default-launcher task must never
+	// format a blank launcher in fixed_launcher_unhealthy, nor a tier task's model_route gate judge no model.
+	checkedLauncher, checkedModel := s.models().StartLauncher(ctx, cmp.Or(candidate.Launcher, resolvedLauncher)), resolved.EffectiveModel()
 	if candidate.Launcher == "" && candidate.Tier == "" && candidate.Runtime == "" && candidate.Channel == "" {
 		if def := s.models().StartLauncher(ctx, ""); def != "" && def != checkedLauncher {
 			if _, bad := s.models().LauncherUnusable(ctx, m.ID, def); bad {
-				checkedLauncher = def
+				checkedLauncher, checkedModel = def, candidate.Model
 			}
 		}
 	}
-	r, bad := s.models().LauncherUnusableNow(ctx, m.ID, checkedLauncher)
+	r, bad := s.models().LauncherUnusableNowFor(ctx, m.ID, checkedLauncher, checkedModel)
 	if timeout := placementAssignRPCError(ctx, m.ID, budget, nil); timeout != nil {
 		return nil, timeout
 	}

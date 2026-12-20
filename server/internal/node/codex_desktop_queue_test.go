@@ -80,7 +80,7 @@ func TestSendCodexDesktopWhileWorkingDeliversOnceAfterTheTurn(t *testing.T) {
 	for range 2 {
 		ctx, queued := sessionexec.WithQueueReceipt(runtimeextras.WithOnceID(t.Context(), "relay-held"))
 		err := n.sendCodexDesktop(ctx, src, "finish the import", nil)
-		if got := n.assistantSendResult("", *queued); err != nil || got["queued"] != true || got["queued_durable"] != nil {
+		if got := n.assistantSendResult("", queued); err != nil || got["queued"] != true || got["queued_durable"] != nil {
 			t.Fatalf("legacy bus hold must be volatile: %v, %v", got, err)
 		}
 	}

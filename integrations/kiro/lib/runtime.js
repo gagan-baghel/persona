@@ -365,10 +365,11 @@ export function createKiroRuntime({
   }
 
   function row(s) {
+    const effort = sessionEffort(s)
     return {
       session_id: s.id, cwd: s.cwd, title: s.title, status: s.turn ? 'working' : s.status,
       ...(s.updated ? { updated_at: s.updated } : {}), history: s.history, rev: s.rev, last_text: s.content?.lastText,
-      model: s.model, started_by_persona: s.startedHere, turn_error: s.turnError,
+      model: s.model, ...(effort ? { effort } : {}), started_by_persona: s.startedHere, turn_error: s.turnError,
       permission_mode: s.mode, launcher: RUNTIME,
       capabilities: { permission_modes: s.assistant ? ASSISTANT_MODES : PERMISSION_MODES },
       ...contextFields(s),
@@ -551,6 +552,7 @@ export function createKiroRuntime({
             !(await applyModel(s, acp, s.wantedModel))) {
           log('Kiro could not restore the selected model')
         }
+        s.effort = effectiveEffort(s.model, s.effort)
         return acp
       } catch (error) {
         discardWorker(s, acp)
@@ -855,12 +857,15 @@ export function createKiroRuntime({
   }
 
   // The chat switches permission mode and model on a session that already
-  // exists. Reasoning effort is chosen when the session starts; changing it in a
-  // running chat is still ignored.
-  async function modes({ session_id, permission_mode, model }) {
+  // exists. Reasoning effort is chosen when the session starts, so a request to
+  // change it in a running chat is refused rather than silently ignored.
+  async function modes({ session_id, permission_mode, model, effort }) {
     const s = await requireSession(session_id)
     if (s.turn) throw new RpcError('Kiro is processing a message', 'turn_running')
     // Validate everything before changing anything, so a refused request leaves the session as it was.
+    if (effort && effort !== sessionEffort(s)) {
+      throw new RpcError('Kiro reasoning effort can only be chosen when starting a session', 'unsupported')
+    }
     if (permission_mode) {
       const allowed = s.assistant ? ASSISTANT_MODES : PERMISSION_MODES
       if (!allowed.includes(permission_mode)) {
@@ -875,6 +880,7 @@ export function createKiroRuntime({
         throw new RpcError('Kiro does not offer this model', 'invalid_params')
       }
       s.wantedModel = model
+      s.effort = effectiveEffort(s.model, s.effort)
     }
     if (permission_mode) s.mode = permission_mode
     rt.sessionsChanged()

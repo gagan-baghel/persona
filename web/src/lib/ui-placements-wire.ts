@@ -287,8 +287,9 @@ export type UIPlacementOp =
   | UIPlacementSetEntryVariant
   | UIPlacementSetIndent
   | UIPlacementClearOverride
-  | UIPlacementAdoptRecommendation;
-export const UIPLACEMENT_OP_OPS = ["set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation"] as const;
+  | UIPlacementAdoptRecommendation
+  | UIPlacementUndoGroupedAdoption;
+export const UIPLACEMENT_OP_OPS = ["set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "undo_grouped_adoption"] as const;
 
 /**
  * Set visibility on an accepted entry. A newly available binding can be added by confirming it in an adoption.
@@ -361,6 +362,16 @@ export interface UIPlacementAdoptRecommendation {
   confirmed: UIPlacementConfirmation[];
 }
 
+/**
+ * Restore the exact pre-image of the latest explicit grouped adoption. The server accepts it only while the supplied
+ * revision equals both the current layout revision and the adoption commit revision; any concurrent edit fails with
+ * revision_conflict and reread.
+ */
+export interface UIPlacementUndoGroupedAdoption {
+  op: "undo_grouped_adoption";
+  revision: UIPlacementRevision;
+}
+
 export interface UIPlacementPatch {
   owner: UIPlacementOwnerRef;
   revision: UIPlacementRevision;
@@ -368,10 +379,26 @@ export interface UIPlacementPatch {
 }
 
 /**
+ * The one protected undo currently available for this owner's latest grouped recommendation adoption. It is emitted
+ * only while the layout revision still equals the adoption commit revision, so it doubles as the availability flag.
+ * The large previous image stays server-side and is never projected. Older clients ignore the member.
+ */
+export interface UIPlacementProtectedUndo {
+  /**
+   * The committed revision of the grouped adoption the undo restores; the undo operation must carry this same
+   * revision.
+   */
+  revision: UIPlacementRevision;
+  /** Scopes the grouped batch changed; the undo broadcast invalidates them. */
+  scopes?: UIPlacementScope[];
+}
+
+/**
  * The owner's canonical layout and new revision after the whole batch commits.
  */
 export interface UIPlacementReceipt {
   layout: UIPlacementLayout;
+  protected_undo?: UIPlacementProtectedUndo;
 }
 
 export type UIPlacementRejectCode = "invalid_operation" | "unknown_operation" | "owner_mismatch" | "revision_conflict" | "recommendation_conflict" | "anchor_unavailable";

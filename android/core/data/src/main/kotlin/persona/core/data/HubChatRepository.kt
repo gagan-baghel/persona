@@ -166,6 +166,30 @@ class HubChatRepository(
     private val backgroundSlots = Semaphore(3)
     private var closes = 0L
 
+    /**
+     * Session-level `fold_background=1` hint (#35466), set by the chat UI for default-folded main and direction
+     * conversations. Kept outside [entries] so a released/evicted entry keeps the policy for the next cold open.
+     */
+    private val backgroundFoldEnabled = java.util.concurrent.ConcurrentHashMap<SessionKey, Boolean>()
+
+    override fun setBackgroundFoldRequest(session: SessionKey, enabled: Boolean) {
+        val previous = backgroundFoldEnabled.put(session, enabled)
+        // The first eligible policy can land after the cold-open latest read raced without the hint. Re-read once with
+        // the flag so a fold-aware hub returns its server background placeholders; later toggles need no refetch because
+        // the client coalesces the rounds it already holds itself.
+        if (enabled && previous != true) {
+            val entry = existing(session) ?: return
+            dispatch(entry, listOf(Action.FetchLatest()))
+        }
+    }
+
+    /** Latest / `before_seq` list query carrying the session's background-fold hint; never used for after_seq/range. */
+    private fun listQuery(session: SessionKey, beforeSeq: Int? = null): ItemsQuery =
+        ItemsQuery(beforeSeq = beforeSeq, foldBackground = backgroundFoldEnabled[session] == true)
+
+    override suspend fun loadBackgroundFoldPage(session: SessionKey, fromSeq: Int, throughSeq: Int): ItemsResponse =
+        transport.items(session, ItemsQuery(fromSeq = fromSeq, throughSeq = throughSeq, foldWork = true))
+
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
             connection.events.collect { event ->
@@ -737,7 +761,7 @@ class HubChatRepository(
             }
             val fetch = action as? Action.FetchOlder ?: return
             try {
-                val page = transport.items(session, ItemsQuery(beforeSeq = fetch.beforeSeq))
+                val page = transport.items(session, listQuery(session, fetch.beforeSeq))
                 entry.lock.withLock {
                     if (history != entry.reducer.history || page.history != null && history != null && page.history != history) {
                         entry.continuity.accept(Input.OlderFailed)
@@ -773,7 +797,7 @@ class HubChatRepository(
                 val history = initial.second
                 val action = awaitActionsAsync(entry, Input.LoadOlder, generation)?.singleOrNull() as? Action.FetchOlder ?: return@withLock
                 entry.lock.withLock { entry.state.update { it.copy(loadingOlder = true, error = null) } }
-                val page = transport.items(entry.key, ItemsQuery(beforeSeq = action.beforeSeq))
+                val page = transport.items(entry.key, listQuery(entry.key, action.beforeSeq))
                 currentCoroutineContext().ensureActive()
                 val stale = page.history != null && history != null && page.history != history
                 if (!stale) awaitActionsAsync(entry, Input.Older(page.items, page.hasMore), generation)
@@ -1391,7 +1415,7 @@ class HubChatRepository(
         entry.requests.withLock {
             try {
                 val history = entry.lock.withLock { entry.reducer.history }
-                val page = transport.items(entry.key, ItemsQuery())
+                val page = transport.items(entry.key, listQuery(entry.key))
                 var shouldPersist = false
                 entry.lock.withLock {
                     if (history != entry.reducer.history && page.history != entry.reducer.history) {
@@ -1458,7 +1482,7 @@ class HubChatRepository(
         var queued = false
         try {
             val stamp = fillStampAsync(entry)
-            val page = transport.items(entry.key, ItemsQuery())
+            val page = transport.items(entry.key, listQuery(entry.key))
             currentCoroutineContext().ensureActive()
             if (page.fallback) {
                 val effectiveHasMore = entry.lock.withLock { entry.reducer.hasMore != false || page.hasMore }
@@ -1737,7 +1761,7 @@ class HubChatRepository(
                         }
                         is Action.FetchLatest -> {
                             val history = entry.lock.withLock { entry.reducer.history }
-                            val page = transport.items(entry.key, ItemsQuery())
+                            val page = transport.items(entry.key, listQuery(entry.key))
                             entry.lock.withLock {
                                 if (history != entry.reducer.history && page.history != entry.reducer.history) {
                                     return@withLock listOf(Action.FetchLatest())
@@ -1797,7 +1821,7 @@ class HubChatRepository(
                 val stamp = fillStampAsync(entry)
                 val page = when (action) {
                     is Action.FetchAfter -> transport.items(entry.key, ItemsQuery(afterSeq = action.afterSeq))
-                    is Action.FetchLatest -> transport.items(entry.key, ItemsQuery())
+                    is Action.FetchLatest -> transport.items(entry.key, listQuery(entry.key))
                     else -> error("Unexpected catch-up action: $action")
                 }
                 currentCoroutineContext().ensureActive()

@@ -43,7 +43,7 @@ func (s *Service) NodeEvent(machine, event string, raw json.RawMessage) bool {
 	return s.logicalHistory().NodeEvent(machine, event, raw)
 }
 
-func (h logicalHistoryHost) Devices() ports.Devices { return h.s.devs }
+func (h logicalHistoryHost) DeviceLayer() ports.Devices { return h.s.devs }
 
 func (h logicalHistoryHost) Epoch() string { return h.s.epoch }
 

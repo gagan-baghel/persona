@@ -1008,11 +1008,14 @@ test('a requested model is switched through ACP while an effort it does not list
 })
 
 test('start passes --effort when the session model accepts the chosen level', async (t) => {
-  const { cwd, call } = await setup(t, { env: effortEnv })
+  const { node, cwd, call } = await setup(t, { env: effortEnv })
   const { session } = await call('session.start', {
     cwd, model: 'claude-opus-5.5', effort: 'xhigh', permission_mode: 'bypassPermissions',
   })
   assert.equal(session.model, 'claude-opus-5.5')
+  assert.equal(session.effort, 'xhigh')
+  const row = () => node.last('runtime.sessions')?.sessions.find((item) => item.session_id === session.session_id)
+  await until('row reports effort', () => row()?.effort === 'xhigh')
   const read = async () => (await call('session.items', { session_id: session.session_id })).items
   await call('session.send', { session_id: session.session_id, text: 'which effort' })
   await until('effort reply', async () => (await read()).at(-1)?.text === 'effort: xhigh')
@@ -1028,12 +1031,26 @@ test('start ignores an effort the model does not list and models without efforts
     { model: 'claude-opus-5.5' },
   ]) {
     const { session } = await call('session.start', { cwd, ...request, permission_mode: 'bypassPermissions' })
+    const label = JSON.stringify(request)
+    assert.equal(session.effort, undefined, label)
     const read = async () => (await call('session.items', { session_id: session.session_id })).items
     await call('session.send', { session_id: session.session_id, text: 'which effort' })
-    const label = JSON.stringify(request)
     await until(`ignored effort reply ${label}`, async () => (await read()).at(-1)?.text === 'effort: none')
     assert.equal((await read()).at(-1).text, 'effort: none', label)
   }
+})
+
+test('switching to a model without levels clears the session effort', async (t) => {
+  const { node, cwd, call } = await setup(t, { env: effortEnv })
+  const { session } = await call('session.start', {
+    cwd, model: 'claude-opus-5.5', effort: 'xhigh', permission_mode: 'bypassPermissions',
+  })
+  const row = () => node.last('runtime.sessions')?.sessions.find((item) => item.session_id === session.session_id)
+  await until('row reports effort', () => row()?.effort === 'xhigh')
+  await call('session.modes', { session_id: session.session_id, model: 'claude-haiku-4.5' })
+  await until('effort cleared for a model without levels', () =>
+    row()?.model === 'claude-haiku-4.5' && row()?.effort === undefined)
+  assert.equal('effort' in row(), false)
 })
 
 test('a chosen effort is applied again when the session worker is loaded again', async (t) => {
@@ -1056,16 +1073,50 @@ test('a chosen effort is applied again when the session worker is loaded again',
   assert.equal((await read()).at(-1).text, 'effort: medium')
 })
 
-test('changing effort in a running chat is ignored', async (t) => {
-  const { cwd, call } = await setup(t, { env: effortEnv })
+test('changing effort in a running chat is refused and leaves the session unchanged', async (t) => {
+  const { node, cwd, call } = await setup(t, { env: effortEnv })
   const { session } = await call('session.start', {
     cwd, model: 'claude-opus-5.5', effort: 'high', permission_mode: 'bypassPermissions',
   })
+  assert.equal(session.effort, 'high')
+  const row = () => node.last('runtime.sessions')?.sessions.find((item) => item.session_id === session.session_id)
+  await until('row reports effort', () => row()?.effort === 'high')
+  await assert.rejects(
+    call('session.modes', { session_id: session.session_id, effort: 'low', permission_mode: 'default' }),
+    (error) => error.code === 'unsupported' && /starting a session/i.test(error.message),
+  )
+  assert.equal(row().effort, 'high')
+  assert.equal(row().permission_mode, 'bypassPermissions')
+  await call('session.modes', { session_id: session.session_id, effort: 'high' })
   const read = async () => (await call('session.items', { session_id: session.session_id })).items
-  await call('session.modes', { session_id: session.session_id, effort: 'low' })
   await call('session.send', { session_id: session.session_id, text: 'which effort' })
   await until('effort unchanged', async () => (await read()).at(-1)?.text === 'effort: high')
   assert.equal((await read()).at(-1).text, 'effort: high')
+})
+
+test('an empty effort in session.modes is ignored while permission and model switches still apply', async (t) => {
+  const { node, cwd, call } = await setup(t, { env: effortEnv })
+  const { session } = await call('session.start', {
+    cwd, model: 'claude-opus-5.5', effort: 'high', permission_mode: 'bypassPermissions',
+  })
+  assert.equal(session.effort, 'high')
+  const row = () => node.last('runtime.sessions')?.sessions.find((item) => item.session_id === session.session_id)
+  await until('row reports effort', () => row()?.effort === 'high')
+  await call('session.modes', { session_id: session.session_id, effort: '', permission_mode: 'default' })
+  await until('permission mode switched with empty effort', () => row()?.permission_mode === 'default')
+  assert.equal(row().effort, 'high')
+  await call('session.modes', { session_id: session.session_id, effort: '', model: 'gpt-5.6-sol' })
+  await until('model switched with empty effort', () => row()?.model === 'gpt-5.6-sol')
+  assert.equal(row().effort, 'high')
+  for (const effort of ['low', 123]) {
+    await assert.rejects(
+      call('session.modes', { session_id: session.session_id, effort, permission_mode: 'bypassPermissions' }),
+      (error) => error.code === 'unsupported' && /starting a session/i.test(error.message),
+      `effort ${JSON.stringify(effort)}`,
+    )
+  }
+  assert.equal(row().permission_mode, 'default')
+  assert.equal(row().effort, 'high')
 })
 
 test('an unknown requested model is never sent and keeps the session on Kiro\'s default', async (t) => {

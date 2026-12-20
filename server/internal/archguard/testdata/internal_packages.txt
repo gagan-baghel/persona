@@ -15,6 +15,7 @@
 # bundles need documented builtin_standard approval.
 internal/acceptloop legacy
 internal/actionbatch legacy
+internal/agentdesc refactor-split extracted the plane-neutral built-in DriverDescriptor table and lookup rules from internal/agentexec/builtin (W10-1a0, #33387) so assistant/models and the device plane share one leaf without linking the execution-named shell
 internal/agentexec legacy
 internal/agentjson legacy
 internal/agentprompt legacy
@@ -372,6 +373,7 @@ internal/assistantwire legacy
 internal/bgjobwire legacy
 internal/botcard legacy
 internal/botport legacy
+internal/breakerreg core-capability read-only circuit breaker snapshot registry aggregating existing breakers for deep health and hub doctor (PR-W1-3)
 internal/browsersite refactor-split Wave 8 P2 W8-2a (#33387) pure HTTPS-origin canonicalization and site-matching rules extracted from internal/extension so the computer-use nodebrowser module can share them through a leaf library
 internal/buildtags legacy
 internal/builtinext legacy

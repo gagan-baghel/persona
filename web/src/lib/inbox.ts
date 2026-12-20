@@ -828,7 +828,7 @@ export function applyInboxChange(changed: InboxItem[], gone: string[], manager?:
 
 /** A done / open mark still being sent: what the item shows until the hub answers. A mute's mark also carries its
  * reason ("Muted: <name>"). */
-type DoneMark = Pick<InboxItem, "done_at" | "done_by" | "reason">;
+export type DoneMark = Pick<InboxItem, "done_at" | "done_by" | "reason">;
 /** A mark and, once the hub took it, the last list request that may have left before that (see listSeq). */
 type MarkEntry = { mark: DoneMark; tookAt?: number };
 /** Marks by item: a list that left before the hub took one must not put it back here (every inbox push and hello
@@ -1259,121 +1259,19 @@ export function loadRoutedItem(id: string, manager: string | undefined): Promise
   return read;
 }
 
-/** "Move to folder…": files the item under `folder` by hand ("" in no folder), or hands it back to the model (null).
- *  Shown at once; a failure puts it back. Resolves to whether the hub took it. */
-export async function moveToFolder(item: InboxItem, folder: string | null): Promise<boolean> {
-  const before = storedItem(item);
-  if (!before) return false;
-  patchItem(before, (it) => ({ ...it, folder: folder || undefined, folder_by: folder === null ? undefined : "user" }));
-  try {
-    const r = await api<InboxItem>(`${itemPath(item.id)}/folder`, { method: "PUT", json: { folder }, headers: itemRequest(before) });
-    if (r?.id === item.id) replaceItem(keepStamp(r, before));
-    return true;
-  } catch (e) {
-    patchItem(before, (it) => ({ ...it, folder: before.folder, folder_by: before.folder_by }));
-    toast(t("lib-inbox.folder_failed", { error: errorText(e) }), "error");
-    return false;
-  }
-}
-
-/** Whether a mute covers an item: the same source, still open, and the same thing among what it can be muted by; with
- *  `manager`, only that manager's items (each manager keeps its own mutes and rules). */
-export function muteCovers(source: string, o: InboxMuteOption, it: InboxItem, manager?: { manager?: string }): boolean {
-  return it.source === source && !isDone(it) && (it.mutes ?? []).some((m) => m.tag === o.tag && m.value === o.value) && (!manager || sameManager(it.manager, manager.manager));
-}
-
-/**
- * Mute this repository / chat / sender (iOS InboxStore.mute): the item and the open ones of its source the mute covers go to "Done"
- * at once ("Muted: <name>"), the hub keeps the mute and files them too; a failure puts them back.
- */
-export async function muteItem(item: InboxItem, o: InboxMuteOption): Promise<void> {
-  // Only the covered items are put back: a reload during the request (every hub inbox event reloads) keeps its items.
-  // The mute is the item's manager's: it covers that manager's items only.
-  // A listed copy wins even if its history copy still matches the mute.
-  const before = new Map([...state.history, ...state.items].map((it) => [inboxLookupKey(it), it]));
-  for (const [key, it] of before) if (!muteCovers(item.source, o, it, item)) before.delete(key);
-  // A mark like setDone's: a list that left before the hub filed them does not put them back open.
-  const mark: DoneMark = { done_at: new Date().toISOString(), done_by: "read", reason: t("lib-inbox.muted_reason", { name: o.name }) };
-  for (const key of before.keys()) putMark(key, mark);
-  patchItems((it) => before.has(inboxLookupKey(it)) ? { ...it, ...mark } : it);
-  try {
-    await api("/inbox/mutes", { method: "POST", json: { item_id: item.id, tag: o.tag }, headers: itemRequest(item) });
-    before.forEach((_, key) => settleMark(key, mark, true));
-    toast(t("lib-inbox.muted", { name: o.name }), "ok");
-  } catch (e) {
-    before.forEach((_, key) => settleMark(key, mark, false));
-    undoMarks(before, true);
-    toast(t("lib-inbox.mute_failed", { error: errorText(e) }), "error");
-  }
-}
-
-/** A policy's tier (docs/assistant/inbox.md "Policies"): "" leaves the tier to triage. */
-export type PolicyTier = "" | "action" | "fyi" | "noise";
-/** What a policy does with the AI twin: "first" hands it over first (even when not Needs you), "never" keeps it away; "" as configured. */
-export type PolicyTwin = "" | "first" | "never";
-/** What a policy does with auto-starting suggested Agents: "auto" always auto-starts, "manual" keeps proposals manual; "" follows global. */
-export type PolicyAutoAgent = "" | "auto" | "manual";
-
-/** A policy the user set (GET /api/v1/inbox/policies): items of `source` with `value` under `tag` get its tier, twin, and auto-agent rule. */
-export interface InboxPolicy extends InboxMuteOption {
-  id: string;
-  source: string;
-  source_name?: string;
-  tier?: PolicyTier;
-  twin?: PolicyTwin;
-  auto_agent?: PolicyAutoAgent;
-  created_at?: string;
-  updated_at?: string;
-  /** Whose rule it is (several managers: each one keeps its own; listInboxPolicies stamps it); none: the default's. */
-  manager?: string;
-}
-
-/** Whether a policy's tier reaches an item at once (the hub's rule): the same thing, open, triaged, not being handled,
- *  and the same manager's (each manager keeps its own rules). */
-function policyReaches(source: string, o: InboxMuteOption, it: InboxItem, manager: { manager?: string }): boolean {
-  return muteCovers(source, o, it, manager) && Boolean(it.tier) && statusOf(it) !== "working";
-}
-
-/**
- * Set the policy of what an item has under an option's tag (POST /api/v1/inbox/policies), or change it (PATCH, with
- * `id`): the open items it covers take its tier at once ("Your rule: <name>"); the hub does the same and the next
- * push confirms it; a failure puts them back. Setting none of tier/twin/auto_agent removes the policy. Resolves to the
- * policy, or null when the hub refused. `stamped`: name `manager` even when it is the default (a rule a list read from each manager).
- */
-export async function saveInboxPolicy(
-  target: { item?: InboxItem; option: InboxMuteOption; source: string; id?: string; manager?: string; stamped?: boolean },
-  tier: PolicyTier,
-  twin: PolicyTwin,
-  autoAgent: PolicyAutoAgent = "",
-): Promise<InboxPolicy | null> {
-  const { option: o, source } = target;
-  // the rule is the manager's whose item (or rule) it is: it reaches that manager's items only
-  const owner = { manager: target.manager ?? target.item?.manager };
-  const before = new Map(tier ? state.items.filter((it) => policyReaches(source, o, it, owner)).map((it) => [itemKey(it), it]) : []);
-  const reason = t("lib-inbox.policy_reason", { name: o.name });
-  const statusFor = (it: InboxItem) => (it.status && it.status !== "working" ? tier || it.status : it.status);
-  set({ items: state.items.map((it) => (before.has(itemKey(it)) && it.tier !== tier ? { ...it, tier, status: statusFor(it), reason, urgent: tier === "action" ? it.urgent : false } : it)) });
-  const headers = target.stamped ? stampedHeaders(owner.manager) : itemHeaders(owner.manager);
-  try {
-    const r = target.id
-      ? await api<{ policy: InboxPolicy }>(`/inbox/policies/${enc(target.id)}`, { method: "PATCH", json: { tier, twin, auto_agent: autoAgent }, headers })
-      : await api<{ policy: InboxPolicy }>("/inbox/policies", { method: "POST", json: { item_id: target.item?.id, tag: o.tag, tier, twin, auto_agent: autoAgent }, headers });
-    toast(tier || twin || autoAgent ? t("lib-inbox.policy_saved", { name: o.name }) : t("lib-inbox.policy_removed", { name: o.name }), "ok");
-    return r.policy && owner.manager ? { ...r.policy, manager: owner.manager } : r.policy;
-  } catch (e) {
-    set({ items: state.items.map((it) => before.get(itemKey(it)) ?? it) });
-    toast(t("lib-inbox.policy_failed", { error: errorText(e) }), "error");
-    return null;
-  }
-}
-
-/** What a bulk action does (POST /api/v1/inbox/bulk): `dismiss` is Clean up all (done_by=dismissed), `done` files a section
- * (Mark all as seen / Clear all), `reopen` is Move back (their Undo). */
-export type BulkAction = "done" | "dismiss" | "reopen";
-
-/** What a bulk request did: the items it moved as the hub has them now, the ones already so, and the ones it left
- * (`changed`: new messages since the list; `missing`: gone from the hub). */
-export type BulkResult = { changed: InboxItem[]; unchanged: string[]; skipped: { id: string; reason: string; manager?: string }[] };
+/** Internal bridge for lazy Inbox-page writes in lib/inbox-writes.ts. */
+export const inboxWriteBridge = {
+  set,
+  storedItem,
+  listed,
+  patchItem,
+  patchItems,
+  keepStamp,
+  putMark,
+  settleMark,
+  undoMarks,
+  withPending,
+};
 
 /** The toast after a bulk request. */
 export function bulkMessage(action: BulkAction | boolean, r: BulkResult): string {
@@ -1386,20 +1284,20 @@ export function bulkMessage(action: BulkAction | boolean, r: BulkResult): string
   return fresh ? t("lib-inbox.bulk_fresh", { head, count: fresh }) : head;
 }
 
-/** What the managers answered, put together, and the items of those that did not answer (with why). */
 type BulkOutcome = { result: BulkResult; failed: { items: InboxItem[]; error: unknown }[] };
 
-/** The most items one bulk request carries: a hub from before #31188 refuses more (413 "too many items in one
- * request"), so a manager's share goes out in requests of at most this many, as Android's does. */
-export const BULK_BATCH = 1000;
+async function bulkOne(action: BulkAction, targets: InboxItem[], manager: string | undefined): Promise<BulkResult> {
+  const items = targets.map((it) => ({ id: it.id, version: it.version }));
+  const headers = itemHeaders(manager);
+  try {
+    return await api<BulkResult>("/inbox/bulk", { method: "POST", json: { action, items }, headers });
+  } catch (e) {
+    if (!(e instanceof ApiError) || (e.status !== 404 && e.status !== 405)) throw e;
+    return api<BulkResult>("/inbox/done", { method: "POST", json: { done: action !== "reopen", items }, headers });
+  }
+}
 
-/** One bulk request. A hub from before /api/v1/inbox/bulk (404 / 405) gets it the old way (POST /api/v1/inbox/done):
- * it has no Dismiss, so Clean up all there files the items as done (done_by=user), which still clears them out of the list. */
 async function bulkRequest(action: BulkAction, targets: InboxItem[]): Promise<BulkOutcome> {
-  // Each manager files its own items (the merged list stamps them; the hub sends /inbox/bulk to the manager the request
-  // names, docs/protocol/protocol.md "Per-manager routing"): its requests one after another, at most BULK_BATCH items in
-  // each, the answers put together, each one's items and skips stamped with its manager (it answers unstamped) so the same
-  // id of two managers stays apart. A request failing (a manager offline) leaves the others' done and keeps its own items.
   const byManager = new Map<string, InboxItem[]>();
   for (const it of targets) {
     const m = otherManager(it.manager) ?? "";
@@ -1424,7 +1322,6 @@ async function bulkRequest(action: BulkAction, targets: InboxItem[]): Promise<Bu
   const failed: BulkOutcome["failed"] = [];
   sent.forEach((s) => {
     if (!s.ok) return void failed.push({ items: s.items, error: s.error });
-    // whose each answered item is: the manager asked (its own items carry their stamp; the default's may have none)
     const own = new Map(s.items.map((it) => [it.id, it.manager]));
     const r = s.answer;
     answers.push({
@@ -1443,28 +1340,11 @@ async function bulkRequest(action: BulkAction, targets: InboxItem[]): Promise<Bu
   return { result, failed };
 }
 
-async function bulkOne(action: BulkAction, targets: InboxItem[], manager: string | undefined): Promise<BulkResult> {
-  const items = targets.map((it) => ({ id: it.id, version: it.version }));
-  const headers = itemHeaders(manager);
-  try {
-    return await api<BulkResult>("/inbox/bulk", { method: "POST", json: { action, items }, headers });
-  } catch (e) {
-    if (!(e instanceof ApiError) || (e.status !== 404 && e.status !== 405)) throw e;
-    return api<BulkResult>("/inbox/done", { method: "POST", json: { done: action !== "reopen", items }, headers });
-  }
-}
-
-/** Clean up all (the view's open items), Mark all as seen / Clear all (a section), and their Undo: one request for
- * them all (per manager, at most BULK_BATCH items in each), each with the version it was listed at, so the hub leaves
- * one that took new messages since open (it goes back here too, and the list is pulled again). Shown at once; a
- * failure puts them all back, and a failed batch its own items. Filing ends with "Undo" on the toast. `action` true /
- * false is done / reopen. */
+/** Clean up all (the view's open items), Mark all as seen / Clear all (a section), and their Undo. */
 export async function setAllDone(items: InboxItem[], action: BulkAction | boolean, undoable = true): Promise<void> {
   const a: BulkAction = action === true ? "done" : action === false ? "reopen" : action;
   const done = a !== "reopen";
   const seen = new Set<string>();
-  // Undo reopens what the hub said it moved, listed or not: the list carries only the newest done items (#5549), so
-  // after a large Clean up all most of them are no longer in it.
   const targets = items
     .map((it) => listed(it) ?? (!done && !undoable ? it : undefined))
     .filter((it): it is InboxItem => !!it && isDone(it) !== done && !seen.has(itemKey(it)) && !!seen.add(itemKey(it)));
@@ -1477,8 +1357,6 @@ export async function setAllDone(items: InboxItem[], action: BulkAction | boolea
   patchItems((it) => before.has(inboxLookupKey(it)) ? { ...it, ...mark } : it);
   try {
     const { result: r, failed } = await bulkRequest(a, targets);
-    // The ones the hub left (new messages, gone), and those of a manager that did not answer, are not laid over earlier
-    // lists; they take back their done state on the current copy below.
     const lost = new Set(failed.flatMap((f) => f.items.map(inboxLookupKey)));
     const left = new Set([...(r.skipped ?? []).map(inboxLookupKey), ...lost]);
     const fresh = new Map((r.changed ?? []).map((it) => [inboxLookupKey(it), it]));
@@ -1501,50 +1379,44 @@ export async function setAllDone(items: InboxItem[], action: BulkAction | boolea
   }
 }
 
-/** "Send": the hub replies in the chat / by mail / in the document (moving the rows' status in `changes` first) and
- * files the item as done. Filed at once; a failure puts the item back and keeps the text and the unticked changes for
- * the draft card and dialog. */
-export async function sendReply(item: InboxItem, text: string, changes: DocChange[] = [], expectedSender?: "bot" | "user", selectedSender?: string, onError?: (code?: string) => void): Promise<boolean> {
-  const key = itemKey(item);
-  if (state.sending.includes(key)) return false;
-  const before = storedItem(item);
-  const markKey = inboxLookupKey(item);
-  set({ sending: [...state.sending, key] });
-  // A mark like setDone's: a list that left before the hub filed it does not put it back open.
-  const mark: DoneMark = { done_at: new Date().toISOString(), done_by: "replied" };
-  // (Also for an item the list does not have yet: a list that left before the send must not bring it in open.)
-  putMark(markKey, mark);
-  patchItem(item, (it) => ({ ...it, ...mark }));
-  const dropped = droppedChanges.get(key);
-  unsentReplies.delete(key);
-  droppedChanges.delete(key);
-  try {
-    const r = await api<InboxItem>(`${itemPath(item.id)}/reply`, {
-      method: "POST",
-      json: {
-        text,
-        changes: changes.length ? changes : undefined,
-        ...(selectedSender ? { selected_sender: selectedSender } : expectedSender ? { expected_sender_identity: expectedSender } : {}),
-      },
-      headers: itemRequest(item),
-    });
-    const hub = r?.id === item.id ? keepStamp(r, item) : undefined;
-    settleMark(markKey, mark, true, hub);
-    if (hub) replaceItem(withPending([hub])[0]);
-    toast(t("lib-inbox.sent_done"), "ok");
-    return true;
-  } catch (e) {
-    settleMark(markKey, mark, false);
-    undoMarks(new Map([[markKey, before ?? item]]));
-    if (text) unsentReplies.set(key, text);
-    if (dropped) droppedChanges.set(key, dropped);
-    onError?.(e instanceof ApiError && typeof e.body?.code === "string" ? e.body.code : undefined);
-    toast(t("lib-inbox.reply_failed", { error: errorText(e) }), "error");
-    return false;
-  } finally {
-    set({ sending: state.sending.filter((x) => x !== key) });
-  }
+/** Whether a mute covers an item: the same source, still open, and the same thing among what it can be muted by; with
+ *  `manager`, only that manager's items (each manager keeps its own mutes and rules). */
+export function muteCovers(source: string, o: InboxMuteOption, it: InboxItem, manager?: { manager?: string }): boolean {
+  return it.source === source && !isDone(it) && (it.mutes ?? []).some((m) => m.tag === o.tag && m.value === o.value) && (!manager || sameManager(it.manager, manager.manager));
 }
+
+/** A policy's tier (docs/assistant/inbox.md "Policies"): "" leaves the tier to triage. */
+export type PolicyTier = "" | "action" | "fyi" | "noise";
+/** What a policy does with the AI twin: "first" hands it over first (even when not Needs you), "never" keeps it away; "" as configured. */
+export type PolicyTwin = "" | "first" | "never";
+/** What a policy does with auto-starting suggested Agents: "auto" always auto-starts, "manual" keeps proposals manual; "" follows global. */
+export type PolicyAutoAgent = "" | "auto" | "manual";
+
+/** A policy the user set (GET /api/v1/inbox/policies): items of `source` with `value` under `tag` get its tier, twin, and auto-agent rule. */
+export interface InboxPolicy extends InboxMuteOption {
+  id: string;
+  source: string;
+  source_name?: string;
+  tier?: PolicyTier;
+  twin?: PolicyTwin;
+  auto_agent?: PolicyAutoAgent;
+  created_at?: string;
+  updated_at?: string;
+  /** Whose rule it is (several managers: each one keeps its own; listInboxPolicies stamps it); none: the default's. */
+  manager?: string;
+}
+
+/** What a bulk action does (POST /api/v1/inbox/bulk): `dismiss` is Clean up all (done_by=dismissed), `done` files a section
+ * (Mark all as seen / Clear all), `reopen` is Move back (their Undo). */
+export type BulkAction = "done" | "dismiss" | "reopen";
+
+/** What a bulk request did: the items it moved as the hub has them now, the ones already so, and the ones it left
+ * (`changed`: new messages since the list; `missing`: gone from the hub). */
+export type BulkResult = { changed: InboxItem[]; unchanged: string[]; skipped: { id: string; reason: string; manager?: string }[] };
+
+/** The most items one bulk request carries: a hub from before #31188 refuses more (413 "too many items in one
+ * request"), so a manager's share goes out in requests of at most this many, as Android's does. */
+export const BULK_BATCH = 1000;
 
 /** Identity of a local confirmation whose delivery could not be read back. */
 export function uncertainReplyKey(item: InboxItem, version: number, conversation = item.suggestion?.conversation?.session_id ?? ""): string {
@@ -1657,36 +1529,6 @@ export async function suggestionAct(item: InboxItem, action: SuggestionAction, t
 
 export function movingKey(item: InboxItem, row: DocRow, status: DocStatus) {
   return `${itemKey(item)}|${row.ref}|${status.field}`;
-}
-
-/** Moves a row's status in its document: shown at once, written by the hub, the item replaced by the hub's fresh
- * read; a failure puts the old value back. */
-export async function setDocStatus(item: InboxItem, row: DocRow, status: DocStatus, value: string): Promise<void> {
-  const key = movingKey(item, row, status);
-  if (value === status.value || state.moving.includes(key)) return;
-  const previous = storedItem(item)?.doc?.rows?.find((r) => r.ref === row.ref)?.status?.find((s) => s.field === status.field)?.value;
-  const patchStatus = (next: string, expected?: string) => patchItem(item, (it) => ({
-    ...it,
-    doc: it.doc && {
-      ...it.doc,
-      rows: it.doc.rows?.map((r) => r.ref !== row.ref ? r : {
-        ...r,
-        status: r.status?.map((s) => s.field === status.field && (expected === undefined || s.value === expected) ? { ...s, value: next } : s),
-      }),
-    },
-  }));
-  set({ moving: [...state.moving, key] });
-  patchStatus(value);
-  try {
-    const fresh = await api<InboxItem>(`${itemPath(item.id)}/doc/status`, { method: "POST", json: { ref: row.ref, field: status.field, value }, headers: itemRequest(item) });
-    if (fresh?.id === item.id) replaceItem(fresh, item.manager);
-    toast(t("lib-inbox.status_changed", { name: status.name, value }), "ok");
-  } catch (e) {
-    if (previous !== undefined) patchStatus(previous, value);
-    toast(t("lib-inbox.status_failed", { error: errorText(e) }), "error");
-  } finally {
-    set({ moving: state.moving.filter((x) => x !== key) });
-  }
 }
 
 // Selectors may build new arrays: a result shallow-equal to the last one is the last one (see store.ts).

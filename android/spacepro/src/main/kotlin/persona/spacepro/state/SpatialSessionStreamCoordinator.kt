@@ -882,9 +882,12 @@ internal class SpatialSessionStreamCoordinator(
             val closingKey = subwindowSessionKey(state.value)
             departedKey = ownedCockpitSubwindowDictationKeyLocked(state.value)
             state.update {
+                val layoutChanged = it.primaryDestination != PrimaryDestination.Agents ||
+                    it.selectedMachineFilterId != machineId
                 it.copy(
                     primaryDestination = PrimaryDestination.Agents,
                     selectedMachineFilterId = machineId,
+                    activeCustomDeskPresetId = if (layoutChanged) null else it.activeCustomDeskPresetId,
                     settingsOpen = false,
                     activeWebDestination = null,
                     forceWebParity = false,
@@ -1012,6 +1015,9 @@ internal class SpatialSessionStreamCoordinator(
             // close guard running during launch cannot close the freshly launched shared tag.
             if (!isUnpaired) {
                 recordPendingDetachedLaunchLocked(sessionKey, launchOwner)
+                if (expectedLayoutVersion == null && state.value.activeCustomDeskPresetId != null) {
+                    state.update { it.copy(activeCustomDeskPresetId = null) }
+                }
             }
         }
         val launched = PicoOsHooks.openDetachedAgentWindow(
@@ -1208,6 +1214,7 @@ internal class SpatialSessionStreamCoordinator(
             }
             val minEpoch = focusExclusionEpoch
             var noCurrentEpochAttachmentsLeft = false
+            var removedCurrentEpochAttachment = false
             synchronized(runtime.terminalGridsLock) {
                 val attachments = detachedAgentWindowEpochs[sessionKey]
                 if (attachments != null && attachments.isNotEmpty()) {
@@ -1218,6 +1225,9 @@ internal class SpatialSessionStreamCoordinator(
                         attachments.removeAt(attachments.lastIndex)
                     }
                     if (removed != null) {
+                        if (removed.focusEpoch >= minEpoch) {
+                            removedCurrentEpochAttachment = true
+                        }
                         if (attachments.isEmpty()) {
                             detachedAgentWindowEpochs.remove(sessionKey)
                             noCurrentEpochAttachmentsLeft = true
@@ -1234,7 +1244,20 @@ internal class SpatialSessionStreamCoordinator(
                 relocalizedMountedDetachedAgents.none { it.sessionKey == sessionKey }
             ) {
                 state.update { current ->
-                    if (current.poppedAgentWindowKey == sessionKey) current.copy(poppedAgentWindowKey = null) else current
+                    val activePresetMatchesKey = removedCurrentEpochAttachment &&
+                        current.activeCustomDeskPresetId?.let { activeId ->
+                            current.customDeskPresets.firstOrNull { it.id == activeId }
+                                ?.snapshot?.normalizedDetachedKeys?.contains(sessionKey) == true
+                        } == true
+                    val clearPopped = current.poppedAgentWindowKey == sessionKey
+                    if (!clearPopped && !activePresetMatchesKey) {
+                        current
+                    } else {
+                        current.copy(
+                            poppedAgentWindowKey = if (clearPopped) null else current.poppedAgentWindowKey,
+                            activeCustomDeskPresetId = if (activePresetMatchesKey) null else current.activeCustomDeskPresetId,
+                        )
+                    }
                 }
             }
             buildCleanupDeltaLocked(listOf(sessionKey))

@@ -2,6 +2,7 @@ package persona.core.domain.tasks
 
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import persona.core.contracts.Item
@@ -25,7 +26,21 @@ import persona.core.domain.lines.isTurnInterrupt
  * ([AssistantConversation.project]'s `inline`, iOS `SupervisionRecordLine`). A routed internal card review
  * ([InternalCardReview], web #22683) folds whatever [rounds] says.
  */
-data class BackgroundFolding(val open: Set<String> = emptySet(), val reveal: String? = null, val rounds: Boolean = true) {
+data class BackgroundFolding(
+    val open: Set<String> = emptySet(),
+    val reveal: String? = null,
+    val rounds: Boolean = true,
+    /**
+     * Unified heterogeneous coalescing (#35466): consecutive folded rounds and server background folds merge into one
+     * compact summary row with a total and category breakdown instead of one row per round. Defaults off so the
+     * established per-round projection and its tests keep their exact output; the main/direction chat enables it.
+     */
+    val unified: Boolean = false,
+    /** Live pending approval/decision/plan signals for settled-approval collapse under [unified]. */
+    val active: ActivePendingSignals? = null,
+    /** Leader (direction) focused view: untitled follow-ups stay visible there, matching the web classifier. */
+    val leaderFocused: Boolean = false,
+) {
     companion object {
         /** The source a folded supervision round stands under: drawn "Handled in the background" (iOS `SupervisionRecordLine`). */
         val supervision = MessageSource("supervision")
@@ -131,6 +146,134 @@ fun supervisionTool(rawName: String?): String? {
     val bare = if (name != null && name.startsWith("mcp__") && isPersonaTool(name)) name.substringAfterLast("__") else name
     return bare?.takeIf { it in setOf("notify_user", "ask_user", "supervision_finish", "task_review") }
 }
+
+/** Bare Persona tool name for any first-party tool, so the unified classifier can see urgent_call / task_plan too. */
+internal fun personaBareToolName(rawName: String?): String? {
+    val name = rawName?.let(::canonicalMcpToolName) ?: return null
+    return if (name.startsWith("mcp__") && isPersonaTool(name)) name.substringAfterLast("__") else name
+}
+
+/** Whether an `ask_user` call is still waiting for the owner (no result yet, or in the live pending sets). */
+fun isActiveAskUserCall(
+    use: Item,
+    result: Item?,
+    active: ActivePendingSignals?,
+): Boolean {
+    if (result == null) return true
+    val id = use.toolUseId
+    if (id != null && active?.activeToolUseIds?.contains(id) == true) return true
+    val interactionId = result.text?.let { receiptInteractionId(it) }
+    return interactionId != null && active?.activeInteractionIds?.contains(interactionId) == true
+}
+
+private fun receiptInteractionId(rawText: String): String? = runCatching {
+    JsonCodec.parseToJsonElement(stripToolResultTimestampHeaders(rawText)) as? JsonObject
+}.getOrNull()?.get("interaction_id")?.let { (it as? JsonPrimitive)?.contentOrNull }
+
+/** Explicit P1 notify without the owner's own words is background news, not a ring (web `backgroundNewsNotice`). */
+private fun backgroundNewsNotice(input: JsonObject?): Boolean =
+    stringField(input, "push_level") == "P1" && stringField(input, "owner_quote") == null
+
+/**
+ * Single-pass scan of a round for owner-visible signals vs a settled approval/plan. Returns `"owner"` when the round
+ * must stay expanded (fail-visible), `"settled"` when an ask/plan resolved and may collapse as settled approval, or
+ * null when the round carries neither signal. Ports web `roundSignal`.
+ */
+fun roundSignal(
+    items: List<Item>,
+    results: Map<String, Item>,
+    active: ActivePendingSignals?,
+): String? {
+    var settled = false
+    for (it in items) {
+        if (it.supervisionUser == true || it.fold?.supervisionUser == true ||
+            persona.core.domain.sourceOf(it)?.ownerVisible == true || isTurnInterrupt(it) ||
+            it.modelRefusal != null
+        ) return "owner"
+        if (it.kind != "tool_use") continue
+        val name = personaBareToolName(it.toolName) ?: continue
+        val input = it.toolInput as? JsonObject
+        val result = it.toolUseId?.let(results::get)
+        if (name == "urgent_call") return "owner"
+        if (name == "ask_user") {
+            if (isActiveAskUserCall(it, result, active)) return "owner"
+            if (result?.isError != true) settled = true
+            continue
+        }
+        if (result?.isError == true) continue
+        if (name == "task_plan") {
+            if (result == null) return "owner"
+            val receipt = summaryReceipt(result)
+            val planId = stringField(receipt, "plan_id") ?: stringField(receipt, "id")
+            if (planId != null && active?.activePlanIds?.contains(planId) == true) return "owner"
+            settled = true
+            continue
+        }
+        if (name == "notify_user") {
+            if (backgroundNewsNotice(input)) continue
+            return "owner"
+        }
+        if (name == "supervision_finish") {
+            if (stringField(input, "visibility") == "user" || stringField(summaryReceipt(result ?: it), "visibility") == "user") return "owner"
+        } else if (name == "task_review") {
+            val verdict = stringField(input, "verdict")
+            if (verdict == "needs_user") return "owner"
+            if (verdict == "accepted") {
+                val userCheck = (input?.get("user_check") as? JsonPrimitive)?.booleanOrNull == true
+                val backgroundReceipt = stringField(summaryReceipt(result ?: it), "background")?.toBooleanStrictOrNull() == true
+                if (userCheck || !backgroundReceipt) return "owner"
+            }
+        } else if (name == "ask_escalate" && stringField(summaryReceipt(result ?: it), "background") != "true") {
+            return "owner"
+        }
+    }
+    return if (settled) "settled" else null
+}
+
+/**
+ * The unified category a folded background round belongs to (#35466), or null when fail-visible rules keep it open.
+ * [source] is the round's provenance source; [active] carries live pending cards. A round whose only owner signal is
+ * a now-settled ask/plan is classified [BackgroundFoldCategories.SETTLED_APPROVAL].
+ */
+fun unifiedRoundCategory(
+    ordered: List<Item>,
+    results: Map<String, Item>,
+    source: MessageSource?,
+    active: ActivePendingSignals?,
+    leaderFocused: Boolean = false,
+): String? {
+    if (ordered.isEmpty()) return null
+    // Interruptions and refusals are terminal and always stay expanded (roundSignal marks them owner).
+    val signal = roundSignal(ordered, results, active)
+    if (signal == "owner") return null
+    val firstInput = ordered.firstOrNull { it.role == "user" && it.kind == "text" }
+    val injected = firstInput?.let(::injectedOf)
+    val sourceKind = source?.kind
+    var category: String? = when {
+        sourceKind == BackgroundFolding.supervision.kind ||
+            (source == null && injected?.state == "supervise") -> BackgroundFoldCategories.SUPERVISION
+        sourceKind == "conversation" -> BackgroundFoldCategories.CONVERSATION
+        sourceKind == "patrol" || sourceKind == "followup" -> {
+            // Usage-limit continuations and wakes carry on the owner's exchange and never fold; untitled follow-ups
+            // stay visible in the leader focused view (web backgroundFoldCategory).
+            if (injected?.kind == "limit_continue" || injected?.state in setOf("limit_continue", "limit_fallback", "wake")) null
+            else if (leaderFocused && sourceKind == "followup" && source.title.isNullOrBlank()) null
+            else BackgroundFoldCategories.PATROL
+        }
+        sourceKind == "scheduled_task" || sourceKind == "routine" || sourceKind == "schedule" ->
+            BackgroundFoldCategories.SCHEDULED_TASK
+        injected?.kind == "extension_event" ->
+            if (injected.state == "info") BackgroundFoldCategories.EXTENSION else null
+        injected?.kind == "task_notice" ->
+            if (injected.state == "done") BackgroundFoldCategories.NOTICE else null
+        sourceKind == "notice" -> BackgroundFoldCategories.NOTICE
+        sourceKind == InternalCardReview.KIND -> BackgroundFoldCategories.INTERNAL_REVIEW
+        else -> null
+    }
+    if (category == null) return null
+    return if (signal == "settled") BackgroundFoldCategories.SETTLED_APPROVAL else category
+}
+
 
 /**
  * Whether a round must stay shown (web `supervisionVisible`, #1988): it told or asked the user something (a successful

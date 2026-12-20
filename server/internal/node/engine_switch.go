@@ -509,7 +509,7 @@ func (n *Node) parkedEngine(ctx context.Context, plan *enginePlan, id string, ps
 // parkedNow says why the parked session of plan is no longer to be resumed by the switch to ps ("" when it is): it
 // runs again, or its checks no longer pass (claudeParked, codexParked).
 func (n *Node) parkedNow(ctx context.Context, plan *enginePlan, ps proto.PendingSwitch) string {
-	pp := &modelswitch.EnginePlan{Parked: plan.parked}
+	pp := &modelswitch.EnginePlan{To: plan.to, Cwd: plan.cwd, Fresh: plan.fresh.Execution, Parked: plan.parked}
 	return modelswitch.ParkedNow(ctx, planHost(n), pp, ps)
 }
 

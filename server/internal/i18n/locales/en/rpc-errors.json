@@ -6,6 +6,7 @@
   "launcher_kind_missing": "The engine on that computer has no provider for this kind of agent, so nothing was started and nothing else runs in its place. Pick one of its providers, or turn one on in its settings.",
   "timeout": "The request timed out. The computer may be busy or the network unstable. Check whether it went through, then try again later.",
   "reconnecting": "The connection to this computer just dropped and is reconnecting, so this request wasn’t sent. Wait a few seconds and try again.",
+  "updating": "This computer is updating Persona. Try again in a moment.",
   "unreachable": "The connection to this computer dropped. Reconnect it, check whether your last action went through, then try again.",
   "failed": "The request could not be completed. Open details for the diagnostic.",
   "input_draft": "There is a draft in the terminal. Resolve it before sending.",

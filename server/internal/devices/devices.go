@@ -774,10 +774,15 @@ func (d *Devices) forward(machine, event string, params any) {
 }
 
 // Call is devices.call: a call to a machine's node, coded for the hub (no_device, machine_offline, node_closed;
-// the node's own coded errors as they are; held for a session.send that may be, held.go).
+// the node's own coded errors as they are; held for a session.send that may be, held.go). A read of a computer being
+// updated says so instead of waiting (deploy_reads.go).
 func (d *Devices) Call(ctx context.Context, p devicewire.NodeCall) (json.RawMessage, error) {
+	ctx, settle, refused := d.updatingRead(ctx, p)
+	if refused != nil {
+		return nil, refused
+	}
 	out, err := d.callNode(ctx, p)
-	if err != nil {
+	if err = settle(err); err != nil {
 		return nil, wireError(err)
 	}
 	return out, nil

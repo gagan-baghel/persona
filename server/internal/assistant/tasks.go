@@ -21,13 +21,12 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/managedworkspace"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
-	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/planproposal"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -123,8 +122,16 @@ type PlanTask struct {
 	// Resolved holds the canonical launch.ResolvedLaunch snapshot computed at plan/preview time and reused at start.
 	Resolved *assistantwire.ResolvedLaunchWire `json:"resolved,omitempty"`
 	// Pool names an execution pool (internal/modules/execution-pools) that resolves the target machine and execution spec.
-	Pool       string `json:"pool,omitempty"`
-	Permission string `json:"permission,omitempty"`
+	Pool             string `json:"pool,omitempty"`
+	Permission       string `json:"permission,omitempty"`
+	PermissionSource string `json:"permission_source,omitempty"`
+	// The manager records the validated target at confirmation. The native
+	// permission comes only from a session report, never from the request.
+	PermissionConfirmation *assistantwire.TaskPermissionPreview `json:"permission_confirmation,omitempty"`
+	PermissionDeferred     bool                                 `json:"permission_deferred,omitempty"`
+	NativePermission       string                               `json:"native_permission,omitempty"`
+	// ExecutionDecisionID binds a writable continuation to the app's confirmed offer.
+	ExecutionDecisionID string `json:"execution_decision_id,omitempty"`
 	// Dispatch is the hub's record of the candidate the tier gave the task's latest start (tier_pick.go, #14700):
 	// written when it starts, never taken from a tool call, and never read back as the task's own launch (storedLaunch).
 	Dispatch *models.TaskDispatch `json:"dispatch,omitempty"`
@@ -1471,48 +1478,9 @@ func (s *Service) taskRoutes() {
 		}
 		apierr.WriteJSON(w, map[string]any{"plan": s.planWithSpace(r.Context(), s.planWithSuggestion(r.Context(), p, s.requestLang(r)))})
 	})
-	s.handle("POST /api/v1/task-plans/{id}/start", func(w http.ResponseWriter, r *http.Request) {
-		if !fullRole(r) {
-			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot start tasks"))
-			return
-		}
-		var in struct {
-			Tasks               []PlanTask `json:"tasks"`
-			Remember            bool       `json:"remember"`
-			SkipIndices         []int      `json:"skip_indices"`
-			AllowOverlapIndices []int      `json:"allow_overlap_indices"`
-			// ScheduleGrant: let the scheduled task whose round made this plan start these kinds by itself (#8045).
-			ScheduleGrant bool `json:"schedule_grant"`
-		}
-		if r.ContentLength != 0 {
-			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&in); err != nil {
-				apierr.Write(w, http.StatusBadRequest, err)
-				return
-			}
-		}
-		ctx := ownerStart(r.Context())
-		if in.ScheduleGrant {
-			ctx = schedule.ScheduleGranting(ctx)
-		}
-		p, err := s.startPlanWithOptions(ctx, r.PathValue("id"), in.Tasks, in.Remember, planStartOptions{
-			skipIndices: slices.Clone(in.SkipIndices), allowOverlapIndices: slices.Clone(in.AllowOverlapIndices)})
-		if err != nil {
-			s.writePlanStartErr(w, r, err)
-			return
-		}
-		s.recordSecondOpinionPlanOutcome(ctx, p, assistantwire.SecondOpinionActionApprovedAsIs)
-		out := map[string]any{"plan": s.planWithSpace(r.Context(), p)}
-		if p.State == planDismissed && p.Resolution == planResolutionCovered {
-			out["auto_covered"] = true
-			if p.directWorkerPlan() {
-				out["message"] = i18n.T(s.requestLang(r), "assistant-tasks.worker_plan_covered")
-			}
-		}
-		if warnings := placementSchedulerWarnings(p.Tasks); len(warnings) > 0 {
-			out["warnings"] = warnings
-		}
-		apierr.WriteJSON(w, out)
-	})
+	s.handle(assistantwire.RoutePlanPermissionPreview, s.previewPlanPermissions)
+	s.handle(assistantwire.RoutePlanPermissionStart, func(w http.ResponseWriter, r *http.Request) { s.handlePlanStart(w, r, true) })
+	s.handle("POST /api/v1/task-plans/{id}/start", func(w http.ResponseWriter, r *http.Request) { s.handlePlanStart(w, r, false) })
 	s.handle("POST /api/v1/task-plans/{id}/dismiss", func(w http.ResponseWriter, r *http.Request) {
 		if !fullRole(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("read-only role cannot change tasks"))
@@ -1558,6 +1526,8 @@ func (s *Service) taskRoutes() {
 			apierr.WriteJSON(w, map[string]any{"todo": t})
 		case errors.Is(err, db.ErrTodoNotFound):
 			apierr.Write(w, http.StatusNotFound, err)
+		case errors.Is(err, permconfirm.ErrExecutionPermissionChanged):
+			writeTypedNothing(w, http.StatusConflict, "execution_permission_changed", err)
 		case errors.Is(err, errTaskNotRetryable), errors.Is(err, errTaskNotInPlan), errors.Is(err, errMachineOffline), errors.As(err, &refused):
 			apierr.Write(w, http.StatusConflict, err)
 		default:

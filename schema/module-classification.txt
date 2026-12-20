@@ -107,6 +107,7 @@ go server/cmd/web-publishing web-publishing
 go server/cmd/weekly-review weekly-review
 go server/internal/acceptloop core
 go server/internal/actionbatch core
+go server/internal/agentdesc core
 go server/internal/agentexec core
 go server/internal/agentexec/agentutil core
 go server/internal/agentexec/agy core
@@ -527,6 +528,7 @@ go server/internal/assistant/saved core
 go server/internal/assistant/savedplaces core
 go server/internal/assistant/sceneuse core
 go server/internal/assistant/schedule core
+go server/internal/assistant/schedule/radarview core
 go server/internal/assistant/schedule/scheduletest core
 go server/internal/assistant/schedulebackoff core
 go server/internal/assistant/scheduledrun core
@@ -544,7 +546,9 @@ go server/internal/assistant/sessionreview core
 go server/internal/assistant/sessionspatch core
 go server/internal/assistant/settingcard core
 go server/internal/assistant/settings core
+go server/internal/assistant/settings/doneclose core
 go server/internal/assistant/settings/integration core
+go server/internal/assistant/settings/modelprose core
 go server/internal/assistant/settingsmeta core
 go server/internal/assistant/setuproutes core
 go server/internal/assistant/sharedelegation core
@@ -587,6 +591,7 @@ go server/internal/assistant/task/events/eventsadapt core
 go server/internal/assistant/task/gates core
 go server/internal/assistant/task/links core
 go server/internal/assistant/task/links/linksadapt core
+go server/internal/assistant/task/permconfirm core
 go server/internal/assistant/task/planproposal core
 go server/internal/assistant/task/planproposal/integration core
 go server/internal/assistant/task/projection core
@@ -680,6 +685,7 @@ go server/internal/botcard core
 go server/internal/botcard/diagramimage core
 go server/internal/botcard/overviewcard core
 go server/internal/botport core
+go server/internal/breakerreg core
 go server/internal/browsersite core
 go server/internal/buildtags core
 go server/internal/buildtags/printtags core
@@ -721,6 +727,8 @@ go server/internal/conversationlog/logwire core
 go server/internal/cronrule core
 go server/internal/db core
 go server/internal/db/dbtest core
+go server/internal/db/lockhealth core
+go server/internal/db/settingmap core
 go server/internal/deeplink core
 go server/internal/depguard core
 go server/internal/devicecontrol core
@@ -786,6 +794,8 @@ go server/internal/hub/artifactrules core
 go server/internal/hub/clientop core
 go server/internal/hub/clientop/clientoptest core
 go server/internal/hub/extterminal core
+go server/internal/hub/extterminal/extsocket core
+go server/internal/hub/extterminal/extsocket/extsockettest core
 go server/internal/hub/federation core
 go server/internal/hub/httpauth core
 go server/internal/hub/hubttft core
@@ -849,6 +859,7 @@ go server/internal/linkwire core
 go server/internal/localpath core
 go server/internal/localport core
 go server/internal/machineops core
+go server/internal/machineops/doctor core
 go server/internal/machineops/local core
 go server/internal/machineops/local/archive core
 go server/internal/machineops/local/fileinfo core

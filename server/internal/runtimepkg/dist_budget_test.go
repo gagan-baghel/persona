@@ -782,7 +782,10 @@ func TestDistBudget(t *testing.T) {
 	// Preferring persona-node over legacy personad/jarvisd and accepting --personad-bin in the Kiro companion
 	// (`integrations/kiro/{companion.mjs,lib/assistant.js}`, #35857) adds 23 B packed (537,679 B -> 537,702 B,
 	// exact measured size by CI on the PR merge ref).
-	const budget = 537_702
+	// Reporting Kiro session effort on rows and refusing mid-chat effort changes in `session.modes`
+	// (#35801 follow-up to #35841, `integrations/kiro/lib/runtime.js`) adds 71 B packed
+	// (537,702 B -> 537,773 B, exact measured size by CI on the PR merge ref).
+	const budget = 537_773
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

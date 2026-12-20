@@ -447,7 +447,7 @@ func (h *Hub) relayThroughHub(w http.ResponseWriter, r *http.Request, manager st
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	defer pipe.close()
+	defer pipe.Close()
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
 		return
@@ -462,10 +462,10 @@ func (h *Hub) relayThroughHub(w http.ResponseWriter, r *http.Request, manager st
 	defer h.letRelayGo(t)
 	nc := websocket.NetConn(octx, conn, websocket.MessageBinary)
 	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(pipe.w, nc); done <- struct{}{} }()
-	go func() { _, _ = io.Copy(nc, pipe.r); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(pipe.W, nc); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(nc, pipe.R); done <- struct{}{} }()
 	<-done
-	pipe.close()
+	pipe.Close()
 	_ = nc.Close()
 	<-done
 }

@@ -388,15 +388,32 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
     openWork: Set<String>, projection: persona.core.domain.lines.ChatSnapshot, feed: List<persona.core.contracts.FeedItem>,
     taskPlans: Map<String, TaskPlan>, taskCardProjection: Map<String, List<AssistantTaskCard>>,
     children: List<Session> = emptyList(), modeChanges: List<persona.core.contracts.ModeChange> = emptyList(),
-    modeChangesUntil: java.time.Instant? = null, collaborationRoles: Boolean = false): ChatPageLines {
+    modeChangesUntil: java.time.Instant? = null, collaborationRoles: Boolean = false,
+    pendingInteractions: List<persona.core.contracts.Interaction> = emptyList()): ChatPageLines {
     val jumpItemState = remember { mutableStateOf<String?>(null) }
     var jumpItem by jumpItemState
     // Every style draws the hub's task records among the lines (#4339 C13) and folds supervision rounds inline.
     val inlineRecords = true
     val resolvedJumpItem = jumpItem?.let(snapshot.canonicalItemIds::displayItemId)
     // Every Persona conversation folds a routed internal card review (web #22683), whatever the background rounds switch says.
+    // In default-folded main/direction conversations the heterogeneous rounds coalesce into one unified summary (#35466);
+    // live pending asks/plans/permission steps are passed so their rounds stay fail-visible.
+    val activeSignals = remember(pendingInteractions) {
+        persona.core.domain.tasks.ActivePendingSignals(
+            activeToolUseIds = pendingInteractions.mapNotNull { it.toolUseId?.takeIf(String::isNotBlank) }.toSet(),
+            activeInteractionIds = pendingInteractions.map { it.id }.toSet(),
+        )
+    }
     val backgroundFolding = if (renderStyle.compactToolSummary)
-        persona.core.domain.tasks.BackgroundFolding(openWork, search.selected?.itemId ?: resolvedJumpItem, rounds = foldsBackground) else null
+        persona.core.domain.tasks.BackgroundFolding(
+            open = openWork,
+            reveal = search.selected?.itemId ?: resolvedJumpItem,
+            rounds = foldsBackground,
+            unified = foldsBackground,
+            active = activeSignals,
+            // The task coalesces every non-user background run; owner/active signals still promote via roundSignal.
+            leaderFocused = false,
+        ) else null
     val assistantPresentation = remember(projection, snapshot.items, feed, renderStyle, backgroundFolding, inlineRecords, supervisingConversation, collaborationRoles) {
         if (renderStyle.compactToolSummary) {
             val presentation = persona.core.domain.tasks.AssistantConversation.project(projection.lines, snapshot.items, backgroundFolding,

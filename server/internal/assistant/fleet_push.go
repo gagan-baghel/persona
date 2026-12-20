@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/donealert"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -332,29 +333,40 @@ func (s *Service) notifyFinishedNow(machine, id string, gen int, t fleetTimings,
 }
 
 func (s *Service) quietBackgroundReply(machine string, sess proto.Session) bool {
-	if !sess.Assistant || sess.AwaitsReply || strings.TrimSpace(sess.FailureReason) != "" || sess.TurnErrorKind != "" ||
-		sess.Status == proto.StatusBlocked || sess.Status == proto.StatusInterrupted || !assistantwire.NormalFinish(sess) {
+	if !scheduledrun.QuietBackgroundReplyEligible(sess) {
 		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cfg := s.settings(ctx)
-	foldRelay := sess.SessionID != "" && sess.SessionID == cfg.Main && cfg.foldRoutineRelayReplies() && quietOn(cfg.MainBackgroundFolded)
+	isMain := sess.SessionID != "" && sess.SessionID == cfg.Main
+	strictMain := isMain && cfg.mainBackgroundToNotifications()
+	foldRelay := isMain && ((cfg.foldRoutineRelayReplies() && quietOn(cfg.MainBackgroundFolded)) || strictMain)
 	// Only the native agents reliably distinguish an empty turn from a service failure. A different runtime
 	// can skip an alert only for an opted-in relay with an actual successful answer in its transcript.
 	knownFinish := assistantwire.SupervisedFinish(sess, true)
 	if !knownFinish && !foldRelay {
 		return false
 	}
-	var page struct {
-		Items []proto.Item `json:"items"`
+	type quietPage struct {
+		Items    []proto.Item `json:"items"`
+		HasMore  bool         `json:"has_more"`
+		History  string       `json:"history"`
+		Partial  bool         `json:"partial"`
+		Fallback bool         `json:"fallback"`
 	}
-	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{
-		"session_id": sess.SessionID, "turns": 2, "lazy_images": true,
-	}, &page); err != nil {
+	var page quietPage
+	if err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": sess.SessionID, "turns": 2, "lazy_images": true}, &page); err != nil || page.Partial || page.Fallback {
 		return false
 	}
-	return knownFinish && transcript.BackgroundReplyMissing(page.Items) || foldRelay && transcript.RoutineConversationReply(page.Items)
+	items, hasMore := scheduledrun.FetchQuietBackgroundItems(page.Items, page.HasMore, page.History, strictMain, func(beforeSeq int) ([]proto.Item, bool, string, bool, error) {
+		var earlier quietPage
+		err := s.call(ctx, machine, DeviceSessionItems, map[string]any{"session_id": sess.SessionID, "turns": 2, "before_seq": beforeSeq, "lazy_images": true}, &earlier)
+		return earlier.Items, earlier.HasMore, earlier.History, earlier.Partial || earlier.Fallback, err
+	})
+	return scheduledrun.QuietReplyBoundToSession(sess, items, strictMain) &&
+		transcript.QuietBackgroundReplyWithHistory(items, hasMore, knownFinish, foldRelay, strictMain) &&
+		scheduledrun.QuietReplyMatchesSession(sess, strictMain, func() (proto.Session, bool) { return s.session(ctx, machine, sess.SessionID) })
 }
 
 // reportSlack is how long before its turn started a scheduled run or notice may have been sent (the node starts the

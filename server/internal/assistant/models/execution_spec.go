@@ -99,6 +99,9 @@ type ExecDecl struct {
 	machineChannels          map[string]map[string]proto.ChannelSupply
 	unhydratedChannels       map[string]proto.ChannelSupply
 	skippedOwnService        map[execModelScope]bool
+	// unhealthyPairRoutes holds, for each entry in unhealthyPairs[machine], its record when that fails only on one
+	// model (LauncherHealth.RouteModelOnly), else the zero record: a start asking for another model skips it.
+	unhealthyPairRoutes map[string][]LauncherHealth
 }
 
 func (d ExecDecl) channelOn(channel, machine string) proto.ChannelSupply {

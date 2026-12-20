@@ -20,6 +20,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/breakerreg"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -1290,4 +1291,40 @@ func handoffActor(a string) string {
 		return a
 	}
 	return "unknown"
+}
+
+// ExtensionBreakers returns read-only snapshots for managed extensions paused or backing off under host restart breakers.
+func (h *Manager) ExtensionBreakers(now time.Time) []breakerreg.Snapshot {
+	if h == nil || h.extensions == nil {
+		return breakerreg.SummarizeClosed("extension.host_restart", nil, breakerreg.DefaultMaxActive)
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	type item struct {
+		id   string
+		proc *host.Proc
+	}
+	ps := h.extensions
+	ps.mu.Lock()
+	list := make([]item, 0, len(ps.byID))
+	for id, hp := range ps.byID {
+		if hp != nil && hp.proc != nil {
+			list = append(list, item{id: id, proc: hp.proc})
+		}
+	}
+	ps.mu.Unlock()
+	var active []breakerreg.Snapshot
+	for _, it := range list {
+		rh := it.proc.RestartHealth()
+		oom := rh.SuspectedOOM()
+		if rh.Paused() {
+			reason := map[bool]string{false: "crash_loop_paused", true: "oom_breaker_paused"}[oom]
+			active = append(active, breakerreg.NewSnapshot("extension.host_restart", it.id, breakerreg.StatePaused, rh.LastExitAt(), reason))
+		} else if !rh.NextRetryAt().IsZero() && now.Before(rh.NextRetryAt()) {
+			reason := map[bool]string{false: "restart_backoff", true: "oom_restart_backoff"}[oom]
+			active = append(active, breakerreg.NewSnapshot("extension.host_restart", it.id, breakerreg.StateDegraded, rh.LastExitAt(), reason))
+		}
+	}
+	return breakerreg.SummarizeClosed("extension.host_restart", active, breakerreg.DefaultMaxActive)
 }

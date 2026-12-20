@@ -914,13 +914,32 @@ function discover(source, imports, line, offers, config, facts = {}) {
   // than the old exact statement/option spelling: a retired option may be removed (a base-only
   // identity), but its value may not be hard-coded and it may not be introduced into a host that
   // never owned it. The core fold decision stays derived and can never become a literal.
+  //
+  // `background`, `main` and `pushGrading` are the retained fold inputs: dropping one from a
+  // chatLines options object silently disables folding, so each surviving call also emits a
+  // presence filter whose loss fails the ratchet. Only the two retired legacy options are
+  // removal-tolerant.
+  const retainedChatOptions = new Set(["background", "main", "pushGrading"]);
+  // A fold value is a hard-coded constant when it is a literal keyword/primitive, the global
+  // `undefined`/`NaN`/`Infinity`, `void …`, or a unary/binary composition of constants
+  // (`!true`, `-1`, `true || false`). A reference such as `isMain` stays derived.
+  function foldIsConstant(node) {
+    const value = unwrap(node);
+    if (!value) return false;
+    if ([ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword,
+         ts.SyntaxKind.NumericLiteral, ts.SyntaxKind.StringLiteral, ts.SyntaxKind.NoSubstitutionTemplateLiteral]
+        .includes(value.kind)) return true;
+    if (value.kind === ts.SyntaxKind.Identifier && ["undefined", "NaN", "Infinity"].includes(value.text))
+      return true;
+    if (value.kind === ts.SyntaxKind.VoidExpression) return true;
+    if (value.kind === ts.SyntaxKind.PrefixUnaryExpression) return foldIsConstant(value.operand);
+    if (ts.isBinaryExpression(value)) return foldIsConstant(value.left) && foldIsConstant(value.right);
+    return false;
+  }
   function foldClass(node) {
     const value = unwrap(node);
     if (!value) return "absent";
-    if ([ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword,
-         ts.SyntaxKind.NumericLiteral, ts.SyntaxKind.StringLiteral, ts.SyntaxKind.NoSubstitutionTemplateLiteral]
-        .includes(value.kind)) return "literal";
-    return "derived";
+    return foldIsConstant(value) ? "literal" : "derived";
   }
   // Value of an object-literal property; a shorthand `{ key }` resolves to the same-name reference.
   function objectPropertyValue(expression, name) {
@@ -939,14 +958,20 @@ function discover(source, imports, line, offers, config, facts = {}) {
     if (name === "chatLines" || name === "projectChatLines") {
       const options = unwrap(node.arguments[1]);
       if (options && ts.isObjectLiteralExpression(options)) {
-        // One identity per option. Removing a retired option drops only that base-only identity
-        // (allowed); changing its value or adding it to another host adds a head identity (fails).
+        // One identity per option. Changing a value or adding an option to another host adds a head
+        // identity (fails). Removing a retired option drops only that base-only identity (allowed);
+        // removing a retained fold input additionally loses its presence filter below (fails).
         const props = options.properties.filter(p => ts.isSpreadAssignment(p) ||
           /^(background|main|leaderTimelineMode|foldRoutineRelayReplies|pushGrading)$/.test(ref(p.name)));
         if (props.length) {
           for (const prop of props) add(node, "display mode", {}, compact(prop), "", host);
         } else {
           add(node, "display mode", {}, "legacy", "", host);
+        }
+        for (const prop of props) {
+          if (ts.isSpreadAssignment(prop)) continue;
+          const option = ref(prop.name);
+          if (retainedChatOptions.has(option)) filters.push(host + ":chat-option:" + option);
         }
       } else if (options) {
         add(node, "display mode", {}, compact(options), "", host);

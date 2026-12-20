@@ -452,6 +452,7 @@
   "lib-elicitation.invalid",
   "lib-elicitation.required",
   "lib-engines",
+  "lib-extension-ui",
   "lib-feed.draft_blank",
   "lib-feed.remove_",
   "lib-hub-update.notice_",

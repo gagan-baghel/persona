@@ -219,17 +219,24 @@ func (s *Store) putEntityOverlay(kind, id string, v any, t *Tagging, manual bool
 		}
 	}
 	before, _ := json.Marshal(current)
+	// PutProject stamps every attempt. Compare the protected result first,
+	// so a replay keeps both the file and the timestamp used by the index.
+	if kind == KindProject && !manual && current["updated"] != nil {
+		stamp := incoming["updated"]
+		incoming["updated"] = current["updated"]
+		if same, _ := json.Marshal(incoming); !bytes.Equal(before, same) {
+			incoming["updated"] = stamp
+		}
+	}
 	after, _ := json.Marshal(incoming)
 	changed = !exists || !bytes.Equal(before, after)
 	if changed {
 		err = writeJSON(path, incoming)
 	}
 	if err == nil {
-		if _, ok := v.(*Item); ok {
+		if _, ok := v.(*Item); ok && changed {
 			s.itemMeta.drop(path)
-			if item, ok := v.(*Item); ok && item.CanonicalKey != "" {
-				s.invalidateItemAliases(kind)
-			} else if len(current["canonical_key"]) > 0 && string(current["canonical_key"]) != `""` {
+			if hasCanonicalKey(current) || hasCanonicalKey(incoming) {
 				s.invalidateItemAliases(kind)
 			}
 		}
@@ -243,6 +250,11 @@ func (s *Store) putEntityOverlay(kind, id string, v any, t *Tagging, manual bool
 		t.Persisted = true
 	}
 	return err
+}
+
+func hasCanonicalKey(fields map[string]json.RawMessage) bool {
+	raw := fields["canonical_key"]
+	return len(raw) > 0 && string(raw) != `""` && string(raw) != "null"
 }
 
 func restoreWrittenEntity(raw json.RawMessage, value any) {

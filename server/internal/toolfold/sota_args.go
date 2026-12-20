@@ -133,7 +133,7 @@ func RoutineUsesFollowup(raw json.RawMessage) (bool, error) {
 	if !slices.ContainsFunc(followup, func(key string) bool { return args[key] != nil }) {
 		return false, nil
 	}
-	for _, key := range []string{"id", "time", "weekdays", "enabled", "page_id", "report", "run_if"} {
+	for _, key := range []string{"id", "time", "weekdays", "enabled", "page_id", "report", "run_if", "ack_alert", "ack_note"} {
 		if args[key] != nil {
 			return false, fmt.Errorf("schedule_routine: %s cannot be combined with advanced follow-up options", key)
 		}

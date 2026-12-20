@@ -1099,13 +1099,12 @@ func clientMsgIDFrom(ctx context.Context) string {
 	return id
 }
 
-// assistantSendResult builds the assistant.send RPC payload, including the settled permission_mode when known so the
-// hub reflects runtime-side mode degradation (for example agy falling back from auto to bypassPermissions). Queued
-// means the runtime accepted the input behind its active turn; it is not yet a transcript delivery.
-func (n *Node) assistantSendResult(id string, queued sessionexec.QueueReceipt) map[string]any {
+// assistantSendResult builds the assistant.send answer: queued (the runtime holds the input behind its active turn;
+// nil: this send cannot tell, left out), queued_durable, and the permission_mode a runtime may have degraded to.
+func (n *Node) assistantSendResult(id string, queued *sessionexec.QueueReceipt) map[string]any {
 	res := map[string]any{"session_id": id}
-	if queued.Queued() {
-		res["queued"] = true
+	if queued != nil {
+		res["queued"] = queued.Queued()
 		if queued.Durable() {
 			res["queued_durable"] = true
 		}

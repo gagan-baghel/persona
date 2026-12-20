@@ -101,6 +101,7 @@ def features():
                 # SIDE_FOLD condition; the switch itself moved out under the mock switch freeze (#12737, #19405).
                 mock_preview.features() if globals().get("preview_route") else (["preview"] if os.environ.get("MOCK_PREVIEW") else [])) + (
                 ["task_cron"] if os.environ.get("MOCK_CRON") == "1" else []) + (
+                ["telemetry_sdk"] if os.environ.get("MOCK_TELEMETRY_SDK") else []) + (
                 [] if os.environ.get("MOCK_TODO_SEEN") == "off" else ["todo_seen"]) + (
                 ([] if os.environ.get("MOCK_LOOK_UPLOADS") == "off" else
                  ["look_uploads"] if os.environ.get("MOCK_LOOK_UPLOADS") == "basic" else
@@ -23244,6 +23245,20 @@ def file_streamed(f, q):
     return f
 
 
+TELEMETRY_ENVELOPES = itertools.count(1)
+
+
+def telemetry_envelope(h, body):
+    """POST /api/v1/telemetry/envelope (#35621, docs/protocol/protocol.md "Sentry SDK envelopes"): while
+    MOCK_TELEMETRY_SDK is set, 200 {"enabled": true}, each envelope kept as <n>.envelope in the directory it names (any
+    other value keeps none); without it 200 {"enabled": false}, as a server without a backend answers."""
+    on = os.environ.get("MOCK_TELEMETRY_SDK", "")
+    if on and os.path.isdir(on):
+        with open(os.path.join(on, "%d.envelope" % next(TELEMETRY_ENVELOPES)), "wb") as f:
+            f.write(body or b"")
+    return h.send_json({"enabled": bool(on)})
+
+
 def net_control(path, q):
     """Handles /mock/delay, /mock/down, /mock/reject and /mock/hierarchy; True if it was one of them."""
     if path == "/mock/delay":
@@ -29033,6 +29048,7 @@ class H(BaseHTTPRequestHandler):
         self.last_body = self.body()
         p = urlparse(self.path).path
         if DOMAINS.http(self, self.command, p, self.last_body): return  # the domains' routes first
+        if p == "/api/v1/telemetry/envelope" and self.command == "POST": return telemetry_envelope(self, self.last_body)
         if CASE and case_route(self, self.command, p, parse_qs(urlparse(self.path).query), self.last_body): return
         if preview_route and preview_route(self, self.command, p, parse_qs(urlparse(self.path).query)): return
         if custom_models_route(self, self.command, p, parse_qs(urlparse(self.path).query), self.last_body): return

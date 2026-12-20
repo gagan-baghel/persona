@@ -40,12 +40,12 @@ type sourceModel struct {
 
 // SwitchNowElsewhereDecision classifies a session.switch/session.send request
 // that switch_now must refuse because the session runs in an agent runtime or a
-// terminal-only agent. It returns the refusal message when the call must be
-// dropped, "" when it does not apply.
-func SwitchNowElsewhereDecision(method string, params json.RawMessage) string {
+// terminal-only agent. It returns the refusal message with id filled in when the
+// call must be dropped, "" when it does not apply.
+func SwitchNowElsewhereDecision(method, id string, params json.RawMessage) string {
 	const msg = "session %s runs in an agent runtime or is not a Claude Code agent Persona drives: it keeps its launcher"
 	if method == "session.switch" {
-		return fmt.Sprintf(msg, "")
+		return fmt.Sprintf(msg, id)
 	}
 	if method != "session.send" {
 		return ""
@@ -56,14 +56,15 @@ func SwitchNowElsewhereDecision(method string, params json.RawMessage) string {
 	if json.Unmarshal(params, &o) != nil || !o.SwitchNow {
 		return ""
 	}
-	return fmt.Sprintf(msg, "")
+	return fmt.Sprintf(msg, id)
 }
 
 // CheckSwitchConfigDir decides whether a Claude config directory holds the
 // conversation's newest transcript copy. It returns a refusal message when the
 // switch must be refused, "" when it passes. known=false or no transcript yet
-// passes (the start fails safely and the switch rolls back).
-func CheckSwitchConfigDir(transcriptPath, launcher, dir string, known bool, logf func(string, ...any)) string {
+// passes (the start fails safely and the switch rolls back). id is the session
+// the check runs for, used only in the diagnostic log.
+func CheckSwitchConfigDir(id, transcriptPath, launcher, dir string, known bool, logf func(string, ...any)) string {
 	if transcriptPath == "" {
 		return ""
 	}
@@ -74,7 +75,7 @@ func CheckSwitchConfigDir(transcriptPath, launcher, dir string, known bool, logf
 	}
 	if !known {
 		if logf != nil {
-			logf("session %s: launcher %s: its Claude config directory cannot be told; the switch goes ahead", "", launcher)
+			logf("session %s: launcher %s: its Claude config directory cannot be told; the switch goes ahead", id, launcher)
 		}
 		return ""
 	}

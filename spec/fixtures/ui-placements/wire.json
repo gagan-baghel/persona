@@ -158,7 +158,8 @@
               {"scope": "ios:compact", "region_id": "core/conversation.header", "limit": 0},
               {"scope": "web:regular", "region_id": "core/conversation.header", "variant": "padded"}
             ]
-          }
+          },
+          "protected_undo": {"revision": "layout-b", "scopes": ["global", "ios:compact", "web:regular"]}
         },
         "invalidation": {
           "owner": {"kind": "hub_public", "hub_scope": "example-hub", "manager_id": "layout-manager"},

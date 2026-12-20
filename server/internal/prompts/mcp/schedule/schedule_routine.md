@@ -2,7 +2,7 @@ Create/edit routine (`id`: list_followups). `time`+`weekdays` or 5-field `cron` 
 
 Use `every` (5m–7d) for interval follow-ups or `at` for a one-off with advanced options. `stall_policy`, `new_conversation` and `wake_on` select that path, which needs a prompt and time, interval or cron rule. Edit by `id` or set a clock time with `time` and optional `weekdays`.{{end}}
 
-Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none.{{template "shared/mcp_language" .}}
+Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run chat + note. `todo_id`: supervised to-do (""=clear; tracks progress/stalls). `page_id`: immutable dashboard; options enforced. Recurring writes need a card unless `user_requested` (verified) or `autonomous`; pause/delete need none. To explicitly clear a current radar alert after resolving it, call with only `id`, the row's `ack_alert` value and an optional `ack_note`; only the responsible supervisor may acknowledge it, and later occurrences alert again.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -134,6 +134,15 @@ Inherits Main launcher/model/effort (or `tier`). `fresh_each_run`: separate run 
     "tier": {
       "type": "string",
       "description": "role; replaces launcher/model/effort"
+    },
+    "ack_alert": {
+      "type": "string",
+      "description": "clear this current radar alert_id; requires id and no routine changes"
+    },
+    "ack_note": {
+      "type": "string",
+      "maxLength": 300,
+      "description": "optional audit note for ack_alert"
     }
   }
 }

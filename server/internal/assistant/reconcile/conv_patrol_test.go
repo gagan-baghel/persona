@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
+	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -78,7 +79,55 @@ func pureSupervisionRuntimeText() string {
 }
 
 func mkSnap(id string, row proto.Session, pendingInteract bool, mgrQ int, mgrKnown bool, oldestMgr, rtSince time.Time, draining, swPending, userPaused, inDoubt, unsafeQ, inboxGuest, missingResume bool) reconcile.ConversationPatrolSnapshot {
-	return reconcile.NewConversationPatrolSnapshot("server", id, row, pendingInteract, mgrQ, mgrKnown, oldestMgr, rtSince, draining, swPending, userPaused, inDoubt, unsafeQ, inboxGuest, missingResume)
+	mgr := reconcile.NewPatrolManagerQueueStats(mgrQ, oldestMgr, inDoubt, unsafeQ, false)
+	return reconcile.NewConversationPatrolSnapshot("server", id, row, pendingInteract, mgr, mgrKnown, rtSince, draining, swPending, userPaused, inboxGuest, missingResume)
+}
+
+func mkMgrSnap(id string, row proto.Session, mgr reconcile.PatrolManagerQueueStats, mgrKnown, inboxGuest bool) reconcile.ConversationPatrolSnapshot {
+	return reconcile.NewConversationPatrolSnapshot("server", id, row, false, mgr, mgrKnown, time.Time{}, false, false, false, inboxGuest, false)
+}
+
+func TestInspectPatrolManagerQueue(t *testing.T) {
+	t1 := time.Date(2026, 12, 19, 11, 50, 0, 0, time.UTC)
+	t2 := time.Date(2026, 12, 19, 11, 55, 0, 0, time.UTC)
+	type fakeItem struct {
+		meta reconcile.WakeMeta
+		at   time.Time
+	}
+	metaOf := func(it fakeItem) reconcile.WakeMeta { return it.meta }
+	atOf := func(it fakeItem) time.Time { return it.at }
+
+	empty := reconcile.InspectPatrolManagerQueue([]fakeItem(nil), metaOf, atOf)
+	if empty.Count() != 0 || empty.SupervisionOnly() || empty.HasInDoubt() || empty.HasUnsafe() || !empty.Oldest().IsZero() {
+		t.Fatalf("empty stats = %+v", empty)
+	}
+
+	supMeta := reconcile.NewWakeMeta("supervise", "supervise", "", "", true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false)
+	promiseMeta := reconcile.NewWakeMeta("promise_check", "promise_check", "", "aged", false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false)
+	noticeDoneMeta := reconcile.NewWakeMeta("task_notice", "agent", "done", "", false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false)
+	doubtedSup := reconcile.NewWakeMeta("supervise", "supervise", "", "", true, false, false, true, false, false, false, false, false, false, false, false, false, false, false, false)
+	ownerSup := reconcile.NewWakeMeta("supervise", "supervise", "", "", true, false, false, false, false, false, true, false, false, false, false, false, false, false, false, false)
+
+	supOnly := reconcile.InspectPatrolManagerQueue([]fakeItem{{supMeta, t2}, {supMeta, t1}}, metaOf, atOf)
+	if supOnly.Count() != 2 || !supOnly.Oldest().Equal(t1) || supOnly.HasInDoubt() || supOnly.HasUnsafe() || !supOnly.SupervisionOnly() {
+		t.Fatalf("supervision-only stats = (cnt=%d oldest=%v indoubt=%v unsafe=%v supOnly=%v)",
+			supOnly.Count(), supOnly.Oldest(), supOnly.HasInDoubt(), supOnly.HasUnsafe(), supOnly.SupervisionOnly())
+	}
+
+	mixedPromise := reconcile.InspectPatrolManagerQueue([]fakeItem{{supMeta, t1}, {promiseMeta, t2}}, metaOf, atOf)
+	if mixedPromise.Count() != 2 || mixedPromise.HasUnsafe() || mixedPromise.SupervisionOnly() {
+		t.Fatalf("mixed supervise+promise stats = (cnt=%d unsafe=%v supOnly=%v)", mixedPromise.Count(), mixedPromise.HasUnsafe(), mixedPromise.SupervisionOnly())
+	}
+
+	mixedNotice := reconcile.InspectPatrolManagerQueue([]fakeItem{{supMeta, t1}, {noticeDoneMeta, t2}}, metaOf, atOf)
+	if mixedNotice.HasUnsafe() || mixedNotice.SupervisionOnly() {
+		t.Fatalf("mixed supervise+notice stats = (unsafe=%v supOnly=%v)", mixedNotice.HasUnsafe(), mixedNotice.SupervisionOnly())
+	}
+
+	flagged := reconcile.InspectPatrolManagerQueue([]fakeItem{{doubtedSup, t1}, {ownerSup, t2}}, metaOf, atOf)
+	if !flagged.HasInDoubt() || !flagged.HasUnsafe() || !flagged.SupervisionOnly() {
+		t.Fatalf("flagged supervise stats = (indoubt=%v unsafe=%v supOnly=%v)", flagged.HasInDoubt(), flagged.HasUnsafe(), flagged.SupervisionOnly())
+	}
 }
 
 func TestPatrolEnvParsingAndClamping(t *testing.T) {
@@ -262,6 +311,24 @@ func TestClassifyRecoverySafetyFailClosed(t *testing.T) {
 			wantSafe:   false,
 			wantReason: "user_paused",
 		},
+		{
+			name:       "unsafe_unknown_manager_queue_state",
+			snap:       mkSnap("c1", proto.Session{SessionID: "c1", Status: proto.StatusIdle, Queued: []string{pureSupervise}}, false, 0, false, time.Time{}, time.Time{}, false, false, false, false, false, false, false),
+			wantSafe:   false,
+			wantReason: "relay_state_unknown",
+		},
+		{
+			name:       "unsafe_unknown_manager_queue_state_relayed_only",
+			snap:       mkSnap("c1", proto.Session{SessionID: "c1", Status: proto.StatusIdle, Queued: []string{pureSupervise}, QueuedRelayed: 1}, false, 0, false, time.Time{}, time.Time{}, false, false, false, false, false, false, false),
+			wantSafe:   false,
+			wantReason: "relay_state_unknown",
+		},
+		{
+			name:       "unknown_relay_state_precedes_inbox_or_guest_during_db_outage",
+			snap:       mkSnap("c1", proto.Session{SessionID: "c1", Status: proto.StatusIdle, Queued: []string{pureSupervise}}, false, 0, false, time.Time{}, time.Time{}, false, false, false, false, false, true, false),
+			wantSafe:   false,
+			wantReason: "relay_state_unknown",
+		},
 	}
 
 	for _, tc := range cases {
@@ -269,6 +336,170 @@ func TestClassifyRecoverySafetyFailClosed(t *testing.T) {
 			got := reconcile.ClassifyRecoverySafety(tc.snap)
 			if got.Safe() != tc.wantSafe || got.Reason() != tc.wantReason {
 				t.Fatalf("ClassifyRecoverySafety = (safe=%v reason=%q), want (%v %q)", got.Safe(), got.Reason(), tc.wantSafe, tc.wantReason)
+			}
+		})
+	}
+}
+
+func TestClassifyRecoverySafetyAtSupervisionHolds(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(20 * time.Minute)
+	pureSupervise := pureSupervisionRuntimeText()
+	wrappedSupervise := prompts.RelayMessageText(pureSupervise, &proto.MessageSource{Kind: proto.SourceSupervision}, "relay-sup-1")
+	pureWake := `<persona-wake>{"title":"build"}</persona-wake>` + "\ncheck build status"
+
+	mkIdle := func(row proto.Session) reconcile.ConversationPatrolSnapshot {
+		row.SessionID = "c1"
+		row.Status = proto.StatusIdle
+		return mkSnap("c1", row, false, 0, true, time.Time{}, time.Time{}, false, false, false, false, false, false, false)
+	}
+
+	cases := []struct {
+		name       string
+		snap       reconcile.ConversationPatrolSnapshot
+		at         time.Time
+		wantSafe   bool
+		wantReason string
+	}{
+		{
+			name:       "hold_supervision_context_stalled",
+			snap:       mkIdle(proto.Session{Queued: []string{pureSupervise}, TurnErrorCode: proto.TurnErrorContextStalled}),
+			at:         now,
+			wantSafe:   false,
+			wantReason: "supervision_hold",
+		},
+		{
+			name:       "hold_wrapped_supervision_context_stalled",
+			snap:       mkIdle(proto.Session{Queued: []string{wrappedSupervise}, TurnErrorCode: proto.TurnErrorContextStalled}),
+			at:         now,
+			wantSafe:   false,
+			wantReason: "supervision_hold",
+		},
+		{
+			name: "hold_supervision_usage_limit_before_reset",
+			snap: mkIdle(proto.Session{
+				Queued:            []string{pureSupervise},
+				TurnError:         "usage limit reached",
+				TurnErrorKind:     proto.TurnErrorUsageLimit,
+				TurnErrorResetsAt: &reset,
+			}),
+			at:         now,
+			wantSafe:   false,
+			wantReason: "supervision_hold",
+		},
+		{
+			name: "hold_supervision_usage_limit_inside_resume_grace",
+			snap: mkIdle(proto.Session{
+				Queued:            []string{pureSupervise},
+				TurnError:         "usage limit reached",
+				TurnErrorKind:     proto.TurnErrorUsageLimit,
+				TurnErrorResetsAt: &reset,
+			}),
+			at:         reset.Add(usagelimit.ResumeGrace - time.Second),
+			wantSafe:   false,
+			wantReason: "supervision_hold",
+		},
+		{
+			name: "allow_supervision_usage_limit_after_resume_grace",
+			snap: mkIdle(proto.Session{
+				Queued:            []string{pureSupervise},
+				TurnError:         "usage limit reached",
+				TurnErrorKind:     proto.TurnErrorUsageLimit,
+				TurnErrorResetsAt: &reset,
+			}),
+			at:       reset.Add(usagelimit.ResumeGrace),
+			wantSafe: true,
+		},
+		{
+			name: "hold_supervision_usage_limit_unknown_reset",
+			snap: mkIdle(proto.Session{
+				Queued:        []string{pureSupervise},
+				TurnError:     "usage limit reached",
+				TurnErrorKind: proto.TurnErrorUsageLimit,
+			}),
+			at:         now,
+			wantSafe:   false,
+			wantReason: "supervision_hold",
+		},
+		{
+			name:       "hold_mixed_pure_wake_and_supervision_when_stalled",
+			snap:       mkIdle(proto.Session{Queued: []string{pureWake, pureSupervise}, TurnErrorCode: proto.TurnErrorContextStalled}),
+			at:         now,
+			wantSafe:   false,
+			wantReason: "supervision_hold",
+		},
+		{
+			name:       "unsafe_user_prompt_not_masked_by_supervision_hold",
+			snap:       mkIdle(proto.Session{Queued: []string{pureSupervise, "user prompt"}, TurnErrorCode: proto.TurnErrorContextStalled}),
+			at:         now,
+			wantSafe:   false,
+			wantReason: "unsafe_runtime_queue_stuck",
+		},
+		{
+			name:     "allow_non_supervision_pure_wake_during_context_stalled",
+			snap:     mkIdle(proto.Session{Queued: []string{pureWake}, TurnErrorCode: proto.TurnErrorContextStalled}),
+			at:       now,
+			wantSafe: true,
+		},
+		{
+			name: "allow_non_supervision_pure_wake_during_usage_limit",
+			snap: mkIdle(proto.Session{
+				Queued:            []string{pureWake},
+				TurnError:         "usage limit reached",
+				TurnErrorKind:     proto.TurnErrorUsageLimit,
+				TurnErrorResetsAt: &reset,
+			}),
+			at:       now,
+			wantSafe: true,
+		},
+		{
+			name: "hold_manager_supervision_only_context_stalled",
+			snap: mkMgrSnap("c1", proto.Session{SessionID: "c1", Status: proto.StatusIdle, TurnErrorCode: proto.TurnErrorContextStalled},
+				reconcile.NewPatrolManagerQueueStats(1, now.Add(-10*time.Minute), false, false, true), true, false),
+			at:         now,
+			wantSafe:   false,
+			wantReason: "supervision_hold",
+		},
+		{
+			name: "hold_manager_supervision_only_usage_limit_before_grace",
+			snap: mkMgrSnap("c1", proto.Session{
+				SessionID: "c1", Status: proto.StatusIdle,
+				TurnError: "usage limit reached", TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorResetsAt: &reset,
+			}, reconcile.NewPatrolManagerQueueStats(1, now.Add(-10*time.Minute), false, false, true), true, false),
+			at:         reset.Add(usagelimit.ResumeGrace - time.Second),
+			wantSafe:   false,
+			wantReason: "supervision_hold",
+		},
+		{
+			name: "allow_manager_supervision_only_usage_limit_after_grace",
+			snap: mkMgrSnap("c1", proto.Session{
+				SessionID: "c1", Status: proto.StatusIdle,
+				TurnError: "usage limit reached", TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorResetsAt: &reset,
+			}, reconcile.NewPatrolManagerQueueStats(1, now.Add(-10*time.Minute), false, false, true), true, false),
+			at:       reset.Add(usagelimit.ResumeGrace),
+			wantSafe: true,
+		},
+		{
+			name: "allow_manager_mixed_non_supervision_wake_during_stalled",
+			snap: mkMgrSnap("c1", proto.Session{SessionID: "c1", Status: proto.StatusIdle, TurnErrorCode: proto.TurnErrorContextStalled},
+				reconcile.NewPatrolManagerQueueStats(2, now.Add(-10*time.Minute), false, false, false), true, false),
+			at:       now,
+			wantSafe: true,
+		},
+		{
+			name: "allow_non_supervision_runtime_wake_even_with_supervision_only_manager_queue",
+			snap: mkMgrSnap("c1", proto.Session{SessionID: "c1", Status: proto.StatusIdle, Queued: []string{pureWake}, TurnErrorCode: proto.TurnErrorContextStalled},
+				reconcile.NewPatrolManagerQueueStats(1, now.Add(-10*time.Minute), false, false, true), true, false),
+			at:       now,
+			wantSafe: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := reconcile.ClassifyRecoverySafetyAt(tc.snap, tc.at)
+			if got.Safe() != tc.wantSafe || got.Reason() != tc.wantReason {
+				t.Fatalf("ClassifyRecoverySafetyAt = (safe=%v reason=%q), want (%v %q)", got.Safe(), got.Reason(), tc.wantSafe, tc.wantReason)
 			}
 		})
 	}
@@ -421,5 +652,220 @@ func TestConversationPatrolEnforceSafeRecoveryCooldownIsolationAndHygiene(t *tes
 	patrol.Sweep(context.Background(), t0.Add(20*time.Minute))
 	if _, blk := patrol.Status("transient-err"); blk != "" {
 		t.Fatalf("transient error erroneously isolated conversation: %q", blk)
+	}
+}
+
+func TestConversationPatrolEnforceFailsClosedOnUnknownRelayState(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	pureText := pureSupervisionRuntimeText()
+
+	src := newFakePatrolSource(
+		mkSnap("rt-outage", proto.Session{SessionID: "rt-outage", Status: proto.StatusIdle, State: proto.StateIdle, Queued: []string{pureText}}, false, 0, false, time.Time{}, time.Time{}, false, false, false, false, false, false, false),
+		mkSnap("mgr-outage", proto.Session{SessionID: "mgr-outage", Status: proto.StatusIdle, State: proto.StateIdle, Queued: []string{pureText}, QueuedRelayed: 1}, false, 0, false, time.Time{}, time.Time{}, false, false, false, false, false, false, false),
+		// Full DB outage where relayLocked fails (mgrKnown=false) AND guestOf fails (guestErr!=nil -> isInboxOrGuest=true).
+		mkSnap("db-outage-ordinary", proto.Session{SessionID: "db-outage-ordinary", Status: proto.StatusIdle, State: proto.StateIdle, Queued: []string{pureText}}, false, 0, false, time.Time{}, time.Time{}, false, false, false, false, false, true, false),
+		mkSnap("db-outage-guest", proto.Session{SessionID: "db-outage-guest", Status: proto.StatusIdle, State: proto.StateIdle, Queued: []string{pureText}}, false, 0, false, time.Time{}, time.Time{}, false, false, false, false, false, true, false),
+	)
+	src.complete = false
+	patrol := reconcile.NewConversationPatrol(src).Configure(reconcile.PatrolEnforce, 5*time.Minute, 2*time.Minute)
+
+	// Sweep 1 starts age tracking; Sweep 2 crosses stuckAfter while relay store is still unreadable.
+	_ = patrol.Sweep(context.Background(), t0)
+	rOutage := patrol.Sweep(context.Background(), t0.Add(6*time.Minute))
+	if rOutage.Recovered() != 0 || rOutage.Blocked() != 4 {
+		t.Fatalf("outage sweep = (rec=%d blk=%d), want (0, 4)", rOutage.Recovered(), rOutage.Blocked())
+	}
+	if src.sendNowCnt["rt-outage"] != 0 || src.drainCnt["mgr-outage"] != 0 || src.sendNowCnt["db-outage-ordinary"] != 0 || src.sendNowCnt["db-outage-guest"] != 0 {
+		t.Fatalf("enforce acted during relay-store outage: sendNow=%v drain=%v", src.sendNowCnt, src.drainCnt)
+	}
+	for _, id := range []string{"rt-outage", "mgr-outage", "db-outage-ordinary", "db-outage-guest"} {
+		if rec, blk := patrol.Status(id); rec || blk != "" {
+			t.Fatalf("relay-store outage poisoned patrol status for %s: rec=%v blk=%q", id, rec, blk)
+		}
+	}
+
+	// Once DB/relay store recovers (managerQueueKnown=true), ordinary conversations recover immediately while genuine guest isolates.
+	src.mu.Lock()
+	src.complete = true
+	src.snaps = []reconcile.ConversationPatrolSnapshot{
+		mkSnap("rt-outage", proto.Session{SessionID: "rt-outage", Status: proto.StatusIdle, State: proto.StateIdle, Queued: []string{pureText}}, false, 0, true, time.Time{}, time.Time{}, false, false, false, false, false, false, false),
+		mkSnap("mgr-outage", proto.Session{SessionID: "mgr-outage", Status: proto.StatusIdle, State: proto.StateIdle, Queued: []string{pureText}, QueuedRelayed: 1}, false, 1, true, t0, time.Time{}, false, false, false, false, false, false, false),
+		mkSnap("db-outage-ordinary", proto.Session{SessionID: "db-outage-ordinary", Status: proto.StatusIdle, State: proto.StateIdle, Queued: []string{pureText}}, false, 0, true, time.Time{}, time.Time{}, false, false, false, false, false, false, false),
+		mkSnap("db-outage-guest", proto.Session{SessionID: "db-outage-guest", Status: proto.StatusIdle, State: proto.StateIdle, Queued: []string{pureText}}, false, 0, true, time.Time{}, time.Time{}, false, false, false, false, false, true, false),
+	}
+	src.mu.Unlock()
+
+	rRecovered := patrol.Sweep(context.Background(), t0.Add(7*time.Minute))
+	if rRecovered.Recovered() != 3 || rRecovered.Blocked() != 1 {
+		t.Fatalf("post-outage recovery sweep = (rec=%d blk=%d), want (3, 1)", rRecovered.Recovered(), rRecovered.Blocked())
+	}
+	if src.sendNowCnt["rt-outage"] != 1 || src.drainCnt["mgr-outage"] != 1 || src.sendNowCnt["db-outage-ordinary"] != 1 || src.sendNowCnt["db-outage-guest"] != 0 {
+		t.Fatalf("post-outage counts: sendNow=%v drain=%v", src.sendNowCnt, src.drainCnt)
+	}
+	for _, id := range []string{"rt-outage", "mgr-outage", "db-outage-ordinary"} {
+		if rec, blk := patrol.Status(id); rec || blk != "" {
+			t.Fatalf("post-outage status for %s not clean: rec=%v blk=%q", id, rec, blk)
+		}
+	}
+	if _, blk := patrol.Status("db-outage-guest"); blk != "inbox_or_guest_conversation" {
+		t.Fatalf("genuine guest after outage blocked = %q, want inbox_or_guest_conversation", blk)
+	}
+}
+
+func TestConversationPatrolEnforcePreservesSupervisionHolds(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	resetAt := t0.Add(10 * time.Minute)
+	pureSup := pureSupervisionRuntimeText()
+	pureWake := `<persona-wake>{"title":"build"}</persona-wake>` + "\ncheck build status"
+
+	mkIdle := func(id string, row proto.Session) reconcile.ConversationPatrolSnapshot {
+		row.SessionID = id
+		row.Status = proto.StatusIdle
+		row.State = proto.StateIdle
+		return mkSnap(id, row, false, 0, true, time.Time{}, time.Time{}, false, false, false, false, false, false, false)
+	}
+
+	stalledRow := proto.Session{Queued: []string{pureSup}, TurnErrorCode: proto.TurnErrorContextStalled}
+	limitedRow := proto.Session{Queued: []string{pureSup}, TurnError: "usage limit reached", TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorResetsAt: &resetAt}
+	unknownLimitRow := proto.Session{Queued: []string{pureSup}, TurnError: "usage limit reached", TurnErrorKind: proto.TurnErrorUsageLimit}
+	wakeStalledRow := proto.Session{Queued: []string{pureWake}, TurnErrorCode: proto.TurnErrorContextStalled}
+
+	src := newFakePatrolSource(
+		mkIdle("sup-stalled", stalledRow),
+		mkIdle("sup-limit", limitedRow),
+		mkIdle("sup-limit-unknown", unknownLimitRow),
+		mkIdle("wake-stalled", wakeStalledRow),
+	)
+	patrol := reconcile.NewConversationPatrol(src).Configure(reconcile.PatrolEnforce, 5*time.Minute, 2*time.Minute)
+
+	// Sweep 1 at t0 starts tracking runtimeSince.
+	_ = patrol.Sweep(context.Background(), t0)
+
+	// Sweep 2 at t0+6m: past stuckAfter (5m), before usage-limit reset (t0+10m).
+	// Supervision items stay held without poisoning p.blocked; non-supervision pure wake recovers.
+	r2 := patrol.Sweep(context.Background(), t0.Add(6*time.Minute))
+	if r2.Recovered() != 1 || r2.Blocked() != 3 {
+		t.Fatalf("sweep 2 = (rec=%d blk=%d), want (1, 3)", r2.Recovered(), r2.Blocked())
+	}
+	if src.sendNowCnt["sup-stalled"] != 0 || src.sendNowCnt["sup-limit"] != 0 || src.sendNowCnt["sup-limit-unknown"] != 0 || src.sendNowCnt["wake-stalled"] != 1 {
+		t.Fatalf("sweep 2 send_now counts = %v", src.sendNowCnt)
+	}
+	for _, id := range []string{"sup-stalled", "sup-limit", "sup-limit-unknown"} {
+		if rec, blk := patrol.Status(id); rec || blk != "" {
+			t.Fatalf("supervision hold poisoned patrol status for %s: rec=%v blk=%q", id, rec, blk)
+		}
+	}
+
+	// Sweep 3 at t0+15m: after resetAt (t0+10m) but STILL inside usagelimit.ResumeGrace (ends at t0+20m).
+	// Also clear context_stalled on sup-stalled so it recovers immediately once un-stalled.
+	clearedStalled := stalledRow
+	clearedStalled.TurnErrorCode = ""
+	src.mu.Lock()
+	src.snaps = []reconcile.ConversationPatrolSnapshot{
+		mkIdle("sup-stalled", clearedStalled),
+		mkIdle("sup-limit", limitedRow),
+		mkIdle("sup-limit-unknown", unknownLimitRow),
+	}
+	src.mu.Unlock()
+
+	r3 := patrol.Sweep(context.Background(), resetAt.Add(usagelimit.ResumeGrace/2))
+	if r3.Recovered() != 1 || r3.Blocked() != 2 {
+		t.Fatalf("sweep 3 (inside grace) = (rec=%d blk=%d), want (1, 2)", r3.Recovered(), r3.Blocked())
+	}
+	if src.sendNowCnt["sup-stalled"] != 1 || src.sendNowCnt["sup-limit"] != 0 || src.sendNowCnt["sup-limit-unknown"] != 0 {
+		t.Fatalf("sweep 3 send_now counts = %v", src.sendNowCnt)
+	}
+	if rec, blk := patrol.Status("sup-limit"); rec || blk != "" {
+		t.Fatalf("usage-limit grace hold poisoned patrol status: rec=%v blk=%q", rec, blk)
+	}
+
+	// Sweep 4 at resetAt + usagelimit.ResumeGrace: grace has elapsed, so sup-limit recovers; sup-limit-unknown stays held.
+	src.mu.Lock()
+	src.snaps = []reconcile.ConversationPatrolSnapshot{
+		mkIdle("sup-limit", limitedRow),
+		mkIdle("sup-limit-unknown", unknownLimitRow),
+	}
+	src.mu.Unlock()
+
+	r4 := patrol.Sweep(context.Background(), resetAt.Add(usagelimit.ResumeGrace))
+	if r4.Recovered() != 1 || r4.Blocked() != 1 {
+		t.Fatalf("sweep 4 (after grace) = (rec=%d blk=%d), want (1, 1)", r4.Recovered(), r4.Blocked())
+	}
+	if src.sendNowCnt["sup-limit"] != 1 || src.sendNowCnt["sup-limit-unknown"] != 0 {
+		t.Fatalf("sweep 4 send_now counts = %v", src.sendNowCnt)
+	}
+	if rec, blk := patrol.Status("sup-limit-unknown"); rec || blk != "" {
+		t.Fatalf("unknown-reset usage limit poisoned patrol status: rec=%v blk=%q", rec, blk)
+	}
+}
+
+func TestConversationPatrolEnforceHoldsManagerSupervisionOnlyQueue(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	aged := t0.Add(-10 * time.Minute)
+	resetAt := t0.Add(10 * time.Minute)
+
+	supOnlyMgr := reconcile.NewPatrolManagerQueueStats(1, aged, false, false, true)
+	mixedMgr := reconcile.NewPatrolManagerQueueStats(2, aged, false, false, false)
+
+	stalledRow := proto.Session{SessionID: "mgr-sup-stalled", Status: proto.StatusIdle, State: proto.StateIdle, TurnErrorCode: proto.TurnErrorContextStalled}
+	limitedRow := proto.Session{
+		SessionID: "mgr-sup-limit", Status: proto.StatusIdle, State: proto.StateIdle,
+		TurnError: "usage limit reached", TurnErrorKind: proto.TurnErrorUsageLimit, TurnErrorResetsAt: &resetAt,
+	}
+	mixedStalledRow := proto.Session{SessionID: "mgr-mixed-stalled", Status: proto.StatusIdle, State: proto.StateIdle, TurnErrorCode: proto.TurnErrorContextStalled}
+
+	src := newFakePatrolSource(
+		mkMgrSnap("mgr-sup-stalled", stalledRow, supOnlyMgr, true, false),
+		mkMgrSnap("mgr-sup-limit", limitedRow, supOnlyMgr, true, false),
+		mkMgrSnap("mgr-mixed-stalled", mixedStalledRow, mixedMgr, true, false),
+	)
+	patrol := reconcile.NewConversationPatrol(src).Configure(reconcile.PatrolEnforce, 5*time.Minute, 2*time.Minute)
+
+	// Sweep 1 at t0: supervision-only manager queues stay held (0 drains, 0 false recovered++), while mixed non-supervision queue drains.
+	r1 := patrol.Sweep(context.Background(), t0)
+	if r1.Recovered() != 1 || r1.Blocked() != 2 {
+		t.Fatalf("sweep 1 = (rec=%d blk=%d), want (1, 2)", r1.Recovered(), r1.Blocked())
+	}
+	if src.drainCnt["mgr-sup-stalled"] != 0 || src.drainCnt["mgr-sup-limit"] != 0 || src.drainCnt["mgr-mixed-stalled"] != 1 {
+		t.Fatalf("sweep 1 drain counts = %v", src.drainCnt)
+	}
+	for _, id := range []string{"mgr-sup-stalled", "mgr-sup-limit"} {
+		if rec, blk := patrol.Status(id); rec || blk != "" {
+			t.Fatalf("manager supervision hold poisoned status for %s: rec=%v blk=%q", id, rec, blk)
+		}
+	}
+
+	// Sweep 2 past cooldown (t0+3m) and inside usage-limit grace (resetAt+5m): still 0 spurious drains/recovered++.
+	src.mu.Lock()
+	src.snaps = []reconcile.ConversationPatrolSnapshot{
+		mkMgrSnap("mgr-sup-stalled", stalledRow, supOnlyMgr, true, false),
+		mkMgrSnap("mgr-sup-limit", limitedRow, supOnlyMgr, true, false),
+	}
+	src.mu.Unlock()
+	r2 := patrol.Sweep(context.Background(), t0.Add(3*time.Minute))
+	r3 := patrol.Sweep(context.Background(), resetAt.Add(usagelimit.ResumeGrace/2))
+	if r2.Recovered() != 0 || r2.Blocked() != 2 || r3.Recovered() != 0 || r3.Blocked() != 2 {
+		t.Fatalf("repeated held sweeps = r2(%d,%d) r3(%d,%d), want (0,2)/(0,2)", r2.Recovered(), r2.Blocked(), r3.Recovered(), r3.Blocked())
+	}
+	if src.drainCnt["mgr-sup-stalled"] != 0 || src.drainCnt["mgr-sup-limit"] != 0 {
+		t.Fatalf("held manager queues drained prematurely: %v", src.drainCnt)
+	}
+
+	// Once context_stalled clears and usage-limit grace elapses, both manager supervision queues drain immediately.
+	clearedStalled := stalledRow
+	clearedStalled.TurnErrorCode = ""
+	src.mu.Lock()
+	src.snaps = []reconcile.ConversationPatrolSnapshot{
+		mkMgrSnap("mgr-sup-stalled", clearedStalled, supOnlyMgr, true, false),
+		mkMgrSnap("mgr-sup-limit", limitedRow, supOnlyMgr, true, false),
+	}
+	src.mu.Unlock()
+
+	r4 := patrol.Sweep(context.Background(), resetAt.Add(usagelimit.ResumeGrace))
+	if r4.Recovered() != 2 || r4.Blocked() != 0 {
+		t.Fatalf("post-hold sweep = (rec=%d blk=%d), want (2, 0)", r4.Recovered(), r4.Blocked())
+	}
+	if src.drainCnt["mgr-sup-stalled"] != 1 || src.drainCnt["mgr-sup-limit"] != 1 {
+		t.Fatalf("post-hold drain counts = %v", src.drainCnt)
 	}
 }

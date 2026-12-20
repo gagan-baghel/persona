@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -50,8 +51,13 @@ type CopyEngine struct {
 // NewCopyEngine builds the copy engine for a host.
 func NewCopyEngine(host CopyHost) *CopyEngine { return &CopyEngine{host: host} }
 
+// copyExistsError mirrors the node errExists contract: the web conflict UI reads
+// data.name to label the conflicting entry, so the payload stays typed.
 func copyExistsError(name string) error {
-	return &rpc.Error{Code: proto.CodeExists, Message: fmt.Sprintf("%s already exists", name)}
+	data, _ := json.Marshal(struct {
+		Name string `json:"name"`
+	}{Name: name})
+	return &rpc.Error{Code: proto.CodeExists, Message: fmt.Sprintf("%s already exists", name), Data: data}
 }
 
 func trimTrailingSlashKeepSpace(raw string) string {

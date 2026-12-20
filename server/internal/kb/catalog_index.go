@@ -24,16 +24,25 @@ func (s *Store) WriteIndex() (bool, error) {
 	if s.readOnly {
 		return false, ErrReadOnly
 	}
+	request := s.indexRequested.Add(1)
 	s.indexMu.Lock()
 	defer s.indexMu.Unlock()
+	// Cover requests already waiting when this render begins. Requests
+	// arriving during the scan need a new pass even if this write succeeds.
+	if request <= s.indexWritten {
+		return false, nil
+	}
+	through := s.indexRequested.Load()
 	next := []byte(s.renderIndex())
 	path := filepath.Join(s.Dir, IndexFile)
 	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, next) {
+		s.indexWritten = through
 		return false, nil
 	}
 	if err := writeFile(path, next); err != nil {
 		return false, err
 	}
+	s.indexWritten = through
 	return true, nil
 }
 

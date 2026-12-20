@@ -80,7 +80,7 @@ func installNode(t *testing.T, body []byte, sum string, gate chan struct{}) (*No
 	fl := &fakeLaunch{}
 	withLaunchHerdr(t, fl)
 	fr := withFakeRelease(t, body, sum, gate) // after withLaunchHerdr: its findHerdr wins
-	t.Cleanup(n.hinstall.bg.Wait)             // runs first: the fakes stay until the install is done
+	t.Cleanup(n.hinstall.WaitBackground)      // runs first: the fakes stay until the install is done
 	return n, sock, fl, fr
 }
 

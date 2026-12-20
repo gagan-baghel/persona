@@ -96,8 +96,10 @@ func TestRapidLiveSanitizeClampsAndDropsEmpty(t *testing.T) {
 		}
 		out := runtimereg.SanitizeLive(live, now)
 		if out == nil {
-			if live.ElapsedS == 0 && live.TokensDown == 0 && live.ThoughtS == 0 &&
-				live.RetryAttempt == 0 && live.RetryMax == 0 && !live.Thinking && !live.Paused &&
+			// SanitizeLive clamps negative counters to zero before the empty check,
+			// so the oracle must compare against the clamped (<= 0) values.
+			if live.ElapsedS <= 0 && live.TokensDown <= 0 && live.ThoughtS <= 0 &&
+				live.RetryAttempt <= 0 && live.RetryMax <= 0 && !live.Thinking && !live.Paused &&
 				strings.TrimSpace(live.Verb) == "" && strings.TrimSpace(live.RetryError) == "" {
 				return // correctly dropped
 			}
@@ -117,6 +119,22 @@ func TestRapidLiveSanitizeClampsAndDropsEmpty(t *testing.T) {
 			t.Fatal("empty formatted time")
 		}
 	})
+}
+
+// TestSanitizeLiveAllNegativeCountersDropped pins the clamp-then-empty rule:
+// every counter negative is clamped to zero, so a live carrying only negative
+// counters and no other state sanitizes to nil.
+func TestSanitizeLiveAllNegativeCountersDropped(t *testing.T) {
+	live := &proto.SessionLive{
+		ElapsedS:     -5,
+		TokensDown:   -5,
+		ThoughtS:     -5,
+		RetryAttempt: -3,
+		RetryMax:     -3,
+	}
+	if got := runtimereg.SanitizeLive(live, time.Unix(1_700_000_000, 0).UTC()); got != nil {
+		t.Fatalf("all-negative live sanitized to %+v, want nil", got)
+	}
 }
 
 // TestRapidTokenOneShotFence models the generic token book: a token is consumed

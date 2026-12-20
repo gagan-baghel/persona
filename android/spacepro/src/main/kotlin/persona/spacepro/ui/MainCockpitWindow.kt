@@ -407,16 +407,16 @@ private fun CockpitContent(
                     }
                 }
 
-                val liveCompat = (state.workspaceMode as? WorkspaceMode.Live)
+                val liveRecovery = (state.workspaceMode as? WorkspaceMode.Live)
                     ?.connectionState
                     ?.spatialPresentation()
-                    ?.takeIf { it.isCompatibilityBlocked }
-                if (liveCompat != null &&
+                    ?.takeIf { it.showsRecoveryBanner }
+                if (liveRecovery != null &&
                     activeSlot != MainContentSlot.Settings &&
                     activeSlot != MainContentSlot.Agents
                 ) {
                     SpatialConnectionWarningBanner(
-                        presentation = liveCompat,
+                        presentation = liveRecovery,
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
                     )
                 }
@@ -484,6 +484,20 @@ private fun CockpitContent(
                                         },
                                         onClearSavedLayout = { hubGen ->
                                             controller.clearSavedDeskLayout(context, expectedHubGen = hubGen)
+                                        },
+                                        onSaveCustomPreset = { name, allowOverwrite, hubGen ->
+                                            controller.saveCustomDeskPreset(
+                                                context = context,
+                                                name = name,
+                                                allowOverwrite = allowOverwrite,
+                                                expectedHubGen = hubGen,
+                                            )
+                                        },
+                                        onApplyCustomPreset = { presetId, hubGen ->
+                                            controller.applyCustomDeskPreset(context, presetId, expectedHubGen = hubGen)
+                                        },
+                                        onDeleteCustomPreset = { presetId, hubGen ->
+                                            controller.deleteCustomDeskPreset(context, presetId, expectedHubGen = hubGen)
                                         },
                                     )
                                 }
@@ -557,6 +571,7 @@ private fun CockpitContent(
                                 onExitDemo = controller::exitDemo,
                                 onSelectLanguage = { tag -> controller.setLanguageSelection(context, tag) },
                                 onSelectAppearance = { appearance -> controller.setSpatialAppearance(context, appearance) },
+                                onSelectTypographyScale = { scale -> controller.setSpatialTypographyScale(context, scale) },
                                 onLaunchSystemQr = {
                                     if (!PicoOsHooks.launchPicoSystemQrCenter(context)) {
                                         QrPairingScanActivity.launch(context)

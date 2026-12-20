@@ -151,7 +151,7 @@ type takeoverPorts struct {
 	ResumeCodex       func(ctx context.Context, launch any, id string, st SessionState, argv []string, prompt, ws, tabName string) error
 	AgentPane         func(id string) (pane string, ok bool)
 	WaitTakeover      func(ctx context.Context, id, pane string) error
-	PutState          func(id, pane string)
+	PutState          func(id string, st SessionState)
 	SessionFor        func(id string) *proto.Session
 
 	// DefaultHome and NodeHome for argv home canonicalization.

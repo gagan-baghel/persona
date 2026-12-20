@@ -123,7 +123,7 @@ func (n *Node) answerPluginAsk(id, pane, rev string, keys []string, k pluginAskK
 		n.pluginAskSession, n.dialogScreen, n.sendKeys, n.forgetDialog,
 		func() {
 			if n.events != nil {
-				n.events.poke(true)
+				n.events.Poke(true)
 			}
 		},
 		n.logf, n.pluginAsks.end)

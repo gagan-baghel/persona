@@ -922,7 +922,7 @@ func (s *Service) previewPlanWorkspaces(w http.ResponseWriter, r *http.Request) 
 		planErr(w, err)
 		return
 	}
-	if p.State != planOpen {
+	if p.State != planOpen && !hasDeferredPermissions(p) {
 		planErr(w, errPlanNotOpen)
 		return
 	}
@@ -934,6 +934,9 @@ func (s *Service) previewPlanWorkspaces(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	for i := range p.Tasks {
+		if p.State == planStarted && !p.Tasks[i].PermissionDeferred {
+			continue
+		}
 		if i < len(in.Tasks) {
 			if err := applyPlanEdit(&p.Tasks[i], in.Tasks[i]); err != nil {
 				apierr.Write(w, http.StatusBadRequest, err)

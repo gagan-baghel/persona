@@ -392,7 +392,7 @@ func (h *Hub) heldNeedsIDs(crossMachine bool) (held, supervised []string) {
 }
 
 func (h *Hub) countsWithHeld(index *sessionlist.Index, opts sessionlist.Options, own []string, limited bool) (sessionlist.Counts, error) {
-	return sessioncache.CountsWithHeld(index, opts, own, limited, h.pendingInteractions())
+	return sessioncache.CountsWithHeld(index, opts, own, limited, h.pendingInteractions)
 }
 
 // pruneSessionListMachines scans only machine ids, never session rows. Called

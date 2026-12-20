@@ -7,28 +7,26 @@ import (
 
 // ClaudeDirInput is everything ResolveClaudeConfigDir needs from the node
 // kernel. The root gathers these through its probes, shell and start-dir state.
+//
+// LoginShell and Probe are lazy callbacks: the root must not run the login shell
+// or the launcher probe until the decision actually reaches their branch, so
+// session-scope, managed-with-env and plain-claude-with-start-dir launchers pay
+// neither subprocess. A nil callback means that source could not be told.
 type claudeDirInput struct {
 	SessionScopeDir string
 	SessionScopeOK  bool
 
-	LoginShellDir string
-	LoginShellOK  bool
-
 	Home string
 
-	Managed bool
-	// ManagedConfigDir is the CLAUDE_CONFIG_DIR from the managed provider env
-	// and ManagedConfigSet reports whether the variable was present at all.
+	Managed          bool
 	ManagedConfigDir string
 	ManagedConfigSet bool
 
 	IsPlainClaude  bool
 	ClaudeStartDir string
 
-	ProbeOK    bool
-	ProbeEnv   map[string]string
-	ProbeUnset []string
-	ProbeShell map[string]string
+	LoginShell func() (string, bool)
+	Probe      func() (ProbeView, bool)
 }
 
 // ClaudeDirInput is the exported alias of claudeDirInput.
@@ -37,16 +35,21 @@ type ClaudeDirInput = claudeDirInput
 // ResolveClaudeConfigDir is the pure decision for the config directory a
 // terminal launcher's Claude runs with. It preserves the node precedence:
 // session scope, managed env, login shell, plain-claude start dir, probe env,
-// unset marker, probe shell, then ~/.claude.
+// unset marker, probe shell, then ~/.claude. The LoginShell and Probe callbacks
+// fire only on the branches that need them.
 func ResolveClaudeConfigDir(in ClaudeDirInput) (string, bool) {
 	if in.SessionScopeOK {
 		return in.SessionScopeDir, true
 	}
 	shell := func() (string, bool) {
-		if !in.LoginShellOK {
+		if in.LoginShell == nil {
 			return "", false
 		}
-		d := strings.TrimSpace(in.LoginShellDir)
+		d, ok := in.LoginShell()
+		if !ok {
+			return "", false
+		}
+		d = strings.TrimSpace(d)
 		if d != "" {
 			return AbsConfigDir(d, in.Home)
 		}
@@ -64,18 +67,22 @@ func ResolveClaudeConfigDir(in ClaudeDirInput) (string, bool) {
 		}
 		return shell()
 	}
-	if !in.ProbeOK {
+	if in.Probe == nil {
 		return "", false
 	}
-	if d, set := in.ProbeEnv["CLAUDE_CONFIG_DIR"]; set {
+	p, ok := in.Probe()
+	if !ok {
+		return "", false
+	}
+	if d, set := p.Env["CLAUDE_CONFIG_DIR"]; set {
 		return AbsConfigDir(d, in.Home)
 	}
-	for _, k := range in.ProbeUnset {
+	for _, k := range p.Unset {
 		if k == "CLAUDE_CONFIG_DIR" {
 			return filepath.Join(in.Home, ".claude"), true
 		}
 	}
-	if d := in.ProbeShell["CLAUDE_CONFIG_DIR"]; d != "" {
+	if d := p.Shell["CLAUDE_CONFIG_DIR"]; d != "" {
 		return AbsConfigDir(d, in.Home)
 	}
 	return filepath.Join(in.Home, ".claude"), true

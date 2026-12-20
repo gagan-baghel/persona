@@ -61,19 +61,20 @@ func mergeFanoutDelta(base, target, fresh map[string]map[string]time.Time) map[s
 func mergeRelayStateDelta(base, target, fresh relayState) relayState {
 	normalizeRelayStateMaps(&fresh)
 	out := relayState{
-		DeploymentFailures: mergeMapDelta(base.DeploymentFailures, target.DeploymentFailures, fresh.DeploymentFailures),
-		CardWakes:          mergeMapDelta(base.CardWakes, target.CardWakes, fresh.CardWakes),
-		Queue:              mergeRelayQueueMapDelta(base.Queue, target.Queue, fresh.Queue),
-		Hops:               mergeMapDelta(base.Hops, target.Hops, fresh.Hops),
-		SupervisePending:   mergeMapDelta(base.SupervisePending, target.SupervisePending, fresh.SupervisePending),
-		LegacyBackground:   mergeMapDelta(base.LegacyBackground, target.LegacyBackground, fresh.LegacyBackground),
-		Spawned:            mergeMapDelta(base.Spawned, target.Spawned, fresh.Spawned),
-		Spoke:              mergeMapDelta(base.Spoke, target.Spoke, fresh.Spoke),
-		Later:              mergeRelayQueueMapDelta(base.Later, target.Later, fresh.Later),
-		LaterSends:         mergeMapDelta(base.LaterSends, target.LaterSends, fresh.LaterSends),
-		Handed:             mergeMapDelta(base.Handed, target.Handed, fresh.Handed),
-		Fanout:             mergeFanoutDelta(base.Fanout, target.Fanout, fresh.Fanout),
-		SetupNotified:      mergeMapDelta(base.SetupNotified, target.SetupNotified, fresh.SetupNotified),
+		DeploymentFailures:  mergeMapDelta(base.DeploymentFailures, target.DeploymentFailures, fresh.DeploymentFailures),
+		CardWakes:           mergeMapDelta(base.CardWakes, target.CardWakes, fresh.CardWakes),
+		Queue:               mergeRelayQueueMapDelta(base.Queue, target.Queue, fresh.Queue),
+		Hops:                mergeMapDelta(base.Hops, target.Hops, fresh.Hops),
+		SupervisePending:    mergeMapDelta(base.SupervisePending, target.SupervisePending, fresh.SupervisePending),
+		LegacyBackground:    mergeMapDelta(base.LegacyBackground, target.LegacyBackground, fresh.LegacyBackground),
+		Spawned:             mergeMapDelta(base.Spawned, target.Spawned, fresh.Spawned),
+		Spoke:               mergeMapDelta(base.Spoke, target.Spoke, fresh.Spoke),
+		Later:               mergeRelayQueueMapDelta(base.Later, target.Later, fresh.Later),
+		LaterSends:          mergeMapDelta(base.LaterSends, target.LaterSends, fresh.LaterSends),
+		Handed:              mergeMapDelta(base.Handed, target.Handed, fresh.Handed),
+		Fanout:              mergeFanoutDelta(base.Fanout, target.Fanout, fresh.Fanout),
+		SetupNotified:       mergeMapDelta(base.SetupNotified, target.SetupNotified, fresh.SetupNotified),
+		ConsumedConclusions: mergeMapDelta(base.ConsumedConclusions, target.ConsumedConclusions, fresh.ConsumedConclusions),
 	}
 	normalizeRelayStateMaps(&out)
 	return out

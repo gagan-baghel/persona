@@ -1633,6 +1633,12 @@ export interface MCPToolItem {
    * one under extension dev. Without it only the assistant's conversations get it.
    */
   agents?: boolean;
+  /**
+   * What the tool returns is third-party content (messages, transcripts, feeds, web pages). Read and mixed tools
+   * only. After a call returns, the hub marks the calling turn as an external-data turn: until the owner speaks again
+   * or the turn ends, no write in it is approved without the owner, even under autonomous policy.
+   */
+  external_data?: boolean;
 }
 
 /**

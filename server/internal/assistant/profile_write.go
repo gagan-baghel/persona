@@ -755,6 +755,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			settings.CopyBool(&v.MainBackgroundFolded, in.MainBackgroundFolded),
 			settings.CopyBool(&v.FoldRoutineRelayReplies, in.FoldRoutineRelayReplies),
 			settings.CopyBool(&v.MainBackgroundHoldsTurn, in.MainBackgroundHoldsTurn),
+			settings.CopyBool(&v.MainBackgroundToNotifications, in.MainBackgroundToNotifications),
 			settings.CopyBool(&v.WorkGuide, in.WorkGuide),
 			settings.CopyBool(&v.PromptRuntimeSlim, in.PromptRuntimeSlim),
 			settings.CopyBool(&v.ConversationTopicsContext, in.ConversationTopicsContext),

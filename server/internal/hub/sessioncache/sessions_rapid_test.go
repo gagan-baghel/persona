@@ -172,7 +172,8 @@ func TestRapidArchivePartition(t *testing.T) {
 			}
 			hidden := func(row proto.Session) bool { return hiddenSet[row.SessionID] }
 			sources = append(sources, ArchiveSource{
-				MachineID: mid, Owner: owner, Archived: archived, Kept: kept, Hidden: hidden,
+				MachineID: mid, Owner: owner,
+				Rows: func() ([]proto.Session, []proto.Session, func(proto.Session) bool) { return archived, kept, hidden },
 			})
 		}
 		var allowedMachines []string
@@ -192,10 +193,11 @@ func TestRapidArchivePartition(t *testing.T) {
 			if manager != "" && s.Owner != manager {
 				continue
 			}
-			for _, group := range [][]proto.Session{s.Archived, s.Kept} {
+			archived, kept, hidden := s.Rows()
+			for _, group := range [][]proto.Session{archived, kept} {
 				for _, row := range group {
 					key := archiveKey{machine: s.MachineID, session: row.SessionID}
-					if !ArchivedRowVisible(row, s.Hidden) || seen[key] {
+					if !ArchivedRowVisible(row, hidden) || seen[key] {
 						continue
 					}
 					seen[key] = true

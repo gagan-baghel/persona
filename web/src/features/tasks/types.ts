@@ -474,6 +474,8 @@ export interface TaskEditInput {
 export interface TaskAcceptInput {
   asked_at: string;
   option?: string;
+  execution_mode?: string;
+  execution_revision?: string;
   response?: AskResponse;
   answers?: Record<string, string>;
 }
@@ -488,6 +490,8 @@ export interface TaskAcceptReply {
 
 export interface TaskAskAnswerInput {
   option?: string;
+  execution_mode?: string;
+  execution_revision?: string;
   response?: AskResponse;
   text?: string;
   outcome?: "later" | "decline" | "undo";

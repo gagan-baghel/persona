@@ -94,6 +94,8 @@
     { "name": "workstation_shortcuts_cat_panes", "value": "ペインとフォーカス" },
     { "name": "workstation_shortcuts_cat_workbench", "value": "コードとワークベンチ" },
     { "name": "workstation_shortcuts_subtitle", "value": "ハードウェアキーボードとワークステーション操作" },
+    { "name": "workstation_shortcuts_filter_placeholder", "value": "ショートカットを絞り込む" },
+    { "name": "workstation_shortcuts_filter_empty", "value": "一致するショートカットがありません" },
     { "name": "workstation_shortcuts_title", "value": "キーボードショートカット" },
     { "name": "workstation_splitter_label", "value": "ワークベンチ幅を調整" }
   ]

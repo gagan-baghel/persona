@@ -148,7 +148,7 @@ func TestUpgradeCheckAndDirectSwitchShareUnfinishedAdoptionFence(t *testing.T) {
 	}
 	binary := filepath.Join(home, "candidate")
 	for _, err := range []error{
-		AdmitDirectSwitch(t.Context(), binary),
+		AdmitDirectSwitch(t.Context(), binary, false),
 		admitEdgeSwitch(t.Context(), dir, hubedge.Msg{Kind: hubedge.KindDeploy, Binary: binary}),
 	} {
 		if err == nil || !strings.HasPrefix(err.Error(), blockedRecovery.Code) || !strings.Contains(err.Error(), adoption) {

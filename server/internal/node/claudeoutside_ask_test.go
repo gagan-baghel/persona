@@ -473,14 +473,14 @@ func TestOutsideAskCardChangesPokeSessionsAndSurviveFlicker(t *testing.T) {
 	n.publish(n.sessionList(context.Background(), false), false)
 	waitFor(t, "baseline sessions.changed", func() bool { return len(rec.snapshot()) >= 1 })
 	rec.clear()
-	n.events.drained()
+	n.events.Drained()
 
 	// New AskUserQuestion appears -> syncCodexCards must poke and push Approve=true BEFORE codex.interactions.
 	appendLines(t, p, askCall(sidA, "toolu_poke", `{"questions":[{"question":"Ship now?","header":"Release","options":[{"label":"Yes"},{"label":"Later"}],"multiSelect":false}]}`))
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "waiting", inbox, nil)
 	n.syncCodexCards(context.Background())
 
-	if !n.events.drained() {
+	if !n.events.Drained() {
 		t.Fatal("adding clq_ card did not poke session watcher")
 	}
 	waitFor(t, "add events on wire", func() bool { return len(rec.snapshot()) >= 2 })
@@ -505,13 +505,13 @@ func TestOutsideAskCardChangesPokeSessionsAndSurviveFlicker(t *testing.T) {
 	// Question ends and transitions to a computer-only Bash permission prompt -> syncCodexCards withdraws clq_ BEFORE
 	// pushing Approve=false and AttentionClaudeComputer.
 	rec.clear()
-	n.events.drained()
+	n.events.Drained()
 	appendLines(t, p, toolResult(sidA, "toolu_poke", "Yes"),
 		`{"type":"assistant","uuid":"a2","timestamp":"2026-11-04T09:02:00Z","sessionId":"`+sidA+`","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_bash","name":"Bash","input":{"command":"ls"}}]}}`)
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "waiting", inbox, nil)
 	n.syncCodexCards(context.Background())
 
-	if !n.events.drained() {
+	if !n.events.Drained() {
 		t.Fatal("removing clq_ card did not poke session watcher")
 	}
 	waitFor(t, "remove events on wire", func() bool { return len(rec.snapshot()) >= 2 })

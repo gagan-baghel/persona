@@ -1589,6 +1589,10 @@ type MCPToolItem struct {
 	// The coding Agents Persona starts get the tool too; honoured only for a package from the official marketplace or
 	// one under extension dev. Without it only the assistant's conversations get it.
 	Agents bool `json:"agents,omitempty"`
+	// What the tool returns is third-party content (messages, transcripts, feeds, web pages). Read and mixed tools only.
+	// After a call returns, the hub marks the calling turn as an external-data turn: until the owner speaks again or the
+	// turn ends, no write in it is approved without the owner, even under autonomous policy.
+	ExternalData bool `json:"external_data,omitempty"`
 }
 
 // PromptSectionContributionID: identifies one prompt section within its extension.

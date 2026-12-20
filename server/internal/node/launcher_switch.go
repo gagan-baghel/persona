@@ -436,7 +436,7 @@ func (n *Node) checkSwitchLauncher(ctx context.Context, id, launcher, model stri
 // an older point. A directory that cannot be told (known false) passes: its start fails safely and the switch rolls
 // back. So does a session with no transcript yet (it starts under its id).
 func (n *Node) checkSwitchConfigDir(id, launcher, dir string, known bool) error {
-	msg := modelswitch.CheckSwitchConfigDir(n.transcriptPath(id), launcher, dir, known, n.logf)
+	msg := modelswitch.CheckSwitchConfigDir(id, n.transcriptPath(id), launcher, dir, known, n.logf)
 	if msg == "" {
 		return nil
 	}
@@ -468,12 +468,14 @@ var loginShellConfigDir = func(ctx context.Context) (string, bool) {
 // PATH (read, not run), a login shell that did not answer, a value that is empty or relative. The environment of the
 // pane's own shell is not read: it is taken to be the login shell's.
 func (n *Node) launcherClaudeDir(ctx context.Context, launcher string) (string, bool) {
-	in := modelswitch.ClaudeDirInput{Home: n.home, IsPlainClaude: launcher == "claude"}
+	in := modelswitch.ClaudeDirInput{Home: n.home, IsPlainClaude: launcher == "claude",
+		LoginShell: func() (string, bool) { return loginShellConfigDir(ctx) },
+		Probe: func() (modelswitch.ProbeView, bool) {
+			v, err := planHost(n).LauncherProbeView(ctx, launcher)
+			return v, err == nil && v.Shell != nil
+		}}
 	if n.sessionScope != nil {
 		in.SessionScopeDir, in.SessionScopeOK = n.sessionScope.claude, true
-	}
-	if d, ok := loginShellConfigDir(ctx); ok {
-		in.LoginShellDir, in.LoginShellOK = d, true
 	}
 	if l, managed := n.managedLauncher(launcher); managed {
 		in.Managed = true
@@ -485,9 +487,6 @@ func (n *Node) launcherClaudeDir(ctx context.Context, launcher string) (string, 
 		if d := n.claudeStartDir.Load(); d != nil {
 			in.ClaudeStartDir = *d
 		}
-	}
-	if p, err := n.launcherProbe(ctx, launcher); err == nil && p.Shell != nil {
-		in.ProbeOK, in.ProbeEnv, in.ProbeUnset, in.ProbeShell = true, p.Env, p.Unset, p.Shell
 	}
 	return modelswitch.ResolveClaudeConfigDir(in)
 }
@@ -543,11 +542,11 @@ func (n *Node) switchNowReady(ctx context.Context, id string) error {
 // switchNowElsewhere refuses a session.send with switch_now to session id that a runtime or a terminal-only agent
 // takes (node.go), before it could take the message without the switch; nil for any other call.
 func (n *Node) switchNowElsewhere(method, id string, params json.RawMessage) error {
-	msg := modelswitch.SwitchNowElsewhereDecision(method, params)
+	msg := modelswitch.SwitchNowElsewhereDecision(method, id, params)
 	if msg == "" {
 		return nil
 	}
-	return n.switchNowDropped(id, refusal(proto.CodeSwitchUnsupported, fmt.Sprintf(msg, id), nil))
+	return n.switchNowDropped(id, refusal(proto.CodeSwitchUnsupported, msg, nil))
 }
 
 // switchIdle is session.switch: session id's waiting switch (the one the assistant's batch switch just picked, #6008) is

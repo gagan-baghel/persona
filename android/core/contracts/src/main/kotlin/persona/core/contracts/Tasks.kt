@@ -30,6 +30,39 @@ import persona.core.contracts.generated.TodoWait
 // Tasks dispatched from an assistant conversation (docs/assistant/unified-entry.md; docs/protocol/protocol.md "Tasks and the chat feed"): the plans the
 // assistant hands the user, the todos that are tasks, and the items the hub inserts into a conversation (its feed).
 
+/** Hub hello capability announcing plan permission preview and partial start. */
+const val TASK_PLAN_PERMISSION_PREVIEW_FEATURE = "permissions.task-plan-preview"
+
+/** Server-resolved execution permission preview for one planned task before any worktree or session is created. */
+@Serializable
+data class TaskPermissionPreview(
+    val requested: String = "",
+    val effective: String = "",
+    val source: String = "",
+    val reason: String? = null,
+    val revision: String = "",
+    @SerialName("allowed_modes") val allowedModes: List<String> = emptyList(),
+    val machine: String = "",
+    @SerialName("role_id") val roleHandle: String? = null,
+    @SerialName("role") val roleLabel: String? = null,
+    val workspace: String = "",
+    val launcher: String = "",
+    val host: String? = null,
+    val agent: String = "",
+    val model: String? = null,
+) {
+    /** True when the hub reports a concrete revision and no blocking reason for this task. */
+    val isReady: Boolean get() = revision.isNotBlank() && reason.isNullOrBlank() && effective.isNotBlank()
+}
+
+/** Per-task permission previews returned by `POST /api/v1/task-plans/{id}/permission-preview`. */
+@Serializable
+data class PlanPermissionReview(
+    val permissions: List<TaskPermissionPreview> = emptyList(),
+    @SerialName("ready_count") val readyCount: Int = 0,
+    @SerialName("blocked_count") val blockedCount: Int = 0,
+)
+
 @KeepGeneratedSerializer
 @Serializable(with = PlanTaskSerializer::class)
 data class PlanTask(
@@ -40,6 +73,10 @@ data class PlanTask(
     val launcher: String? = null,
     val model: String? = null,
     val permission: String? = null,
+    /** Read-only permission deferral metadata returned when a batch plan partially starts. */
+    @SerialName("permission_deferred") val permissionDeferred: Boolean? = null,
+    @SerialName("permission_confirmation") val permissionConfirmation: TaskPermissionPreview? = null,
+    @SerialName("native_permission") val nativePermission: String? = null,
     val readonly: Boolean? = null,
     val why: String? = null,
     @SerialName("todo_id") val todoId: String? = null,
@@ -103,7 +140,19 @@ data class TaskPlan(
     @WireTime @SerialName("created_at") val createdAt: String? = null,
     /** The rule an open plan suggests after three Starts of its kind (#4929): the hub fills it in on every read; null otherwise. */
     val suggestion: RuleSuggestion? = null,
-)
+) {
+    /** True when a started plan still holds tasks deferred by a partial permission start. */
+    val hasDeferredTasks: Boolean
+        get() = state == "started" && tasks.any { it.permissionDeferred == true && it.todoId.isNullOrBlank() }
+
+    /** True while a plan is open or still has deferred tasks waiting for confirmation on this card. */
+    val isPendingStart: Boolean
+        get() = state == "open" || hasDeferredTasks
+
+    /** Number of tasks waiting to start on this plan card. */
+    val pendingTaskCount: Int
+        get() = if (state == "open") tasks.size else tasks.count { it.permissionDeferred == true && it.todoId.isNullOrBlank() }
+}
 
 /** A message card's reply that went out: when, and what it said. */
 data class SentReply(val at: String, val text: String)
@@ -449,7 +498,11 @@ data class TodoAsk(
     @SerialName("terminal_option") val terminalOption: String? = null,
     /** The hub-declared secondary actions (#24104, schema/wire/card-actions); the menu reads ask_in_direction's target. */
     val card: PendingCard? = null,
-)
+) {
+    /** True when any decision option grants or switches execution permissions and requires full confirmation. */
+    val hasExecutionOffer: Boolean
+        get() = options.orEmpty().any { it.executionPermission != null }
+}
 
 /** Fresh observed facts for one PR of a task (#7935); older hubs omit them. */
 @KeepGeneratedSerializer
@@ -788,7 +841,17 @@ data class AssistantSurfaceStreamEvent(
 
 object PlanTaskSerializer : WireSerializer<PlanTask>(PlanTask.generatedSerializer()) {
     override fun serialize(encoder: Encoder, value: PlanTask) =
-        super.serialize(encoder, value.copy(brief = null, queue = null, resolved = null, dispatch = null, todoWriteSeq = null, prerequisites = null))
+        super.serialize(encoder, value.copy(
+            brief = null,
+            queue = null,
+            resolved = null,
+            dispatch = null,
+            todoWriteSeq = null,
+            prerequisites = null,
+            permissionDeferred = null,
+            permissionConfirmation = null,
+            nativePermission = null,
+        ))
 }
 object TaskPlanSerializer : WireSerializer<TaskPlan>(TaskPlan.generatedSerializer())
 object FeedItemSerializer : WireSerializer<FeedItem>(FeedItem.generatedSerializer())

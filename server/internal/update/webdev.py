@@ -57,7 +57,17 @@ PROTOCOL_FIELDS = (
     ("MinAppBuild", "min_app_build"),
 )
 PROTOCOL_FIELD_KEYS = dict(PROTOCOL_FIELDS)
-PROTOCOL_CONST_LINE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([^\s/]+)")
+# A whole declaration line: name = one pure Go integer literal, followed by
+# only whitespace and an optional trailing line comment. Anchoring the tail
+# rejects expressions such as "2 + 1", "1 << 2" or "2, extra" instead of
+# truncating them to their first token.
+PROTOCOL_INT_LITERAL = (
+    r"(?:0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|0[0-7_]*|[1-9][0-9_]*)"
+)
+PROTOCOL_CONST_LINE = re.compile(
+    r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(" + PROTOCOL_INT_LITERAL + r")"
+    r"\s*(?://[^\n]*|/\*.*?\*/)?\s*$"
+)
 BUILD_PATHS = ("web", "browser-extension", "server", "sdk/go", "integrations", "scripts",
                "schema/extension", "schema/configuration", "spec/fixtures")
 PROGRESS_INTERVAL = 0.75

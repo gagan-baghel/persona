@@ -1,4 +1,5 @@
 {
+  "review_permissions": "请先核对这些任务的权限，再启动。",
   "result_waiting": "结果已准备好。你刚给 Agent 发过消息，结果会稍后发回。",
   "result_owner_only": "只有本人可以发回任务结果。",
   "result_id_required": "请选择当前可发送的结果。",

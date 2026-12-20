@@ -234,10 +234,10 @@ func (h *Hub) peerItems() []peerItem {
 		if v != nil && v.hubs[id] != nil && v.hubs[id].rec.Name != "" {
 			it.Name = v.hubs[id].rec.Name
 		}
-		if l := ms.links[id]; l != nil && l.ctx.Err() == nil {
-			since := l.since
-			it.State, it.Address, it.Since = "connected", l.address, &since
-			if rtt := l.rttMS(); rtt > 0 {
+		if l := ms.links[id]; l != nil && l.Ctx.Err() == nil {
+			since := l.Since
+			it.State, it.Address, it.Since = "connected", l.Address, &since
+			if rtt := l.RTTMS(); rtt > 0 {
 				it.RTTMS = &rtt
 			}
 		} else if st, ok := ms.dialErr[id]; ok && st.Error != "" {

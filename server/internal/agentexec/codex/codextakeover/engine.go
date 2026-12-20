@@ -215,7 +215,7 @@ func Commit(ctx context.Context, id, token string, confirm bool, p TakeoverPorts
 		return nil, err
 	}
 	st.Pane = pane
-	p.PutState(id, pane)
+	p.PutState(id, st)
 	return p.SessionFor(id), nil
 }
 

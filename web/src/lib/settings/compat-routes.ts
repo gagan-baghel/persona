@@ -81,7 +81,7 @@ const ANCHORED_CATEGORIES = {
   ],
   safety: [
     "default-permissions", "outward-confirmation", "readonly-mode", "approval-mirror-main", "owner-reply-approval",
-    "standing-authorizations", "assistant-write-boundary",
+    "standing-authorizations", "assistant-write-boundary", "coding-agent-permission", "coding-agent-role-permissions", "agent-approval-routing",
   ],
   "background-ai": [],
   models: [

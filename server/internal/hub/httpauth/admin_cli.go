@@ -220,11 +220,21 @@ func AdminAccessCommand(ctx context.Context, dir string, args []string, stdout, 
 	return nil
 }
 
+// isConfigDecodeError reports a hub.json that was read but could not be JSON-decoded (syntax or field type). A
+// missing/unreadable file is a plain filesystem error and keeps the localized no_hub_config path.
+func isConfigDecodeError(err error) bool {
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	return errors.As(err, &syntaxErr) || errors.As(err, &typeErr)
+}
+
 // AdminSetupCode prints a fresh first-run setup code from the running hub.
 func AdminSetupCode(ctx context.Context, dir string, stdout io.Writer, deps CLIDeps) error {
 	l := i18n.Terminal()
 	cfg, err := deps.LoadConfig(dir)
-	if err != nil {
+	// Setup-code keeps its historical best-effort read: a hub.json that cannot be decoded still yields the default
+	// config and the loopback attempt reports the hub as down; only an unreadable/missing file is a config error.
+	if err != nil && !isConfigDecodeError(err) {
 		return &cliError{i18n.T(l, "hub-cli.no_hub_config", i18n.Args{"dir": dir, "error": err}), err}
 	}
 	resp, err := LoopbackPost(ctx, cfg, "/api/v1/admin/setup-code")
@@ -310,6 +320,11 @@ func AdminResetPassword(ctx context.Context, dir string, args []string, stdin io
 	l := i18n.Terminal()
 	cfg, err := deps.LoadConfig(dir)
 	if err != nil {
+		// A malformed hub.json is a hard decode error (the root loader surfaces json.Unmarshal's failure): stop with
+		// the same `hub.json: ...` message as before, before prompting or opening the database.
+		if isConfigDecodeError(err) {
+			return fmt.Errorf("hub.json: %w", err)
+		}
 		return &cliError{i18n.T(l, "hub-cli.no_hub_config", i18n.Args{"dir": dir, "error": err}), err}
 	}
 	var password string

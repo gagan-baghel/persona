@@ -346,7 +346,7 @@ func (s *Service) recordTaskPlanShareOrigin(ctx context.Context, planID, issuer,
 		_ = st.PutTaskPlanShareOrigin(ctx, planID, issuer, subject)
 	}
 }
-func (s *Service) issuePlanShareGrants(ctx context.Context, p *TaskPlan, ownerClicked bool) {
+func (s *Service) issuePlanShareGrants(ctx context.Context, p *TaskPlan, ownerClicked bool, excluded map[int]bool) {
 	if !ownerClicked || p == nil || p.ID == "" || assistantwire.SharePlanStartProofOf(ctx) == "" {
 		return
 	}
@@ -357,7 +357,7 @@ func (s *Service) issuePlanShareGrants(ctx context.Context, p *TaskPlan, ownerCl
 	}
 	var items []assistantwire.SharePlanStartItem
 	for i, task := range p.Tasks {
-		if !task.Skipped && task.TodoID != "" && task.Error == "" && task.Continues == "" && task.ReuseTodo == "" {
+		if !excluded[i] && !task.Skipped && task.TodoID != "" && task.Error == "" && task.Continues == "" && task.ReuseTodo == "" {
 			items = append(items, assistantwire.SharePlanStartItem{TaskIndex: i, TodoID: wireids.TodoID(task.TodoID)})
 		}
 	}

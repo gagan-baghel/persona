@@ -2078,10 +2078,11 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 				werr = p.writeInput(in) // a new id each attempt: a process that died may have written the last one down
 			}
 			if werr == nil {
-				if !wasBusy {
+				if n.commitModelChoice(id, execution); !wasBusy {
 					n.ttft.arm(id, sentAt, "")
+				} else {
+					markSendQueued(ctx) // written into a running turn: it joins that turn or waits for its end (assistant_queue.go)
 				}
-				n.commitModelChoice(id, execution)
 			}
 			timing.Mark("input_written", werr == nil)
 		}

@@ -174,10 +174,11 @@ export function chooseManager(id: string | null) {
 /** The roster's default changed (GET /managers `default`): picking it means no header. */
 export function setRosterDefault(id: string) {
   const was = { id: rosterDefault, settled: defaultSettled };
+  const wasConfirmed = defaultConfirmed;
   defaultSettled = true;
   defaultConfirmed = Boolean(id);
   if (!id || id === rosterDefault) {
-    if (!was.settled) defaultListeners.forEach((l) => l(was));
+    if (!was.settled || (!wasConfirmed && defaultConfirmed)) defaultListeners.forEach((l) => l(was));
     return;
   }
   const shown = shownManager();
@@ -198,7 +199,9 @@ export function confirmedDefaultManager(): string | undefined {
 
 /** Clears the confirmed-roster marker (tests resetting the roster). */
 export function clearConfirmedDefault() {
+  if (!defaultConfirmed) return;
   defaultConfirmed = false;
+  defaultListeners.forEach((l) => l({ id: rosterDefault, settled: defaultSettled }));
 }
 
 /** The hub has no roster (from before it), or it could not be read: the default stays the hub's own assistant, and
@@ -231,6 +234,11 @@ export const knownDefaultManager = (): string => defaultSnapshot();
 
 export function useKnownDefault(): string {
   return useSyncExternalStore(subscribeDefault, defaultSnapshot, defaultSnapshot);
+}
+
+/** Reactive confirmed roster default (`undefined` until a live roster confirms one). */
+export function useConfirmedDefault(): string | undefined {
+  return useSyncExternalStore(subscribeDefault, confirmedDefaultManager, confirmedDefaultManager);
 }
 
 // The things a merged list showed with their manager (an inbox item), and the conversations each manager's page listed,

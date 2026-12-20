@@ -43,7 +43,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.FocusRequester
@@ -75,8 +77,12 @@ import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 import persona.core.contracts.AgentState
 import persona.core.contracts.ImagePayload
@@ -93,7 +99,10 @@ import persona.spacepro.photo.SendGate
 import persona.spacepro.state.OptimisticStatus
 import persona.spacepro.state.PairingStatus
 import persona.spacepro.state.ScrollTailFingerprint
+import persona.spacepro.state.SpatialBottomPinTracker
 import persona.spacepro.state.SpatialFollowBottomPolicy
+import java.lang.ref.WeakReference
+import java.security.MessageDigest
 import persona.spacepro.state.SpatialLightboxPan
 import persona.spacepro.state.SpatialUiState
 import persona.spacepro.state.VoiceMeterFrame
@@ -257,10 +266,34 @@ fun ConversationPane(
     val rawItems = state.itemsBySession[session.key].orEmpty()
     val itemsLoad = state.itemsLoadBySession[session.key]
     val optimistic = state.optimisticMessages[session.key].orEmpty()
-    val rows = remember(rawItems, optimistic) { projectTranscriptRows(rawItems, optimistic) }
+    val textStabilizer = remember(session.key) { TranscriptRowTextStabilizer() }
+    val rows = remember(rawItems, optimistic) {
+        textStabilizer.stabilize(projectTranscriptRows(rawItems, optimistic))
+    }
     val isStreamingSession = session.agentState == AgentState.Working
-    val timelineItems = remember(rows, isStreamingSession) {
-        flattenTimelineItems(rows, isStreamingTail = isStreamingSession)
+    val finalizedChunkMemo = remember(session.key) { SpatialConversationChunkMemo() }
+    var chunkWarmEpoch by remember(session.key) { mutableIntStateOf(0) }
+    val timelineResult = remember(rows, isStreamingSession, chunkWarmEpoch) {
+        flattenTimelineItems(
+            rows = rows,
+            isStreamingTail = isStreamingSession,
+            finalizedMemo = finalizedChunkMemo,
+        )
+    }
+    val timelineItems = timelineResult.items
+    val latestPendingLarge by rememberUpdatedState(timelineResult.pendingLargeFinalized)
+    LaunchedEffect(session.key) {
+        snapshotFlow { latestPendingLarge }
+            .distinctUntilChanged()
+            .collectLatest { pending ->
+                if (pending.isEmpty()) return@collectLatest
+                warmLargeMarkdownBatch(
+                    pending = pending,
+                    memo = finalizedChunkMemo,
+                    dispatcher = Dispatchers.Default,
+                )
+                chunkWarmEpoch++
+            }
     }
     var lightboxBitmap by remember(session.key) { mutableStateOf<ImageBitmap?>(null) }
     val draft = state.drafts[session.key].orEmpty()
@@ -281,31 +314,47 @@ fun ConversationPane(
         state.activeDictationOwner == dictationOwner
     val dictationLockedElsewhere = state.activeDictationSessionKey == session.key && !dictatingHere
     val listState = rememberLazyListState()
-    val pinnedToBottom by remember(listState, timelineItems.size) {
+    val pinnedToBottom by remember(listState) {
         derivedStateOf {
             val layout = listState.layoutInfo
             val lastVisible = layout.visibleItemsInfo.lastOrNull()
             SpatialFollowBottomPolicy.isNearBottom(
-                totalCount = timelineItems.size,
+                totalCount = layout.totalItemsCount,
                 lastVisibleIndex = lastVisible?.index,
                 lastVisibleBottomPx = lastVisible?.let { it.offset + it.size },
                 viewportEndPx = layout.viewportEndOffset,
             )
         }
     }
+    val bottomPinTracker = remember(session.key) { SpatialBottomPinTracker(initialPinned = true) }
+    var stickToBottom by remember(session.key) { mutableStateOf(true) }
+    LaunchedEffect(session.key, listState) {
+        bottomPinTracker.reset(pinned = true)
+        snapshotFlow { listState.isScrollInProgress to pinnedToBottom }.collect { (scrolling, nearBottom) ->
+            stickToBottom = bottomPinTracker.onScrollStateSample(
+                isScrollInProgress = scrolling,
+                isNearBottom = nearBottom,
+            )
+        }
+    }
+    var contentExpansionRev by remember(session.key) { mutableIntStateOf(0) }
     var previousTail by remember { mutableStateOf<ScrollTailFingerprint?>(null) }
-    val currentTail = remember(session.key, timelineItems, rows) {
+    val currentTail = remember(session.key, timelineItems, rows, chunkWarmEpoch, contentExpansionRev) {
         val lastRow = rows.lastOrNull()
         val tailLength = when (lastRow) {
             is TranscriptRow.MessageRow -> lastRow.text.length
             is TranscriptRow.ToolGroupRow -> lastRow.steps.size
             null -> 0
         }
+        val lastItem = timelineItems.lastOrNull()
+        val tailBlocksResolved = if (lastItem is TimelineListItem.MessageSlice && !lastItem.blocks.isNullOrEmpty()) 1 else 0
+        val expansionSum = chunkWarmEpoch + contentExpansionRev
         ScrollTailFingerprint(
             sessionKey = session.key,
             itemCount = timelineItems.size,
             tailLength = tailLength,
-            tailId = timelineItems.lastOrNull()?.key.orEmpty(),
+            tailId = lastItem?.key.orEmpty(),
+            tailRevision = (expansionSum shl 1) or tailBlocksResolved,
         )
     }
 
@@ -324,7 +373,9 @@ fun ConversationPane(
     }
 
     LaunchedEffect(currentTail) {
-        if (highlightedTarget == null && SpatialFollowBottomPolicy.shouldAutoScroll(pinnedToBottom, previousTail, currentTail)) {
+        if (highlightedTarget == null &&
+            SpatialFollowBottomPolicy.shouldAutoScroll(stickToBottom || pinnedToBottom, previousTail, currentTail)
+        ) {
             val lastIdx = (timelineItems.size - 1).coerceAtLeast(0)
             listState.scrollToItem(lastIdx)
             withFrameNanos {}
@@ -436,6 +487,8 @@ fun ConversationPane(
                                         sessionKey = session.key,
                                         row = item.row,
                                         blocks = item.blocks,
+                                        segmentText = item.segmentText,
+                                        awaitingWarm = item.awaitingWarm,
                                         isFirstChunk = item.chunkIndex == 0,
                                         isLastChunk = item.chunkIndex == item.totalChunks - 1,
                                         highlighted = highlightedTarget != null && highlightedTarget.matches(item.row),
@@ -446,6 +499,7 @@ fun ConversationPane(
                                         },
                                         onLoadChatImage = onLoadChatImage,
                                         onOpenLightbox = { bitmap -> lightboxBitmap = bitmap },
+                                        onAsyncLayoutExpanded = { contentExpansionRev++ },
                                     )
                                 }
                                 is TimelineListItem.ToolGroup -> CollapsedToolsRow(
@@ -781,7 +835,46 @@ private fun SessionComposer(
     }
 }
 
-private sealed interface TimelineListItem {
+internal const val MAX_LARGE_MARKDOWN_WARM_BATCH = 4
+internal const val MAX_WARM_PLACEHOLDER_CHARS = 2_048
+
+internal fun formatWarmPlaceholderText(raw: String): String =
+    if (raw.length <= MAX_WARM_PLACEHOLDER_CHARS) raw else raw.substring(0, MAX_WARM_PLACEHOLDER_CHARS) + "…"
+
+internal suspend fun warmLargeMarkdownBatch(
+    pending: List<PendingLargeMarkdownItem>,
+    memo: SpatialConversationChunkMemo,
+    dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Default,
+    maxBatchSize: Int = MAX_LARGE_MARKDOWN_WARM_BATCH,
+): Int {
+    if (pending.isEmpty()) return 0
+    val batch = pending.take(maxBatchSize.coerceAtLeast(1))
+    val warmed = withContext(dispatcher) {
+        val out = ArrayList<Pair<PendingLargeMarkdownItem, List<List<SpatialMarkdownBlock>>>>(batch.size)
+        for (item in batch) {
+            currentCoroutineContext().ensureActive()
+            val chunks = SpatialMarkdownParser.parseAndChunkForDisplay(
+                raw = item.text,
+                streaming = false,
+                checkActive = currentCoroutineContext()::ensureActive,
+            )
+            out += item to chunks
+        }
+        out
+    }
+    for ((item, chunks) in warmed) {
+        memo.put(
+            stableId = item.stableId,
+            text = item.text,
+            chunks = chunks,
+            priority = item.rowPriority,
+            budgetLimitBytes = memo.warmBudgetBytes,
+        )
+    }
+    return warmed.size
+}
+
+internal sealed interface TimelineListItem {
     val key: String
     val continuesPrevious: Boolean
 
@@ -790,6 +883,8 @@ private sealed interface TimelineListItem {
         val blocks: List<SpatialMarkdownBlock>?,
         val chunkIndex: Int,
         val totalChunks: Int,
+        val awaitingWarm: Boolean = false,
+        val segmentText: String? = null,
     ) : TimelineListItem {
         override val key: String = if (totalChunks <= 1) row.stableId else "${row.stableId}#chunk$chunkIndex"
         override val continuesPrevious: Boolean = chunkIndex > 0
@@ -801,12 +896,401 @@ private sealed interface TimelineListItem {
     }
 }
 
-private fun flattenTimelineItems(
+internal data class PendingLargeMarkdownItem(
+    val stableId: String,
+    val text: String,
+    val rowPriority: Int,
+)
+
+internal data class TimelineFlattenResult(
+    val items: List<TimelineListItem>,
+    val pendingLargeFinalized: List<PendingLargeMarkdownItem> = emptyList(),
+)
+
+/**
+ * Keeps [TranscriptRow.MessageRow.text] instance identity stable across streaming re-projections
+ * (e.g., when [projectTranscriptRows] trims untrimmed assistant messages into fresh [String] instances),
+ * while holding references ONLY to the active frame's rows.
+ */
+internal class TranscriptRowTextStabilizer {
+    private var previousById: Map<String, String> = emptyMap()
+
+    fun stabilize(rows: List<TranscriptRow>): List<TranscriptRow> {
+        if (rows.isEmpty()) {
+            previousById = emptyMap()
+            return rows
+        }
+        val nextById = HashMap<String, String>(rows.size)
+        var changed = false
+        val out = ArrayList<TranscriptRow>(rows.size)
+        for (row in rows) {
+            if (row is TranscriptRow.MessageRow) {
+                val prev = previousById[row.stableId]
+                val stableText = if (prev != null && (prev === row.text || (prev.length == row.text.length && prev == row.text))) {
+                    prev
+                } else {
+                    row.text
+                }
+                nextById[row.stableId] = stableText
+                if (stableText !== row.text) {
+                    out += row.copy(text = stableText)
+                    changed = true
+                } else {
+                    out += row
+                }
+            } else {
+                out += row
+            }
+        }
+        previousById = nextById
+        return if (changed) out else rows
+    }
+}
+
+/**
+ * Per-conversation priority-protected bounded memo for finalized chunked Markdown rows:
+ * - Preserves exact `===` chunk slice refs across >256 messages without thrashing the global 256-entry LRU.
+ * - Priority eviction (`entry.priority < incomingPriority`) prevents sequential-scan thrashing under byte pressure,
+ *   retaining the newest / highest-priority rows at full capacity rather than dropping to 0% reuse.
+ * - Tracks failed admissions using collision-resistant SHA-256 digests + non-retaining `WeakReference<String>`
+ *   exact-match tokens (zero retained message bodies, zero re-hashing on unchanged or re-instanced strings while
+ *   the prior instance is still live, and at most one shared SHA-256 fallback across rejection + segment caches
+ *   if GC collected the prior string).
+ */
+internal class SpatialConversationChunkMemo(
+    val maxEntries: Int = 1024,
+    val maxBytes: Long = 8L * 1024L * 1024L,
+) {
+    private data class Entry(
+        val text: String,
+        val chunks: List<List<SpatialMarkdownBlock>>,
+        val bytes: Long,
+        var priority: Int,
+    )
+
+    private class ContentToken(
+        val length: Int,
+        val sha256: ByteArray,
+        var lastMatchedRef: WeakReference<String>,
+    ) {
+        fun matches(
+            text: String,
+            digestProvider: () -> ByteArray,
+        ): Boolean {
+            val prev = lastMatchedRef.get()
+            if (prev === text) return true
+            if (length != text.length) return false
+            if (prev != null) {
+                if (prev == text) {
+                    lastMatchedRef = WeakReference(text)
+                    return true
+                }
+                return false
+            }
+            if (sha256.contentEquals(digestProvider())) {
+                lastMatchedRef = WeakReference(text)
+                return true
+            }
+            return false
+        }
+    }
+
+    private class RejectedEntry(
+        val token: ContentToken,
+        val actualBytes: Long,
+    )
+
+    private class FallbackSegmentsEntry(
+        val token: ContentToken,
+        val segments: List<String>,
+        val bytes: Long,
+    )
+
+    private val entries = HashMap<String, Entry>(64)
+    private val rejectedEntries = HashMap<String, RejectedEntry>()
+    private val fallbackSegments = LinkedHashMap<String, FallbackSegmentsEntry>(8, 0.75f, true)
+    private var totalBytes = 0L
+    private var fallbackSegmentsBytes = 0L
+    private var digestCount = 0
+
+    private fun computeDigest(text: String): ByteArray {
+        digestCount++
+        return sha256Digest(text)
+    }
+
+    val warmBudgetBytes: Long
+        get() = ((maxBytes * 3L) / 4L).coerceAtLeast(1L)
+
+    fun get(stableId: String, text: String, priority: Int = Int.MIN_VALUE): List<List<SpatialMarkdownBlock>>? {
+        val entry = entries[stableId] ?: return null
+        if (entry.text !== text && entry.text != text) return null
+        if (priority != Int.MIN_VALUE) {
+            entry.priority = priority
+        }
+        return entry.chunks
+    }
+
+    fun bytesOf(stableId: String, text: String): Long {
+        val entry = entries[stableId] ?: return 0L
+        return if (entry.text === text || entry.text == text) entry.bytes else 0L
+    }
+
+    fun rejectedActualBytes(stableId: String, text: String): Long? {
+        val rejected = rejectedEntries[stableId] ?: return null
+        return if (rejected.token.matches(text) { computeDigest(text) }) rejected.actualBytes else null
+    }
+
+    fun isAdmissionRejected(stableId: String, text: String): Boolean =
+        rejectedActualBytes(stableId, text) != null
+
+    /**
+     * Returns a cached bounded segment projection for a non-admitted / oversized row so streaming
+     * updates on other rows never re-segment or re-hash unchanged rejected history (even across
+     * re-instanced [String] copies while the previous frame's string is live).
+     */
+    fun getOrCreateFallbackSegments(stableId: String, text: String): List<String> {
+        val existing = fallbackSegments[stableId]
+        if (existing != null) {
+            if (existing.token.matches(text) { computeDigest(text) }) {
+                return existing.segments
+            }
+            fallbackSegments.remove(stableId)?.let { fallbackSegmentsBytes -= it.bytes }
+        }
+        val computed = SpatialMarkdownChunker.splitRawIntoDisplaySegments(text)
+        val segBytes = computed.sumOf { 48L + it.length.toLong() * 2L }.coerceAtLeast(64L)
+        if (segBytes <= MAX_FALLBACK_SEGMENTS_BYTES) {
+            val sharedToken = rejectedEntries[stableId]
+                ?.token
+                ?.takeIf { it.matches(text) { computeDigest(text) } }
+                ?: ContentToken(
+                    length = text.length,
+                    sha256 = computeDigest(text),
+                    lastMatchedRef = WeakReference(text),
+                )
+            fallbackSegments[stableId] = FallbackSegmentsEntry(
+                token = sharedToken,
+                segments = computed,
+                bytes = segBytes,
+            )
+            fallbackSegmentsBytes += segBytes
+            val iter = fallbackSegments.entries.iterator()
+            while ((fallbackSegments.size > MAX_FALLBACK_SEGMENTS_ENTRIES || fallbackSegmentsBytes > MAX_FALLBACK_SEGMENTS_BYTES) && iter.hasNext()) {
+                val eldest = iter.next()
+                if (eldest.key == stableId && fallbackSegments.size == 1) break
+                fallbackSegmentsBytes -= eldest.value.bytes
+                iter.remove()
+            }
+        }
+        return computed
+    }
+
+    fun put(
+        stableId: String,
+        text: String,
+        chunks: List<List<SpatialMarkdownBlock>>,
+        priority: Int = 0,
+        budgetLimitBytes: Long = maxBytes,
+    ): Boolean {
+        val effectiveBudget = budgetLimitBytes.coerceIn(1L, maxBytes)
+        val bytes = SpatialMarkdownParser.estimateChunkedBlocksMemoryBytes(text.length, chunks)
+        val existing = entries[stableId]
+        val existingBytes = existing?.bytes ?: 0L
+        val baseTotalBytes = totalBytes - existingBytes
+        val baseSize = if (existing != null) entries.size - 1 else entries.size
+
+        if (bytes > effectiveBudget) {
+            if (existing != null) {
+                entries.remove(stableId)
+                totalBytes -= existingBytes
+            }
+            recordRejection(stableId, text, bytes)
+            return false
+        }
+
+        // Atomic signed preflight: compute exact eviction plan BEFORE mutating `entries`,
+        // guaranteeing 0 partial evictions whenever admission cannot fit within `effectiveBudget`.
+        val victims = ArrayList<String>()
+        if (baseSize >= maxEntries || baseTotalBytes + bytes > effectiveBudget) {
+            val lowerCandidates = ArrayList<Pair<String, Entry>>()
+            for ((k, e) in entries) {
+                if (k != stableId && e.priority < priority) {
+                    lowerCandidates += k to e
+                }
+            }
+            lowerCandidates.sortBy { it.second.priority }
+            var projectedBytes = baseTotalBytes
+            var projectedSize = baseSize
+            for ((k, e) in lowerCandidates) {
+                if (projectedSize < maxEntries && projectedBytes + bytes <= effectiveBudget) break
+                victims += k
+                projectedBytes -= e.bytes
+                projectedSize--
+            }
+            if (projectedSize >= maxEntries || projectedBytes + bytes > effectiveBudget) {
+                recordRejection(stableId, text, bytes)
+                return false
+            }
+        }
+
+        if (existing != null) {
+            entries.remove(stableId)
+            totalBytes -= existingBytes
+        }
+        for (victimKey in victims) {
+            entries.remove(victimKey)?.let { totalBytes -= it.bytes }
+        }
+        rejectedEntries.remove(stableId)
+        fallbackSegments.remove(stableId)?.let { fallbackSegmentsBytes -= it.bytes }
+        entries[stableId] = Entry(text = text, chunks = chunks, bytes = bytes, priority = priority)
+        totalBytes += bytes
+        return true
+    }
+
+    private fun recordRejection(stableId: String, text: String, actualBytes: Long) {
+        val existing = rejectedEntries[stableId]
+        if (existing != null && existing.token.matches(text) { computeDigest(text) }) {
+            if (existing.actualBytes != actualBytes) {
+                rejectedEntries[stableId] = RejectedEntry(
+                    token = existing.token,
+                    actualBytes = actualBytes,
+                )
+            }
+            return
+        }
+        val reusedToken = fallbackSegments[stableId]
+            ?.token
+            ?.takeIf { it.matches(text) { computeDigest(text) } }
+            ?: ContentToken(
+                length = text.length,
+                sha256 = computeDigest(text),
+                lastMatchedRef = WeakReference(text),
+            )
+        rejectedEntries[stableId] = RejectedEntry(
+            token = reusedToken,
+            actualBytes = actualBytes,
+        )
+    }
+
+    fun retainAndInvalidate(activeTexts: Map<String, String>) {
+        if (entries.isNotEmpty()) {
+            val iter = entries.entries.iterator()
+            while (iter.hasNext()) {
+                val (key, entry) = iter.next()
+                val activeText = activeTexts[key]
+                if (activeText == null || (activeText !== entry.text && activeText != entry.text)) {
+                    totalBytes -= entry.bytes
+                    iter.remove()
+                }
+            }
+        }
+        // Cache at most one computed digest per key across rejectedEntries + fallbackSegments if GC cleared WeakRef.
+        var perKeyDigests: HashMap<String, ByteArray>? = null
+        fun digestOnce(key: String, text: String): ByteArray {
+            val map = perKeyDigests ?: HashMap<String, ByteArray>(4).also { perKeyDigests = it }
+            return map.getOrPut(key) { computeDigest(text) }
+        }
+        if (rejectedEntries.isNotEmpty()) {
+            val iter = rejectedEntries.entries.iterator()
+            while (iter.hasNext()) {
+                val (key, rejected) = iter.next()
+                val activeText = activeTexts[key]
+                if (activeText == null || !rejected.token.matches(activeText) { digestOnce(key, activeText) }) {
+                    iter.remove()
+                }
+            }
+        }
+        if (fallbackSegments.isNotEmpty()) {
+            val iter = fallbackSegments.entries.iterator()
+            while (iter.hasNext()) {
+                val (key, segEntry) = iter.next()
+                val activeText = activeTexts[key]
+                if (activeText == null || !segEntry.token.matches(activeText) { digestOnce(key, activeText) }) {
+                    fallbackSegmentsBytes -= segEntry.bytes
+                    iter.remove()
+                }
+            }
+        }
+    }
+
+    internal fun sizeForTest(): Int = entries.size
+    internal fun rejectedCountForTest(): Int = rejectedEntries.size
+    internal fun totalBytesForTest(): Long = totalBytes
+    internal fun fallbackSegmentCacheSizeForTest(): Int = fallbackSegments.size
+    internal fun digestCountForTest(): Int = digestCount
+    internal fun clearWeakRefsForTest() {
+        rejectedEntries.values.forEach { it.token.lastMatchedRef.clear() }
+        fallbackSegments.values.forEach { it.token.lastMatchedRef.clear() }
+    }
+
+    companion object {
+        internal const val DEFAULT_WARM_BUDGET_BYTES: Long = 6L * 1024L * 1024L
+        private const val MAX_FALLBACK_SEGMENTS_ENTRIES = 8
+        private const val MAX_FALLBACK_SEGMENTS_BYTES = 2L * 1024L * 1024L
+
+        private fun sha256Digest(text: String): ByteArray =
+            MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+    }
+}
+
+internal fun flattenTimelineItems(
     rows: List<TranscriptRow>,
     isStreamingTail: Boolean = false,
-): List<TimelineListItem> {
-    if (rows.isEmpty()) return emptyList()
+    finalizedMemo: SpatialConversationChunkMemo? = null,
+): TimelineFlattenResult {
+    if (rows.isEmpty()) {
+        finalizedMemo?.retainAndInvalidate(emptyMap())
+        return TimelineFlattenResult(emptyList())
+    }
     val lastIdx = rows.lastIndex
+
+    // Pass 1: prune deleted/mutated rows and plan newest-first background pre-warming within memo byte budget
+    // using actual bytes for cached & previously-rejected rows so warming always terminates cleanly.
+    val activeFinalizedTexts = if (finalizedMemo != null) HashMap<String, String>(rows.size) else null
+    if (activeFinalizedTexts != null) {
+        rows.forEachIndexed { rowIdx, row ->
+            if (row is TranscriptRow.MessageRow && !row.isUser && row.text.isNotBlank()) {
+                val streaming = isStreamingTail && rowIdx == lastIdx
+                if (!streaming) {
+                    activeFinalizedTexts[row.stableId] = row.text
+                }
+            }
+        }
+        finalizedMemo?.retainAndInvalidate(activeFinalizedTexts)
+    }
+
+    val warmBudget = finalizedMemo?.warmBudgetBytes ?: SpatialConversationChunkMemo.DEFAULT_WARM_BUDGET_BYTES
+    val queuedWarmIds = HashSet<String>()
+    var pendingLarge: MutableList<PendingLargeMarkdownItem>? = null
+    var projectedTailBytes = 0L
+    for (rowIdx in lastIdx downTo 0) {
+        val row = rows[rowIdx] as? TranscriptRow.MessageRow ?: continue
+        if (row.isUser || row.text.isBlank()) continue
+        if (isStreamingTail && rowIdx == lastIdx) continue
+        val memoBytes = finalizedMemo?.bytesOf(row.stableId, row.text) ?: 0L
+        if (memoBytes > 0L) {
+            projectedTailBytes += memoBytes
+            continue
+        }
+        if (row.text.length < ASYNC_MARKDOWN_PARSE_THRESHOLD_CHARS) continue
+        val rejectedBytes = finalizedMemo?.rejectedActualBytes(row.stableId, row.text)
+        if (rejectedBytes != null) {
+            projectedTailBytes += rejectedBytes
+            continue
+        }
+        val globalChunks = SpatialMarkdownParser.peekChunkedCached(row.text)
+        if (globalChunks != null) {
+            projectedTailBytes += SpatialMarkdownParser.estimateChunkedBlocksMemoryBytes(row.text.length, globalChunks)
+            continue
+        }
+        val estBytes = row.text.length.toLong() * 4L + 1024L
+        if (projectedTailBytes + estBytes <= warmBudget) {
+            projectedTailBytes += estBytes
+            queuedWarmIds.add(row.stableId)
+            val list = pendingLarge ?: mutableListOf<PendingLargeMarkdownItem>().also { pendingLarge = it }
+            list.add(PendingLargeMarkdownItem(stableId = row.stableId, text = row.text, rowPriority = rowIdx))
+        }
+    }
+
     val out = ArrayList<TimelineListItem>(rows.size)
     rows.forEachIndexed { rowIdx, row ->
         when (row) {
@@ -816,10 +1300,86 @@ private fun flattenTimelineItems(
                     out += TimelineListItem.MessageSlice(row, blocks = null, chunkIndex = 0, totalChunks = 1)
                 } else {
                     val streaming = isStreamingTail && rowIdx == lastIdx
-                    val parsed = SpatialMarkdownParser.parseForDisplay(row.text, streaming = streaming)
-                    val chunks = SpatialMarkdownChunker.chunk(parsed)
-                    if (chunks.size <= 1) {
-                        out += TimelineListItem.MessageSlice(row, blocks = chunks.firstOrNull(), chunkIndex = 0, totalChunks = 1)
+                    val chunks: List<List<SpatialMarkdownBlock>>? = if (streaming) {
+                        SpatialMarkdownParser.parseAndChunkForDisplay(row.text, streaming = true)
+                    } else {
+                        val fromMemo = finalizedMemo?.get(row.stableId, row.text, priority = rowIdx)
+                        if (fromMemo != null) {
+                            fromMemo
+                        } else {
+                            val fromGlobal = SpatialMarkdownParser.peekChunkedCached(row.text)
+                            when {
+                                fromGlobal != null -> {
+                                    val isLarge = row.text.length >= ASYNC_MARKDOWN_PARSE_THRESHOLD_CHARS
+                                    if (finalizedMemo != null) {
+                                        val limit = if (isLarge) finalizedMemo.warmBudgetBytes else finalizedMemo.maxBytes
+                                        val admitted = finalizedMemo.put(
+                                            stableId = row.stableId,
+                                            text = row.text,
+                                            chunks = fromGlobal,
+                                            priority = rowIdx,
+                                            budgetLimitBytes = limit,
+                                        )
+                                        // If a large global-cache entry fails memo admission (e.g. giant single-block
+                                        // 800 KB paragraph), route it through bounded segment virtualization instead!
+                                        if (!admitted && isLarge) null else fromGlobal
+                                    } else {
+                                        fromGlobal
+                                    }
+                                }
+                                row.text.length >= ASYNC_MARKDOWN_PARSE_THRESHOLD_CHARS -> null
+                                else -> {
+                                    val parsed = SpatialMarkdownParser.parseAndChunkForDisplay(row.text, streaming = false)
+                                    finalizedMemo?.put(row.stableId, row.text, parsed, priority = rowIdx)
+                                    parsed
+                                }
+                            }
+                        }
+                    }
+                    if (chunks == null) {
+                        if (row.stableId in queuedWarmIds) {
+                            out += TimelineListItem.MessageSlice(
+                                row = row,
+                                blocks = null,
+                                chunkIndex = 0,
+                                totalChunks = 1,
+                                awaitingWarm = true,
+                            )
+                        } else {
+                            // Preserve LazyColumn virtualization for non-admitted / oversized large messages
+                            // by reusing bounded ~4 KB display segments parsed on demand while visible.
+                            val segments = finalizedMemo?.getOrCreateFallbackSegments(row.stableId, row.text)
+                                ?: SpatialMarkdownChunker.splitRawIntoDisplaySegments(row.text)
+                            if (segments.size <= 1) {
+                                out += TimelineListItem.MessageSlice(
+                                    row = row,
+                                    blocks = null,
+                                    chunkIndex = 0,
+                                    totalChunks = 1,
+                                    awaitingWarm = false,
+                                    segmentText = segments.firstOrNull(),
+                                )
+                            } else {
+                                segments.forEachIndexed { idx, seg ->
+                                    out += TimelineListItem.MessageSlice(
+                                        row = row,
+                                        blocks = null,
+                                        chunkIndex = idx,
+                                        totalChunks = segments.size,
+                                        awaitingWarm = false,
+                                        segmentText = seg,
+                                    )
+                                }
+                            }
+                        }
+                    } else if (chunks.size <= 1) {
+                        out += TimelineListItem.MessageSlice(
+                            row = row,
+                            blocks = chunks.firstOrNull(),
+                            chunkIndex = 0,
+                            totalChunks = 1,
+                            awaitingWarm = false,
+                        )
                     } else {
                         chunks.forEachIndexed { idx, slice ->
                             out += TimelineListItem.MessageSlice(row, blocks = slice, chunkIndex = idx, totalChunks = chunks.size)
@@ -829,7 +1389,7 @@ private fun flattenTimelineItems(
             }
         }
     }
-    return out
+    return TimelineFlattenResult(items = out, pendingLargeFinalized = pendingLarge.orEmpty())
 }
 
 @Composable
@@ -837,6 +1397,8 @@ private fun ChatBubbleRow(
     sessionKey: SessionKey,
     row: TranscriptRow.MessageRow,
     blocks: List<SpatialMarkdownBlock>?,
+    segmentText: String? = null,
+    awaitingWarm: Boolean = false,
     isFirstChunk: Boolean,
     isLastChunk: Boolean,
     highlighted: Boolean = false,
@@ -845,6 +1407,7 @@ private fun ChatBubbleRow(
     onToggleStar: (() -> Unit)? = null,
     onLoadChatImage: (suspend (SessionKey, String) -> ByteArray?)?,
     onOpenLightbox: (ImageBitmap) -> Unit,
+    onAsyncLayoutExpanded: (() -> Unit)? = null,
 ) {
     val palette = LocalSpatialPalette.current
     val alignment = if (row.isUser) Alignment.End else Alignment.Start
@@ -888,11 +1451,19 @@ private fun ChatBubbleRow(
                     SpatialMarkdownBlocks(
                         blocks = blocks,
                         textColor = PicoTheme.colorScheme.labelPrimary,
+                        onAsyncLayoutExpanded = onAsyncLayoutExpanded,
+                    )
+                } else if (awaitingWarm) {
+                    Text(
+                        text = formatWarmPlaceholderText(row.text),
+                        style = spatialBodyStyle(),
+                        color = PicoTheme.colorScheme.labelPrimary,
                     )
                 } else {
                     SpatialMarkdownText(
-                        markdown = row.text,
+                        markdown = segmentText ?: row.text,
                         textColor = PicoTheme.colorScheme.labelPrimary,
+                        onAsyncLayoutExpanded = onAsyncLayoutExpanded,
                     )
                 }
             }
@@ -903,6 +1474,7 @@ private fun ChatBubbleRow(
                     inlinePayloads = row.inlineImagePayloads,
                     onLoadChatImage = onLoadChatImage,
                     onOpenLightbox = onOpenLightbox,
+                    onAsyncLayoutExpanded = onAsyncLayoutExpanded,
                 )
             } else if (isLastChunk && row.imageCount > 0) {
                 Text(
@@ -961,6 +1533,7 @@ private fun SpatialChatImageStrip(
     inlinePayloads: Map<String, ImagePayload>,
     onLoadChatImage: (suspend (SessionKey, String) -> ByteArray?)?,
     onOpenLightbox: (ImageBitmap) -> Unit,
+    onAsyncLayoutExpanded: (() -> Unit)? = null,
 ) {
     LazyRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -972,6 +1545,7 @@ private fun SpatialChatImageStrip(
                 inlinePayload = inlinePayloads[itemId],
                 onLoadChatImage = onLoadChatImage,
                 onOpenLightbox = onOpenLightbox,
+                onAsyncLayoutExpanded = onAsyncLayoutExpanded,
             )
         }
     }
@@ -984,6 +1558,7 @@ private fun SpatialChatImageThumbnail(
     inlinePayload: ImagePayload?,
     onLoadChatImage: (suspend (SessionKey, String) -> ByteArray?)?,
     onOpenLightbox: (ImageBitmap) -> Unit,
+    onAsyncLayoutExpanded: (() -> Unit)? = null,
 ) {
     val palette = LocalSpatialPalette.current
     val previewDesc = stringResource(R.string.spacepro_image_preview_desc)
@@ -1014,6 +1589,7 @@ private fun SpatialChatImageThumbnail(
         }
         if (decoded != null) {
             bitmap = decoded
+            onAsyncLayoutExpanded?.invoke()
         } else {
             failed = true
         }

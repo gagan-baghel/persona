@@ -1350,7 +1350,7 @@ export function onHello(f: () => void): () => void {
 }
 
 // The assistant's live updates about the page itself rather than one conversation: only the shown manager's count.
-const PAGE_EVENTS = new Set(["assistant_schedule", "assistant_saved_prompts", "assistant_starred"]);
+const PAGE_EVENTS = new Set(["assistant_schedule", "assistant_notifications", "assistant_saved_prompts", "assistant_starred"]);
 
 function applyCountsView(event: CountsViewEvent) {
   const countsViews = reduceCountsViews(state.countsViews, event);
@@ -2664,9 +2664,11 @@ export function patchAssistant(patch: Partial<Omit<AssistantInfo, "conversations
   }
   // A Labs receipt can be newer than the last profile response.
   const merged = { ...a, ...(state.labsSeen && { labs_seen: state.labsSeen }), ...patch };
+  const bgSeen = mergeBgSeen(merged.manager || shownManager(), merged.background_seen);
   const pinned_conversations = filterOrdinaryPins(normalizeConversationPins(merged.pinned_conversations), merged);
   const assistant = {
     ...merged,
+    ...(bgSeen ? { background_seen: bgSeen } : {}),
     ...(pinned_conversations !== undefined ? { pinned_conversations } : {}),
   };
   cacheAssistant(assistant.manager || cacheKey(), assistant);
@@ -2674,6 +2676,29 @@ export function patchAssistant(patch: Partial<Omit<AssistantInfo, "conversations
 }
 
 const labsSeenByManager = new Map<string, string[]>();
+type BgSeen = AssistantInfo["background_seen"];
+let bgSeenMerge: ((manager: string, next?: BgSeen) => BgSeen) | undefined;
+let bgSeenReset: (() => void) | undefined;
+const mergeBgSeen = (manager: string, next?: BgSeen): BgSeen => bgSeenMerge?.(manager, next) ?? next;
+
+export function setBackgroundSeenMerger(merge: (manager: string, next?: BgSeen) => BgSeen, clear: () => void) {
+  bgSeenMerge = merge;
+  bgSeenReset = clear;
+  for (const [k, info] of assistantByManager) if (info.background_seen) merge(info.manager || k, info.background_seen);
+  if (state.assistant?.background_seen) merge(state.assistant.manager || shownManager(), state.assistant.background_seen);
+}
+
+export function applyBackgroundSeen(manager: string, update: (current?: BgSeen) => BgSeen) {
+  const a = state.assistant, activeMgr = a?.manager || shownManager(), active = Boolean(a && (!manager || activeMgr === manager));
+  const key = manager || activeMgr, cached = assistantByManager.get(key);
+  const next = update(active ? a?.background_seen : cached?.background_seen);
+  if (!next) return;
+  if (cached && cached.background_seen !== next) assistantByManager.set(key, { ...cached, background_seen: next });
+  if (!active || !a || a.background_seen === next) return;
+  const assistant = { ...a, background_seen: next };
+  cacheAssistant(assistant.manager || cacheKey(), assistant);
+  set({ assistant });
+}
 
 // A GET started before a receipt or a replayed event can carry a smaller set.
 function keepLabsSeen(manager: string, ids: string[]): string[] {
@@ -2705,10 +2730,13 @@ function showAssistant(assistant: AssistantInfo | null, fetched = false, read?: 
   if (shownAssistantRead && shownAssistantRead !== read) shownAssistantRead.view = state.assistant ?? undefined;
   if (read) read.view = undefined;
   shownAssistantRead = read;
-  const labsSeen = assistant?.labs_seen
-    ? keepLabsSeen(assistant.manager || shownManager(), assistant.labs_seen)
+  const mgr = assistant?.manager || shownManager();
+  const bgSeen = assistant ? mergeBgSeen(mgr, assistant.background_seen) : undefined;
+  const shown = assistant && bgSeen && assistant.background_seen !== bgSeen ? { ...assistant, background_seen: bgSeen } : assistant;
+  const labsSeen = shown?.labs_seen
+    ? keepLabsSeen(mgr, shown.labs_seen)
     : fetched ? null : undefined;
-  set({ assistant, assistantError: null, labsSeen });
+  set({ assistant: shown, assistantError: null, labsSeen });
 }
 
 /** A different default owns every no-header answer still on its way. Retire those reads and ask once for the new one. */
@@ -2818,6 +2846,8 @@ async function readAssistant(from: string, coalesce: boolean, reconcile?: Assist
     // Older profiles can omit the owner. The response still belongs to the manager we requested.
     if (!assistant.manager && manager) assistant.manager = manager;
     if (assistant.labs_seen) assistant.labs_seen = keepLabsSeen(manager || shownManager(), assistant.labs_seen);
+    const bgSeen = mergeBgSeen(manager || shownManager(), assistant.background_seen);
+    if (bgSeen) assistant.background_seen = bgSeen;
     defaultAssistantRetry = "";
     const scope = feedCacheScope();
     const cached = readFeedCache(scope);
@@ -3106,6 +3136,7 @@ export function reset() {
   shownProfileOwner = undefined;
   assistantByManager.clear();
   labsSeenByManager.clear();
+  bgSeenReset?.();
   restoredAssistant = null;
   defaultAssistantRetry = "";
   // and so do the pins and mutes of a refresh() or a failed save still on its way

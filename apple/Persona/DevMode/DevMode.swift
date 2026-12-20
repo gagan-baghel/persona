@@ -106,21 +106,28 @@ final class DevMode {
     /// The tab in front changed (`AppModel.selectedTab`).
     func tab(_ new: AppTab) {
         tab = Self.name(new)
-        guard isOn else { return }
-        recorder.page(current)
+        screenChanged()
     }
 
     /// A screen opened over a tab (`View.devScreen`); `leave` with what it returns.
     func enter(_ name: String) -> UUID {
         let id = UUID()
         screens.append((id, name, tab))
-        if isOn { recorder.page(current) }
+        screenChanged()
         return id
     }
 
     func leave(_ id: UUID) {
         screens.removeAll { $0.id == id }
+        screenChanged()
+    }
+
+    /// The screen in front for the recording while it is on, and for the Sentry SDK's breadcrumbs while it runs (#35649).
+    private func screenChanged() {
         if isOn { recorder.page(current) }
+        #if os(iOS) && canImport(Sentry)
+        SDKTelemetry.screen(current)
+        #endif
     }
 
     /// The newest screen opened on the tab in front, else the tab.

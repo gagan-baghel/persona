@@ -102,17 +102,49 @@ type HealthDeepReport struct {
 	DBReachable bool            `json:"db_reachable"`
 	DBError     HealthDBFailure `json:"db_error,omitempty"`
 	// DBErrorMessage is the database driver's own words for DBError, for a person reading the report.
-	DBErrorMessage                string         `json:"db_error_message,omitempty"`
-	Pools                         []PoolStatView `json:"pools"`
-	AgedIdleInTx                  int            `json:"aged_idle_in_tx"`
-	AgedIdleInTxRows              []IdleInTxView `json:"aged_idle_in_tx_rows,omitempty"`
-	DBPoolReentrantAcquireTotal   int64          `json:"db_pool_reentrant_acquire_total"`
-	DBPoolSaturatedTotal          int64          `json:"db_pool_saturated_total"`
-	DBLockWaiting                 int            `json:"db_lock_waiting"`
-	DBLockWaitRows                []LockWaitView `json:"db_lock_wait_rows,omitempty"`
-	DBLockNotAvailableTotal       int64          `json:"db_lock_not_available_total"`
-	ExtensionLeaseRenewAgeSeconds float64        `json:"extension_lease_renew_age_seconds"`
-	Timestamp                     time.Time      `json:"timestamp"`
+	DBErrorMessage                string            `json:"db_error_message,omitempty"`
+	Pools                         []PoolStatView    `json:"pools"`
+	AgedIdleInTx                  int               `json:"aged_idle_in_tx"`
+	AgedIdleInTxRows              []IdleInTxView    `json:"aged_idle_in_tx_rows,omitempty"`
+	DBPoolReentrantAcquireTotal   int64             `json:"db_pool_reentrant_acquire_total"`
+	DBPoolSaturatedTotal          int64             `json:"db_pool_saturated_total"`
+	DBLockWaiting                 int               `json:"db_lock_waiting"`
+	DBLockWaitRows                []LockWaitView    `json:"db_lock_wait_rows,omitempty"`
+	DBLockNotAvailableTotal       int64             `json:"db_lock_not_available_total"`
+	ExtensionLeaseRenewAgeSeconds float64           `json:"extension_lease_renew_age_seconds"`
+	Breakers                      []BreakerSnapshot `json:"breakers,omitempty"`
+	Timestamp                     time.Time         `json:"timestamp"`
+}
+
+// BreakerState is the closed wire state reported for a circuit breaker snapshot in deep health.
+type BreakerState string
+
+const (
+	BreakerClosed      BreakerState = "closed"
+	BreakerDegraded    BreakerState = "degraded"
+	BreakerHalfOpen    BreakerState = "half_open"
+	BreakerPaused      BreakerState = "paused"
+	BreakerQuarantined BreakerState = "quarantined"
+	BreakerOpen        BreakerState = "open"
+)
+
+// Valid reports whether s is a supported wire circuit breaker state.
+func (s BreakerState) Valid() bool {
+	switch s {
+	case BreakerClosed, BreakerDegraded, BreakerHalfOpen, BreakerPaused, BreakerQuarantined, BreakerOpen:
+		return true
+	default:
+		return false
+	}
+}
+
+// BreakerSnapshot is one read-only circuit breaker status entry in /api/v1/health/deep.
+type BreakerSnapshot struct {
+	Name   string       `json:"name"`
+	Scope  string       `json:"scope,omitempty"`
+	State  BreakerState `json:"state"`
+	Since  time.Time    `json:"since,omitzero"`
+	Reason string       `json:"reason,omitempty"`
 }
 
 // GoroutineDumpResult is returned by assistant.debug.goroutine_dump on the bus control lane.

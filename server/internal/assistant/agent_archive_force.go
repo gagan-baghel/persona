@@ -19,7 +19,10 @@ func (s *Service) forceArchivePrecheck(ctx context.Context, mid, sid string) (pr
 	if err != nil {
 		return proto.Session{}, err
 	}
-	raw, listed := s.nodeSession(row.MachineID, sid)
+	raw, listed, err := s.readNodeSession(row.MachineID, sid)
+	if err != nil {
+		return proto.Session{}, err
+	}
 	if !archiveread.ConfirmationArchiveSafe(row) {
 		return proto.Session{}, forceArchiveRefusal(row)
 	}

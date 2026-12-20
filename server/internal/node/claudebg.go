@@ -573,7 +573,7 @@ func (n *Node) isOutsideListed(id string) bool {
 // pokeOutsideSessionsAsync wakes the session watcher and schedules a serialized flush.
 func (n *Node) pokeOutsideSessionsAsync() <-chan struct{} {
 	if n.events != nil {
-		n.events.poke(true)
+		n.events.Poke(true)
 	}
 	if n.peer == nil || n.botmuxPending() {
 		done := make(chan struct{})

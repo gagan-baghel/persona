@@ -350,7 +350,9 @@ type Store struct {
 	// commStyle caches chat and person IDs that hold a non-empty communication_style (communication_style.go): leaf locks.
 	commStyle commStyleIndex
 	// indexMu serializes atomic updates to INDEX.md (catalog_index.go): leaf lock.
-	indexMu sync.Mutex
+	indexMu        sync.Mutex
+	indexRequested atomic.Uint64
+	indexWritten   uint64 // requests covered by the last successful render, under indexMu
 }
 
 func NewStore(dir string) (*Store, error) {

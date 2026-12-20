@@ -77,6 +77,28 @@ func IdleAfter(hours *int) time.Duration {
 	return time.Duration(h) * time.Hour
 }
 
+// Guarded archive limits and audit vocabulary shared by the manager's idle-archive HTTP layer.
+const (
+	MinArchiveMinutes     = 1
+	MaxArchiveMinutes     = 365 * 24 * 60
+	MaxArchiveReasonRunes = 200
+
+	CodeCloseOffline = "close_offline"
+
+	OutcomeArchivedNotRunning = "archived_not_running"
+	OutcomeArchivedOnly       = "archived_only"
+	OutcomeAlreadyArchived    = "already_archived"
+)
+
+// TerminalGraceMinutes resolves the optional terminal-reclaim quiet window. Unset or invalid
+// values keep the historical 30-minute default; the valid range is one minute through one day.
+func TerminalGraceMinutes(stored *int) int {
+	if stored != nil && *stored >= 1 && *stored <= 1440 {
+		return *stored
+	}
+	return 30
+}
+
 // DoneAfter resolves done_close_minutes. An unset or invalid stored value keeps the default.
 func DoneAfter(minutes *int) time.Duration {
 	m := DefaultDoneCloseMinutes

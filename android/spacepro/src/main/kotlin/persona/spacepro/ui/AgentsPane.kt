@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -219,34 +220,11 @@ fun AgentsPane(
                                 else -> R.string.spacepro_no_sessions_yet
                             }
                             SessionMark(R.drawable.ic_lucide_messages_square)
-                            if (disconnected && livePresentation != null && livePresentation.isCompatibilityBlocked) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    StatusDot(
-                                        color = livePresentation.tone.dotColor(palette, PicoTheme.colorScheme),
-                                        size = 9.dp,
-                                    )
-                                    Text(
-                                        text = stringResource(message),
-                                        style = spatialSubtitleStyle(),
-                                        color = palette.cautionText,
-                                    )
-                                }
-                                livePresentation.guidanceRes?.let { guidanceRes ->
-                                    Box(
-                                        modifier = Modifier
-                                            .readingSurface(fill = palette.cautionContainer, radius = SpatialTokens.ControlRadius)
-                                            .padding(horizontal = 18.dp, vertical = 12.dp),
-                                    ) {
-                                        Text(
-                                            text = stringResource(guidanceRes),
-                                            style = spatialBodyStyle(),
-                                            color = PicoTheme.colorScheme.labelPrimary,
-                                        )
-                                    }
-                                }
+                            if (disconnected && livePresentation != null && livePresentation.showsRecoveryBanner) {
+                                SpatialConnectionWarningBanner(
+                                    presentation = livePresentation,
+                                    modifier = Modifier.widthIn(max = 640.dp),
+                                )
                             } else {
                                 Text(
                                     text = stringResource(message),
@@ -319,7 +297,7 @@ fun AgentsPane(
                 }
             }
         } else {
-            if (livePresentation?.isCompatibilityBlocked == true) {
+            if (livePresentation?.showsRecoveryBanner == true) {
                 SpatialConnectionWarningBanner(
                     presentation = livePresentation,
                 )

@@ -7,11 +7,15 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 // TokenTTL and cap bounds for single-use pending attestation tokens.
 const (
-	DefaultOriginStartTTL  = 30 * time.Second
+	// DefaultOriginStartTTL is the node start budget: an origin token stays valid
+	// through a cold start, the agy cold-start gate and the in-flight call.
+	DefaultOriginStartTTL  = nodeproto.SessionStartSeconds * time.Second
 	DefaultOriginQueuedTTL = 20 * time.Minute
 	MaxPendingStarts       = 256
 	MaxOriginEpochs        = 4096

@@ -134,7 +134,7 @@ describe("scrubSpan", () => {
   });
 });
 
-describe("replay on error", () => {
+describe("session replay", () => {
   it("keeps the DOM's URLs as templates and no host, and the page's address as its type", () => {
     const snapshot = { type: 2, data: { node: { type: 0, childNodes: [{ type: 2, tagName: "div", attributes: { class: "row", style: "background-image: url(https://hub.example.com/api/v1/avatars/alice?v=3)" }, childNodes: [{ type: 3, textContent: "****" }] }] } } };
     scrubRecordingEvent(snapshot, s);

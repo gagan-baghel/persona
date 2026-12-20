@@ -167,3 +167,42 @@ func TestTerminalCooldownBookEmptyKeyInert(t *testing.T) {
 		t.Fatal("empty key must not cool down")
 	}
 }
+
+func TestTerminalCooldownSnapshots(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	c := &Component{}
+	c.terminalCooldown.Now = func() time.Time { return now }
+	c.terminalCooldown.Cooldown = 10 * time.Minute
+	if got := c.TerminalCooldownSnapshots(now); len(got) != 1 || !got[0].State().IsClosed() {
+		t.Fatalf("idle snapshots=%+v", got)
+	}
+	c.terminalCooldown.Trip(terminalCooldownKey{Provider: "p1", Model: "m1"})
+	if got := c.TerminalCooldownSnapshots(now.Add(time.Minute)); len(got) != 1 || got[0].Scope() != "p1:m1" || got[0].State().String() != "open" {
+		t.Fatalf("open snapshots=%+v", got)
+	}
+	if got := c.TerminalCooldownSnapshots(now.Add(11 * time.Minute)); len(got) != 1 || got[0].State().String() != "half_open" {
+		t.Fatalf("due snapshots=%+v", got)
+	}
+	if got := ((*Component)(nil)).TerminalCooldownSnapshots(now); got != nil {
+		t.Fatalf("nil component snapshots=%+v, want nil", got)
+	}
+}
+
+func TestLauncherHealthSnapshotNonBlockingWhileLocked(t *testing.T) {
+	c := New(nil)
+	if _, ok := c.LauncherHealthSnapshotNonBlocking(); ok {
+		t.Fatal("expected unloaded cache to report ok=false")
+	}
+	c.health.Mu.Lock()
+	c.health.Loaded = true
+	c.health.Recs = map[string]*LauncherHealth{
+		"m1|claude": {Machine: "m1", Launcher: "claude", Channel: "claude", State: HealthBlocked, Kind: ErrKindAuth, CheckedAt: time.Now().UTC()},
+	}
+	c.health.publishCachedRecsLocked()
+	// Hold c.health.Mu across the non-blocking read to prove zero lock acquisition (#18578).
+	recs, ok := c.LauncherHealthSnapshotNonBlocking()
+	c.health.Mu.Unlock()
+	if !ok || len(recs) != 1 || recs[0].Machine != "m1" || recs[0].State != HealthBlocked {
+		t.Fatalf("non-blocking snapshot=%+v ok=%t", recs, ok)
+	}
+}

@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
+	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -117,11 +118,12 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 	if err != nil {
 		return nil, err
 	}
-	if ownerStarts(ctx) && (p.State == planStarted || p.State == planDismissed && p.Resolution == planResolutionCovered) {
+	resume := ownerStarts(ctx) && automatic == nil && len(opts.permissions) > 0 && hasDeferredPermissions(p)
+	if !resume && ownerStarts(ctx) && (p.State == planStarted || p.State == planDismissed && p.Resolution == planResolutionCovered) {
 		return p, nil
 	}
 	from := p.State
-	if from != planOpen && (automatic == nil || automatic.replacement == nil || !failedAutomaticRelease(p)) {
+	if !resume && from != planOpen && (automatic == nil || automatic.replacement == nil || !failedAutomaticRelease(p)) {
 		return nil, errPlanNotOpen
 	}
 	// Decide from the original assignment, before edits or overlap overrides.
@@ -132,6 +134,10 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		return nil, err
 	}
 	var retryVersion *time.Time
+	if resume {
+		version := p.UpdatedAt
+		retryVersion = &version
+	}
 	admitted := false
 	if automatic != nil && automatic.replacement != nil {
 		release := automatic.replacement
@@ -162,15 +168,18 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		}
 	}
 	supervisors := make([]string, len(p.Tasks))
-	for i := range min(len(edits), len(p.Tasks)) {
-		edit := edits[i]
-		task := &p.Tasks[i]
-		before := *task
-		if err := applyPlanEdit(task, edit); err != nil {
-			return nil, planInvalid{err}
+	if opts.permissions != nil {
+		if !ownerStarts(ctx) || automatic != nil {
+			return nil, planInvalid{i18n.Err("assistant-tasks.review_permissions")}
 		}
-		if before.OwnerStep == ownerStepIrreversible && irreversibleScopeChanged(before, *task, edit) {
-			return nil, planInvalid{i18n.Err("assistant-tasks.irreversible_plan_scope_changed")}
+		if err := s.confirmPlanPermissions(ctx, p, edits, &opts); err != nil {
+			return nil, err
+		}
+	} else {
+		for i := range min(len(edits), len(p.Tasks)) {
+			if err := applyTaskEdit(&p.Tasks[i], edits[i]); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if settled, settledPlan, ovErr := s.resolvePlanStartOverlaps(ctx, p, from, retryVersion, opts); ovErr != nil {
@@ -181,7 +190,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 	}
 	rewriteSkippedIntraPlanDeps(p.Tasks)
 	for i := range p.Tasks {
-		if p.Tasks[i].Skipped {
+		if opts.excluded[i] || p.Tasks[i].Skipped {
 			continue
 		}
 		task := &p.Tasks[i]
@@ -325,7 +334,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		}
 	}
 	// Waiting cards may have changed, or gained a conflicting association, since planning.
-	if repoConflicts, _, repoErr := s.checkPlanRepositoryDuplicatesAll(ctx, p.Tasks, nil, s.modelLedOrchestration(ctx)); repoErr != nil {
+	if repoConflicts, _, repoErr := s.checkPlanRepositoryDuplicatesAll(ctx, p.Tasks, opts.excluded, s.modelLedOrchestration(ctx)); repoErr != nil {
 		return nil, planInvalid{repoErr}
 	} else if len(repoConflicts) > 0 {
 		return nil, planInvalid{&planOverlapConflictsError{
@@ -335,7 +344,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 	}
 	// Recheck every explicit target before the plan changes state or any to-do/session is created.
 	for i := range p.Tasks {
-		if p.Tasks[i].Skipped {
+		if opts.excluded[i] || p.Tasks[i].Skipped {
 			continue
 		}
 		if err := s.enforcePlacementMachineVerdict(ctx, &p.Tasks[i], p.Tasks[i].Machine, true); err != nil {
@@ -343,7 +352,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		}
 	}
 	for i := range p.Tasks {
-		if p.Tasks[i].Skipped {
+		if opts.excluded[i] || p.Tasks[i].Skipped {
 			continue
 		}
 		p.Tasks[i].OwnerStarted = ownerStarts(ctx)
@@ -401,7 +410,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 	planQueuedKeys := map[string]bool{}
 	pendingPlacementBatchSize := 0
 	for i := range p.Tasks {
-		if !p.Tasks[i].Skipped && p.Tasks[i].Machine == "" && p.Tasks[i].RequestGate == "" {
+		if !opts.excluded[i] && !p.Tasks[i].Skipped && p.Tasks[i].Machine == "" && p.Tasks[i].RequestGate == "" {
 			pendingPlacementBatchSize++
 		}
 	}
@@ -409,7 +418,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 	var createdTodos []Todo
 	for i := range p.Tasks {
 		t := &p.Tasks[i]
-		if t.Skipped {
+		if opts.excluded[i] || t.Skipped {
 			continue
 		}
 		s.refreshSoftInbox(ctx, t)
@@ -521,7 +530,11 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		// A plan that asked for a collaboration-role pipeline creates its durable document as part of the same start.
 		// A newly launched Stage 0 uses that stage's prompt, runtime and model as the Agent's first message; a reused,
 		// already linked to-do gets the prompt through the production dispatch path.
-		if spec, enabled := rolepipeline.StartRequest(t.RolePipeline, s.collaborationRoles(ctx), dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability)); enabled && s.rolePipelineOn(ctx) {
+		readonly, reviewedStage := opts.pipelineReadonly[i]
+		if !reviewedStage {
+			readonly = dispatchcap.ReadonlyIntent(t.Readonly, t.Permission, t.Capability)
+		}
+		if spec, enabled := rolepipeline.StartRequest(t.RolePipeline, s.collaborationRoles(ctx), readonly); enabled && s.rolePipelineOn(ctx) {
 			var saved *assistantwire.RolePipeline
 			if t.ReuseTodo == "" || len(spec.Stages) > 0 && spec.Stages[0].PersonalAgent != nil {
 				saved, err = s.createRolePipelineDocument(ctx, todo, spec, time.Now())
@@ -614,13 +627,16 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			s.logf("task %s: feed: %v", todo.ID, err)
 		}
 	}
-	if saved, err := s.movePlan(ctx, p, planStarted); err != nil || !saved { // keep the todo ids
+	if saved, err := s.saveAdmittedTasks(ctx, p, opts); err != nil || !saved { // keep the todo ids
 		if err == nil {
 			err = errPlanNotOpen
 		}
 		s.logf("plan %s: %v", p.ID, err)
-		if slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.RequestGate != "" || task.HandoffID != "" }) {
+		if len(opts.excluded) > 0 || slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.RequestGate != "" || task.HandoffID != "" }) {
 			for i := range p.Tasks {
+				if opts.excluded[i] || p.Tasks[i].Skipped {
+					continue
+				}
 				task := &p.Tasks[i]
 				if task.Error == "" {
 					s.rejectPlannedHandoff(ctx, task, err)
@@ -633,10 +649,10 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		s.signalPlannedWriteConflicts(ctx, p)
 	}
 	s.broadcastEvent(ctx, assistantwire.TaskPlanEvent[*TaskPlan]{Type: assistantwire.TaskPlanChanged, Plan: s.planWithSpace(ctx, p)})
-	s.issuePlanShareGrants(ctx, p, ownerStarts(ctx) && automatic == nil)
+	s.issuePlanShareGrants(ctx, p, ownerStarts(ctx) && automatic == nil, opts.excluded)
 	for i := range p.Tasks {
 		task := p.Tasks[i]
-		if task.Skipped || task.TodoID == "" || task.Error != "" || task.Queue != nil || task.Workspace == nil ||
+		if opts.excluded[i] || task.Skipped || task.TodoID == "" || task.Error != "" || task.Queue != nil || task.Workspace == nil ||
 			task.Workspace.Mode != workspaceExisting || (task.WorkspaceInferred && !task.Workspace.Queue) || task.WorkspaceResolved == nil {
 			continue
 		}
@@ -648,7 +664,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 	}
 	var queuedRecheck []workspaceTarget
 	for i := range p.Tasks {
-		if task := p.Tasks[i]; !task.Skipped && task.TodoID != "" && task.Error == "" {
+		if task := p.Tasks[i]; !opts.excluded[i] && !task.Skipped && task.TodoID != "" && task.Error == "" {
 			held := task.ReuseTodo
 			if held == "" && task.InboxItem != "" {
 				held = task.TodoID
@@ -2307,12 +2323,18 @@ func (s *Service) retryTaskStart(ctx context.Context, todoID string, with retryW
 	if s.todoStages(ctx)[todoID].Readonly && (p.Tasks[i].Continues != todoID || p.Tasks[i].Readonly) { // a started writable continuation passed the owner's gate
 		p.Tasks[i].Readonly, p.Tasks[i].Capability = true, "readonly"
 	}
+	if p.Tasks[i].PermissionConfirmation != nil {
+		p.Tasks[i].preservePermission = true
+	}
 	p.Tasks[i].normalizeReadonlyPermission(readonlyModeOf(s.settings(ctx)))
 	t := p.Tasks[i]
 	if t.RequestGate != "" || s.planRequestGate(t) != "" {
 		return nil, false, retryRefused{i18n.Err("assistant-tasks.request_new_plan")}
 	}
 	t.Permission = strings.TrimSpace(t.Permission)
+	if t.PermissionConfirmation != nil && t.Machine == "" {
+		return nil, false, permconfirm.ErrExecutionPermissionChanged
+	}
 	if t.Machine == "" {
 		if with.answer != "" {
 			return nil, false, errAnswerNotWaiting
@@ -2385,6 +2407,9 @@ func (s *Service) retryTaskStart(ctx context.Context, todoID string, with retryW
 	previousAttempt := t.startAttempt
 	expired := with.answer == "" && previousAttempt.Expired(now)
 	if err := s.retryOn(ctx, &t, m, with); err != nil {
+		return nil, false, err
+	}
+	if err := s.checkRetryPermissions(ctx, t); err != nil {
 		return nil, false, err
 	}
 	moved := t.Launcher != launcher && t.Launcher != from // on another launcher than the one that failed

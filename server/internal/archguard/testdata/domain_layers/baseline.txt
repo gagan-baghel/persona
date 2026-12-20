@@ -140,8 +140,8 @@ internal/feishubot app-exported-record BotMenu #12964
 internal/herdr app-exported-record 20
 internal/herdrcore app-exported-record 7
 internal/host app-exported-record 12
-internal/hub app-exported-record 26
-internal/hub app-named-primitive 8
+internal/hub app-exported-record 25
+internal/hub app-named-primitive 7
 internal/hubclient app-exported-record 1
 internal/hubedge app-exported-record 3
 internal/i18n app-exported-record 1

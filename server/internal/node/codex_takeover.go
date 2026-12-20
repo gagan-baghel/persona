@@ -746,8 +746,8 @@ func (n *Node) leafAgentPane(id string) (string, bool) {
 	return a.PaneID, ok
 }
 
-func (n *Node) leafPutState(id, pane string) {
-	n.state.put(id, sessionState{Pane: pane})
+func (n *Node) leafPutState(id string, st codextakeover.SessionState) {
+	n.state.put(id, sessionState{Launcher: st.Launcher, Cwd: st.Cwd, Pane: st.Pane})
 }
 
 func (n *Node) leafSessionFor(id string) *proto.Session {

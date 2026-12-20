@@ -368,10 +368,11 @@ A view that fetches once per id cannot recover when the store puts the same id b
   repo_root` is the main checkout. Read as written, one repository was two projects of the same name (91 sessions under
   one and 56 under the other on a real hub), and a main checkout whose host named its project was a linked worktree of
   itself.
-- Resolve the directory first and then walk up to `.git`, as git does (`physicalGitPlace` in `node/gitplace.go`):
-  walking up the path as written puts a link into a repository (`~/.config/nvim` → `~/dotfiles/nvim`) in no project,
-  and a link that leads out of one in the wrong project. Resolve what a host names too: only one side resolved is the
-  same split again. Leave `cwd` as recorded: it is what the session's own record says.
+- Resolve the directory first and then walk up to `.git`, as git does (`physicalGitPlace` in
+  `node/workspace/gitops/gitplace.go`): walking up the path as written puts a link into a repository (`~/.config/nvim` →
+  `~/dotfiles/nvim`) in no project, and a link that leads out of one in the wrong project. Resolve what a host names
+  too: only one side resolved is the same split again. Leave `cwd` as recorded: it is what the session's own record
+  says.
 - A test that makes a repository under `t.TempDir()` and compares paths needs the physical temporary directory
   (`physicalTempDir`): macOS's is behind a link, so the test passes on Linux and fails on a Mac.
 

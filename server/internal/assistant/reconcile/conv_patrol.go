@@ -74,39 +74,75 @@ type ConversationPatrolSource interface {
 	Logf(format string, args ...any)
 }
 
+// PatrolManagerQueueStats summarizes one conversation's durable manager queue for patrol safety checks.
+type PatrolManagerQueueStats struct {
+	count           int
+	oldest          time.Time
+	hasInDoubt      bool
+	hasUnsafe       bool
+	supervisionOnly bool
+}
+
+func NewPatrolManagerQueueStats(count int, oldest time.Time, hasInDoubt, hasUnsafe, supervisionOnly bool) PatrolManagerQueueStats {
+	return PatrolManagerQueueStats{
+		count:           max(0, count),
+		oldest:          oldest,
+		hasInDoubt:      hasInDoubt,
+		hasUnsafe:       hasUnsafe,
+		supervisionOnly: count > 0 && supervisionOnly,
+	}
+}
+
+func (s PatrolManagerQueueStats) Count() int            { return s.count }
+func (s PatrolManagerQueueStats) Oldest() time.Time     { return s.oldest }
+func (s PatrolManagerQueueStats) HasInDoubt() bool      { return s.hasInDoubt }
+func (s PatrolManagerQueueStats) HasUnsafe() bool       { return s.hasUnsafe }
+func (s PatrolManagerQueueStats) SupervisionOnly() bool { return s.supervisionOnly }
+
 type ConversationPatrolSnapshot struct {
 	machine, conv                                                                     string
 	row                                                                               proto.Session
 	oldestManagerQueued, runtimeQueuedSince                                           time.Time
 	managerQueued                                                                     int
 	managerQueueKnown, hasPendingInteract, draining, logicalSwitchPending, userPaused bool
-	hasInDoubt, hasUnsafeQueueItem, isInboxOrGuest, missingResume                     bool
+	hasInDoubt, hasUnsafeQueueItem, managerSupervisionOnly                            bool
+	isInboxOrGuest, missingResume                                                     bool
 }
 
 func NewConversationPatrolSnapshot(
-	machine, conv string, row proto.Session, pendingInteract bool, managerQueued int, managerQueueKnown bool, oldestManager, runtimeSince time.Time,
-	draining, logicalSwitchPending, userPaused, hasInDoubt, hasUnsafeQueue, isInboxOrGuest, missingResume bool,
+	machine, conv string, row proto.Session, pendingInteract bool, mgr PatrolManagerQueueStats, managerQueueKnown bool, runtimeSince time.Time,
+	draining, logicalSwitchPending, userPaused, isInboxOrGuest, missingResume bool,
 ) ConversationPatrolSnapshot {
 	return ConversationPatrolSnapshot{
 		machine: machine, conv: conv, row: row, hasPendingInteract: pendingInteract,
-		managerQueued: max(0, managerQueued), managerQueueKnown: managerQueueKnown,
-		oldestManagerQueued: oldestManager, runtimeQueuedSince: runtimeSince,
+		managerQueued: max(0, mgr.count), managerQueueKnown: managerQueueKnown,
+		oldestManagerQueued: mgr.oldest, runtimeQueuedSince: runtimeSince,
 		draining: draining, logicalSwitchPending: logicalSwitchPending, userPaused: userPaused,
-		hasInDoubt: hasInDoubt, hasUnsafeQueueItem: hasUnsafeQueue, isInboxOrGuest: isInboxOrGuest, missingResume: missingResume,
+		hasInDoubt: mgr.hasInDoubt, hasUnsafeQueueItem: mgr.hasUnsafe,
+		managerSupervisionOnly: mgr.count > 0 && mgr.supervisionOnly,
+		isInboxOrGuest:         isInboxOrGuest, missingResume: missingResume,
 	}
 }
 
-func InspectPatrolManagerQueue[M any](queue []M, metaOf func(M) WakeMeta, queuedAtOf func(M) time.Time) (int, time.Time, bool, bool) {
+func InspectPatrolManagerQueue[M any](queue []M, metaOf func(M) WakeMeta, queuedAtOf func(M) time.Time) PatrolManagerQueueStats {
 	var oldest time.Time
-	hasInDoubt, hasUnsafe := false, false
+	hasInDoubt, hasUnsafe, supervisionOnly := false, false, len(queue) > 0
 	for _, item := range queue {
 		if at := queuedAtOf(item); !at.IsZero() && (oldest.IsZero() || at.Before(oldest)) {
 			oldest = at
 		}
 		meta := metaOf(item)
-		hasInDoubt, hasUnsafe = hasInDoubt || meta.InDoubt(), hasUnsafe || !IsSafeAutoRecoverWake(meta)
+		hasInDoubt = hasInDoubt || meta.InDoubt()
+		hasUnsafe = hasUnsafe || !IsSafeAutoRecoverWake(meta)
+		supervisionOnly = supervisionOnly && meta.tool == "supervise"
 	}
-	return len(queue), oldest, hasInDoubt, hasUnsafe
+	return PatrolManagerQueueStats{
+		count:           len(queue),
+		oldest:          oldest,
+		hasInDoubt:      hasInDoubt,
+		hasUnsafe:       hasUnsafe,
+		supervisionOnly: supervisionOnly,
+	}
 }
 
 type RecoverySafety struct {
@@ -121,33 +157,54 @@ func isOfflineOrPlaceholder(row proto.Session) bool {
 	return row.LogicalPlaceholder || row.Status == proto.StatusOffline || row.State == proto.StateOffline
 }
 
-// IsPureWakeRuntimeText fails closed unless text is a verified pure supervision digest, pure wake,
-// or non-owner/non-card quiet task notice (never user prompts, owner-quoted/subscribed relays,
-// routed internal cards, or scheduled routines).
-func IsPureWakeRuntimeText(text string) bool {
+// classifyPureWakeRuntimeText fails closed unless text is a verified pure supervision digest,
+// pure wake, or non-owner/non-card quiet task notice (never user prompts, owner-quoted/subscribed
+// relays, routed internal cards, or scheduled routines), and reports whether it is a supervision item.
+func classifyPureWakeRuntimeText(text string) (pure, supervision bool) {
 	trimmed := strings.TrimSpace(text)
 	if trimmed == "" || prompts.UserAuthoredContext(trimmed) || strings.Contains(trimmed, "interaction_id=") {
-		return false
+		return false, false
 	}
-	if src := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: trimmed}); src != nil {
+	src := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: trimmed})
+	if src != nil {
 		if src.OwnerQuoted || src.OwnerSubscribed || src.Kind == proto.SourcePatrol {
-			return false
+			return false, false
 		}
 		if src.Kind != "" && src.Kind != proto.SourceSupervision && src.Kind != proto.SourceNotice && src.Kind != proto.SourceFollowup {
-			return false
+			return false, false
 		}
 	}
 	in := prompts.ParseInjected(trimmed)
 	if in == nil || prompts.IsRoutedCardInjected(in) {
-		return false
+		return false, false
 	}
+	isSupervision := src != nil && src.Kind == proto.SourceSupervision
 	switch in.Kind {
 	case proto.InjectedSystem:
-		return in.State == "supervise"
+		return in.State == "supervise", in.State == "supervise"
 	case proto.InjectedFollowup:
-		return in.State == "wake"
+		return in.State == "wake", in.State == "wake" && isSupervision
 	case proto.InjectedTaskNotice:
-		return in.State == "done" || in.State == "interrupted" || in.State == "failed"
+		pure = in.State == "done" || in.State == "interrupted" || in.State == "failed"
+		return pure, pure && isSupervision
+	default:
+		return false, false
+	}
+}
+
+// IsPureWakeRuntimeText fails closed unless text is a verified pure supervision digest, pure wake,
+// or non-owner/non-card quiet task notice (never user prompts, owner-quoted/subscribed relays,
+// routed internal cards, or scheduled routines).
+func IsPureWakeRuntimeText(text string) bool {
+	pure, _ := classifyPureWakeRuntimeText(text)
+	return pure
+}
+
+func isTransientSafetyReason(reason string) bool {
+	switch reason {
+	case "", "conversation_active", "conversation_recovering", "pending_interaction",
+		"user_paused", "session_offline_or_placeholder", "relay_state_unknown", "supervision_hold":
+		return true
 	default:
 		return false
 	}
@@ -155,14 +212,20 @@ func IsPureWakeRuntimeText(text string) bool {
 
 // ClassifyRecoverySafety enforces the Fail-Closed gate for enforce-mode automatic recovery.
 func ClassifyRecoverySafety(snap ConversationPatrolSnapshot) RecoverySafety {
+	return ClassifyRecoverySafetyAt(snap, time.Now().UTC())
+}
+
+// ClassifyRecoverySafetyAt enforces the Fail-Closed gate for enforce-mode automatic recovery at now.
+func ClassifyRecoverySafetyAt(snap ConversationPatrolSnapshot, now time.Time) RecoverySafety {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	row := snap.row
 	switch {
 	case snap.missingResume:
 		return RecoverySafety{reason: ReasonMissingResumeKeyReviewRequired}
 	case isOfflineOrPlaceholder(row):
 		return RecoverySafety{reason: "session_offline_or_placeholder"}
-	case snap.isInboxOrGuest:
-		return RecoverySafety{reason: "inbox_or_guest_conversation"}
 	case row.Status == proto.StatusBlocked || row.State == proto.StateNeedsYou || row.PendingInteractions > 0 || snap.hasPendingInteract:
 		return RecoverySafety{reason: "pending_interaction"}
 	case snap.userPaused:
@@ -171,16 +234,26 @@ func ClassifyRecoverySafety(snap ConversationPatrolSnapshot) RecoverySafety {
 		return RecoverySafety{reason: "conversation_active"}
 	case row.PendingSwitchValue() != nil || snap.logicalSwitchPending || snap.draining || logicalrow.HasPendingInput(&row):
 		return RecoverySafety{reason: "conversation_recovering"}
+	case !snap.managerQueueKnown:
+		return RecoverySafety{reason: "relay_state_unknown"}
+	case snap.isInboxOrGuest:
+		return RecoverySafety{reason: "inbox_or_guest_conversation"}
 	case snap.hasInDoubt || (row.Hierarchy != nil && len(row.Hierarchy.QueuedUnconfirmed) > 0):
 		return RecoverySafety{reason: "in_doubt_delivery"}
 	case snap.hasUnsafeQueueItem:
 		return RecoverySafety{reason: "unsafe_queue_item"}
 	}
 	runtimeQueued := max(0, len(row.Queued)-int(row.QueuedRelayed))
+	hasSupervision := false
 	for i := 0; i < runtimeQueued && i < len(row.Queued); i++ {
-		if !IsPureWakeRuntimeText(row.Queued[i]) {
+		pure, supervision := classifyPureWakeRuntimeText(row.Queued[i])
+		if !pure {
 			return RecoverySafety{reason: "unsafe_runtime_queue_stuck"}
 		}
+		hasSupervision = hasSupervision || supervision
+	}
+	if (hasSupervision || (runtimeQueued == 0 && snap.managerSupervisionOnly)) && supervisequeue.HoldForSessionAt(&row, true, false, now) {
+		return RecoverySafety{reason: "supervision_hold"}
 	}
 	return RecoverySafety{safe: true}
 }
@@ -400,12 +473,13 @@ func (p *ConversationPatrol) enforceOne(ctx context.Context, snap ConversationPa
 		report.blocked++
 		return
 	}
-	if safety := ClassifyRecoverySafety(snap); !safety.Safe() {
+	if safety := ClassifyRecoverySafetyAt(snap, now); !safety.Safe() {
 		// Only isolate unsafe runtime queues into p.blocked; never block manager-only queues where drainRelays owns delivery/reconciliation.
 		if stuckRT {
-			if r := safety.Reason(); r != "" && r != "conversation_active" && r != "conversation_recovering" &&
-				r != "pending_interaction" && r != "user_paused" && r != "session_offline_or_placeholder" {
+			if r := safety.Reason(); !isTransientSafetyReason(r) {
 				setBlocked(r)
+			} else if r != "" {
+				p.logLimited(conv+"|rt_hold", now, "conversation reconcile [enforce] %s hold stuck_runtime_queue recovery: %s", conv, r)
 			}
 		} else {
 			p.logLimited(conv+"|mgr_unsafe", now, "conversation reconcile [enforce] %s skip stuck_manager_queue recovery: %s", conv, safety.Reason())

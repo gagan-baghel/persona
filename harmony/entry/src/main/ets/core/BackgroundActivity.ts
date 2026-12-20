@@ -4,7 +4,27 @@ import type { JsonObject, JsonValue, TranscriptItem } from './Domain';
 import { legacyContextTag, legacyProduct } from './WireCompatibility.ts';
 import { sanitizeMarkdownForSpeech } from './ReplySpeechText.ts';
 import { isNoopReviewReceipt, parseInternalCardReviewItem } from './InternalCardReview.ts';
+import { projectUnifiedBackgroundGroups, summarizeUnifiedBackground } from './UnifiedBackgroundFold.ts';
+import type { ActivePendingSignals, UnifiedBackgroundGroup, UnifiedBackgroundSummaryView } from './UnifiedBackgroundFold.ts';
 export * from './InternalCardReview.ts';
+export { summarizeUnifiedBackground, summarizeServerBackgroundFold, unifiedCategoryLabelKey, isServerBackgroundFold, BackgroundExpansionGeneration, selectStandaloneServerFolds } from './UnifiedBackgroundFold.ts';
+export type { UnifiedBackgroundGroup, UnifiedBackgroundSummaryView, UnifiedCategoryView } from './UnifiedBackgroundFold.ts';
+
+/**
+ * Phase 4C unified heterogeneous projection over the same transcript the audit sheet reads.
+ * Segments on real user boundaries and coalesces every non-user background round into one group per
+ * interval, applying the fail-visible rules (active cards / terminal errors / owner / live tail).
+ */
+export function unifiedBackgroundGroups(
+  items: readonly TranscriptItem[], running: boolean, active?: ActivePendingSignals
+): UnifiedBackgroundGroup[] {
+  return projectUnifiedBackgroundGroups(items, { running, active });
+}
+
+/** Compact total + category-breakdown view model for the single summary fold row. */
+export function unifiedBackgroundSummary(groups: readonly UnifiedBackgroundGroup[]): UnifiedBackgroundSummaryView {
+  return summarizeUnifiedBackground(groups);
+}
 
 export interface AuditTime {
   readonly at: number;

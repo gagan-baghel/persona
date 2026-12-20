@@ -22,9 +22,9 @@ var errHubNotRunning = httpauth.ErrHubNotRunning
 
 func adminHelpAsked(args []string) bool { return httpauth.AdminCommandHelpAsked(args) }
 
-// adminCLIDeps builds the package CLI seams against the root config loader. The loader keeps the original semantics:
-// the default listen is :18660, a missing/unreadable hub.json is returned as the error the setup-code/reset-password
-// commands wrap in their localized cliError, while access ignores it and keeps the default.
+// adminCLIDeps builds the package CLI seams against the root config loader. The default listen is :18660; a
+// missing/unreadable hub.json is returned for the commands to wrap in their localized cliError, and a decode error is
+// surfaced too so reset-password stays strict while setup-code keeps its best-effort read; access ignores both.
 func adminCLIDeps() httpauth.CLIDeps {
 	return httpauth.CLIDeps{
 		DataDir: dataDir,
@@ -34,12 +34,10 @@ func adminCLIDeps() httpauth.CLIDeps {
 			if err != nil {
 				return httpauth.CLIConfig{Listen: ":18660"}, err
 			}
-			_ = json.Unmarshal(b, cfg)
+			decodeErr := json.Unmarshal(b, cfg)
 			cfg.applyEnv()
-			return httpauth.CLIConfig{
-				Listen: cfg.Listen, Token: cfg.Token, DatabaseURL: cfg.DatabaseURL,
-				PublicTLSListen: cfg.Public.TLSListen,
-			}, nil
+			out := httpauth.CLIConfig{Listen: cfg.Listen, Token: cfg.Token, DatabaseURL: cfg.DatabaseURL, PublicTLSListen: cfg.Public.TLSListen}
+			return out, decodeErr
 		},
 	}
 }

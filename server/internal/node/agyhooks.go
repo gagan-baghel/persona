@@ -395,7 +395,7 @@ func (n *Node) agyHookKind(req sockRequest) map[string]any {
 		n.agyReports[req.Pane] = next
 		n.mu.Unlock()
 		if sig, ok := n.watcherSignal(host.ParsePane(req.Pane).Kind); ok {
-			sig.poke(false)
+			sig.Poke(false)
 		}
 		return map[string]any{"ok": true}
 	}
@@ -427,7 +427,7 @@ func (n *Node) agyHookKind(req sockRequest) map[string]any {
 	if prev.conversation != next.conversation || prev.event != next.event || prev.promptDigest != next.promptDigest ||
 		prev.invocationSteps != next.invocationSteps || prev.settled != next.settled || prev.toolReports != next.toolReports {
 		if sig, ok := n.watcherSignal(host.ParsePane(req.Pane).Kind); ok {
-			sig.poke(false)
+			sig.Poke(false)
 		}
 	}
 	return map[string]any{"ok": true}
