@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 var errLost = errors.New("the answer was lost")
@@ -403,60 +405,124 @@ func TestOwnersStartsUnderWay(t *testing.T) {
 		t.Errorf("an owner's answer under a visitor's session: %v", err)
 	}
 	check("node-picked", "full")
-	// The hub's start for an app: under way from its params until its end is reported, a resume's not at all.
-	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Params: map[string]any{"resume_session_id": "old"}})
-	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Plan: &assistantwire.AgentStartIntent{ResumeSessionID: "old"}})
+	// The hub's start for an app: under way from its params until the end of that start (its key) is reported, a
+	// resume's not at all.
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Start: "r", Params: map[string]any{"resume_session_id": "old"}})
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Start: "r", Plan: &assistantwire.AgentStartIntent{ResumeSessionID: "old"}})
 	if err := visitor("no-app-start"); err != nil {
 		t.Errorf("an answer while only an app's resume was asked for: %v", err)
 	}
-	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac"})
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Start: "app"})
 	if err := visitor("app-start"); err == nil || len(*h.stopped) != 3 {
 		t.Errorf("an answer while an app's start was under way: %v, stopped %v", err, *h.stopped)
 	}
-	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", SessionID: "old", OK: true}) // a resume's: not that one
-	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Result: &assistantwire.AgentStartResult{SessionID: "app-1"}})
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", SessionID: "old", OK: true, Start: "r"}) // a resume's: not that one
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Start: "app", Result: &assistantwire.AgentStartResult{SessionID: "app-1"}})
 	if err := visitor("app-1"); err == nil || !strings.Contains(err.Error(), "already known") || len(*h.stopped) != 3 {
 		t.Errorf("an answer under the id an app's start answered: %v, stopped %v", err, *h.stopped)
-	}
-	s.OwnerLinked(assistantwire.TodoLinkParams{MachineID: "mac", SessionID: "app-todo", Started: true})
-	if err := visitor("app-todo"); err == nil || !strings.Contains(err.Error(), "already known") {
-		t.Errorf("an answer under the id of an app's start for a to-do: %v", err)
 	}
 	if err := visitor("after-the-app"); err != nil {
 		t.Errorf("an answer once no app's start is under way: %v", err)
 	}
+	// Each start ends alone, and once: Claude's desktop app's start for a to-do reports its session (started), and its
+	// to-do's link names it again, while another start on that computer is still under way.
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Start: "desk", Params: map[string]any{"todo_id": "todo-1"}})
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Start: "codex"})
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Start: "desk", Started: &assistantwire.StartedSession{SessionID: "desk-1"}})
+	s.OwnerLinked(assistantwire.TodoLinkParams{TodoID: "todo-1", MachineID: "mac", SessionID: "desk-1", Started: true, Start: "desk"})
+	if err := visitor("under-the-codex"); err == nil || len(*h.stopped) != 4 {
+		t.Errorf("an answer while another app's start was under way, once the first was reported twice: %v, stopped %v", err, *h.stopped)
+	}
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Start: "codex", Result: &assistantwire.AgentStartResult{SessionID: "codex-1"}})
+	for _, id := range []string{"desk-1", "codex-1"} {
+		if err := visitor(id); err == nil || !strings.Contains(err.Error(), "already known") || len(*h.stopped) != 4 {
+			t.Errorf("an answer under %s: %v, stopped %v", id, err, *h.stopped)
+		}
+	}
 	// A to-do's start ends without saying its id: under way until its to-do's link names it.
-	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Params: map[string]any{"todo_id": "todo-1"}})
-	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true})
-	if err := visitor("todo-start"); err == nil || len(*h.stopped) != 4 {
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Start: "todo", Params: map[string]any{"todo_id": "todo-2"}})
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Start: "todo"})
+	if err := visitor("todo-start"); err == nil || len(*h.stopped) != 5 {
 		t.Errorf("an answer while a to-do's start had ended without its id: %v, stopped %v", err, *h.stopped)
 	}
-	s.OwnerLinked(assistantwire.TodoLinkParams{MachineID: "mac", SessionID: "todo-start", Started: true})
+	s.OwnerLinked(assistantwire.TodoLinkParams{MachineID: "mac", SessionID: "todo-start", Started: true, Start: "todo"})
 	if err := visitor("after-the-todo"); err != nil {
 		t.Errorf("an answer once the to-do's start was linked: %v", err)
 	}
-	// A branch or side chat the hub makes once agents.forks lets it (starting): under way until its end names it.
-	fork := func(starting, forks bool) bool {
-		return s.OwnerForks(assistantwire.AgentForksParams{SessionRef: assistantwire.SessionRef{MachineID: "mac", SessionID: "owner-agent"},
-			Starting: starting}, forks)
+	// A report naming no start (an older hub's; a held start's link, reconciled late) ends the one start under way
+	// there that names none, only when there is no other and its session names no start yet; a start the hub named it
+	// never ends. Those it cannot end stay under way until ownerStartingFor.
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac"})
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Started: &assistantwire.StartedSession{SessionID: "old-hub-1"}})
+	if err := visitor("after-the-old-hub"); err != nil {
+		t.Errorf("an answer once an older hub's only start was reported: %v", err)
 	}
-	if !fork(false, true) || fork(true, false) {
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac"})
+	s.OwnerLinked(assistantwire.TodoLinkParams{MachineID: "mac", SessionID: "old-hub-1", Started: true}) // the first's link, again
+	if err := visitor("under-the-second"); err == nil || len(*h.stopped) != 6 {
+		t.Errorf("an answer while an older hub's second start was under way, once the first's link came: %v, stopped %v", err, *h.stopped)
+	}
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac"})
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Result: &assistantwire.AgentStartResult{SessionID: "old-hub-2"}})
+	s.starts.Owners = nil
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Start: "named"})
+	s.OwnerLinked(assistantwire.TodoLinkParams{MachineID: "mac", SessionID: "held-late", Started: true})
+	if err := visitor("under-the-named"); err == nil || len(*h.stopped) != 7 {
+		t.Errorf("an answer while a start the hub named was under way, once a link naming none came: %v, stopped %v", err, *h.stopped)
+	}
+	// One past ownerStartingFor is under way no more, and goes before a report picks the one it ends.
+	s.starts.Owners = map[int]ownerStart{1: {Machine: "mac", At: time.Now().Add(-ownerStartingFor - time.Minute), Hub: true}}
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac"})
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Result: &assistantwire.AgentStartResult{SessionID: "old-hub-3"}})
+	if err := visitor("after-the-stale"); err != nil || len(s.starts.Owners) != 0 {
+		t.Errorf("an answer once an older hub's start was reported beside a stale one: %v, under way %v", err, s.starts.Owners)
+	}
+	// A branch, side chat or cleared session the hub makes once agents.forks lets it (start): under way until its end
+	// names it.
+	fork := func(start assistantwire.StartKey, forks bool) bool {
+		return s.OwnerForks(assistantwire.AgentForksParams{SessionRef: assistantwire.SessionRef{MachineID: "mac", SessionID: "owner-agent"},
+			Start: start}, forks)
+	}
+	if !fork("", true) || fork("refused", false) {
 		t.Error("agents.forks was not answered as asked")
 	}
 	if err := visitor("no-fork"); err != nil {
 		t.Errorf("an answer while no fork was let start: %v", err)
 	}
-	fork(true, true)
-	if err := visitor("unknown-under-a-fork"); err == nil || len(*h.stopped) != 5 {
+	fork("fork", true)
+	if err := visitor("unknown-under-a-fork"); err == nil || len(*h.stopped) != 8 {
 		t.Errorf("an answer while a fork was under way: %v, stopped %v", err, *h.stopped)
 	}
-	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Result: &assistantwire.AgentStartResult{SessionID: "branch-1"}})
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Start: "fork", Result: &assistantwire.AgentStartResult{SessionID: "branch-1"}})
 	// The session a to-do's message went to (the thread a waiting Codex's first message began) is named too.
 	s.OwnerLinked(assistantwire.TodoLinkParams{MachineID: "mac", SessionID: "codex-thread"})
 	for _, id := range []string{"branch-1", "codex-thread"} {
-		if err := visitor(id); err == nil || !strings.Contains(err.Error(), "already known") || len(*h.stopped) != 5 {
+		if err := visitor(id); err == nil || !strings.Contains(err.Error(), "already known") || len(*h.stopped) != 8 {
 			t.Errorf("an answer under %s: %v, stopped %v", id, err, *h.stopped)
 		}
+	}
+	if err := visitor("after-the-fork"); err != nil {
+		t.Errorf("an answer once the fork was reported: %v", err)
+	}
+	// A conversation's next segment (assistant.segment.prepare, a call KeepStart does not read) is a start under way
+	// until it answers, under the id it answers; another call is none.
+	s.Starting("mac", "session.send")(nil, nil)
+	if err := visitor("no-segment"); err != nil {
+		t.Errorf("an answer while no segment was under way: %v", err)
+	}
+	ended := s.Starting("mac", "assistant.segment.prepare")
+	if err := visitor("unknown-under-a-segment"); err == nil || len(*h.stopped) != 9 {
+		t.Errorf("an answer while a segment was under way: %v, stopped %v", err, *h.stopped)
+	}
+	res, err := json.RawMessage(`{"session_id":"segment-2"}`), error(nil)
+	if ended(&res, &err); err != nil || string(res) != `{"session_id":"segment-2"}` {
+		t.Errorf("the segment's answer: %s %v", res, err)
+	}
+	if err := visitor("segment-2"); err == nil || !strings.Contains(err.Error(), "already known") || len(*h.stopped) != 9 {
+		t.Errorf("an answer under the segment's session: %v, stopped %v", err, *h.stopped)
+	}
+	if err := visitor("after-the-segment"); err != nil {
+		t.Errorf("an answer once the segment answered: %v", err)
 	}
 	// Found only by its id: a visitor's start (kept theirs), or while the books cannot be read.
 	for id, only := range map[string]bool{"node-picked": true, "owner-codex-2": false, "": false} {
@@ -516,7 +582,7 @@ func TestOwnersStartsOutliveARestart(t *testing.T) {
 		return err
 	}
 	s := boot()
-	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac"}) // an app's start, then the manager restarts
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Start: "across"}) // an app's start, then the manager restarts
 	_, answered, _ := s.KeepStart(ctx, "", "", "mini", "session.start", map[string]any{}, runs, nothing)
 	_ = answered // the manager's own, whose call the restart ends
 	s = boot()
@@ -528,7 +594,7 @@ func TestOwnersStartsOutliveARestart(t *testing.T) {
 	if err := visitor(s, "other", "theirs-elsewhere"); err != nil {
 		t.Errorf("an answer on a computer no owner's start was sent to, after a restart: %v", err)
 	}
-	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Result: &assistantwire.AgentStartResult{SessionID: "across-mac"}})
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Start: "across", Result: &assistantwire.AgentStartResult{SessionID: "across-mac"}})
 	s = boot()
 	if err := visitor(s, "mac", "across-mac"); err == nil || !strings.Contains(err.Error(), "already known") {
 		t.Errorf("an answer under an id an app's start answered, after a restart: %v", err)
@@ -536,7 +602,7 @@ func TestOwnersStartsOutliveARestart(t *testing.T) {
 	if err := visitor(s, "mac", "after-the-app"); err != nil {
 		t.Errorf("an answer once the app's start answered, after a restart: %v", err)
 	}
-	if !s.starts.ownerAnswered(s.host, -1, "mac", "across-mini") {
+	if !s.starts.ownerAnswered(s.host, func(time.Time) int { return -1 }, "across-mini") {
 		t.Error("a session stopped as a visitor's start's answer was forgotten across a restart")
 	}
 	store.down = true
@@ -572,5 +638,46 @@ func TestStartRequestReadsATypedStart(t *testing.T) {
 	}
 	if s.StartRequest(typed{Cwd: "/w"}, false) != nil || s.StartRequest(func() {}, true) != nil || s.StartRequest(nil, true) != nil {
 		t.Error("a call that starts nothing, or a request that cannot be read, was read")
+	}
+}
+
+// A session a start is answered under carries on a conversation when its row names it under other ids (an engine
+// switch's earlier legs, its aliases): no session a start made. While a switch to another engine waits or is under way
+// on the computer, or its sessions cannot be listed, whose a new id is cannot be told. VisitorOf walks the same ids.
+func TestCarriesAndCameFrom(t *testing.T) {
+	switched := proto.Session{SessionID: "codex-2"}
+	switched.SetEngineHistory([]proto.EngineLeg{{SessionID: "claude-1", Agent: "claude"}})
+	aliased := proto.Session{SessionID: "agy-pane"}
+	aliased.SetAliases([]string{"agy-conv"})
+	waiting := proto.Session{SessionID: "claude-3"}
+	waiting.SetPendingChanges(&proto.PendingSwitch{Launcher: "codex", Agent: "codex"}, nil)
+	sameEngine := proto.Session{SessionID: "claude-4"}
+	sameEngine.SetPendingChanges(&proto.PendingSwitch{Launcher: "claude-work"}, nil)
+	s := &Service{}
+	for _, c := range []struct {
+		rows    []proto.Session
+		read    bool
+		id      string
+		carried bool
+		err     string
+	}{
+		{[]proto.Session{switched, aliased, sameEngine}, true, "codex-2", true, ""},
+		{[]proto.Session{switched, aliased}, true, "agy-conv", true, ""},
+		{[]proto.Session{switched, aliased}, true, "agy-pane", true, ""},
+		{[]proto.Session{switched, sameEngine, {SessionID: "fresh"}}, true, "fresh", false, ""},
+		{[]proto.Session{switched, waiting}, true, "fresh", false, "had not answered yet"},
+		{nil, false, "fresh", false, "could not be listed"},
+	} {
+		carried, err := s.Carries(c.rows, c.read)(c.id)
+		if carried != c.carried || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
+			t.Errorf("Carries(%d rows, read %v)(%s) = %v, %v; want %v, %q", len(c.rows), c.read, c.id, carried, err, c.carried, c.err)
+		}
+	}
+	got := CameFrom("mac", aliased)
+	switched.SetAliases([]string{"codex-2-old"})
+	got = append(got, CameFrom("mac", switched)...)
+	want := [][2]string{{"mac", ""}, {"mac", "agy-conv"}, {"mac", ""}, {"mac", "claude-1"}, {"mac", "codex-2-old"}}
+	if !slices.Equal(got, want) {
+		t.Errorf("CameFrom = %v, want %v", got, want)
 	}
 }

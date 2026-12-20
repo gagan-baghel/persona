@@ -77,7 +77,8 @@ func (s *Service) knownBefore(ctx context.Context, machine string) (func(id stri
 			r, e := st.Custody(ctx, m, id)
 			before, err = r != nil && r.UpdatedAt.Before(at), cmp.Or(e, err)
 		}
-		return id == "" || known[id] || todos[id] || n || s.isRoom(id) || before, err
+		carried, untold := larkxComponent(s).Carries(s.nodeSessions(m, nil, false))(id) // as listed now
+		return id == "" || known[id] || todos[id] || n || s.isRoom(id) || before || carried, cmp.Or(err, untold)
 	}, nil
 }
 

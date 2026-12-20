@@ -966,7 +966,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		}
 	}
 	kept, before := "", (func(string) (bool, error))(nil) // a visitor's start: kept as theirs under the id it is given, and the one it answers unless known before (larkxdm/visitor_starts.go)
-	if p := larkxComponent(s).StartRequest(params, agentnaming.StartsSession(method) || method == DeviceAssistantSend); agentnaming.StartsSession(method) || method == DeviceAssistantSend && p["session_id"] == nil {
+	if p := larkxComponent(s).StartRequest(params, agentnaming.StartsSession(method) || method == DeviceAssistantSend); agentnaming.StartsSession(method) || method == DeviceAssistantSend && p["session_id"] == nil || method == "assistant.aside" {
 		todo, _ := s.todoNow(cmp.Or(p["todo_creation_id"], p["creation_id"], ctx.Value(placementTaskKey{}), any("")).(string)) // the to-do it is for
 		from, _ := ctx.Value(startFromKey{}).(string)                                                                          // else what started it
 		root, known, err := larkxComponent(s).KeepStart(ctx, cmp.Or(requestrole.Visitor(ctx), s.visitor(ctx, "", cmp.Or(todo.Origin, from))), cmp.Or(todo.Origin, from), device, method, p, s.startRuns, s.knownBefore)

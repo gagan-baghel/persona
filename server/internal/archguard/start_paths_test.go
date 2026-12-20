@@ -82,8 +82,12 @@ var hubStartWrappers = map[string]string{
 	"startSessionWith": "the hub's start of a session for an app (http.go), called by startSession, continueInNewChat and busReplayHeldStart",
 }
 
-// nodeStartMethods are the node's methods that make a session, as the hub names them (its own routes call the node).
-var nodeStartMethods = []string{`"session.start"`, `"session.start.work"`, `"session.fork"`, `"session.side_promote"`}
+// nodeStartMethods are the node's methods that make a session, as the hub names them (its own routes call the node):
+// a start, a branch or side chat (or its promotion), a cleared session, an agent run in a terminal pane, and a launcher
+// switch (session.modes: the message that carries it out starts the other engine's session). session_ids_test.go
+// holds every one the hub sends to asking the manager first.
+var nodeStartMethods = []string{`"session.start"`, `"session.start.work"`, `"session.fork"`, `"session.side_promote"`, `"session.clear"`,
+	`"panes.agent"`, `"session.modes"`}
 
 // startOptOuts are the start paths that stay unsupervised on purpose, with why. Each is the user's own conversation or
 // Agent, the supervisor itself, or work some other part of the hub already follows.
@@ -121,6 +125,8 @@ var startOptOuts = map[string]string{
 	"busReplayHeldStart": "a start the owner made in the app while its computer was away, played again once it is back: the user's own Agent",
 	"continueInNewChat":  "the owner's Continue in new chat in the app: their own new Agent or conversation, carrying one the manager says may be carried (forks)",
 	"forkSession":        "the owner's branch or side chat of a session in the app, or its promotion: their own, carrying one the manager says may be carried (forks)",
+	"clearSession":       "the owner's Clear of their own Agent in the app: a fresh session in its place, carrying none of its conversation, once the manager says it may (forks)",
+	"sessionModes":       "the owner's launcher switch of their own Agent in the app: its conversation goes on, in the other engine's session once a message carries it out",
 }
 
 // supervisionCalls make or keep a ledger.
@@ -298,10 +304,16 @@ func parsePackageFuncs(t *testing.T, dir string) map[string]pkgFunc {
 							f.hostCalls[strings.ToLower(fn.Sel.Name[:1])+fn.Sel.Name[1:]] = true
 						}
 					}
-				case *ast.BasicLit:
+				case *ast.BasicLit, *ast.SelectorExpr: // a method named as a string, or a constant of the wire packages (nodeproto.MethodSessionClear)
+					value := ""
+					if lit, ok := x.(*ast.BasicLit); ok {
+						value = lit.Value
+					} else if sel := x.(*ast.SelectorExpr); sel.X != nil {
+						value = wireConstantsOnce(t)[sel.Sel.Name]
+					}
 					_, inCase := parents[len(parents)-1].(*ast.CaseClause)
 					cmp, inCmp := parents[len(parents)-1].(*ast.BinaryExpr)
-					f.startLiteral = f.startLiteral || slices.Contains(nodeStartMethods, x.Value) && !inCase && (!inCmp || cmp.Op != token.EQL && cmp.Op != token.NEQ)
+					f.startLiteral = f.startLiteral || slices.Contains(nodeStartMethods, value) && !inCase && (!inCmp || cmp.Op != token.EQL && cmp.Op != token.NEQ)
 				case *ast.Ident:
 					f.idents[x.Name] = true
 					if x.Name == "DeviceSessionStart" {

@@ -122,9 +122,9 @@ func TestVisitorStartsAnsweredUnderAnAppsStartReportedWithoutItsID(t *testing.T)
 				params["todo_id"] = c.todo
 			}
 			var startParams map[string]any
-			must(t, peer.Call(ctx, assistantwire.MethodAgentStartParams, assistant.AgentStartParams{MachineID: "server", Params: params}, &startParams))
+			must(t, peer.Call(ctx, assistantwire.MethodAgentStartParams, assistant.AgentStartParams{MachineID: "server", Start: "app", Params: params}, &startParams))
 			ended := func(string, string) {
-				w.told(peer, assistantwire.EventStartEnded, assistantwire.StartEnded{MachineID: "server", Launcher: "claude", OK: true})
+				w.told(peer, assistantwire.EventStartEnded, assistantwire.StartEnded{MachineID: "server", Launcher: "claude", OK: true, Start: "app"})
 			}
 			if c.reportedFirst {
 				ended("", "")
@@ -141,7 +141,7 @@ func TestVisitorStartsAnsweredUnderAnAppsStartReportedWithoutItsID(t *testing.T)
 			if c.todo != "" {
 				var linked assistantwire.TodoLinkResult
 				must(t, peer.Call(ctx, assistantwire.MethodTodoLink, assistantwire.TodoLinkParams{TodoID: c.todo, MachineID: "server", SessionID: id,
-					Started: true}, &linked))
+					Started: true, Start: "app"}, &linked))
 			}
 			if !refused || !slices.Contains(w.stoppedNow(), id) {
 				t.Errorf("a visitor's start answered under an app's start's id before its link: stopped %v: %s", w.stoppedNow(), out)
@@ -151,8 +151,8 @@ func TestVisitorStartsAnsweredUnderAnAppsStartReportedWithoutItsID(t *testing.T)
 	}
 }
 
-// The owner's branch or side chat of their own Agent in an app: the hub asks this manager agents.forks, starting one,
-// and the computer makes it under an id of its own, which the hub's start_ended then names. A visitor's start answered
+// The owner's branch or side chat of their own Agent in an app: the hub asks this manager agents.forks, naming the start
+// it makes, and the computer makes it under an id of its own, which the hub's start_ended of that start then names. A visitor's start answered
 // under that id before the report is stopped and refused, one answered after it is refused with nothing stopped;
 // nothing of it is theirs, and the owner's keeps mail_list, also after a restart.
 func TestVisitorStartsAnsweredUnderAnOwnersFork(t *testing.T) {
@@ -166,12 +166,12 @@ func TestVisitorStartsAnsweredUnderAnOwnersFork(t *testing.T) {
 			id := "owner-" + strings.ReplaceAll(c.kind, " ", "-")
 			var forks assistantwire.AgentForksResult
 			must(t, peer.Call(t.Context(), assistantwire.MethodAgentForks, map[string]any{"machine_id": "server", "session_id": w.ownAgent,
-				"starting": true}, &forks))
+				"start": "fork-1"}, &forks))
 			if !forks.Forks {
 				t.Fatalf("the owner's %s may not be carried into a new session", w.ownAgent)
 			}
 			ended := func() {
-				w.told(peer, assistantwire.EventStartEnded, assistantwire.StartEnded{MachineID: "server", OK: true,
+				w.told(peer, assistantwire.EventStartEnded, assistantwire.StartEnded{MachineID: "server", OK: true, Start: "fork-1",
 					Result: &assistantwire.AgentStartResult{SessionID: wireids.SessionID(id)}})
 			}
 			if c.reported {

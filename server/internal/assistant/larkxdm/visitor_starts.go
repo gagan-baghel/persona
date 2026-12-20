@@ -48,13 +48,15 @@ type ownerBook struct {
 	Stopped map[string]time.Time `json:"stopped,omitempty"`
 }
 
-// ownerStart is an owner's start sent to Machine at At: one the hub sends for an app (Hub), else the manager's own;
-// Lost, one whose answer was lost: under way until ownerStartingFor, as it may be.
+// ownerStart is an owner's start sent to Machine at At: one the hub sends for an app (Hub, under the key it names it by:
+// Ref, none from an older hub), else the manager's own; Lost, one whose answer was lost: under way until
+// ownerStartingFor, as it may be.
 type ownerStart struct {
-	Machine string    `json:"machine"`
-	At      time.Time `json:"at"`
-	Hub     bool      `json:"hub,omitempty"`
-	Lost    bool      `json:"lost,omitempty"`
+	Machine string                 `json:"machine"`
+	At      time.Time              `json:"at"`
+	Hub     bool                   `json:"hub,omitempty"`
+	Ref     assistantwire.StartKey `json:"ref,omitempty"`
+	Lost    bool                   `json:"lost,omitempty"`
 }
 
 // ownerLost is what an owner's start whose answer was lost answers (KeepStart's func): it stays under way.
@@ -135,43 +137,59 @@ func (b *visitorStarts) gave(h Host, id string) (bool, error) {
 	return ok && time.Since(at) <= givenFor, err
 }
 
-// ownerStarting notes an owner's start sent to machine now (hub: by the hub for an app), and answers its key.
-func (b *visitorStarts) ownerStarting(h Host, machine string, hub bool) (key int) {
+// ownerStarting notes an owner's start sent to machine now (hub: by the hub for an app, named ref), and answers its key.
+func (b *visitorStarts) ownerStarting(h Host, machine string, hub bool, ref assistantwire.StartKey) (key int) {
 	b.owners(h, func(now time.Time) bool {
-		maps.DeleteFunc(made(&b.Owners), func(_ int, o ownerStart) bool { return now.Sub(o.At) > ownerStartingFor })
+		b.prune(now)
 		b.Next++
-		key, b.Owners[b.Next] = b.Next, ownerStart{Machine: machine, At: now, Hub: hub}
+		key, b.Owners[b.Next] = b.Next, ownerStart{Machine: machine, At: now, Hub: hub, Ref: ref}
 		return true
 	})
 	return key
 }
 
-// ownerAnswered is the owner's start key (0: the oldest of those the hub sent to machine; one not under way: none)
-// answered under session id ("" none): it is no longer under way, and id names it (give); ownerLost: its answer was
-// lost, so it stays (and "" leaves it). It says whether id was stopped as a visitor's start's answer meanwhile.
-func (b *visitorStarts) ownerAnswered(h Host, key int, machine, id string) (stopped bool) {
+// prune drops the owner's starts past ownerStartingFor, which are under way no more, and says whether there were any.
+func (b *ownerBook) prune(now time.Time) bool {
+	n := len(b.Owners)
+	maps.DeleteFunc(made(&b.Owners), func(_ int, o ownerStart) bool { return now.Sub(o.At) > ownerStartingFor })
+	return len(b.Owners) < n
+}
+
+// ownerAnswered is the owner's start which picks once those past ownerStartingFor are dropped (0, or one not under
+// way: none) answered under session id ("" none): it is no longer under way, and id names it (give); ownerLost: its
+// answer was lost, so it stays (and "" leaves it). It says whether id was stopped as a visitor's start's answer meanwhile.
+func (b *visitorStarts) ownerAnswered(h Host, which func(now time.Time) int, id string) (stopped bool) {
 	b.owners(h, func(now time.Time) bool {
+		pruned := b.prune(now)
+		key := which(now)
 		if o, ok := b.Owners[key]; id == ownerLost || ok && id == "" && o.Lost {
 			o.Lost = true
 			if ok {
 				b.Owners[key] = o
 			}
-			return ok
-		}
-		if key == 0 { // the hub's: the oldest it sent to machine
-			var oldest time.Time
-			for k, o := range b.Owners {
-				if o.Hub && o.Machine == machine && (oldest.IsZero() || o.At.Before(oldest)) {
-					key, oldest = k, o.At
-				}
-			}
+			return ok || pruned
 		}
 		_, ended := b.Owners[key]
 		delete(b.Owners, key)
 		stopped = id != "" && !b.Stopped[id].IsZero() && now.Sub(b.Stopped[id]) <= givenFor
-		return id != "" && b.noteGiven(now, id) || ended
+		return id != "" && b.noteGiven(now, id) || ended || pruned
 	})
 	return stopped
+}
+
+// hubStart is the key of the hub's start named ref on machine, answered under session id ("" none), 0 for none. An
+// older hub names none (ref ""): its report is the one such start under way there, when it is the only one and id
+// names no start yet (a second report of one start, a to-do's link after its start_ended, ends nothing), so it can be
+// no other's; else none, and those stay under way until ownerStartingFor.
+func (b *ownerBook) hubStart(now time.Time, machine string, ref assistantwire.StartKey, id string) int {
+	key, n := 0, 0
+	for k, o := range b.Owners {
+		if o.Hub && o.Ref == ref && (ref != "" || o.Machine == machine) {
+			key, n = k, n+1
+		}
+	}
+	at, given := b.Given[id]
+	return map[bool]int{true: key}[n == 1 && (ref != "" || id == "" || !given || now.Sub(at) > givenFor)]
 }
 
 // ownerUnderWay says whether an owner's start sent to machine has not answered yet, or why that cannot be told.
@@ -222,8 +240,9 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 	if resume, _ := p["resume_session_id"].(string); resume != "" || p["guest"] != nil {
 		return "", nil, nil
 	} else if root == "" { // the owner's: under way on machine until it answers (KeepAnswer), or is not sent ("")
-		k := s.starts.ownerStarting(s.host, machine, false)
-		return "", func(id string) (bool, error) { return s.starts.ownerAnswered(s.host, k, machine, id), nil }, nil
+		k := s.starts.ownerStarting(s.host, machine, false, "")
+		which := func(time.Time) int { return k }
+		return "", func(id string) (bool, error) { return s.starts.ownerAnswered(s.host, which, id), nil }, nil
 	} else if p == nil || root == Unsure && from == "" {
 		return "", nil, refused("whose conversation this start is for cannot be told yet (what says so cannot be read); nothing was started, try again shortly")
 	}
@@ -338,29 +357,65 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 	return res, nil
 }
 
-// OwnerStarting notes p, a start the hub is about to send for an app (its params asked of this manager; a resume
-// makes no session), as an owner's start under way on its machine until the hub reports its end (OwnerStartEnded), or
-// for ownerStartingFor when it does not (a background start's), as KeepStart notes the manager's own.
+// Carries is KeepAnswer's look at a computer's sessions as the hub lists them now (rows; read: whether they could be
+// read) for a session id a start was answered under: whether its row carries on a conversation under other ids (the
+// session an engine switch moves one to, EngineHistory; Aliases), so it is no session a start made, and why that
+// cannot be told: the list cannot be read, or a switch to another engine waits there or is under way (the message
+// that carries it out makes a session under an id its node picks, which a start's answer could not be told from).
+func (*Service) Carries(rows []proto.Session, read bool) func(id string) (bool, error) {
+	return func(id string) (carried bool, err error) {
+		if !read {
+			err = errors.New("its sessions could not be listed")
+		}
+		for _, r := range rows {
+			if ps := r.SessionPending.PendingSwitchValue(); ps != nil && ps.Agent != "" {
+				err = cmp.Or(err, errors.New("another start there had not answered yet"))
+			}
+			carried = carried || proto.SessionNamesID(r, id) && len(r.EngineHistory())+len(r.Aliases()) > 0
+		}
+		return carried, err
+	}
+}
+
+// Starting notes the manager's call of method on machine, when it makes a session under an id its node picks outside
+// the calls KeepStart reads (assistant.segment.prepare: a conversation's next segment), as a start under way there
+// until it answers, as KeepStart notes the manager's own; the func it answers reads that answer as KeepAnswer does,
+// once the call returns (a no-op for any other method).
+func (s *Service) Starting(machine, method string) func(res *json.RawMessage, err *error) {
+	if method != "assistant.segment.prepare" {
+		return func(*json.RawMessage, *error) {}
+	}
+	_, answered, _ := s.KeepStart(context.Background(), "", "", machine, method, map[string]any{}, nil, nil)
+	return func(res *json.RawMessage, err *error) {
+		*res, *err = s.KeepAnswer(context.Background(), "", machine, method, nil, *res, *err, answered)
+	}
+}
+
+// OwnerStarting notes p, a start the hub is about to send for an app (its params asked of this manager, under the key
+// p.Start names it by; a resume makes no session), as an owner's start under way on its machine until the hub reports
+// that start's end (OwnerStartEnded, OwnerLinked), or for ownerStartingFor when it does not (a background start's), as
+// KeepStart notes the manager's own.
 func (s *Service) OwnerStarting(p assistantwire.AgentStartParams) {
 	if resume, _ := p.Params["resume_session_id"].(string); resume == "" && (p.Plan == nil || p.Plan.ResumeSessionID == "") {
-		s.starts.ownerStarting(s.host, p.MachineID, true)
+		s.starts.ownerStarting(s.host, p.MachineID, true, p.Start)
 	}
 }
 
 // OwnerForks is forks, this manager's answer to the hub's agents.forks of p: whether a new session may carry p's
-// session's conversation. One it lets the hub make (p.Starting: a branch, a side chat) is an owner's start under way
-// on its machine until the hub reports its end (OwnerStartEnded), as OwnerStarting notes an app's.
+// session's conversation. One it lets the hub make (p.Start: a branch, a side chat, a cleared session) is an owner's
+// start under way on its machine until the hub reports that start's end (OwnerStartEnded), as OwnerStarting notes an
+// app's.
 func (s *Service) OwnerForks(p assistantwire.AgentForksParams, forks bool) bool {
-	if forks && p.Starting {
-		s.starts.ownerStarting(s.host, p.MachineID, true)
+	if forks && p.Start != "" {
+		s.starts.ownerStarting(s.host, p.MachineID, true, p.Start)
 	}
 	return forks
 }
 
 // OwnerStartEnded is the hub's report of a start it sent (OwnerStarting, OwnerForks; a resume's made no session): the
-// oldest of those under way on its machine is no more, and the session it answered under names it (KeepAnswer). One
-// answered without saying its id (a to-do's start, or one through a manager that takes no agent_start_results) stays
-// under way until its to-do's link names it (OwnerLinked), or for ownerStartingFor.
+// start it names (hubStart) is no more, and the session it answered under names it (KeepAnswer). One answered
+// without saying its id (a to-do's start, or one through a manager that takes no agent_start_results) stays under way
+// until its to-do's link names it (OwnerLinked), or for ownerStartingFor.
 func (s *Service) OwnerStartEnded(r assistantwire.StartEnded) {
 	id := ""
 	if r.Result != nil {
@@ -369,25 +424,26 @@ func (s *Service) OwnerStartEnded(r assistantwire.StartEnded) {
 		id = string(r.Started.SessionID)
 	}
 	if r.SessionID == "" && (id != "" || r.Result != nil || !r.OK) {
-		s.ownerAnswered(0, r.MachineID, id)
+		s.hubAnswered(r.MachineID, r.Start, id)
 	}
 }
 
-// OwnerLinked is the hub's link of a to-do to a session: one an app's start for it made (Started), which ends the
-// oldest of the hub's starts under way on its machine (OwnerStartEnded leaves a to-do's), or one its messages went to
-// (the thread a waiting Codex's first message began, hub/send.go). Either names a start (KeepAnswer).
+// OwnerLinked is the hub's link of a to-do to a session: one an app's start for it made (Start, or Started from an
+// older hub), which ends that start if its start_ended left it under way (hubStart: once only), or one its messages
+// went to (the thread a waiting Codex's first message began, hub/send.go). Either names a start (KeepAnswer).
 func (s *Service) OwnerLinked(p assistantwire.TodoLinkParams) {
-	if p.Started && p.SessionID != "" {
-		s.ownerAnswered(0, p.MachineID, p.SessionID)
+	if p.SessionID != "" && (p.Started || p.Start != "") {
+		s.hubAnswered(p.MachineID, p.Start, p.SessionID)
 	} else if p.SessionID != "" {
 		s.starts.give(s.host, p.SessionID)
 	}
 }
 
-// ownerAnswered is visitorStarts.ownerAnswered of a start the hub sent (key 0: the oldest on machine), logged when it
-// names a session a visitor's start's answer was stopped as: the app shows that one.
-func (s *Service) ownerAnswered(key int, machine, id string) {
-	if stopped := s.starts.ownerAnswered(s.host, key, machine, id); stopped && s.host != nil {
+// hubAnswered is visitorStarts.ownerAnswered of the start the hub sent named ref (hubStart), logged when id names a
+// session a visitor's start's answer was stopped as: the app shows that one.
+func (s *Service) hubAnswered(machine string, ref assistantwire.StartKey, id string) {
+	which := func(now time.Time) int { return s.starts.hubStart(now, machine, ref, id) }
+	if stopped := s.starts.ownerAnswered(s.host, which, id); stopped && s.host != nil {
 		s.host.Logf("larkx dm: an app's start was answered as %s on %s, a visitor's start's answer stopped as theirs; start it again", id, machine)
 	}
 }

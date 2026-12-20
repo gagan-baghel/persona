@@ -31,34 +31,41 @@ func (h *Hub) forkSession(w http.ResponseWriter, r *http.Request, m *Machine) {
 		writeErrCode(w, http.StatusConflict, "side_unsupported", i18n.Err("hub-session_side.node_outdated"))
 		return
 	}
-	starting := method == "session.fork"
-	if !h.forks(w, r, m, starting) {
-		return
-	}
-	err := errors.New("refused") // unless callNode reads the node's error
-	out, ok := h.callNode(w, r, m, method, params, wait, "", nil, func(e error) bool { err = e; return false })
-	if starting {
-		var made assistantwire.AgentStartResult // the node's answer: {"session_id"}
-		_ = json.Unmarshal(out, &made)
-		h.startEnded(h.sessionOwner(m.cfg.ID, r.PathValue("sid")), nil, assistantwire.StartEnded{MachineID: m.cfg.ID, OK: ok,
-			Result: &assistantwire.AgentStartResult{SessionID: made.SessionID}}, map[bool]error{false: err}[ok]) // no ID: no launcher's to count
-	}
-	if ok {
+	if out, ok := h.carry(w, r, m, method, params, wait, "", method == "session.fork"); ok {
 		writeRawJSON(w, out)
 	}
 }
 
+// carry calls m's node's method making a new session, from session sid once it may be carried (forks; none: a pane's
+// agent; outdated: as callNode); starting (a branch, a cleared session, a pane's agent: the node makes it now) names
+// that start to the manager, then reports its end under the session the node answered (its "session_id"), with no
+// result ID (no launcher's to count). With neither a session nor a start, it is callNode.
+func (h *Hub) carry(w http.ResponseWriter, r *http.Request, m *Machine, method string, params any, wait time.Duration, outdated string, starting bool) (json.RawMessage, bool) {
+	start := map[bool]assistantwire.StartKey{true: assistantwire.StartKey(randomHex(8))}[starting]
+	if (starting || r.PathValue("sid") != "") && !h.forks(w, r, m, start) {
+		return nil, false
+	}
+	err := errors.New("refused") // unless callNode reads the node's error
+	out, ok := h.callNode(w, r, m, method, params, wait, outdated, nil, func(e error) bool { err = e; return false })
+	var made assistantwire.AgentStartResult // the node's answer: {"session_id"}
+	if _ = json.Unmarshal(out, &made); starting {
+		h.startEnded(h.sessionOwner(m.cfg.ID, r.PathValue("sid")), nil, assistantwire.StartEnded{MachineID: m.cfg.ID, OK: ok, Start: start,
+			Result: &assistantwire.AgentStartResult{SessionID: made.SessionID}}, map[bool]error{false: err}[ok])
+	}
+	return out, ok
+}
+
 // forks: m's session sid may be carried into a new session, as its manager says (not a private-DM visitor's, nor one
-// whose tree cannot be told, #33523), which notes one starting (the hub makes it now) as the owner's start under way;
-// else, also while no manager can be asked, 409 visitor_session. An older manager, which keeps no visitor's tree from
-// these (no agent_forks), is not asked.
-func (h *Hub) forks(w http.ResponseWriter, r *http.Request, m *Machine, starting bool) bool {
+// whose tree cannot be told, #33523), which notes start (one the hub makes now; "" none) as the owner's start under
+// way; else, also while no manager can be asked, 409 visitor_session. An older manager, which keeps no visitor's tree
+// from these (no agent_forks), is not asked.
+func (h *Hub) forks(w http.ResponseWriter, r *http.Request, m *Machine, start assistantwire.StartKey) bool {
 	ref := assistantwire.SessionRef{MachineID: m.cfg.ID, SessionID: r.PathValue("sid")}
 	if conn, asks := h.startConnection(h.sessionOwner(ref.MachineID, ref.SessionID), assistantwire.CapabilityAgentForks); conn != nil && !asks {
 		return true
 	}
 	res, err := callAssistant(r.Context(), h.asstOf(h.sessionOwner(ref.MachineID, ref.SessionID)), assistantwire.AgentForksMethod,
-		assistantwire.AgentForksParams{SessionRef: ref, Starting: starting})
+		assistantwire.AgentForksParams{SessionRef: ref, Start: start})
 	if err != nil || !res.Forks {
 		writeErrCode(w, http.StatusConflict, "visitor_session", i18n.Err("hub-session_side.visitor_session"))
 	}

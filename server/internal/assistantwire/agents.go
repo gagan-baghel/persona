@@ -321,13 +321,18 @@ var AgentManualTitleMethod = buswire.Method[SessionRef, AgentManualTitleResult]{
 // AgentForksMethod asks the session's manager whether a new session may carry its conversation.
 var AgentForksMethod = buswire.Method[AgentForksParams, AgentForksResult]{Name: MethodAgentForks}
 
-// AgentForksParams is the session asked of, and whether the hub makes a session from it once it may (Starting: a
-// branch or a side chat), which the manager notes as the owner's start under way on its computer until the hub's
-// start_ended names the session it made.
+// AgentForksParams is the session asked of, and the start the hub makes from it once it may (Start: a branch, a side
+// chat, a cleared session; none for a check alone), which the manager notes as the owner's start under way on its
+// computer until the hub's start_ended of that start names the session it made.
 type AgentForksParams struct {
 	SessionRef
-	Starting bool `json:"starting,omitempty"`
+	Start StartKey `json:"start,omitempty"`
 }
+
+// StartKey names one start the hub makes for an app, from agents.start_params (or agents.forks) to its
+// session.start_ended and its to-do's assistant.todo_link, so the manager ends that start alone ("" none: an older
+// hub's, or a link no start of this hub's made).
+type StartKey string
 
 // AgentForksResult says whether a new session may carry a session's conversation: not when it is a private-DM
 // visitor's (their full session, or what it opened or started), nor while whose it is cannot be told.
@@ -390,6 +395,7 @@ type AgentTabNameResult struct {
 // NameFrom supplies the local tab placeholder and Lang localizes refusals.
 type AgentStartParams struct {
 	MachineID string            `json:"machine_id"`
+	Start     StartKey          `json:"start,omitempty"`
 	Params    map[string]any    `json:"params,omitempty"`
 	Plan      *AgentStartIntent `json:"plan,omitempty"`
 	NameFrom  string            `json:"name_from,omitempty"`

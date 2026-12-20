@@ -104,14 +104,15 @@ type TodoHandoffResult struct {
 // title, the link's comes from it (its first line past a context block). Started: the hub started the session for this
 // link (not a resume), so it has no turn before it and where its round starts is not read (roundbind.RoundBases.Linked).
 type TodoLinkParams struct {
-	TodoID    string `json:"todo_id"`
-	MachineID string `json:"machine_id"`
-	SessionID string `json:"session_id"`
-	Title     string `json:"title,omitempty"`
-	Cwd       string `json:"cwd,omitempty"`
-	Agent     string `json:"agent,omitempty"`
-	Prompt    string `json:"prompt,omitempty"`
-	Started   bool   `json:"started,omitempty"`
+	TodoID    string   `json:"todo_id"`
+	MachineID string   `json:"machine_id"`
+	SessionID string   `json:"session_id"`
+	Title     string   `json:"title,omitempty"`
+	Cwd       string   `json:"cwd,omitempty"`
+	Agent     string   `json:"agent,omitempty"`
+	Prompt    string   `json:"prompt,omitempty"`
+	Started   bool     `json:"started,omitempty"`
+	Start     StartKey `json:"start,omitempty"`
 }
 
 // TodoLinkResult is assistant.todo_link's answer: the todo's title (the session the start answers names it).

@@ -96,6 +96,20 @@ func VisitorOf(ctx context.Context, machine, session string, step func(machine, 
 	return ""
 }
 
+// CameFrom is what an Agent's row on machine says it came from, each of whose trees it is in (VisitorOf's step): the
+// Agent that started it (ParentAgentID), and the conversation it carries on under other ids, the sessions an engine
+// switch moved it from (EngineHistory) and its other ids (Aliases).
+func CameFrom(machine string, row proto.Session) [][2]string {
+	from := [][2]string{{machine, row.ParentAgentID()}}
+	for _, leg := range row.EngineHistory() {
+		from = append(from, [2]string{machine, leg.SessionID})
+	}
+	for _, id := range row.Aliases() {
+		from = append(from, [2]string{machine, id})
+	}
+	return from
+}
+
 // visitorMarks are the tools whose call notes a visitor's mark on what it opens, schedules or starts: one from a
 // session that is Unsure waits until it can be told.
 var visitorMarks = []string{"conversation_new", "schedule_followup", "schedule_routine", "agent_start", "task_plan", "task_spawn", "dispatch_start"}
