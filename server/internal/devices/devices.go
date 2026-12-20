@@ -40,6 +40,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
 	"github.com/nwverse/persona/server/internal/spendcap"
+	"github.com/nwverse/persona/server/internal/stoploss"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -62,6 +63,14 @@ type Store interface {
 type nodeStateStore interface {
 	PutNodeSession(ctx context.Context, machine, id string, s db.NodeSession) error
 	NodeSessions(ctx context.Context, machine string) (map[string]db.NodeSession, error)
+}
+
+func (d *Devices) spoolDedupeStore() spoolDedupeStore {
+	if d != nil {
+		st, _ := d.opts.Store.(spoolDedupeStore)
+		return st
+	}
+	return nil
 }
 
 // Options are what Devices needs from the manager it runs in.
@@ -171,6 +180,18 @@ type Options struct {
 	// SpendCap overrides the global spending cap limiter used for Agent run
 	// admission and node usage accounting (nil uses spendcap.Default()).
 	SpendCap *spendcap.Limiter
+	// WriterEpoch returns the manager's current writer lease epoch (0 when unleased).
+	// Propagated on node.info handshakes and outbound RPC frames (W5-1 Hook #8).
+	WriterEpoch func() int64
+	// SideEffectGate fences outbound side-effecting node calls/notifications when the
+	// manager's writer lease is fenced, frozen, or in probation. Nil disables gating.
+	SideEffectGate *rpc.SideEffectGate
+	// OnStaleManagerEpoch is called when a node rejects an RPC with CodeStaleManagerEpoch.
+	OnStaleManagerEpoch func()
+	// StopLossSnapshot supplies the authoritative stop-loss snapshot included in state.load replies.
+	StopLossSnapshot func(ctx context.Context) (proto.StopLossSnapshot, error)
+	// StopLossCheck evaluates active stop-loss directives before replaying held messages or held starts.
+	StopLossCheck func(ctx context.Context, target stoploss.Target) stoploss.Decision
 }
 
 // Devices is every computer the manager carries.
@@ -219,6 +240,8 @@ type Devices struct {
 	// orcaChats: the machines the user turned "Start new Agents as Orca chats" on for (orca_chat_starts.go).
 	orcaChats       orcaChatSwitches
 	links           linkSet
+	revoked         revokedBook      // compromised-node revocation blacklist (revoke.go)
+	centerStreams   centerStreamBook // active center-relayed node streams (relay.go, revoke.go)
 	shareSecretOnce sync.Once
 	shareSecret     *secretkey.Box
 	stopping        atomic.Bool
@@ -386,6 +409,7 @@ func (d *Devices) Configure(cfg devicewire.Config) {
 	wasMember := d.cfg.Mesh != nil && d.cfg.Mesh.Member
 	old := d.cfg
 	d.cfg, d.got = cfg, true
+	revChanged, revAny := d.swapRevokedSetsLocked(cfg.RevokedMachines, cfg.RevokedNodeUIDs)
 	ctx := d.ctx
 	if d.cfgChanged != nil {
 		close(d.cfgChanged)
@@ -394,6 +418,7 @@ func (d *Devices) Configure(cfg devicewire.Config) {
 	d.mu.Unlock()
 	d.keepOwnListLocked() // in manager.json, for a start without the hub (ownlist.go)
 	d.ownMu.Unlock()
+	d.finishRevokedConfig(revChanged, revAny)
 	if first {
 		close(d.gotCh) // Run starts them, if it is not running yet
 	}
@@ -439,7 +464,7 @@ func (d *Devices) Configure(cfg devicewire.Config) {
 // linkSays is what the links are told of the hub in cfg (linkEndpoints): with its heartbeat, which they follow, and
 // what it calls each computer.
 func linkSays(cfg devicewire.Config) string {
-	b, _ := json.Marshal([]any{cfg.HubName, cfg.MeshHubs, cfg.Endpoints, cfg.LinkPingMS, cfg.LinkPingTimeoutMS, cfg.Pending,
+	b, _ := json.Marshal([]any{cfg.HubName, cfg.HubFP, cfg.HubFPNext, cfg.MeshHubs, cfg.Endpoints, cfg.LinkPingMS, cfg.LinkPingTimeoutMS, cfg.Pending,
 		entryNames(cfg), cfg.LinkVia})
 	return string(b)
 }
@@ -737,6 +762,7 @@ func (d *Devices) BusUp() {
 		list := slices.Clone(m.sessions)
 		has := m.online || m.warmLocked(time.Now()) || len(list) > 0
 		unknown := list == nil && !m.sessionsListed
+		complete := m.currentConnectionListCompleteLocked(time.Now())
 		m.mu.Unlock()
 		if unknown {
 			// No snapshot has arrived on the current connection: nil is unknown, not an empty snapshot.
@@ -747,7 +773,7 @@ func (d *Devices) BusUp() {
 			if list == nil {
 				list = []proto.Session{}
 			}
-			d.forward(m.cfg.ID, "sessions.changed", map[string]any{"sessions": list})
+			d.forward(m.cfg.ID, "sessions.changed", sessionEventPayload(list, complete))
 		}
 	}
 }
@@ -868,6 +894,12 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 			ctx = context.WithValue(ctx, ownerControlKey{}, p.Method)
 		}
 	}
+	if carriesContentTaint(p.Method) {
+		var err error
+		if params, err = sanitizeContentTaintParams(p, params); err != nil {
+			return nil, err
+		}
+	}
 	if refusesHandoff(p.Method, params) {
 		return nil, errHandoffRefused
 	}
@@ -886,6 +918,12 @@ func (d *Devices) callNode(ctx context.Context, p devicewire.NodeCall) (json.Raw
 	if prepareErr != nil {
 		d.observeCreationCall(p, nil, nil, preparation, prepareErr)
 		return nil, prepareErr
+	}
+	if carriesContentTaint(p.Method) {
+		var err error
+		if params, err = sanitizeContentTaintParams(p, params); err != nil {
+			return nil, err
+		}
 	}
 	if refusesHandoff(p.Method, params) { // and on what actually goes (prepareShareCall re-marshals it)
 		return nil, errHandoffRefused
@@ -1330,6 +1368,12 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 			ctx = context.WithValue(ctx, ownerControlKey{}, method)
 		}
 	}
+	if carriesContentTaint(method) {
+		var err error
+		if params, err = sanitizeContentTaintParams(devicewire.NodeCall{Method: method, ContentTaintAttested: true}, params); err != nil {
+			return nil, err
+		}
+	}
 	var languageErr error
 	params, languageErr = d.promptLanguageParams(method, params)
 	if languageErr != nil {
@@ -1339,11 +1383,12 @@ func (d *Devices) CallNode(ctx context.Context, id, method string, params json.R
 	var sharePrep string
 	if devicewire.IsSessionStart(method) && d.NodeAnnounced(m.cfg.ID, nodeproto.TodoCreationID) {
 		nc := devicewire.NodeCall{
-			MachineID:           m.cfg.ID,
-			Method:              method,
-			Params:              params,
-			Caller:              &devicewire.Caller{Kind: devicewire.CallerKindSystem},
-			AllowTodoCreationID: true,
+			MachineID:            m.cfg.ID,
+			Method:               method,
+			Params:               params,
+			Caller:               &devicewire.Caller{Kind: devicewire.CallerKindSystem},
+			AllowTodoCreationID:  true,
+			ContentTaintAttested: true,
 		}
 		if del, ok := devicewire.ShareDelegationOf(ctx); ok &&
 			d.shareDB() != nil && d.opts.Hub != nil &&

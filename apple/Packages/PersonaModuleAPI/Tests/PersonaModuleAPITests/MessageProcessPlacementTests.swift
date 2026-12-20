@@ -17,6 +17,38 @@ struct MessageProcessPlacementTests {
         #expect(MessageProcessLayout(project(.init(), on: scope), on: scope).order == expected)
     }
 
+    @Test(arguments: AppleUIPlacementScope.allCases)
+    func backgroundActivityFoldSwitchMapsHiddenAndPinnedAndLeavesAbsentNil(scope: AppleUIPlacementScope) {
+        let hosts = ["web", "ios", "macos", "android", "harmony"]
+        func projection(_ visibility: UIPlacementVisibility?) -> UIPlacementProjection {
+            let entries = MessageProcessBlock.blocks(on: scope).compactMap { block -> UIPlacementEntry? in
+                if block == .backgroundActivity {
+                    guard let visibility else { return nil }
+                    return UIPlacementEntry(id: block.id, binding: .init(hosts: hosts), visibility: visibility)
+                }
+                return UIPlacementEntry(id: block.id, binding: .init(hosts: hosts), visibility: .pinned)
+            }
+            let bucket = UIPlacementBucket(scope: .init("global"), regionId: MessageProcessBlock.regionID, entries: entries)
+            return UIPlacementProjection(layout: .init(baseline: [bucket]), recommendation: .init(baseline: [bucket]),
+                                         scope: scope, region: MessageProcessBlock.registration(on: scope))
+        }
+
+        // hidden is the default fold state; pinned expands every background round.
+        let hidden = MessageProcessLayout(projection(.hidden), on: scope)
+        #expect(hidden.foldsBackgroundActivity == true)
+        #expect(MessageProcessLayout.foldsBackgroundActivity(projection(.hidden), on: scope) == true)
+        #expect(!hidden.shows(.backgroundActivity))
+        let pinned = MessageProcessLayout(projection(.pinned), on: scope)
+        #expect(pinned.foldsBackgroundActivity == false)
+        #expect(MessageProcessLayout.foldsBackgroundActivity(projection(.pinned), on: scope) == false)
+        #expect(pinned.shows(.backgroundActivity))
+
+        // An older hub that omits the leaf, a missing projection, or an unsupported visibility falls back.
+        #expect(MessageProcessLayout(projection(nil), on: scope).foldsBackgroundActivity == nil)
+        #expect(MessageProcessLayout(nil, on: scope).foldsBackgroundActivity == nil)
+        #expect(MessageProcessLayout(projection(.more), on: scope).foldsBackgroundActivity == nil)
+    }
+
     @Test func globalOrderAndHiddenBlocksRespectDeviceScopeAndProtection() {
         let global = bucket("global", order: [.answer, .turnChanges, .thinking, .workSteps], hidden: [.answer, .thinking])
         let phone = bucket("ios:compact", order: [.thinking, .answer, .workSteps, .turnChanges], hidden: [.workSteps])

@@ -624,8 +624,11 @@ export class PushInvalidationCoordinator {
           this.inFlightOwnerKey = '';
           const latest = this.pendingByOwner.get(key);
           const stillSameOwner = ownerKeyOf(host.currentOwner()) === key;
-          const sameInstanceAndEpoch = latest === launchedEntry && latest.retryEpoch === capturedRetryEpoch;
-          if (ok && stillSameOwner && latest && sameInstanceAndEpoch && !latest.dirtyDuringFlight) {
+          const sameInstance = latest === launchedEntry;
+          const sameInstanceAndEpoch = sameInstance && latest.retryEpoch === capturedRetryEpoch;
+          // P3-R5-01: A succeeding in-flight refresh consumes the same entry even if a same-owner foreground
+          // reset bumped retryEpoch (avoiding one redundant refresh), while failure accounting still requires epoch match.
+          if (ok && stillSameOwner && latest && sameInstance && !latest.dirtyDuringFlight) {
             this.pendingByOwner.delete(key);
           } else if (ok && stillSameOwner && latest) {
             latest.failureCount = 0;

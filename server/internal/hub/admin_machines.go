@@ -37,4 +37,13 @@ func (h *Hub) adminMachineRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/admin/machines/{id}/connector", a.HandleMachineConnector)
 	mux.HandleFunc("POST /api/v1/admin/machines/{id}/reconnect", a.HandleMachineReconnect)
 	mux.HandleFunc("POST /api/v1/admin/machines/{id}/link-pair", a.HandleMachineLinkPair)
+	mux.HandleFunc("POST /api/v1/admin/machines/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
+		httpauth.ServeMachineRevoke(w, r, h.machineRevokeDeps(), "admin", "admin")
+	})
+	mux.HandleFunc("POST /api/v1/admin/machines/{id}/unrevoke", func(w http.ResponseWriter, r *http.Request) {
+		httpauth.ServeMachineUnrevoke(w, r, h.machineRevokeDeps(), "admin", "admin")
+	})
+	mux.HandleFunc("GET /api/v1/admin/machines/revoked", func(w http.ResponseWriter, r *http.Request) {
+		httpauth.ServeMachineRevokedList(w, r, h.machineRevokeDeps())
+	})
 }

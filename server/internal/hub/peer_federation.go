@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/machineremove"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Type aliases keep every root production and white-box call site compiling
@@ -184,6 +185,12 @@ func (p federationPort) NewPairCode(ctx context.Context, machine string) (any, e
 func (p federationPort) MachineRemove(ctx context.Context, from string, params json.RawMessage) (any, error) {
 	return machineremove.Serve(ctx, removePort{p.Hub}, from, params)
 }
+func (p federationPort) MachineRevoke(ctx context.Context, from string, params json.RawMessage) (any, error) {
+	return machineremove.ServeRevoke(ctx, revokePort{p.Hub}, wireids.HubID(from), params)
+}
+func (p federationPort) MachineUnrevoke(ctx context.Context, from string, params json.RawMessage) (any, error) {
+	return machineremove.ServeUnrevoke(ctx, revokePort{p.Hub}, wireids.HubID(from), params)
+}
 
 func (p federationPort) DecodeJSONBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
 	return decodeJSONBody(w, r, v, limit)
@@ -263,6 +270,7 @@ func (p federationPort) SecurityError(w http.ResponseWriter, r *http.Request, st
 func (p federationPort) SealKey(s string) (string, error) { return p.Hub.sealKey(s) }
 func (p federationPort) OpenKey(s string) (string, error) { return p.Hub.openKey(s) }
 func (p federationPort) TLSPin() (int, string)            { return p.Hub.tlsPin() }
+func (p federationPort) TLSPins() (int, string, string)   { return p.Hub.tlsPins() }
 func (p federationPort) UserLang() i18n.Lang              { return p.Hub.userLang() }
 func (p federationPort) Logf(format string, args ...any)  { p.Hub.logf(format, args...) }
 

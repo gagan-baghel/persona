@@ -79,7 +79,17 @@ function client(read, managers = [roster({ id: manager, feed_tail: true })], tra
     generation: 2, scope: () => 'group/work', target: r => JSON.stringify([r.kind, r.machine, r.id]),
     mainActivityRow: () => row, connectionGeneration() { return this.generation; },
     owns(generation, scope) { return generation === this.generation && scope === this.scope(); },
-    collaborationRolesEnabledFor: () => false, repo: () => repo,
+    collaborationRolesEnabledFor: () => false,
+    mainBackgroundToNotificationsFor: () => false,
+    activePendingSignalsFor: () => ({}),
+    pendingSignalsRev: 0,
+    currentPlanAuthoritySeq: () => 0,
+    refreshTodosSnapshot: async () => repo.todos(),
+    recordFeedPlans: () => {},
+    unseenMainBackgroundCount: () => 0,
+    backgroundSeenRev: 0,
+    markBackgroundActivitySeen: async () => false,
+    repo: () => repo,
     readActivityTranscript(_row, publish) {
       readers.push(publish);
       return { open: async () => publish(transcript, false, true), close() {}, older: async () => {} };

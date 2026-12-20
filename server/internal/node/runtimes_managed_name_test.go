@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -71,13 +73,6 @@ func TestEngineRuntimeProvidersNeedTheHostEnabled(t *testing.T) {
 	if got := names(); len(got) != 2 || got[1] != "cc-relay" || n.runtimeOf("cc-relay") == nil {
 		t.Fatalf("Paseo enabled: listed %v", got)
 	}
-}
-
-// enablePaseo makes Paseo one of n's hosts: its runtime's providers are offered and started only then.
-func enablePaseo(n *Node) {
-	n.eng.mu.Lock()
-	n.eng.set = &proto.EngineChoice{Hosts: []string{proto.EngineHerdr, proto.EnginePaseo}, Default: proto.EngineHerdr}
-	n.eng.mu.Unlock()
 }
 
 // With Paseo as the start's host, a managed launcher named like one of Paseo's providers starts on that provider:

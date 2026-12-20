@@ -41,6 +41,7 @@ export async function startPlan(plan: TaskPlan, remember: boolean, edits?: Parti
       ...(scheduleGrant ? { schedule_grant: true } : {}),
       ...(options?.permissions ? { permissions: options.permissions } : {}),
       ...(options?.startReadyOnly ? { start_ready_only: true } : {}),
+      ...(options?.confirmUnverified?.length ? { confirm_unverified: options.confirmUnverified } : {}),
     };
     const path = `/task-plans/${enc(plan.id)}`;
     const headers = plan.manager ? stampedHeaders(plan.manager) : conversationHeaders(plan.conversation);

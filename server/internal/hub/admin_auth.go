@@ -31,22 +31,10 @@ func adminPasswordProblem(password string) error { return httpauth.AdminPassword
 // adminPasswordMin stays as the root constant the locale golden test references.
 const adminPasswordMin = httpauth.AdminPasswordMin
 
-func sha256Hex(s string) string            { return httpauth.SHA256Hex(s) }
-func randomToken() string                  { return httpauth.RandomToken() }
-func truncateRunes(s string, n int) string { return httpauth.TruncateRunes(s, n) }
+func sha256Hex(s string) string { return httpauth.SHA256Hex(s) }
+func randomToken() string       { return httpauth.RandomToken() }
 
-const (
-	adminCookiePath       = "/api/v1/admin/"
-	adminSecureCookiePath = "/"
-)
-
-func adminCookiePathFor(secure bool, name string) string {
-	return httpauth.AdminCookiePathForExported(secure, name)
-}
-
-func clearAdminCookie(w http.ResponseWriter, r *http.Request) {
-	httpauth.ClearAdminCookie(w, r)
-}
+const adminCookiePath = "/api/v1/admin/"
 
 func (h *Hub) currentAdminSession(r *http.Request) (*db.AdminSession, error) {
 	return h.adminCore().CurrentSession(r)

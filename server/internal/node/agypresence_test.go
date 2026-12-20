@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -42,21 +44,6 @@ func writeAgyTranscriptAt(t *testing.T, dir, id, rel string, mtime time.Time) st
 		t.Fatal(err)
 	}
 	return p
-}
-
-func withAgyPresenceHooks(t *testing.T, probe func(string) agyLockState, clock func() time.Time) {
-	t.Helper()
-	oldProbe, oldNow := agyPresenceLockProbe, agyPresenceNow
-	if probe != nil {
-		agyPresenceLockProbe = probe
-	}
-	if clock != nil {
-		agyPresenceNow = clock
-	}
-	t.Cleanup(func() {
-		agyPresenceLockProbe = oldProbe
-		agyPresenceNow = oldNow
-	})
 }
 
 // A herdr-core terminal running agy is an agy pane whose conversation is the presence lock its agy holds (#13603).

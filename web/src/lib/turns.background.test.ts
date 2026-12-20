@@ -194,9 +194,15 @@ describe("background rounds in the main conversation", () => {
     expect(kinds(chatLines([relayed(1), ask, result(3, ask, "error", true)], on))).toEqual(["supervision"]);
   });
 
-  it("keeps a round with a task_review verdict card shown", () => {
-    const review = call(2, "task_review", { verdict: "accepted" });
-    expect(kinds(chatLines([relayed(1), review, result(3, review), answer(4)], on))).toEqual(["segment"]);
+  it("folds autonomous accepted task_review closeouts while keeping owner-facing verdicts visible (#36137)", () => {
+    const autonomousAccepted = call(2, "task_review", { verdict: "accepted" });
+    expect(kinds(chatLines([relayed(1), autonomousAccepted, result(3, autonomousAccepted), answer(4)], on))).toEqual(["supervision"]);
+    const userCheck = call(2, "task_review", { verdict: "accepted", user_check: true });
+    expect(kinds(chatLines([relayed(1), userCheck, result(3, userCheck), answer(4)], on))).toEqual(["segment"]);
+    const needsUser = call(2, "task_review", { verdict: "needs_user" });
+    expect(kinds(chatLines([relayed(1), needsUser, result(3, needsUser), answer(4)], on))).toEqual(["segment"]);
+    const escalated = call(2, "task_review", { verdict: "parked" });
+    expect(kinds(chatLines([relayed(1), escalated, result(3, escalated, "The owner was asked whether to postpone it."), answer(4)], on))).toEqual(["segment"]);
   });
 
   it("changes nothing with the switch off or outside the main conversation", () => {

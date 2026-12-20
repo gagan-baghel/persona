@@ -123,11 +123,11 @@ func RunManagerWith(ctx context.Context, build update.Build, dir string, h MainH
 			deploy = "docker"
 		}
 	}
-	return run(ctx, build, runOptions{ID: c.ID, Hub: c.Hub, Token: c.Token, Fingerprint: c.Fingerprint, Deploy: deploy,
+	return run(ctx, build, runOptions{ID: c.ID, Hub: c.Hub, Token: c.Token, Fingerprint: c.Fingerprint, FingerprintNext: c.FingerprintNext, Deploy: deploy,
 		Dir: dir, HostDataDir: hostDataDir, ConfigFile: file, ExtConfig: ext, DatabaseURL: url, StopWhenRevoked: true,
 		Logf: logger.Printf, Ready: h.Ready, PendingRestart: h.PendingRestart, HubVersion: h.HubVersion,
 		PreferManagerPackage: h.PreferManagerPackage, BeforeDatabaseClose: h.BeforeDatabaseClose})
 }
 
-// pinnedHTTPClient dials the hub only when its TLS key is fp's.
-func pinnedHTTPClient(fp string) *http.Client { return link.Pinned(fp) }
+// pinnedHTTPClient dials the hub only when its TLS key matches fp (or any extra pin).
+func pinnedHTTPClient(fp string, extra ...string) *http.Client { return link.Pinned(fp, extra...) }

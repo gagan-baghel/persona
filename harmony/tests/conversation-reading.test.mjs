@@ -115,7 +115,7 @@ const Reading = new Function('ConversationMarkdownCache', 'ConversationFrame', '
 )(class Cache {}, Frame, { Bottom: 1 }, { START: 1 }, { vp: value => value }, DirectionReadingCoordinator, DirectionReadingMemory);
 function fixture() {
   const v = new Reading(), frames = [], scrolls = [], readKeys = [];
-  Object.assign(v, { lineIndexCache: new TimelinePositionIndex(), linesPosVersion: 0, takeReturnAnchor:()=>undefined, active: true, hiddenProcessAnchors: new Map(), readingKey: '', readingEpoch: 0,
+  Object.assign(v, { lineIndexCache: new TimelinePositionIndex(), documents: { clear() {} }, linesPosVersion: 0, takeReturnAnchor:()=>undefined, active: true, hiddenProcessAnchors: new Map(), readingKey: '', readingEpoch: 0,
     readingGuard: new DirectionReadingCoordinator(new DirectionReadingMemory()),
     readingMotion: 0, inspectionRevision: 0, followEpoch: -1, lines: [], feed: { error: '', nextCursor: '' },
     // The real component owns a bounded auto-fill budget; these extracted-method harnesses exercise

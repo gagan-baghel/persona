@@ -314,7 +314,10 @@ class UIPlacementsReaderTest {
         patchReply.set(MockResponse().setBody(JsonCodec.encodeToString(UIPlacementReceipt.serializer(),
             UIPlacementReceipt(
                 layout(owner, "adopted").layout,
-                UIPlacementProtectedUndo(UIPlacementRevision("adopted"), listOf(UIPlacementScope("global"))),
+                UIPlacementProtectedUndo(
+                    revision = UIPlacementRevision("adopted"),
+                    scopes = listOf(UIPlacementScope("global")),
+                ),
             ))))
         assertEquals(UIPlacementEditResult.Saved, reader.edit(preview, visibilityEdit(adoptBinding = true)))
 
@@ -690,7 +693,8 @@ class UIPlacementsReaderTest {
 
     private fun bodyWithUndo(owner: UIPlacementOwnerRef, revision: String, undoRevision: String): String {
         val snapshot = layout(owner, revision).copy(protectedUndo = UIPlacementProtectedUndo(
-            UIPlacementRevision(undoRevision), listOf(UIPlacementScope("global")),
+            revision = UIPlacementRevision(undoRevision),
+            scopes = listOf(UIPlacementScope("global")),
         ))
         return JsonCodec.encodeToString(UIPlacementSnapshot.serializer(), snapshot)
     }

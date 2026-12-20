@@ -271,7 +271,7 @@ var reservedSendFields = []string{
 	"share_mode",
 	"share_delegation",
 	"relay_from", // who wrote a relayed message, which only a manager names (node/claudepeer.go peerVoice, #25790)
-	"relay_from_machine", "relay_from_runtime",
+	"relay_from_machine", "relay_from_runtime", "clear_content_taint", "content_taint",
 	"relay_from_session", // the conversation a held message's card tells when the owner declines it (#25941)
 }
 
@@ -319,10 +319,10 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 	if !terminal && !strict && channel.FromClientMsgID(clientMsgID, []string{"voice"}) == "voice" {
 		r = h.withVerifiedVoiceOrigin(r)
 	}
-	if isText && strings.TrimSpace(text) != "" || p["images"] != nil {
+	indirect := viaMarked(p["via"]) // Siri or the share sheet: delivered, but not the owner's own input (project review, user_spoke)
+	if !terminal && !indirect && (isText && strings.TrimSpace(text) != "" || p["images"] != nil) {
 		r = h.captureHumanSubmission(r, text)
 	}
-	indirect := viaMarked(p["via"]) // Siri or the share sheet: delivered, but not the owner's own input (project review, user_spoke)
 	stripReservedSendFields(p)
 	var start freshStart
 	fresh := false
@@ -494,6 +494,9 @@ func (h *Hub) sendMessageOnce(w http.ResponseWriter, r *http.Request, m *Machine
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), clientop.SendWait(p, row))
 	defer cancel()
+	if assistantConv {
+		ctx = context.WithValue(ctx, contentTaintAttestedKey{}, true)
+	}
 	id, _ := p["client_msg_id"].(string)
 	if ch := channel.FromClientMsgID(id, []string{"voice"}); ch != "" {
 		h.channelNoted(ch, m.cfg.ID, sid) // a voice conversation's errand (docs/extensions/channels.md "Source markers")

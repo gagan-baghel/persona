@@ -132,6 +132,9 @@ export default class EntryAbility extends UIAbility {
       clearAgentListSortCaches();
       clearNativeCoreCaches();
     });
+    if (typeof ClientModel.registerActivePaneCountProvider === 'function') {
+      ClientModel.registerActivePaneCountProvider((): number => nativeEnvironment.activePaneCount);
+    }
     nativeBackgroundContinuity.initialize(this.context);
     this.unsubscribeTaskCancel = nativeBackgroundContinuity.onTaskCancelled((_reason: number, activeKinds: ContinuousTaskKind[]): void => {
       if (activeKinds.includes('audio_recording')) {

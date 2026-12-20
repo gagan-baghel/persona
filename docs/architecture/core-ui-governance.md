@@ -300,38 +300,10 @@ budget counts entries whose projected default is `pinned`; `hidden` and `more` a
   its trusted-base scope has room; `more` is never budget-exempt. The Web host guard credits a budget-covered pinned
   default on the same basis. Parent gates, protected-entry rules and the conservative `more` logic are unchanged;
   parent gates and region pinned budgets are the complete objective default-visibility model.
-- **Retiring the frozen whitelist.** Its last grandfathered row is now represented by a parent gate
-  (`core/shell.side-workspace` → `feature:side_workspace`) and a budget (`web:compact`/`web:regular` = 1). The
-  transitional table was disconnected and physically removed in merge-base-safe steps, documented under
-  [Approved defaults](#approved-defaults).
-
-### Approved defaults
-
-The transitional owner-approval whitelist — the `approved-defaults.json` table in `spec/ui-governance/` together
-with the `approvals.py` parser in `scripts/ci/ui_governance/` — was the first exception mechanism, before parent gates
-and region pinned budgets existed. Its sole remaining row, `core/shell.side-workspace-new-tab` (#35887), is fully
-expressed by the parent gate `core/shell.side-workspace -> feature:side_workspace` and the
-`web:compact`/`web:regular = 1` budget, so the whitelist authorized nothing once its runtime reads were disconnected.
-Both files are now physically deleted; Parent gates and Region pinned budgets are the complete default-visibility
-model.
-
-The retirement follows the same "mechanism first, data deletion later" order used for the slot `retirements` ledger,
-because the UI governance workflow runs the **frozen first-parent checker**, which the PR under review cannot change:
-
-- **Step 3a (merged):** every runtime read and branch for the whitelist was removed from `policy.py`, `gates.py`,
-  `web_host_guard.py` and `changed_ratchets.py`; the files and the `approved-defaults.json` guard literal were kept
-  byte-identical so the frozen base checker stayed green, and `RETIRED_GUARD_PATHS` was introduced to recognize the
-  exact one-time deletion.
-- **Step 3b (this change):** the two files are physically deleted. The missing-guard and integrity loops exempt the
-  exact `RETIRED_GUARD_PATHS` removal, and the narrowing protected set is `UI_GUARDS - RETIRED_GUARD_PATHS`. The
-  `UI_GUARDS` literal and the `RETIRED_GUARD_PATHS` set are deliberately retained in this step because the base checker
-  GitHub runs for 3b is still the 3a checker, which enforces the full base guard set; dropping the literal in the same
-  PR would be rejected as `cannot narrow UI_GUARDS`. This step also closes two review gaps: a low-density row promoted
-  to high-density that adds a scope missing in the base is now held to zero headroom under the **target** high tier,
-  and the integrity protected set excludes the retired paths.
-- **Step 3c (immediate minimal follow-up once 3b is the trusted base):** remove the retained `UI_GUARDS` literal, the
-  `RETIRED_GUARD_PATHS` set and their exemptions. The 3b checker already subtracts the retired paths from the
-  protected set, so the literal removal is green; #36134 closes there.
+- **No exception whitelist.** The former owner-approval table is fully retired: its last grandfathered row is
+  expressed by the parent gate `core/shell.side-workspace` → `feature:side_workspace` and the
+  `web:compact`/`web:regular = 1` budget, and the table, its parser and its guard literal are all removed. Parent
+  gates and Region pinned budgets are the complete objective default-visibility model.
 
 ### Apple system hosts
 
@@ -388,6 +360,15 @@ registered row placement on the mark or its wrapper. Each renderer can mount it 
 check compares view calls and their visibility conditions inside the declared row, including SwiftUI
 button labels. On Mac, also check the condition that selects the row symbol. Changing the artwork
 alone preserves the entry.
+
+A Web row's own title in another state is not a new entry (#36345, the owner's choice of 2026-12-21:
+rename in place on by default). `cond ? <Editor title={x} … /> : <span …>{x}</span>` passes when the
+span carries only `className`, `ref` and `style` and shows one identifier, the editor's `title` is that
+same identifier, and the editor is a component of the same file that draws exactly one text
+`<input />` and nothing else. The editor may not carry a spread, a placement, a role, a link, an `id`
+or a `key` (`web_ast.mjs` `inPlaceTitleEditor`). An editor that draws anything more, edits other
+text, sits beside the title instead of in its place, or comes from another file is an ordinary row
+mark, and so is every other new control on the row.
 
 The catalog requires a nonempty `slots` array. Each record must specify the client,
 surface, adapter and binding. This example registers a watchOS supplier.
@@ -550,10 +531,7 @@ manifests, the parent-gates manifest and the region pinned-budget manifest, clas
 readers, ratchet helper, CI and merge entry points, review guidance, verifier and workflow. Guard edits trigger trusted
 placement parity. The
 manifests also have dedicated checks for slot losses, host moves and page eligibility. Deleting, blanking or
-redirecting a guard fails. The two retired whitelist paths are the sole, narrowly enumerated exception: Step 3a
-disconnected them and introduced `RETIRED_GUARD_PATHS`, and Step 3b deleted the files while exempting that exact
-removal in both the missing-guard check and the integrity protected set (see
-[Approved defaults](#approved-defaults)).
+redirecting a guard fails: the integrity protected set is exactly `UI_GUARDS`, with no retired-path exceptions.
 The [integrity checks](../../scripts/ci/ui_governance/integrity.py) reject a smaller protection list,
 missing enforcement calls and lost runner steps. These structural checks cannot prove arbitrary code
 equivalent. Core owners review the behavior of the proposed checker and each new page audit.

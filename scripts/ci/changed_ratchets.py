@@ -87,22 +87,8 @@ UI_GUARDS = {
     "scripts/operations/pr_watch_verify.py", "scripts/operations/pr_watch_review.py",
     ".github/workflows/ui-governance.yml", ".claude/skills/pr-review-merge-loop/SKILL.md",
     "spec/ui-governance/slots.json", "spec/ui-governance/page-exemptions.json",
-    # Step 3a (#36134) disconnected the approved-defaults runtime while keeping the path guarded and the file present
-    # so the frozen merge-base checker stayed green. Step 3b deletes the file but keeps this literal: the base checker
-    # that GitHub runs for 3b is still the 3a checker, which enforces the full base set. The literal is removed only
-    # in the immediate Step 3c cleanup once the 3b checker (whose narrowing rule subtracts RETIRED_GUARD_PATHS) is the
-    # trusted base.
-    "spec/ui-governance/approved-defaults.json",
     "spec/ui-governance/parent-gates.json", "spec/ui-governance/region-budgets.json",
 }
-# Forward-only retirement mechanism for #36134 Step 3b. It names exactly the two transitional paths so the checker
-# that landed in 3a recognizes their one-time physical deletion instead of reporting a guard/config removal. Step 3b
-# keeps this set (and the UI_GUARDS literal above) so the frozen 3a base checker stays green; the narrowing protected
-# set and the missing/integrity loops consult it. Step 3c removes this set, the literal and these exemptions.
-RETIRED_GUARD_PATHS = frozenset({
-    "spec/ui-governance/approved-defaults.json",
-    "scripts/ci/ui_governance/approvals.py",
-})
 
 
 class CheckError(Exception):
@@ -836,9 +822,8 @@ def ui_placement_failures(change, *, migrating=False):
         raise CheckError(f"{baseline}: missing base UI placement configuration; restore it and retry")
     config = ui_merged(change, {baseline} | guards)
     missing = [path for path, data in config.items()
-               if path not in RETIRED_GUARD_PATHS
-               and (data is None or not data.strip()
-                    or (change.head, path) in change.repo.symlinks)]
+               if data is None or not data.strip()
+               or (change.head, path) in change.repo.symlinks]
     if missing:
         return [f"{path}: the merge removes UI placement configuration or a guard" for path in missing], []
     try:
@@ -851,14 +836,8 @@ def ui_placement_failures(change, *, migrating=False):
             candidate_budget_rows = budgets.parse(config[budgets.PATH])
             for line in budgets.changes(base_budget_rows, candidate_budget_rows):
                 print("Core UI Governance: " + line)
-        # Retired guard files are deleted in this change and have no head content to validate; the missing-check
-        # above already exempts them as the sanctioned one-time removal. The protected set passed to the narrowing
-        # rule excludes the same retired paths so the follow-up that drops their UI_GUARDS literals is not rejected
-        # as "cannot narrow UI_GUARDS" (#36134 P2).
-        active_guards = guards - RETIRED_GUARD_PATHS
-        protected_guards = UI_GUARDS - RETIRED_GUARD_PATHS
-        failures = [error for path in sorted(active_guards)
-                    for error in integrity.failures(path, config[path], protected_guards)]
+        failures = [error for path in sorted(guards)
+                    for error in integrity.failures(path, config[path], UI_GUARDS)]
         before = placement.parse_baseline(original[baseline])
         allowed = placement.parse_baseline(config[baseline])
         failures.extend(placement.baseline_raises(before, allowed))

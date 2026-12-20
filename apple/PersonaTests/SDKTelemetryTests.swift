@@ -94,7 +94,8 @@ struct SDKTelemetryTests {
             "event_id": "0123456789abcdef0123456789abcdef", "level": "fatal", "platform": "cocoa",
             "user": ["id": "8C3F-INSTALL"], "server_name": "box", "request": ["url": "https://example.com/x?q=1"],
             "contexts": ["app": ["app_identifier": bundleID, "device_app_hash": "abcdef", "app_name": "Persona", "app_build": "406"],
-                         "device": ["model": "iPhone19,7", "name": "Ann's iPhone"]],
+                         "device": ["model": "iPhone19,7", "name": "Ann's iPhone"],
+                         "culture": ["timezone": "Asia/Shanghai", "locale": "zh_CN", "is_24_hour_format": true, "calendar": "GregorianCalendar"]],
             "exception": ["values": [[
                 "type": "EXC_CRASH", "value": "\(bundleID) died at /private/var/containers/Bundle/Application/1F2E/Persona.app/Persona",
                 "stacktrace": ["frames": [["package": "/private/var/containers/Bundle/Application/1F2E/Persona.app/Persona",
@@ -115,7 +116,7 @@ struct SDKTelemetryTests {
         ]
     }
 
-    @Test func anEventLeavesWithoutIDsPathsTextOrRequests() throws {
+    @Test func anEventLeavesWithoutIDsPathsTextOrAnAddress() throws {
         let data = envelope(["event_id": "e", "dsn": "https://k@h/1", "trace": ["trace_id": "t", "user_id": "u", "public_key": "k"]],
                             [(["type": "event"], json(event), true)])
         let (header, items) = try read(try #require(SDKEnvelope.scrubbed(data, bundleID: bundleID)))
@@ -123,10 +124,11 @@ struct SDKTelemetryTests {
         #expect((header["trace"] as? [String: Any])?.keys.sorted() == ["public_key", "trace_id"])
         let e = try #require(items.first?.1)
         #expect(items.count == 1 && items.first?.0 == "event")
-        #expect(e["user"] == nil && e["server_name"] == nil && e["request"] == nil)
+        #expect(e["user"] == nil && e["server_name"] == nil && e["request"] as? [String: String] == ["url": "/:id"])
         let contexts = try #require(e["contexts"] as? [String: [String: Any]])
         #expect(contexts["app"]?.keys.sorted() == ["app_build", "app_name"])
         #expect(contexts["device"]?.keys.sorted() == ["model"])
+        #expect(contexts["culture"] == nil)
         let exception = try #require((e["exception"] as? [String: Any])?["values"] as? [[String: Any]]).first
         #expect(exception?["value"] as? String == "<app> died at Persona")
         let frame = try #require(((exception?["stacktrace"] as? [String: Any])?["frames"] as? [[String: Any]])?.first)
@@ -134,7 +136,7 @@ struct SDKTelemetryTests {
         let image = try #require(((e["debug_meta"] as? [String: Any])?["images"] as? [[String: Any]])?.first)
         #expect(image["code_file"] as? String == "Persona" && image["debug_id"] != nil)
         let raw = String(decoding: try #require(SDKEnvelope.scrubbed(data, bundleID: bundleID)), as: UTF8.self)
-        for gone in ["Ann", "8C3F", "1F2E", bundleID, "secret", "example.com", "studio", "/private/var"] {
+        for gone in ["Ann", "8C3F", "1F2E", bundleID, "secret", "example.com", "studio", "/private/var", "Asia/Shanghai", "zh_CN"] {
             #expect(!raw.contains(gone), "\(gone)")
         }
     }
@@ -149,7 +151,168 @@ struct SDKTelemetryTests {
         #expect(crumbs[1]["data"] as? [String: String] == ["screen": "UIHostingController"])
         #expect(crumbs[2]["message"] as? String == "new_chat_check from=main")
         let spans = try #require(e["spans"] as? [[String: Any]])
-        #expect(spans.map { $0["op"] as? String } == ["ui.load"])
+        #expect(spans.map { $0["op"] as? String } == ["http.client", "file.read", "ui.load"])
+        #expect(spans.map { $0["description"] as? String } == ["GET /api/v1/machines/:id", "file.read", "ChatView"])
+    }
+
+    // MARK: Requests, files and the network (#36371)
+
+    @Test func aRequestLeavesAsItsMethodRouteStatusAndSizesOnly() throws {
+        let transaction: [String: Any] = [
+            "type": "transaction", "transaction": "ChatView", "contexts": ["trace": ["op": "ui.load"]],
+            "spans": [
+                ["op": "http.client", "description": "POST https://hub.example.com:8443/api/v1/sessions/mac-1/abc/messages?draft=hi#x",
+                 "data": ["url": "https://hub.example.com:8443/api/v1/sessions/mac-1/abc/messages", "http.query": "draft=hi",
+                          "http.fragment": "x", "http.request.method": "POST", "http.response.status_code": 202,
+                          "server.address": "hub.example.com", "blocked_main_thread": false],
+                 "tags": ["peer": "hub.example.com"]],
+                ["op": "file.write", "description": "/private/var/mobile/Containers/Data/Application/1F2E/Library/Caches/chat-images/Ann's trip.JPG",
+                 "data": ["file.path": "/private/var/mobile/x/Ann's trip.JPG", "file.size": 2048, "blocked_main_thread": true]],
+                ["op": "db.sql.query", "description": "SELECT * FROM notes WHERE title = 'Ann'", "data": ["db.system": "SQLite"]],
+            ],
+            "breadcrumbs": [
+                ["category": "http", "type": "http", "data": ["url": "https://hub.example.com/api/v1/todos?since=9", "method": "GET",
+                                                              "status_code": 200, "request_body_size": 0, "response_body_size": 4096,
+                                                              "reason": "OK"]],
+                ["category": "device.connectivity", "type": "connectivity", "data": ["connectivity": "cellular"]],
+                ["category": "persona.network", "data": ["state": "online", "connectivity": "cellular", "expensive": "yes",
+                                                        "constrained": "no", "ssid": "Ann's Wi-Fi"]],
+            ],
+        ]
+        let data = envelope(["event_id": "e"], [(["type": "transaction"], json(transaction), true)])
+        let scrubbed = try #require(SDKEnvelope.scrubbed(data, bundleID: bundleID))
+        let t = try #require(try read(scrubbed).items.first?.1)
+        let spans = try #require(t["spans"] as? [[String: Any]])
+        #expect(spans[0]["description"] as? String == "POST /api/v1/sessions/:id/:id/messages")
+        let request = try #require(spans[0]["data"] as? [String: Any])
+        #expect(request.keys.sorted() == ["blocked_main_thread", "http.request.method", "http.response.status_code", "url"])
+        #expect(request["url"] as? String == "/api/v1/sessions/:id/:id/messages" && spans[0]["tags"] == nil)
+        #expect(spans[1]["description"] as? String == "*.jpg")
+        #expect((spans[1]["data"] as? [String: Any])?.keys.sorted() == ["blocked_main_thread", "file.size"])
+        #expect(spans[2]["description"] as? String == "db.sql.query")
+        let crumbs = try #require((t["breadcrumbs"] as? [String: Any])?["values"] as? [[String: Any]] ?? t["breadcrumbs"] as? [[String: Any]])
+        #expect(crumbs.map { $0["category"] as? String } == ["http", "device.connectivity", "persona.network"])
+        let http = try #require(crumbs[0]["data"] as? [String: Any])
+        #expect(http.keys.sorted() == ["method", "request_body_size", "response_body_size", "status_code", "url"])
+        #expect(http["url"] as? String == "/api/v1/todos" && http["response_body_size"] as? Int == 4096)
+        #expect(crumbs[2]["data"] as? [String: String] == ["state": "online", "connectivity": "cellular", "expensive": "yes", "constrained": "no"])
+        let raw = String(decoding: scrubbed, as: UTF8.self)
+        for gone in ["hub.example.com", "8443", "draft", "mac-1", "Ann", "1F2E", "/private/var", "notes"] {
+            #expect(!raw.contains(gone), "\(gone)")
+        }
+    }
+
+    @Test func aFailedRequestsEventKeepsItsRouteMethodStatusAndSizeOnly() throws {
+        let event: [String: Any] = [
+            "event_id": "0123456789abcdef0123456789abcdef", "level": "error", "message": ["formatted": "HTTP Client Error with status code: 502"],
+            "request": ["url": "https://hub.example.com/api/v1/sessions/mac-1/abc/items", "method": "get", "query_string": "after=9",
+                        "headers": ["Authorization": "Bearer secret"], "cookies": "s=1", "fragment": "x"],
+            "contexts": ["response": ["status_code": 502, "body_size": 12, "headers": ["Set-Cookie": "s=1"], "cookies": "s=1"]],
+        ]
+        let data = envelope(["event_id": "e"], [(["type": "event"], json(event), true)])
+        let scrubbed = try #require(SDKEnvelope.scrubbed(data, bundleID: bundleID))
+        let e = try #require(try read(scrubbed).items.first?.1)
+        #expect(e["request"] as? [String: String] == ["url": "/api/v1/sessions/:id/:id/items", "method": "GET"])
+        #expect((e["contexts"] as? [String: Any])?["response"] as? [String: Int] == ["status_code": 502, "body_size": 12])
+        let raw = String(decoding: scrubbed, as: UTF8.self)
+        for gone in ["hub.example.com", "secret", "after=9", "s=1", "mac-1"] { #expect(!raw.contains(gone), "\(gone)") }
+    }
+
+    @Test func aProfileLeavesWithFileNamesOnly() throws {
+        let chunk: [String: Any] = [
+            "chunk_id": "c1", "profiler_id": "p1", "platform": "cocoa", "release": "persona-ios@1.0+1",
+            "debug_meta": ["images": [["code_file": "/private/var/containers/Bundle/Application/1F2E/Persona.app/Persona", "debug_id": "d"]]],
+            "profile": ["frames": [["instruction_addr": "0x1", "package": "/private/var/containers/Bundle/Application/1F2E/Persona.app/Persona"]],
+                        "samples": [], "stacks": [],
+                        "thread_metadata": ["259": ["name": "\(bundleID).queue"]]],
+        ]
+        let data = envelope(["event_id": "e"], [(["type": "profile_chunk"], json(chunk), true)])
+        let scrubbed = try #require(SDKEnvelope.scrubbed(data, bundleID: bundleID))
+        let items = try read(scrubbed).items
+        #expect(items.map(\.0) == ["profile_chunk"])
+        let raw = String(decoding: scrubbed, as: UTF8.self)
+        for gone in ["1F2E", "/private/var", bundleID] { #expect(!raw.contains(gone), "\(gone)") }
+        #expect(raw.contains("\"Persona\"") && raw.contains("<app>.queue"))
+    }
+
+    @Test func aRouteTemplateKeepsTheAPIsWordsOnly() {
+        #expect(SDKEnvelope.urlTemplate("https://hub.example.com/api/v1/sessions/mac-1/abc/items?after=9#x") == "/api/v1/sessions/:id/:id/items")
+        #expect(SDKEnvelope.urlTemplate("/api/v1/todos") == "/api/v1/todos")
+        #expect(SDKEnvelope.urlTemplate("https://hub.example.com/api/v1") == "/api/v1")
+        #expect(SDKEnvelope.urlTemplate("https://cdn.example.com/avatars/ann.png") == "/:id/:id")
+        #expect(SDKEnvelope.urlTemplate("https://hub.example.com/persona/api/v1/sessions/m/s") == "/api/v1/sessions/:id/:id")
+    }
+
+    @Test func aRequestToTheHubBecomesASpanWithTheWebsNamesAndNoAddress() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        var m = SDKRequests.Metrics(start: t0, end: t0 + 0.8)
+        m.tries = 2
+        m.times = ["fetch_start": t0, "request_start": t0 + 0.1, "response_start": t0 + 0.6, "response_end": t0 + 0.8]
+        m.sizes = ["http.response.body.size": 2_000, "http.response.body.decoded_size": 9_000]
+        m.protocolName = "h2"
+        m.flags = ["network.connection.reused": true, "network.connection.cellular": true]
+        let url = URL(string: "https://hub.example.com:8443/persona/api/v1/sessions/mac-1/abc/items?after=9")!
+        let r = try #require(SDKRequests.request(method: "get", url: url, status: 200, error: nil, metrics: m))
+        #expect(r.name == "GET /api/v1/sessions/:id/:id/items")
+        #expect(r.start == t0 && r.end == t0 + 0.8 && !r.failed)
+        #expect(r.numbers["http.response.status_code"] == 200 && r.numbers["http.request.tries"] == 2)
+        #expect(r.numbers["http.request.response_start"] == (t0 + 0.6).timeIntervalSince1970)
+        #expect(r.numbers["http.response.body.decoded_size"] == 9_000 && r.numbers["http.error_code"] == nil)
+        #expect(r.words["network.protocol.name"] == "http" && r.words["network.protocol.version"] == "2")
+        #expect(r.words["http.response_delivery_type"] == "network" && r.flags["network.connection.reused"] == true)
+        let all = "\(r.name) \(r.words.values.joined(separator: " "))"
+        for gone in ["hub.example.com", "8443", "after", "mac-1", "abc"] { #expect(!all.contains(gone), "\(gone)") }
+
+        let offline = try #require(SDKRequests.request(method: "POST", url: URL(string: "https://h.example/api/v1/todos")!, status: nil,
+                                                       error: URLError(.notConnectedToInternet), metrics: SDKRequests.Metrics(start: t0, end: t0 + 0.01)))
+        #expect(offline.failed && offline.numbers["http.response.status_code"] == 0 && offline.numbers["http.error_code"] == -1009)
+        #expect(SDKRequests.request(method: "GET", url: URL(string: "https://h.example/api/v1/sessions")!, status: 503, error: nil,
+                                    metrics: SDKRequests.Metrics(start: t0, end: t0 + 1))?.failed == true)
+    }
+
+    @Test func aMeasuredRequestsSpanKeepsItsTimesSizesAndConnectionOnTheWayOut() throws {
+        let measured: [String: Any] = [
+            "url.path": "/api/v1/sessions/:id/:id/items", "http.request.method": "GET", "http.response.status_code": 200,
+            "http.request.fetch_start": 1_800_000_000.25, "http.request.response_start": 1_800_000_000.75,
+            "http.response.body.size": 2_000, "http.response.body.decoded_size": 9_000, "network.protocol.version": "2",
+            "network.connection.reused": true, "http.request.tries": 1, "http.response_delivery_type": "network",
+        ]
+        let batch: [String: Any] = ["type": "transaction", "transaction": "http.requests", "contexts": ["trace": ["op": "http.batch"]],
+                                    "spans": [["op": "http.client", "description": "GET /api/v1/sessions/:id/:id/items", "data": measured]]]
+        let data = envelope(["event_id": "e"], [(["type": "transaction"], json(batch), true)])
+        let scrubbed = try #require(SDKEnvelope.scrubbed(data, bundleID: bundleID))
+        let t = try #require(try read(scrubbed).items.first?.1)
+        let span = try #require((t["spans"] as? [[String: Any]])?.first)
+        #expect(span["description"] as? String == "GET /api/v1/sessions/:id/:id/items")
+        #expect((span["data"] as? [String: Any])?.keys.sorted() == measured.keys.sorted())
+    }
+
+    @Test func theAppsOwnReportsAreNeverMeasured() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        for path in ["/api/v1/telemetry/envelope", "/base/api/v1/telemetry/envelope", "/api/v1/error-reports"] {
+            #expect(SDKRequests.request(method: "POST", url: URL(string: "https://h.example\(path)")!, status: 200, error: nil,
+                                        metrics: SDKRequests.Metrics(start: t0, end: t0 + 1)) == nil, "\(path)")
+        }
+        #expect(SDKRequests.request(method: "GET", url: URL(string: "https://h.example/api/v1/x")!, status: 200, error: nil,
+                                    metrics: SDKRequests.Metrics(start: nil, end: nil)) == nil)
+        #expect(SDKRequests.protocolParts("http/1.1") == ("http", "1.1"))
+        #expect(SDKRequests.protocolParts("h3") == ("http", "3"))
+        #expect(SDKRequests.protocolParts("spdy/3; evil") == ("other", nil))
+    }
+
+    @Test func theNetworkPathIsTaggedInWordsAndADropNamesItsCause() {
+        let wifi = SDKLink.Path(up: true, transport: .wifi, expensive: false, constrained: false)
+        #expect(wifi.tags == ["net.state": "online", "net.interface": "wifi", "net.expensive": "no", "net.constrained": "no"])
+        let cell = SDKLink.Path(up: true, transport: .cellular, expensive: true, constrained: true)
+        #expect(cell.tags["net.interface"] == "cellular" && cell.tags["net.expensive"] == "yes" && cell.tags["net.constrained"] == "yes")
+        #expect(SDKLink.Path(up: false, transport: .wifi, expensive: false, constrained: false).tags["net.interface"] == "none")
+        #expect(SDKLink.cause(restart: true, offline: 5) == "restart")
+        #expect(SDKLink.cause(restart: false, offline: 0.5) == "offline")
+        #expect(SDKLink.cause(restart: false, offline: 0) == "other")
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        let stretches: [(Date, Date?)] = [(t0, t0 + 10), (t0 + 20, t0 + 30), (t0 + 50, nil)]
+        #expect(SDKLink.overlap(stretches, from: t0 + 5, to: t0 + 55) == 20) // 5 + 10 + 5
+        #expect(SDKLink.overlap(stretches, from: t0 + 11, to: t0 + 19) == 0)
     }
 
     @Test func sessionsLoseTheInstallIDAndOtherItemsAreDropped() throws {
@@ -257,16 +420,19 @@ struct SDKTelemetryTests {
     // MARK: Options
 
     #if os(iOS)
-    @Test func theOptionsKeepScreenshotsReplaysPIIAndRequestsOff() {
+    @Test func theOptionsTurnOnWhatTheSDKOffersAndKeepScreenshotsReplaysAndPIIOff() {
         let o = SDKTelemetry.optionValues()
         #expect(o["dsn"] == SDKTelemetry.dsn && o["urlSession"] == "app")
         #expect(o["release"]?.hasPrefix("persona-ios@") == true && o["release"]?.contains("+") == true)
-        for off in ["sendDefaultPii", "attachScreenshot", "attachViewHierarchy", "networkBreadcrumbs", "failedRequests",
-                    "networkTracking", "fileIOTracing", "userInteractionTracing", "propagateTraceparent"] {
+        for off in ["sendDefaultPii", "attachScreenshot", "attachViewHierarchy", "propagateTraceparent", "memoryIntrospection", "logs"] {
             #expect(o[off] == "false", "\(off)")
         }
         #expect(o["replaySession"] == "0.0" && o["replayOnError"] == "0.0" && o["tracePropagationTargets"] == "0")
-        for on in ["appHangTracking", "crashHandler", "watchdogTerminations", "sessions"] { #expect(o[on] == "true", "\(on)") }
+        for on in ["appHangTracking", "crashHandler", "watchdogTerminations", "sessions", "networkBreadcrumbs", "failedRequests",
+                   "networkTracking", "fileIOTracing", "userInteractionTracing", "coreDataTracing", "fullDisplay", "profiling",
+                   "allThreads"] {
+            #expect(o[on] == "true", "\(on)")
+        }
     }
     #endif
 

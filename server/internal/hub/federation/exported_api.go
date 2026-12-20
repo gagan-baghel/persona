@@ -20,7 +20,7 @@ func (p *peer) MeshRelay(ctx context.Context, from *Link, req RelayReq) (any, er
 	return p.meshRelay(ctx, from, req)
 }
 func (p *peer) MeshLocalCall(ctx context.Context, from, method string, params []byte) (any, error) {
-	return p.meshLocalCall(ctx, from, method, params)
+	return p.meshLocalCall(ctx, from, from, method, params)
 }
 func (p *peer) RecordOf(id string) *Record { return p.recordOf(id) }
 func (p *peer) SendRevocations(to []string) {
@@ -132,7 +132,9 @@ func (p *peer) SavePeer(ctx context.Context, pr db.Peer, g Group) error {
 func (p *peer) PeerSaved(pr db.Peer)   { p.peerSaved(pr) }
 func (p *peer) PublishPeer(pr db.Peer) { p.publishPeer(pr) }
 
-func (p *peer) PeerClient(fp string) *http.Client { return p.peerClient(fp) }
+func (p *peer) PeerClient(fp string, fpNext ...string) *http.Client {
+	return p.peerClient(fp, fpNext...)
+}
 func (p *peer) DialPeer(ctx context.Context, fp, token string, eps []string) (*websocket.Conn, string, error) {
 	return p.dialPeer(ctx, fp, token, eps)
 }

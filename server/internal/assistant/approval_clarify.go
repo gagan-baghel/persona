@@ -309,12 +309,6 @@ func (s *Service) withPreparedStaleness(ix proto.Interaction) proto.Interaction 
 	return approvaldurable.ApplyStalenessNotice(ix, lang, time.Now())
 }
 
-// Both new questions and decisions claim this window under fleet.mu. A late
-// timer cannot extend a released card's deadline by accepting either one.
-func detachedWaitElapsedLocked(p *pending) bool {
-	return p.prepared.DetachedWaitElapsedLocked(persistentOwnerProposal(p.ix), time.Now())
-}
-
 type clarifyingCardKey struct{}
 
 func withClarifyingCard(ctx context.Context, id string) context.Context {

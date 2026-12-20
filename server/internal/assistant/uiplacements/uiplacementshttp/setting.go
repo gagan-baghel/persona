@@ -35,6 +35,16 @@ func (s Setting) WithBackgroundActivityBridge(b *BackgroundActivityBridge) Setti
 	return s
 }
 
+// NewBackgroundLinkedSetting builds the persona_settings resource with the canonical
+// main_background_folded bridge wired in. The bridge is constructed per call over the same
+// store seam as Routes; its fold merge is an atomic UpdateSetting row update, so multiple
+// bridge instances are safe and no long-lived Service field is required. Keeping the wiring
+// inside this subpackage also keeps the assistant-root source-line count from growing.
+func NewBackgroundLinkedSetting(manager string, hello func(context.Context) w.Hello, store func() Store, publish func(context.Context, w.UIPlacementInvalidation), afterChange func(context.Context)) Setting {
+	bridge := NewStoreBackgroundActivityBridge(store, afterChange)
+	return NewSetting(manager, hello, store, publish).WithBackgroundActivityBridge(bridge)
+}
+
 var errLayoutChanged = errors.New("Interface Layout changed. Get the current layout and try again")
 
 var ErrUnavailable = errors.New("shared Interface Layout is unavailable on this manager")
@@ -152,7 +162,7 @@ func (s Setting) Prepare(ctx context.Context, action string, value json.RawMessa
 			return nil, fmt.Errorf("layout edit rejected (%s). Check the entry choices and order with get", result.Rejection.Code)
 		}
 		p.stored = result.Stored
-		p.backgroundTouched = backgroundActivityTouched(ops)
+		p.backgroundTouched = backgroundActivityVisibilityTouched(ops)
 	}
 	if err != nil {
 		return nil, err
@@ -166,6 +176,14 @@ func (s Setting) Prepare(ctx context.Context, action string, value json.RawMessa
 	}
 	if after.Layout.Owner != p.owner {
 		return nil, errLayoutChanged
+	}
+	// Diff against the same canonical projection Get returns, not the raw stored row. The canonical bool can have
+	// changed out of band (the dedicated main_background_folded setting writes only the profile), leaving the stored
+	// leaf stale. Without this overlay an explicit toggle equal to that stale stored value produced an empty diff and
+	// was swallowed as "unchanged", so the canonical value never converged. Reconciliation mutates only this read
+	// projection; p.undo.Previous still holds the true stored bytes for restore.
+	if s.backgroundActivity != nil {
+		_ = s.backgroundActivity.Reconcile(ctx, &state)
 	}
 	p.changes = diffLayouts(state.Effective, after.Effective, p.scopes)
 	if len(p.changes) == 0 {

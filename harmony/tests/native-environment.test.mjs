@@ -13,6 +13,7 @@ registerHooks({
     if (specifier === '@kit.ArkUI') return { url: 'native-environment:display', shortCircuit: true };
     if (specifier.endsWith('/core/FoldPosture')) return { url: new URL('../core/FoldPosture.ts', context.parentURL).href, shortCircuit: true };
     if (specifier.endsWith('/core/VisualMorphMatrix')) return { url: new URL('../core/VisualMorphMatrix.ts', context.parentURL).href, shortCircuit: true };
+    if (specifier.endsWith('/core/RuntimeMemoryBudget')) return { url: new URL('../core/RuntimeMemoryBudget.ts', context.parentURL).href, shortCircuit: true };
     return next(specifier, context);
   },
   load(url, context, next) {

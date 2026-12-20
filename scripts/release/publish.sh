@@ -66,12 +66,13 @@ settled() {
 }
 served_is() { [ "$(curl -fsSL "$PERSONA_PUBLISH_URL/dl/$1" 2>/dev/null)" = "$(cat "$2")" ]; }
 # node_archives <dir>: the node builds among the downloads (personad-<os>-<arch>.gz, persona-node-<os>-<arch>.gz), the
-# connector's (persona-link-<os>-<arch>.gz, which a switch of an ssh computer to Persona Link sends it) and the iPhone
-# helper's (persona-iphone-bridge-<os>-<arch>.gz), the only ones fetched from dl/<version>/.
+# connector's (persona-link-<os>-<arch>.gz, which a switch of an ssh computer to Persona Link sends it) and the
+# helpers' (persona-iphone-bridge-<os>-<arch>.gz, persona-screen-<os>-<arch>[.exe].gz), the only ones fetched from
+# dl/<version>/.
 node_archives() {
   local gz
   for gz in "$1"/*.gz; do
-    [[ "${gz##*/}" =~ ^(personad|persona-node|persona-link|persona-iphone-bridge)-(linux|darwin|windows)-(amd64|arm64)(\.exe)?\.gz$ ]] && printf '%s\n' "$gz"
+    [[ "${gz##*/}" =~ ^(personad|persona-node|persona-link|persona-iphone-bridge|persona-screen)-(linux|darwin|windows)-(amd64|arm64)(\.exe)?\.gz$ ]] && printf '%s\n' "$gz"
   done
   return 0
 }
@@ -366,6 +367,10 @@ fi
 # directory is kept between runs.
 CARGO_TARGET_DIR="${PERSONA_BRIDGE_TARGET:-$HOME/.cache/persona/iphone-bridge-target}" \
   native/iphone-bridge/release.sh "$OUT/bin" || echo "note: some persona-iphone-bridge builds failed; this release goes without them" >&2
+# The Windows live-screen video helper (persona-screen, Rust, native/persona-screen): latest.json under helpers and
+# kept with the node builds under dl/<version>/, where a Windows node fetches it when the hub installs it. It exits
+# 0 with its own note when a toolchain is missing; any other non-zero exit is a real failure and must stop the release.
+native/persona-screen/release.sh "$OUT/bin" windows/amd64
 # adhoc_identifiers <dir>: the darwin builds in dir, signed ad hoc again under their program's identifier
 # (com.nwverse.personad, com.nwverse.persona-node, ...) in place of the a.out Go's linker always writes. Only the name
 # changes: an ad-hoc signature's designated requirement stays the build's cdhash, so keeping macOS privacy permissions
@@ -422,7 +427,7 @@ fi
 
 # The privacy scan checked the raw binaries; only the gzipped ones are published (to the bucket, see above).
 for bin in "$OUT/bin"/personad-* "$OUT/bin"/persona-link-* "$OUT/bin"/persona-node-* "$OUT/bin"/persona-hub-* "$OUT/bin"/persona-manager-* \
-  "$OUT/bin"/persona-iphone-bridge-*; do
+  "$OUT/bin"/persona-iphone-bridge-* "$OUT/bin"/persona-screen-*; do
   [ -f "$bin" ] || continue # no helper built here
   gzip -n -9 -c "$bin" > "$bin.gz"
 done

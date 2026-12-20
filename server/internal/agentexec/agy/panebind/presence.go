@@ -5,8 +5,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -328,20 +330,46 @@ func BrainHolders(ctx context.Context, p BrainHoldersPorts) (map[string][]int, b
 	if err != nil {
 		return nil, false
 	}
-	open := map[string][]int{}
+	var terminals []int
 	for pid, proc := range procs {
-		if proc.Cmd != p.Agent || ProcUnder(procs, pid, p.RootPid) || p.IsACP(pid) {
-			continue
+		if proc.Cmd == p.Agent && !ProcUnder(procs, pid, p.RootPid) && !p.IsACP(pid) {
+			terminals = append(terminals, pid)
 		}
-		files, ok := p.OpenFiles(ctx, pid)
-		if !ok {
-			if !p.Alive(pid) {
-				continue
-			}
+	}
+	return ProbeBrainHolders(ctx, terminals, p.OpenFiles, p.Alive)
+}
+
+// ProbeBrainHolders checks the selected terminal processes within a shared deadline.
+// A missing answer is safe to ignore only after the process exits.
+func ProbeBrainHolders(ctx context.Context, terminals []int, files func(context.Context, int) ([]string, bool), alive func(int) bool) (map[string][]int, bool) {
+	// On macOS each read starts lsof. Serial reads can use up the shared
+	// deadline, making every conversation appear held. Bound parallelism
+	// and still require a complete scan of all live terminal processes.
+	const batchSize = 4
+	open := map[string][]int{}
+	for batch := range slices.Chunk(terminals, batchSize) {
+		if ctx.Err() != nil {
 			return nil, false
 		}
-		for _, conversation := range BrainConversations(files) {
-			open[conversation] = append(open[conversation], pid)
+		var results [batchSize]struct {
+			files []string
+			ok    bool
+		}
+		var wg sync.WaitGroup
+		for i, pid := range batch {
+			wg.Go(func() { results[i].files, results[i].ok = files(ctx, pid) })
+		}
+		wg.Wait()
+		for i, pid := range batch {
+			if !results[i].ok {
+				if !alive(pid) {
+					continue
+				}
+				return nil, false
+			}
+			for _, conversation := range BrainConversations(results[i].files) {
+				open[conversation] = append(open[conversation], pid)
+			}
 		}
 	}
 	return open, ctx.Err() == nil

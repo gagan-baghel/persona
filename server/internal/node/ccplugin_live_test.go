@@ -1,4 +1,4 @@
-//go:build cclive
+//go:build cclive && (!node_shard || node_claude)
 
 package node
 

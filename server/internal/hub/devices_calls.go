@@ -41,6 +41,9 @@ type busNode struct {
 }
 
 func (b *busNode) Call(ctx context.Context, method string, params, out any) error {
+	if b.h.isRevokedID(b.id) {
+		return &rpc.Error{Code: "machine_revoked", Message: "machine is revoked"}
+	}
 	owner := b.h.machineOwner(b.id)
 	if caller, ok := callerOf(ctx); ok && caller != owner { // a manager's device.call, the machine moved since its check
 		return b.h.otherManagersMachine(b.id, fmt.Sprintf("%s on machine %q: another manager's now", clip(method, 64), clip(b.id, 64)))
@@ -58,7 +61,7 @@ func (b *busNode) Call(ctx context.Context, method string, params, out any) erro
 	if err != nil {
 		return err
 	}
-	p := devicewire.NodeCall{MachineID: b.id, Method: method, Params: raw, StreamVersion: streamVersion}
+	p := devicewire.NodeCall{MachineID: b.id, Method: method, Params: raw, StreamVersion: streamVersion, ContentTaintAttested: contentTaintAttested(ctx)}
 	if method == "session.interrupt" {
 		attachNodeCaller(ctx, &p)
 	}

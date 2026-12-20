@@ -1031,9 +1031,9 @@ class HttpTasksApi internal constructor(
     override suspend fun previewPlanPermissions(
         id: String,
         tasks: List<PlanTask>?,
-    ): persona.core.contracts.PlanPermissionReview =
+    ): persona.core.contracts.generated.PlanPermissionReview =
         JsonCodec.decodeFromJsonElement(
-            persona.core.contracts.PlanPermissionReview.serializer(),
+            persona.core.contracts.generated.PlanPermissionReview.serializer(),
             call(path("task-plans", id, "permission-preview"), "POST", buildJsonObject {
                 tasks?.let { put("tasks", JsonCodec.encodeToJsonElement(ListSerializer(PlanTask.serializer()), it)) }
             }),
@@ -1043,13 +1043,13 @@ class HttpTasksApi internal constructor(
         id: String,
         remember: Boolean,
         tasks: List<PlanTask>?,
-        permissions: List<persona.core.contracts.TaskPermissionPreview>,
+        permissions: List<persona.core.contracts.generated.TaskPermissionPreview>,
         startReadyOnly: Boolean,
     ): TaskPlan =
         plan(call(path("task-plans", id, "permission-start"), "POST", buildJsonObject {
             tasks?.let { put("tasks", JsonCodec.encodeToJsonElement(ListSerializer(PlanTask.serializer()), it)) }
             put("remember", remember)
-            put("permissions", JsonCodec.encodeToJsonElement(ListSerializer(persona.core.contracts.TaskPermissionPreview.serializer()), permissions))
+            put("permissions", JsonCodec.encodeToJsonElement(ListSerializer(persona.core.contracts.generated.TaskPermissionPreview.serializer()), permissions))
             if (startReadyOnly) put("start_ready_only", true)
         }))
 

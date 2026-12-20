@@ -11,10 +11,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoDecision
 import persona.core.contracts.TodoDecisionBatchItem
 import persona.core.contracts.TodoDecisionBatchResult
+import persona.core.contracts.api.RequestManager
 import persona.core.contracts.api.TaskWatchUnsupportedException
 import persona.core.contracts.api.TasksApi
 import persona.core.contracts.api.TodoHistoryCursor
@@ -83,11 +85,12 @@ object SpatialTodosModel {
 
     /**
      * Projects the server's [serverCursors] through client-side per-manager paging [progressByManager]
-     * so parity refreshes never rewind already-consumed history pages or drop sibling managers.
+     * so parity refreshes with the same start cursor preserve progress while closed-window shifts
+     * (new [TodoHistoryCursor.cursor] from the server) automatically reset paging to avoid skipping rows.
      */
     fun effectiveClosedCursors(
         serverCursors: List<TodoHistoryCursor>,
-        progressByManager: Map<String, TodoHistoryCursor?>,
+        progressByManager: Map<String, SpatialHistoryCursorProgress>,
     ): List<TodoHistoryCursor> {
         if (serverCursors.isEmpty()) return emptyList()
         val result = ArrayList<TodoHistoryCursor>(serverCursors.size)
@@ -95,8 +98,9 @@ object SpatialTodosModel {
         for (sc in serverCursors) {
             val mgrKey = sc.manager.orEmpty()
             if (!seenManagers.add(mgrKey)) continue
-            if (mgrKey in progressByManager) {
-                progressByManager[mgrKey]?.let(result::add)
+            val progress = progressByManager[mgrKey]
+            if (progress != null && progress.serverAnchorCursor == sc.cursor) {
+                progress.nextCursor?.let(result::add)
             } else {
                 result.add(sc)
             }
@@ -569,6 +573,7 @@ internal class SpatialTodosCoordinator(
         val hubGen: Long
         val seq: Long
         val cursor: TodoHistoryCursor
+        val serverAnchorCursor: String
         val connection: OkHttpHubConnection?
         val isDemo: Boolean
         val scope: CoroutineScope
@@ -577,10 +582,14 @@ internal class SpatialTodosCoordinator(
             hubGen = currentGenLocked()
             if (expectedHubGen != null && hubGen != expectedHubGen) return
             if (state.value.todosWorkbench.historyLoading || historyJob?.isActive == true) return
+            val serverCursors = state.value.hubParity.todoClosedCursors
             cursor = SpatialTodosModel.effectiveClosedCursors(
-                state.value.hubParity.todoClosedCursors,
+                serverCursors,
                 state.value.todosWorkbench.historyCursorProgress,
             ).firstOrNull() ?: return
+            serverAnchorCursor = serverCursors
+                .firstOrNull { it.manager.orEmpty() == cursor.manager.orEmpty() }
+                ?.cursor ?: cursor.cursor
             connection = activeLiveConnectionLocked()
             isDemo = isDemoLocked()
             scope = activeScopeLocked() ?: defaultScope
@@ -601,7 +610,7 @@ internal class SpatialTodosCoordinator(
             synchronized(hubStorageLock) {
                 if (currentGenLocked() != hubGen || historySeq != seq) return
                 val demoOlder = SpatialTodosModel.demoHistoryTodos(nowProvider())
-                applyHistoryPageLocked(cursor, demoOlder, nextCursor = null)
+                applyHistoryPageLocked(cursor, serverAnchorCursor, demoOlder, nextCursor = null)
             }
             return
         }
@@ -626,7 +635,7 @@ internal class SpatialTodosCoordinator(
                     }
                     historyJob = null
                     res.onSuccess { page ->
-                        applyHistoryPageLocked(cursor, page.todos, page.nextCursor)
+                        applyHistoryPageLocked(cursor, serverAnchorCursor, page.todos, page.nextCursor)
                     }.onFailure { failure ->
                         state.update { current ->
                             current.copy(
@@ -1087,33 +1096,85 @@ internal class SpatialTodosCoordinator(
             return
         }
 
-        val wireItems = stagedPairs.map { it.second }
+        // Group by owning manager (mirroring `TasksStore.submitDecisionBatch`) so non-default manager
+        // to-dos are sent with an explicit `RequestManager` instead of falling through to the default manager.
+        val groupedByManager = LinkedHashMap<String, MutableList<Pair<PendingDecisionItem, TodoDecisionBatchItem>>>()
+        for (pair in stagedPairs) {
+            val mgrKey = pair.first.manager?.trim().orEmpty()
+            groupedByManager.getOrPut(mgrKey) { mutableListOf() }.add(pair)
+        }
         val roundKeyByTodoId = stagedPairs.associate { (item, _) -> item.todoId to item.roundKey }
         val job = scope.launch(Dispatchers.IO) {
             var shouldRefresh = false
             try {
-                val res = runCatching { api.submitTodoDecisionsBatch(wireItems) }
-                val err = res.exceptionOrNull()
-                if (err is CancellationException) throw err
+                val aggregatedResults = mutableListOf<TodoDecisionBatchResult>()
+                var totalSucceeded = 0
+                var totalFailed = 0
+                var firstFailure: Throwable? = null
+                var anyGroupSucceeded = false
+                for ((mgrKey, groupPairs) in groupedByManager) {
+                    val groupWireItems = groupPairs.map { it.second }
+                    val res = runCatching {
+                        withContext(RequestManager(mgrKey)) {
+                            api.submitTodoDecisionsBatch(groupWireItems)
+                        }
+                    }
+                    val err = res.exceptionOrNull()
+                    if (err is CancellationException) throw err
+                    res.onSuccess { resp ->
+                        anyGroupSucceeded = true
+                        aggregatedResults += resp.results
+                        totalSucceeded += resp.succeeded
+                        totalFailed += resp.failed
+                    }.onFailure { failure ->
+                        if (firstFailure == null) firstFailure = failure
+                        totalFailed += groupPairs.size
+                        val errMsg = SpatialTodosModel.redactError(failure, state.value.selectedLanguageTag)
+                        for ((item, _) in groupPairs) {
+                            aggregatedResults += TodoDecisionBatchResult(
+                                todoId = item.todoId,
+                                ok = false,
+                                status = (failure as? HubFailure)?.status ?: 0,
+                                error = errMsg,
+                            )
+                        }
+                    }
+                }
                 synchronized(hubStorageLock) {
                     if (currentGenLocked() != hubGen || activeLiveConnectionLocked() !== connection || batchSeq != seq) {
                         return@launch
                     }
                     batchJob = null
-                    res.onSuccess { resp ->
-                        shouldRefresh = resp.succeeded > 0 || resp.results.any { it.status == 409 }
+                    if (!anyGroupSucceeded && firstFailure != null) {
+                        val failure = firstFailure
+                        val unsupported = isRouteUnsupported(failure)
+                        state.update { current ->
+                            current.copy(
+                                todosWorkbench = current.todosWorkbench.copy(
+                                    submittingBatch = false,
+                                    batchResultsByRoundKey = emptyMap(),
+                                    feedback = SpatialTodoFeedback(
+                                        noticeKind = if (unsupported) SpatialTodoNoticeKind.Unsupported else null,
+                                        detail = if (unsupported) null else SpatialTodosModel.redactError(failure, current.selectedLanguageTag),
+                                        isError = true,
+                                    ),
+                                ),
+                            )
+                        }
+                    } else {
+                        shouldRefresh = totalSucceeded > 0 || aggregatedResults.any { it.status == 409 }
                         val sanitizedByRoundKey = buildMap<String, TodoDecisionBatchResult> {
-                            for (r in resp.results) {
+                            for (r in aggregatedResults) {
                                 val rk = roundKeyByTodoId[r.todoId] ?: continue
                                 if (!r.ok) {
                                     put(rk, r.copy(error = SpatialTodosModel.redactText(r.error)))
                                 }
                             }
                         }
-                        val okRoundKeys = resp.results
+                        val okRoundKeys = aggregatedResults
                             .filter { it.ok }
                             .mapNotNullTo(HashSet()) { roundKeyByTodoId[it.todoId] }
-                        val notice = if (resp.failed > 0) {
+                        val notice = if (totalFailed > 0) {
                             SpatialTodoNoticeKind.BatchPartial
                         } else {
                             SpatialTodoNoticeKind.BatchSubmitted
@@ -1128,24 +1189,9 @@ internal class SpatialTodosCoordinator(
                                     batchResultsByRoundKey = sanitizedByRoundKey,
                                     feedback = SpatialTodoFeedback(
                                         noticeKind = notice,
-                                        count = resp.succeeded,
-                                        failedCount = resp.failed,
-                                        isError = resp.failed > 0 && resp.succeeded == 0,
-                                    ),
-                                ),
-                            )
-                        }
-                    }.onFailure { failure ->
-                        val unsupported = isRouteUnsupported(failure)
-                        state.update { current ->
-                            current.copy(
-                                todosWorkbench = current.todosWorkbench.copy(
-                                    submittingBatch = false,
-                                    batchResultsByRoundKey = emptyMap(),
-                                    feedback = SpatialTodoFeedback(
-                                        noticeKind = if (unsupported) SpatialTodoNoticeKind.Unsupported else null,
-                                        detail = if (unsupported) null else SpatialTodosModel.redactError(failure, current.selectedLanguageTag),
-                                        isError = true,
+                                        count = totalSucceeded,
+                                        failedCount = totalFailed,
+                                        isError = totalFailed > 0 && totalSucceeded == 0,
                                     ),
                                 ),
                             )
@@ -1394,6 +1440,7 @@ internal class SpatialTodosCoordinator(
 
     private fun applyHistoryPageLocked(
         consumedCursor: TodoHistoryCursor,
+        serverAnchorCursor: String,
         pageTodos: List<Todo>,
         nextCursor: String?,
     ) {
@@ -1401,7 +1448,12 @@ internal class SpatialTodosCoordinator(
             val mgrKey = consumedCursor.manager.orEmpty()
             val cleanNext = nextCursor?.trim()?.takeIf(String::isNotEmpty)
             val nextCursorObj = cleanNext?.let { consumedCursor.copy(cursor = it) }
-            val nextProgress = current.todosWorkbench.historyCursorProgress + (mgrKey to nextCursorObj)
+            val nextProgress = current.todosWorkbench.historyCursorProgress + (
+                mgrKey to SpatialHistoryCursorProgress(
+                    serverAnchorCursor = serverAnchorCursor,
+                    nextCursor = nextCursorObj,
+                )
+                )
             val primaryIds = current.hubParity.todos.mapTo(HashSet()) { it.id }
             val existingIds = current.todosWorkbench.historyTodos.mapTo(HashSet()) { it.id }
             val newlyAdded = pageTodos.filter { it.isDone && it.id !in primaryIds && existingIds.add(it.id) }

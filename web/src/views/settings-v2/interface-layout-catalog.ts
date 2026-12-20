@@ -1084,6 +1084,17 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
       { id: "default", titleKey: "settings-ui-layout.variant_process_blocks_default", descKey: "settings-ui-layout.variant_process_blocks_default_desc", thumb: "standard" },
     ],
     items: [
+      {
+        id: "core/message.background-activity",
+        titleKey: "settings-ui-layout.item_process_background_activity",
+        descKey: "settings-ui-layout.item_process_background_activity_desc",
+        icon: "activity",
+        defaultVisibility: "hidden",
+        management: {
+          labelKey: "settings-ui-layout.link_automation",
+          route: { category: "automation", anchor: "background-folded" },
+        },
+      },
       { id: "core/message.thinking-block", titleKey: "settings-ui-layout.item_process_thinking", descKey: "settings-ui-layout.item_process_thinking_desc", icon: "light", defaultVisibility: "pinned" },
       { id: "core/message.work-steps", titleKey: "settings-ui-layout.item_process_work_steps", descKey: "settings-ui-layout.item_process_work_steps_desc", icon: "tool", defaultVisibility: "pinned" },
       {

@@ -22,6 +22,8 @@ pub enum Mode {
     Diagnose,
     /// Capture and encode for this many seconds, then print what happened (bench.rs).
     Bench { seconds: u64 },
+    /// Print the helper's name, version and wire protocol version, then exit.
+    Version,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +69,7 @@ pub fn parse(argv: &[String]) -> Result<Arguments, ParseError> {
     let mut token: Option<String> = None;
     let mut preflight = false;
     let mut diagnose = false;
+    let mut version = false;
     let mut bench: Option<u64> = None;
     let mut codec: Option<String> = None;
     let mut window = false;
@@ -96,6 +99,7 @@ pub fn parse(argv: &[String]) -> Result<Arguments, ParseError> {
             }
             "--preflight" => preflight = true,
             "--diagnose" => diagnose = true,
+            "version" => version = true,
             "--codec" => codec = Some(value("--codec")?),
             "--bench" => {
                 let raw = value("--bench")?;
@@ -132,6 +136,15 @@ pub fn parse(argv: &[String]) -> Result<Arguments, ParseError> {
     if let Some(seconds) = bench {
         return Ok(Arguments {
             mode: Mode::Bench { seconds },
+            display,
+            fake,
+            codec,
+            window,
+        });
+    }
+    if version && connect.is_none() && socket.is_none() {
+        return Ok(Arguments {
+            mode: Mode::Version,
             display,
             fake,
             codec,

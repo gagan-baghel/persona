@@ -1,5 +1,4 @@
-//go:build !node_shard || node_cursoracp
-
+// Universal re-exec child entry for -test.run=^TestCursorACPHelperProcess$; keep this file out of node_shard tags (Refs #33387).
 package node
 
 import (
@@ -29,6 +28,55 @@ func TestCursorACPHelperProcess(t *testing.T) {
 	}
 	runFakeCursorACPServer()
 	os.Exit(0)
+}
+
+func waitCursorACPCondition(t *testing.T, timeout time.Duration, cond func() bool) {
+	t.Helper()
+	pollCursorACPCondition(t, timeout, 20*time.Millisecond, cond)
+}
+
+func waitCursorACPSessionClosed(t *testing.T, n *Node, sid string) {
+	t.Helper()
+	uuid, ok := cursor.ECursorACPUUIDFromID(sid)
+	if !ok {
+		t.Fatalf("invalid cursor acp session id: %q", sid)
+	}
+	waitCursorACPIdleReclaimed(t, filepath.Join(cursor.ECursorACPSessionsRoot(n.home), uuid))
+}
+
+func waitCursorACPIdleReclaimed(t *testing.T, sessionDir string) {
+	t.Helper()
+	waitCursorACPCondition(t, 5*time.Second, func() bool {
+		lock, err := cursor.EAcquireCursorACPSessionLock(sessionDir)
+		if err != nil {
+			return false
+		}
+		lock.Release()
+		return true
+	})
+}
+
+func waitCursorACPDeltaCleared(t *testing.T, getNotifies func() []cursorACPTestNotify, sinceIdx int, sid string) {
+	t.Helper()
+	waitCursorACPCondition(t, 5*time.Second, func() bool {
+		evs := getNotifies()
+		if sinceIdx > len(evs) {
+			return false
+		}
+		for _, ev := range evs[sinceIdx:] {
+			if ev.Method != "session.delta" {
+				continue
+			}
+			var d struct {
+				SessionID string `json:"session_id"`
+				Text      string `json:"text"`
+			}
+			if json.Unmarshal(ev.Params, &d) == nil && d.SessionID == sid && d.Text == "" {
+				return true
+			}
+		}
+		return false
+	})
 }
 
 func waitCursorACPTrace(t *testing.T, traceFile, event string, minCount int) []map[string]any {

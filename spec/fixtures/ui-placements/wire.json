@@ -57,6 +57,20 @@
           ],
           "variant_choices": [
             {"scope": "global", "region_id": "core/conversation.header", "variants": ["standard", "padded"]}
+          ],
+          "presets": [
+            {
+              "id": "compact_focus",
+              "overrides": [
+                {
+                  "scope": "global",
+                  "region_id": "core/conversation.header",
+                  "entries": [
+                    {"id": "core/conversation.find", "visibility": "hidden"}
+                  ]
+                }
+              ]
+            }
           ]
         },
         "patch": {

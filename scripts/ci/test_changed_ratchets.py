@@ -1485,6 +1485,58 @@ class CoreUIGovernanceTests(CommandCase):
                     self.assertIn(path + ":", error)
 
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_a_rows_title_replaced_in_place_by_its_own_editor_is_not_a_new_mark(self):
+        # #36345: `editing ? <Editor title={x} /> : <span>{x}</span>` is the row's title in another state, when the
+        # editor is this file's component drawing one text input. Every way of leaving that shape is still a new mark.
+        path = "web/src/views/shell/navigation/SidebarRows.tsx"
+        editor = "function RowTitleEditor({ title, onDone }) { return <input value={title} onBlur={onDone} /> }\n"
+        span = '<span ref={titleRef} className="truncate">{displayTitle}</span>'
+        swap = "editing ? <RowTitleEditor session={row} title={displayTitle} onDone={done} /> : " + span
+
+        def row(title, extra="", head=editor):
+            self.write(path, head + "function SessionRow() { const link = <RowTag>%s%s</RowTag>; return link }" % (title, extra))
+
+        def seed():
+            for file in (web.SIDEBAR, placement.parity.WEB):
+                self.write(file, (ROOT / file).read_text(encoding="utf-8"))
+            row(span, head="")
+
+        self.on_main(seed)
+        self.git("merge", "-q", "main")
+        for valid in ("{" + swap + "}",
+                      # through a helper the row calls, as SessionRow draws it
+                      "{named()}", ):
+            with self.subTest(valid=valid):
+                if valid == "{named()}":
+                    self.write(path, editor + "function SessionRow() { const named = () => " + swap +
+                               "; const link = <RowTag>{named()}</RowTag>; return link }")
+                else:
+                    row(valid)
+                self.commit("Rename a row's title in place")
+                code, _, error = self.ui()
+                self.assertEqual(code, 0, error)
+        refused = {
+            "an editor that draws more than its field": ("{" + swap + "}", "",
+                editor.replace("<input value={title} onBlur={onDone} />", "<><input value={title} /><button onClick={onDone}>Save</button></>")),
+            "an editor of another text": ("{" + swap.replace("title={displayTitle}", "title={subtitle}") + "}", "", editor),
+            "a span that is a control": ("{" + swap.replace('className="truncate">', 'className="truncate" onClick={open}>') + "}", "", editor),
+            "an editor beside the title, not in its place": ("{editing && <RowTitleEditor title={displayTitle} />}" + span, "", editor),
+            "an editor from another file": ("{" + swap + "}", "", 'import { RowTitleEditor } from "./RowTitleEditor";\n'),
+            "an editor with spread props": ("{" + swap.replace("<RowTitleEditor ", "<RowTitleEditor {...edit} ") + "}", "", editor),
+            # a placement takes it out of the exception: the ordinary rule then wants a registered one
+            "an editor with an unregistered placement": ("{" + swap.replace("<RowTitleEditor ", '<RowTitleEditor data-ui-placement="core/navigation.conversation-row-rename" ') + "}", "", editor),
+            "an editor that is a checkbox": ("{" + swap + "}", "", editor.replace("<input ", '<input type="checkbox" ')),
+            "a new button beside a valid editor": ("{" + swap + "}", "{editing && <button onClick={save}>Save</button>}", editor),
+        }
+        for name, (title, extra, head) in refused.items():
+            with self.subTest(refused=name):
+                row(title, extra, head)
+                self.commit("Add something to the row: " + name)
+                code, _, error = self.ui()
+                self.assertEqual(code, 1, error)
+                self.assertIn(path + ":", error)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_registered_text_marks_keep_their_binding_and_visibility(self):
         path = "web/src/views/shell/navigation/SidebarRows.tsx"
         source = (ROOT / path).read_text(encoding="utf-8")
@@ -2266,53 +2318,6 @@ class CoreUIGovernanceTests(CommandCase):
                 self.assertEqual(bool(failures), value != "hidden", error)
         self.assertIn("web:compact core/conversation.header: core/conversation.chat-width is newly supported", error)
         self.assertNotIn("web:regular", error)
-
-    def test_the_retired_approved_defaults_paths_can_be_removed(self):
-        # #36134 retires the frozen whitelist: deleting either exact retired guard path is the sanctioned one-time
-        # removal, not a "merge removes UI placement configuration or a guard" failure, and the integrity scan must
-        # not decode a blob the merge deleted.
-        retired_table = '{"status": "retired", "approved": []}'
-        retired_module = '"""Retired by #36134; parent gates and region budgets own these decisions."""\n'
-
-        def seed():
-            self.seed_parity()
-            self.seed_header()
-            self.seed_budget_manifest()
-            self.write("spec/ui-governance/approved-defaults.json", retired_table)
-            self.write("scripts/ci/ui_governance/approvals.py", retired_module)
-
-        self.on_main(seed)
-        self.git("merge", "-q", "main")
-        self.git("rm", "-q", "spec/ui-governance/approved-defaults.json",
-                 "scripts/ci/ui_governance/approvals.py")
-        self.commit("Retire the approved-defaults whitelist")
-        found, _ = self.placement_failures_direct()
-        self.assertEqual(found, "", found)
-
-    def test_narrowing_a_retired_guard_literal_is_not_cannot_narrow(self):
-        # P2 follow-up (#36134): after the two paths are retired, the cleanup that removes the
-        # approved-defaults.json literal from UI_GUARDS must not trip the integrity "cannot narrow UI_GUARDS"
-        # rule. The protected set passed to integrity.failures is UI_GUARDS minus RETIRED_GUARD_PATHS, so the
-        # one retired literal is not required of the candidate. This models the Step 3c narrowing.
-        real_checker = (ROOT / "scripts/ci/changed_ratchets.py").read_text(encoding="utf-8")
-        literal_line = '    "spec/ui-governance/approved-defaults.json",\n'
-        self.assertIn(literal_line, real_checker)
-        narrowed = real_checker.replace(literal_line, "", 1)
-        self.assertNotIn('"spec/ui-governance/approved-defaults.json"',
-                        narrowed.split("RETIRED_GUARD_PATHS")[0])
-
-        def seed():
-            self.seed_parity()
-            self.seed_header()
-            self.seed_budget_manifest()
-            self.write("scripts/ci/changed_ratchets.py", real_checker)
-
-        self.on_main(seed)
-        self.git("merge", "-q", "main")
-        self.write("scripts/ci/changed_ratchets.py", narrowed)
-        self.commit("Remove the retired approved-defaults guard literal")
-        found, _ = self.placement_failures_direct()
-        self.assertNotIn("cannot narrow UI_GUARDS", found, found)
 
     GATE_FEATURES_BETA = (
         "features:\n"

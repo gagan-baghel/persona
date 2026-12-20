@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -30,6 +31,7 @@ import persona.core.contracts.TodoDecisionBatchItem
 import persona.core.contracts.TodoDecisionBatchResponse
 import persona.core.contracts.TodoDecisionBatchResult
 import persona.core.contracts.TodoDue
+import persona.core.contracts.api.RequestManager
 import persona.core.contracts.api.TaskWatchUnsupportedException
 import persona.core.contracts.api.TasksApi
 import persona.core.contracts.api.TodoHistoryCursor
@@ -912,6 +914,154 @@ class SpaceProWave35DeepTodosTest {
             coordinator.submitStagedBatchDecisions(expectedHubGen = 1L)
             awaitCondition { !state.value.todosWorkbench.submittingBatch && state.value.todosWorkbench.feedback?.isError == true }
             assertTrue(state.value.todosWorkbench.batchResultsByRoundKey.isEmpty())
+        } finally {
+            synchronized(lock) { coordinator.clearLocked() }
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun multiManagerBatchDecisionsGroupByOwningManagerWithRequestManager() {
+        val lock = Any()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val defaultTodo = Todo(
+            id = "t-default",
+            title = "Default manager task",
+            manager = null,
+            ask = TodoAsk(
+                outcome = "decide",
+                askedAt = "2026-12-20T09:00:00Z",
+                question = "Approve default?",
+                options = listOf(TodoDecisionOption(label = "Yes")),
+            ),
+        )
+        val secondaryTodo = Todo(
+            id = "t-ops",
+            title = "Ops manager task",
+            manager = "ops-mgr",
+            ask = TodoAsk(
+                outcome = "decide",
+                askedAt = "2026-12-20T09:05:00Z",
+                question = "Approve ops?",
+                options = listOf(TodoDecisionOption(label = "Deploy")),
+            ),
+        )
+        val state = MutableStateFlow(
+            SpatialUiState(
+                hubParity = HubParitySnapshot(todos = listOf(defaultTodo, secondaryTodo)),
+            ),
+        )
+        val observedCalls = mutableListOf<Pair<String, List<String>>>()
+        val fakeApi = FakeTasksApi(
+            onBatch = { items ->
+                val mgr = currentCoroutineContext()[RequestManager]?.id.orEmpty()
+                synchronized(observedCalls) { observedCalls += (mgr to items.map { it.todoId }) }
+                TodoDecisionBatchResponse(
+                    results = items.map { TodoDecisionBatchResult(todoId = it.todoId, ok = true, status = 200) },
+                    succeeded = items.size,
+                    failed = 0,
+                )
+            },
+        )
+        val coordinator = SpatialTodosCoordinator(
+            hubStorageLock = lock,
+            state = state,
+            defaultScope = scope,
+            currentGenLocked = { 1L },
+            activeScopeLocked = { scope },
+            activeLiveConnectionLocked = { null },
+            activeDemoHubLocked = { null },
+            activeTasksApiLocked = { null },
+            apiProvider = { fakeApi },
+        )
+        try {
+            val candidates = SpatialTodosModel.batchableDecisions(state.value.hubParity.todos)
+            assertEquals(2, candidates.size)
+            val cDef = candidates.first { it.todoId == "t-default" }
+            val cOps = candidates.first { it.todoId == "t-ops" }
+            coordinator.stageBatchDecisionOption(cDef.roundKey, "Yes", expectedHubGen = 1L)
+            coordinator.stageBatchDecisionOption(cOps.roundKey, "Deploy", expectedHubGen = 1L)
+            coordinator.submitStagedBatchDecisions(expectedHubGen = 1L)
+            awaitCondition {
+                !state.value.todosWorkbench.submittingBatch &&
+                    state.value.todosWorkbench.feedback?.noticeKind == SpatialTodoNoticeKind.BatchSubmitted
+            }
+            assertEquals(
+                listOf("" to listOf("t-default"), "ops-mgr" to listOf("t-ops")),
+                observedCalls,
+            )
+            assertEquals(2, state.value.todosWorkbench.feedback?.count)
+            assertTrue(state.value.todosWorkbench.batchDraftsByRoundKey.isEmpty())
+        } finally {
+            synchronized(lock) { coordinator.clearLocked() }
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun serverClosedWindowShiftResetsExhaustedHistoryCursorProgress() {
+        val lock = Any()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val state = MutableStateFlow(
+            SpatialUiState(
+                hubParity = HubParitySnapshot(
+                    todos = listOf(Todo(id = "t-done-1", title = "Done 1", doneAt = "2026-12-20T09:00:00Z")),
+                    todoClosedCursors = listOf(TodoHistoryCursor("mgr-a", "anchor-1")),
+                ),
+            ),
+        )
+        val fakeApi = FakeTasksApi(
+            onHistory = { cursor ->
+                if (cursor.cursor == "anchor-1") {
+                    TodoHistoryPage(
+                        todos = listOf(Todo(id = "hist-1", title = "Old 1", doneAt = "2026-12-18T10:00:00Z")),
+                        nextCursor = null,
+                    )
+                } else {
+                    TodoHistoryPage(
+                        todos = listOf(Todo(id = "hist-new", title = "Newly excluded", doneAt = "2026-12-19T12:00:00Z")),
+                        nextCursor = null,
+                    )
+                }
+            },
+        )
+        val coordinator = SpatialTodosCoordinator(
+            hubStorageLock = lock,
+            state = state,
+            defaultScope = scope,
+            currentGenLocked = { 1L },
+            activeScopeLocked = { scope },
+            activeLiveConnectionLocked = { null },
+            activeDemoHubLocked = { null },
+            activeTasksApiLocked = { null },
+            apiProvider = { fakeApi },
+        )
+        try {
+            coordinator.loadMoreDoneHistory(expectedHubGen = 1L)
+            awaitCondition { !state.value.todosWorkbench.historyLoading && state.value.todosWorkbench.historyTodos.size == 1 }
+            // Same server anchor stays exhausted.
+            assertTrue(
+                SpatialTodosModel.effectiveClosedCursors(
+                    listOf(TodoHistoryCursor("mgr-a", "anchor-1")),
+                    state.value.todosWorkbench.historyCursorProgress,
+                ).isEmpty(),
+            )
+            // Server closed window shifts to a new start cursor -> MUST reset so newly excluded rows are reachable!
+            state.value = state.value.copy(
+                hubParity = state.value.hubParity.copy(
+                    todoClosedCursors = listOf(TodoHistoryCursor("mgr-a", "anchor-2")),
+                ),
+            )
+            assertEquals(
+                listOf(TodoHistoryCursor("mgr-a", "anchor-2")),
+                SpatialTodosModel.effectiveClosedCursors(
+                    state.value.hubParity.todoClosedCursors,
+                    state.value.todosWorkbench.historyCursorProgress,
+                ),
+            )
+            coordinator.loadMoreDoneHistory(expectedHubGen = 1L)
+            awaitCondition { !state.value.todosWorkbench.historyLoading && state.value.todosWorkbench.historyTodos.size == 2 }
+            assertTrue(state.value.todosWorkbench.historyTodos.any { it.id == "hist-new" })
         } finally {
             synchronized(lock) { coordinator.clearLocked() }
             scope.cancel()

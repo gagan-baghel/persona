@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/agentexec"
 	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/agentexec/remotedriver"
+	"github.com/nwverse/persona/server/internal/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/errreport"
 	"github.com/nwverse/persona/server/internal/node/bridgehub"
@@ -1076,11 +1077,11 @@ func (rh *RuntimeHost) registerRuntime(ctx context.Context, h *runtimeConn, hell
 
 // request answers a runtime's call.
 func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method string, params json.RawMessage) (any, error) {
-	if method != "runtime.hello" && method != "runtime.package" && h.isUpdateOnly() {
+	if method != runtimeextras.MethodRuntimeHello && method != "runtime.package" && h.isUpdateOnly() {
 		return nil, &rpc.Error{Code: "runtime_conflict", Message: "outdated external agy companion; update-only connection"}
 	}
 	switch method {
-	case "runtime.hello":
+	case runtimeextras.MethodRuntimeHello:
 		var hello runtimeHello
 		if err := json.Unmarshal(params, &hello); err != nil {
 			return nil, fmt.Errorf("bad runtime.hello: %w", err)
@@ -1121,12 +1122,10 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		var agyReadonlySandbox []string
 		if !h.isDaemon() {
 			features = append(features, append([]string{"usage_windows", "leader_tools", "supervision_policy", "a2a_mcp", "remote_agent", "memory_tools", "codex_claims", "input", "runtime_pools", "keep_sessions", "agy_conversation"}, rh.remoteBridge.DriverSPIFeatures()...)...)
-			if hello.Agent == agyAgent && !hello.Caps.RemoteAgent && hello.Caps.EnforceReadonly {
-				if cur, ok := rh.current().(*Node); ok && cur != nil {
-					if sb, sbErr := cur.agyReadonlySandbox(nil); sbErr == nil && len(sb) > 0 {
-						features = append(features, "enforce_readonly")
-						agyReadonlySandbox = sb
-					}
+			if cur, ok := rh.current().(*Node); !updateOnly && ok && cur != nil && cur.runtimeSupportsEnforcedReadonly(h) {
+				if sb, sbErr := cur.agyReadonlySandbox(nil); sbErr == nil && len(sb) > 0 {
+					features = append(features, "enforce_readonly")
+					agyReadonlySandbox = sb
 				}
 			}
 			if hello.Caps.Assistant {
@@ -1342,7 +1341,7 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 			Pools []runtimePoolReport `json:"pools"`
 		}
 		if !h.isDaemon() && json.Unmarshal(params, &p) == nil {
-			h.setPools(cleanRuntimePools(p.Pools))
+			h.setPools(runtimereg.CleanPoolReports(p.Pools))
 		}
 		return
 	}

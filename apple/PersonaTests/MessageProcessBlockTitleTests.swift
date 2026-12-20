@@ -7,7 +7,7 @@ import PersonaModuleAPI
 /// exhaustive `MessageProcessBlock.title` switch in MessageProcessLayoutSettings.swift fail the iOS build
 /// (the one-line compile fix landed as #36203). These tests pin the complete title mapping so a future process
 /// block cannot ship untitled.
-struct MessageProcessBlockTitleTests {
+@MainActor struct MessageProcessBlockTitleTests {
     @Test func backgroundActivityUsesTheExistingTrilingualCatalogKey() {
         #expect(MessageProcessBlock.backgroundActivity.title.key == "Background activity")
     }

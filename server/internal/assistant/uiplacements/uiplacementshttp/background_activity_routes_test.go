@@ -247,6 +247,61 @@ func TestBackgroundActivityUndoGroupedAdoptionSyncsCanonical(t *testing.T) {
 	}
 }
 
+// A reorder (move_before) that merely targets the background leaf must not sync the canonical fold bool. When the
+// canonical value was changed out of band after the stored visibility override went stale, a predicate that matched
+// any op carrying the leaf target would write the stale stored visibility back and clobber the out-of-band choice.
+func TestBackgroundActivityReorderDoesNotClobberOutOfBandCanonical(t *testing.T) {
+	f := newBackgroundRouteFixture(t)
+	state := f.backgroundExpanded(t) // stored leaf + canonical both pinned/expanded (folded=false)
+
+	// Another surface folds canonical to hidden without updating the stored pinned override.
+	f.folded = true
+	writes := f.writes
+
+	reorder := assistantwire.UIPlacementOp{
+		Op:       assistantwire.UIPlacementOpMoveBefore,
+		Target:   backgroundTarget(),
+		BeforeID: "core/message.thinking-block",
+	}
+	f.patch(t, legacyPath, state.Layout.Revision, http.StatusOK, reorder)
+
+	if f.writes != writes {
+		t.Fatalf("reorder triggered %d bridge writes, want 0", f.writes-writes)
+	}
+	if f.folded != true {
+		t.Fatalf("reorder clobbered out-of-band canonical fold to %v, want true", f.folded)
+	}
+}
+
+// The intent predicate must distinguish explicit visibility choices from merely targeting the managed leaf.
+func TestBackgroundActivityVisibilityTouchedClassification(t *testing.T) {
+	bg := backgroundTarget()
+	other := &assistantwire.UIPlacementTarget{Scope: "global", RegionID: messageProcessBlocks, ID: "core/message.thinking-block"}
+	cases := []struct {
+		name string
+		op   assistantwire.UIPlacementOp
+		want bool
+	}{
+		{"set visibility on leaf", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpSetVisibility, Target: bg, Visibility: hidden}, true},
+		{"set visibility on other leaf", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpSetVisibility, Target: other, Visibility: hidden}, false},
+		{"clear visibility leaf", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpClearOverride, Target: bg, Leaf: assistantwire.UIPlacementLeafVisibility}, true},
+		{"clear whole override", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpClearOverride, Target: bg}, true},
+		{"clear order leaf", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpClearOverride, Target: bg, Leaf: assistantwire.UIPlacementLeafOrder}, false},
+		{"clear slot leaf", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpClearOverride, Target: bg, Leaf: assistantwire.UIPlacementLeafSlot}, false},
+		{"move before leaf", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpMoveBefore, Target: bg, BeforeID: "core/message.thinking-block"}, false},
+		{"adopt visibility confirmation", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpAdoptRecommendation, Confirmed: []assistantwire.UIPlacementConfirmation{{Target: *bg, Leaf: assistantwire.UIPlacementLeafVisibility}}}, true},
+		{"adopt order confirmation", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpAdoptRecommendation, Confirmed: []assistantwire.UIPlacementConfirmation{{Target: *bg, Leaf: assistantwire.UIPlacementLeafOrder}}}, false},
+		{"adopt other target visibility", assistantwire.UIPlacementOp{Op: assistantwire.UIPlacementOpAdoptRecommendation, Confirmed: []assistantwire.UIPlacementConfirmation{{Target: *other, Leaf: assistantwire.UIPlacementLeafVisibility}}}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := backgroundActivityVisibilityTouched([]assistantwire.UIPlacementOp{tc.op}); got != tc.want {
+				t.Fatalf("backgroundActivityVisibilityTouched = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // An unrelated layout edit must not write the canonical fold bool, even when canonical was changed out of band and
 // the stored placement leaf still shows the default.
 func TestBackgroundActivityUnrelatedOpDoesNotSyncCanonical(t *testing.T) {

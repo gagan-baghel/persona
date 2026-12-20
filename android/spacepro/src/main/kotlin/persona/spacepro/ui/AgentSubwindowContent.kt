@@ -78,6 +78,7 @@ import persona.core.contracts.AgentState
 import persona.core.contracts.Interaction
 import persona.core.contracts.Machine
 import persona.core.contracts.SessionKey
+import persona.core.domain.sort.canSend
 import persona.core.contracts.SessionReviewRequest
 import persona.core.contracts.api.TerminalSize
 import persona.core.contracts.api.isPaneAddress
@@ -133,6 +134,7 @@ fun CompanionSubwindowContent(
     onMarkPlanRead: (String) -> Unit,
     onResolveInteraction: (Interaction, AnswerAction, AnswerDraft) -> Unit,
     onRetryItems: ((SessionKey) -> Unit)? = null,
+    transcriptPagingActions: TranscriptPagingActions? = null,
     onLoadChatImage: (suspend (SessionKey, String) -> ByteArray?)? = null,
     onToggleSessionReviewPicker: ((SessionKey) -> Unit)? = null,
     onRefreshSessionReview: ((SessionKey) -> Unit)? = null,
@@ -288,6 +290,7 @@ fun CompanionSubwindowContent(
                 onMarkPlanRead = onMarkPlanRead,
                 onResolveInteraction = onResolveInteraction,
                 onRetryItems = onRetryItems,
+                transcriptPagingActions = transcriptPagingActions,
                 onLoadChatImage = onLoadChatImage,
                 onRefreshSessionReview = onRefreshSessionReview,
                 onStartSessionReview = onStartSessionReview,
@@ -352,6 +355,7 @@ private fun ColumnScope.AgentInspectorSubwindow(
     onMarkPlanRead: (String) -> Unit,
     onResolveInteraction: (Interaction, AnswerAction, AnswerDraft) -> Unit,
     onRetryItems: ((SessionKey) -> Unit)? = null,
+    transcriptPagingActions: TranscriptPagingActions? = null,
     onLoadChatImage: (suspend (SessionKey, String) -> ByteArray?)? = null,
     onRefreshSessionReview: ((SessionKey) -> Unit)? = null,
     onStartSessionReview: ((SessionKey, SessionReviewRequest) -> Unit)? = null,
@@ -438,6 +442,7 @@ private fun ColumnScope.AgentInspectorSubwindow(
                         onSendQuickPrompt = onSendQuickPrompt,
                         onToggleToolGroup = onToggleToolGroup,
                         onRetryItems = onRetryItems,
+                        transcriptPagingActions = transcriptPagingActions,
                         onLoadChatImage = onLoadChatImage,
                         photoActions = photoActions,
                         starredActions = starredActions,
@@ -468,10 +473,30 @@ private fun ColumnScope.AgentInspectorSubwindow(
                     )
                 }
                 SubwindowTab.Changes -> {
+                    val inspectorSpeaker = session?.let { active ->
+                        if (active.assistant) stringResource(R.string.spacepro_app_name)
+                        else active.agentLabel.takeIf(String::isNotBlank) ?: active.displayTitle
+                    }.orEmpty()
+                    val inspectorOptimistic = state.optimisticMessages[mode.sessionKey].orEmpty()
                     SpatialSessionFilesPane(
                         sessionKey = mode.sessionKey,
                         filesState = state.sessionFilesBySession[mode.sessionKey],
                         actions = sessionFilesActions,
+                        hubGeneration = state.machineTelemetry.hubGeneration,
+                        session = session,
+                        transcriptTitle = session?.displayTitle.orEmpty(),
+                        transcriptSpeaker = inspectorSpeaker,
+                        transcriptComputerName = state.machines.firstOrNull { it.id == mode.sessionKey.machineId }?.displayName,
+                        transcriptCanSend = session?.canSend == true,
+                        transcriptItems = state.itemsBySession[mode.sessionKey].orEmpty(),
+                        transcriptItemsLoad = state.itemsLoadBySession[mode.sessionKey],
+                        transcriptLocalSending = inspectorOptimistic.any {
+                            it.status == persona.spacepro.state.OptimisticStatus.Processing
+                        },
+                        transcriptLocalQueued = inspectorOptimistic.any {
+                            it.status == persona.spacepro.state.OptimisticStatus.Held
+                        },
+                        transcriptMutationState = state.transcriptMutationsBySession[mode.sessionKey],
                     )
                 }
             }

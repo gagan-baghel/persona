@@ -21,9 +21,7 @@ var (
 	sourceHostsFor         = modelswitch.SourceHostsFor
 	adoptSourceHosts       = modelswitch.AdoptSourceHosts
 	codexModelSource       = modelswitch.CodexModelSource
-	codexBareKey           = modelswitch.CodexBareKey
 	codexSourceConfig      = modelhttp.CodexConfig
-	mergeSourceConfig      = modelhttp.MergeCodexConfig
 	setSourceOverride      = modelhttp.SetCodexOverride
 )
 

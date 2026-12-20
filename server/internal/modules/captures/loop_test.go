@@ -2,7 +2,6 @@ package captures
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
@@ -13,7 +12,6 @@ import (
 // loopStore is a minimal captures store: each round the loop takes is signalled on rounds, so a test waits on the
 // channel instead of sleeping. It implements the Writer plane the loop uses.
 type loopStore struct {
-	mu     sync.Mutex
 	rounds chan struct{}
 }
 

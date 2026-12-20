@@ -51,7 +51,31 @@ export function PlanPermissionNotice({ preview, error, changed, retry }: { previ
   );
 }
 
-export function PlanTaskPermissionNote({ permission, machine }: { permission: TaskPermissionPreview; machine: string }) {
+/** The owner's own confirmation of a row whose permission is unverified (owner_confirmable): confirm starts it, or in a
+ *  plan of several rows marks it for the card's Start; cancel takes a marked confirmation back. */
+export interface OwnerConfirmation {
+  confirmed: boolean;
+  disabled: boolean;
+  confirm: () => void;
+  cancel: () => void;
+}
+
+export function PlanTaskPermissionNote({ permission, machine, ownerConfirm }: { permission: TaskPermissionPreview; machine: string; ownerConfirm?: OwnerConfirmation }) {
+  if (permission.reason === "unverified" && permission.owner_confirmable && ownerConfirm && permission.requested) {
+    const mode = agentApprovalModeTitle(permission.requested);
+    return ownerConfirm.confirmed ? (
+      <div data-plan-permission-confirmed className="flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-ink-2">
+        <span className="flex min-w-0 items-start gap-1.5"><Icon name="check" size={12} className="mt-0.5 shrink-0" />{t("assistant-tasks.plan_permission_confirmed", { mode })}</span>
+        <Button size="sm" tone="quiet" disabled={ownerConfirm.disabled} onClick={ownerConfirm.cancel}>{t("assistant-tasks.plan_permission_confirm_undo")}</Button>
+      </div>
+    ) : (
+      <div data-plan-permission-confirmable className="flex flex-col items-start gap-1.5">
+        <p data-plan-permission-blocked className="flex min-w-0 items-start gap-1.5 text-label text-orange"><Icon name="info" size={12} className="mt-0.5 shrink-0" />{t("assistant-tasks.plan_permission_unverified", { name: machine })}</p>
+        <p className="text-submeta text-ink-3">{t("assistant-tasks.plan_permission_confirm_hint")}</p>
+        <Button size="sm" tone="secondary" data-plan-permission-confirm="" disabled={ownerConfirm.disabled} onClick={ownerConfirm.confirm}>{t("assistant-tasks.plan_permission_confirm_start", { mode })}</Button>
+      </div>
+    );
+  }
   if (permission.reason) {
     const mode = permission.requested ? agentApprovalModeTitle(permission.requested) : "";
     const copy = permission.reason === "unsupported" && mode

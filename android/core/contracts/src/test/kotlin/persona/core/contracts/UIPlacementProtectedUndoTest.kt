@@ -27,8 +27,8 @@ class UIPlacementProtectedUndoTest {
         assertEquals(UIPlacementRevision("adopted-7"), snapshot.layout.revision)
         assertEquals(
             UIPlacementProtectedUndo(
-                UIPlacementRevision("adopted-7"),
-                listOf(UIPlacementScope("global"), UIPlacementScope("android:compact")),
+                revision = UIPlacementRevision("adopted-7"),
+                scopes = listOf(UIPlacementScope("global"), UIPlacementScope("android:compact")),
             ),
             snapshot.protectedUndo,
         )

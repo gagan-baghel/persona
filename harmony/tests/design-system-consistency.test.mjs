@@ -571,7 +571,7 @@ test('Wave 15 architecture guards: zero JSON.stringify in ForEach keys, cachedCo
     }
   }
 
-  assert.match(readEts('components/Conversation.ets'), /\.cachedCount\(6\)/);
+  assert.match(readEts('components/Conversation.ets'), /\.cachedCount\((?:6|this\.model\.listCachedCount\('transcript',\s*this\.environment\.activePaneCount\))\)/);
   assert.match(readEts('components/Conversation.ets'), /reusable:\s*true/);
   for (const rel of [
     'components/AgentListPage.ets',
@@ -579,7 +579,7 @@ test('Wave 15 architecture guards: zero JSON.stringify in ForEach keys, cachedCo
     'components/InboxWorkspacePage.ets',
     'components/KnowledgeWorkspacePage.ets'
   ]) {
-    assert.match(readEts(rel), /\.cachedCount\(5\)/, `${rel} sets .cachedCount(5)`);
+    assert.match(readEts(rel), /\.cachedCount\((?:5|this\.model\.listCachedCount\([^)]+\))\)/, `${rel} sets .cachedCount(5) or adaptive listCachedCount`);
   }
 
   const index = readEts('pages/Index.ets');

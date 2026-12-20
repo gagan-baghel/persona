@@ -1,10 +1,12 @@
 package decisionbrief
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -123,6 +125,25 @@ func AskIntent(ix proto.Interaction) Intent {
 }
 
 func (i Intent) Key() string { return i.matter + i.facts }
+
+type roundKey struct{}
+
+// WithRound marks the decisions raised under ctx as round's, for a raiser that counts its own rounds (a scheduled
+// check's no-progress streak).
+func WithRound(ctx context.Context, round string) context.Context {
+	return context.WithValue(ctx, roundKey{}, round)
+}
+
+// In is i raised in its task's rework round rework and in ctx's round (WithRound). The round is one of the facts: a
+// pending card still holds its matter in every round, but a closed card holds back only a repeat from its own round,
+// so the decision after a rework or in a new no-progress streak is raised although it reads the same.
+func (i Intent) In(ctx context.Context, rework int) Intent {
+	round, _ := ctx.Value(roundKey{}).(string)
+	if i.matter != "" && (rework > 0 || round != "") {
+		i.facts = digest([]string{i.facts, strconv.Itoa(rework), round})
+	}
+	return i
+}
 
 // Previous checks the newest matching review. An empty key denotes a legacy review.
 func (i Intent) Previous(key string, closed, now time.Time) (bool, error) {

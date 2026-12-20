@@ -188,6 +188,49 @@ func TestSettingUnrelatedChangeDoesNotSyncBackground(t *testing.T) {
 	}
 }
 
+// Regression for the ma-review finding: Prepare diffed the raw stored projection while Get reconciles the canonical
+// fold bool. After the canonical bool changes out of band (dedicated main_background_folded write) the stored leaf is
+// stale, so an explicit toggle back to the stored value produced an empty diff and Prepare returned nil, swallowing the
+// request and leaving canonical unconverged. Prepare must diff against the reconciled projection and Apply must win.
+func TestSettingSameValueToggleAfterOutOfBandCanonicalChangeConverges(t *testing.T) {
+	ctx := t.Context()
+	f := newBackgroundSettingFixture(t)
+
+	pin, err := f.setting.Prepare(ctx, "set", json.RawMessage(bgSettingPinValue))
+	if err != nil || pin == nil {
+		t.Fatalf("Prepare initial pin: p=%v err=%v", pin, err)
+	}
+	if _, err := pin.Apply(ctx); err != nil {
+		t.Fatalf("Apply initial pin: %v", err)
+	}
+	if f.folded(t) != false {
+		t.Fatal("initial pin did not expand canonical")
+	}
+
+	// Out-of-band canonical fold to hidden; the stored leaf still records pinned.
+	if err := f.st.PutSetting(ctx, backgroundActivityProfileKey, json.RawMessage(`{"main_background_folded":true}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := effectiveLeafFromGet(t, mustGet(t, f.setting, ctx)); got != string(hidden) {
+		t.Fatalf("Get after out-of-band fold = %q, want hidden", got)
+	}
+
+	// The workbench toggles to the value the stale stored row already carries (pinned). It must not be swallowed.
+	again, err := f.setting.Prepare(ctx, "set", json.RawMessage(bgSettingPinValue))
+	if err != nil {
+		t.Fatalf("Prepare same-value pin: %v", err)
+	}
+	if again == nil {
+		t.Fatal("Prepare returned nil for an explicit toggle the reconciled projection still needs")
+	}
+	if _, err := again.Apply(ctx); err != nil {
+		t.Fatalf("Apply same-value pin: %v", err)
+	}
+	if f.folded(t) != false {
+		t.Fatalf("explicit same-value toggle did not converge canonical: folded=%v, want false", f.folded(t))
+	}
+}
+
 // A canonical bridge write failure after the layout row commits must surface from Apply rather than silently diverging.
 func TestSettingBackgroundBridgeFailurePropagates(t *testing.T) {
 	ctx := t.Context()

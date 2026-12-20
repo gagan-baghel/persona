@@ -50,6 +50,7 @@ import {
 import {
   uIPlacementID,
   uIPlacementManagerID,
+  uIPlacementPresetID,
   uIPlacementRegionID,
   uIPlacementRevision,
   uIPlacementScope,
@@ -59,6 +60,7 @@ import {
   type UIPlacementOp,
   type UIPlacementOwnerRef,
   type UIPlacementPatch,
+  type UIPlacementPreset,
   type UIPlacementVisibility,
 } from "../../lib/ui-placements-wire";
 import {
@@ -2341,9 +2343,8 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     await flush();
 
     const hiddenToggle = host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!;
-    // The retired core/conversation.leader-timeline region left the catalog in Phase 3B (#35466), so the default-hidden
-    // total drops from 14 to 13.
-    expect(hiddenToggle.textContent).toContain("(13)");
+    // Adding core/message.background-activity (default hidden = folded, #36137) brings the default-hidden total from 13 to 14.
+    expect(hiddenToggle.textContent).toContain("(14)");
     expect(host.querySelector('[data-vis-btn="core/conversation.new-segment:more"]')?.getAttribute("aria-pressed")).toBe("true");
     // Auto Rename, the row direction badge, the direction view switcher, inbox hand-off images, and Keep in Unread are all opt-in.
     expect(host.querySelector('[data-vis-btn="core/agents.row-promote-unread:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
@@ -3758,6 +3759,300 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     const conflictBanner = host.querySelector<HTMLElement>('[data-testid="uil-conflict-banner"]');
     expect(conflictBanner).not.toBeNull();
     expect(conflictBanner?.textContent).toContain("Newer changes were made elsewhere");
+  });
+
+  it("renders core/message.background-activity 1:1 preview in ChatScene and commits global hidden/pinned PATCH on direct click (#36137)", async () => {
+    const processRegion = uIPlacementRegionID("core/message.process-blocks");
+    const bgId = uIPlacementID("core/message.background-activity");
+    const globalScope = uIPlacementScope("global");
+    const webRegular = uIPlacementScope("web:regular");
+    const webEntry = (id: string, visibility: "pinned" | "more" | "hidden") => ({
+      id: uIPlacementID(id),
+      visibility,
+      binding: { hosts: ["web"] },
+    });
+    const baseEntries = (bgVis: "hidden" | "pinned") => [
+      webEntry(bgId, bgVis),
+      webEntry("core/message.thinking-block", "pinned"),
+      webEntry("core/message.work-steps", "pinned"),
+      webEntry("core/message.answer-body", "pinned"),
+      webEntry("core/message.turn-sources", "pinned"),
+      webEntry("core/message.turn-changes", "pinned"),
+    ];
+    const makeBgSnapshot = (rev: string, bgVis: "hidden" | "pinned"): PublicPlacements => ({
+      layout: {
+        owner: OWNER,
+        revision: uIPlacementRevision(rev),
+        baseline: [{ region_id: processRegion, scope: globalScope, entries: baseEntries("hidden") }],
+        overrides: bgVis === "pinned"
+          ? [{ region_id: processRegion, scope: globalScope, entries: [{ id: bgId, visibility: "pinned" }] }]
+          : [],
+      },
+      recommendation: {
+        digest: "digest-bg-phase2",
+        baseline: [{ region_id: processRegion, scope: globalScope, entries: baseEntries("hidden") }],
+        entry_choices: [{ scope: globalScope, region_id: processRegion, id: bgId, visibilities: ["hidden", "pinned"] }],
+      },
+      effective: [
+        { region_id: processRegion, scope: globalScope, entries: baseEntries(bgVis) },
+        { region_id: processRegion, scope: webRegular, entries: baseEntries(bgVis) },
+      ],
+    });
+
+    const patches: UIPlacementPatch[] = [];
+    const { setCurrent } = await seedLivePlacements(makeBgSnapshot("rev-bg-1", "hidden"), (patch) => {
+      patches.push(patch);
+      const setVisOp = patch.operations.find(
+        (op): op is Extract<UIPlacementOp, { op: "set_visibility" }> => op.op === "set_visibility" && op.target.id === bgId,
+      );
+      const nextVis = setVisOp?.visibility === "pinned" ? "pinned" : "hidden";
+      const nextSnap = makeBgSnapshot(`rev-bg-${patches.length + 1}`, nextVis);
+      setCurrent(nextSnap);
+      return Response.json({ layout: nextSnap.layout, recommendation: nextSnap.recommendation });
+    });
+
+    await act(async () => {
+      root.render(<InterfaceLayoutPage />);
+    });
+    await flush(12);
+
+    // 1. Default hidden renders folded 1:1 background activity preview even with showHidden=false.
+    const bgBtn = () => host.querySelector<HTMLButtonElement>('[data-testid="uil-preview-background-activity"]')!;
+    expect(bgBtn()).not.toBeNull();
+    expect(bgBtn().dataset.bgActivityState).toBe("folded");
+    expect(host.querySelector('[data-testid="uil-preview-background-activity-expanded"]')).toBeNull();
+
+    // 2. Direct click expands to pinned and dispatches a single global set_visibility PATCH.
+    await act(async () => bgBtn().click());
+    await flush(14);
+    expect(patches).toHaveLength(1);
+    expect(patches[0].operations).toEqual([
+      { op: "set_visibility", target: { scope: "global", region_id: processRegion, id: bgId }, visibility: "pinned" },
+    ]);
+    assertValidWireOp(patches[0].operations[0]!);
+    expect(bgBtn().dataset.bgActivityState).toBe("expanded");
+    expect(host.querySelector('[data-testid="uil-preview-background-activity-expanded"]')).not.toBeNull();
+
+    // 3. Second direct click folds back to hidden via global set_visibility PATCH.
+    await act(async () => bgBtn().click());
+    await flush(14);
+    expect(patches).toHaveLength(2);
+    expect(patches[1].operations).toEqual([
+      { op: "set_visibility", target: { scope: "global", region_id: processRegion, id: bgId }, visibility: "hidden" },
+    ]);
+    expect(bgBtn().dataset.bgActivityState).toBe("folded");
+
+    // 4. RegionQuickPopover shows semantic folded/expanded toggle labels and disables reorder arrows on background-activity.
+    const processZone = host.querySelector<HTMLElement>('[data-uil-slot="core/message.process-blocks"]')!;
+    await act(async () => processZone.click());
+    await flush();
+    const pop = document.body.querySelector<HTMLElement>('[data-testid="uil-region-popover"]')!;
+    const bgRow = pop.querySelector<HTMLElement>(`[data-rpop-row="${bgId}"]`)!;
+    expect(bgRow).not.toBeNull();
+    expect(bgRow.querySelector(`[data-rpop-vis="${bgId}:hidden"]`)?.textContent).toBe("Folded");
+    expect(bgRow.querySelector(`[data-rpop-vis="${bgId}:pinned"]`)?.textContent).toBe("Expanded");
+    expect(bgRow.querySelector<HTMLButtonElement>(`[data-rpop-move="${bgId}:up"]`)?.disabled).toBe(true);
+    expect(bgRow.querySelector<HTMLButtonElement>(`[data-rpop-move="${bgId}:down"]`)?.disabled).toBe(true);
+  });
+
+  it("hides the Compact Focus preset trigger on older Hubs without presets and previews, applies, conflicts, and undoes cleanly (#36368)", async () => {
+    const globalScope = uIPlacementScope("global");
+    const webRegular = uIPlacementScope("web:regular");
+    const headerRegion = uIPlacementRegionID("core/conversation.header");
+    const chromeRegion = uIPlacementRegionID("core/conversation.chrome");
+    const processRegion = uIPlacementRegionID("core/message.process-blocks");
+    const sidebarConvRegion = uIPlacementRegionID("core/navigation.sidebar-conversations");
+    const sidebarAgentsRegion = uIPlacementRegionID("core/navigation.sidebar-agents");
+
+    const filesId = uIPlacementID("core/conversation.files");
+    const newChatId = uIPlacementID("core/conversation.new-chat");
+    const relationBarId = uIPlacementID("core/conversation.relation-bar");
+    const bgId = uIPlacementID("core/message.background-activity");
+    const statusCountsId = uIPlacementID("core/navigation.conversation-status-counts");
+    const agentsCountsId = uIPlacementID("core/navigation.sidebar-agents-counts");
+    const compactFocusId = uIPlacementPresetID("compact_focus");
+
+    const compactFocusPreset: UIPlacementPreset = {
+      id: compactFocusId,
+      overrides: [
+        { scope: globalScope, region_id: headerRegion, limit: 2, entries: [{ id: filesId, visibility: "more" }, { id: newChatId, visibility: "more" }] },
+        { scope: globalScope, region_id: chromeRegion, entries: [{ id: relationBarId, visibility: "hidden" }] },
+        { scope: globalScope, region_id: processRegion, entries: [{ id: bgId, visibility: "hidden" }] },
+        { scope: globalScope, region_id: sidebarConvRegion, limit: 3, entries: [{ id: statusCountsId, visibility: "hidden" }] },
+        { scope: globalScope, region_id: sidebarAgentsRegion, entries: [{ id: agentsCountsId, visibility: "hidden" }] },
+      ],
+    };
+
+    const mkEntry = (id: UIPlacementID, visibility: UIPlacementVisibility) => ({
+      id,
+      visibility,
+      binding: { hosts: ["web"] },
+    });
+    const baseBuckets: UIPlacementBucket[] = [
+      { scope: globalScope, region_id: headerRegion, limit: 4, entries: [mkEntry(TASKS_ID, "pinned"), mkEntry(filesId, "pinned"), mkEntry(newChatId, "pinned")] },
+      { scope: globalScope, region_id: chromeRegion, entries: [mkEntry(relationBarId, "pinned")] },
+      { scope: globalScope, region_id: processRegion, entries: [mkEntry(bgId, "pinned")] },
+      { scope: globalScope, region_id: sidebarConvRegion, limit: 5, entries: [mkEntry(statusCountsId, "pinned")] },
+      { scope: globalScope, region_id: sidebarAgentsRegion, entries: [mkEntry(agentsCountsId, "pinned")] },
+    ];
+
+    // 1. Legacy Hub without presets hides the preset button cleanly (no dead button).
+    const legacySnap: PublicPlacements = {
+      layout: { owner: OWNER, revision: uIPlacementRevision("rev-legacy"), baseline: baseBuckets, overrides: [] },
+      recommendation: { digest: "digest-legacy", baseline: baseBuckets },
+    };
+    await seedLivePlacements(legacySnap);
+    await act(async () => {
+      root.render(<InterfaceLayoutPage />);
+    });
+    await flush(10);
+    expect(host.querySelector('[data-testid="uil-preset-trigger"]')).toBeNull();
+
+    // 2. Newer Hub with presets: preview diffs, global badge, override warning, 409 refresh, apply, and preset undo!
+    const prePreset: PublicPlacements = {
+      layout: {
+        owner: OWNER,
+        revision: uIPlacementRevision("rev-pre-1"),
+        baseline: baseBuckets,
+        overrides: [{ scope: webRegular, region_id: headerRegion, limit: 6 }],
+      },
+      recommendation: {
+        digest: "digest-preset",
+        baseline: baseBuckets,
+        presets: [compactFocusPreset],
+      },
+    };
+    const afterConflictLatest: PublicPlacements = {
+      ...prePreset,
+      layout: {
+        ...prePreset.layout,
+        revision: uIPlacementRevision("rev-pre-2"),
+        overrides: [
+          { scope: webRegular, region_id: headerRegion, limit: 6 },
+          { scope: webRegular, region_id: chromeRegion, entries: [{ id: relationBarId, visibility: "hidden" }] },
+        ],
+      },
+    };
+    const postPreset: PublicPlacements = {
+      layout: {
+        ...afterConflictLatest.layout,
+        revision: uIPlacementRevision("rev-preset-applied"),
+        overrides: [
+          { scope: webRegular, region_id: headerRegion, limit: 2, entries: [{ id: filesId, visibility: "more" }, { id: newChatId, visibility: "more" }] },
+          { scope: webRegular, region_id: chromeRegion, entries: [{ id: relationBarId, visibility: "hidden" }] },
+          { scope: globalScope, region_id: processRegion, entries: [{ id: bgId, visibility: "hidden" }] },
+          { scope: webRegular, region_id: sidebarConvRegion, limit: 3, entries: [{ id: statusCountsId, visibility: "hidden" }] },
+          { scope: webRegular, region_id: sidebarAgentsRegion, entries: [{ id: agentsCountsId, visibility: "hidden" }] },
+        ],
+      },
+      recommendation: prePreset.recommendation,
+      protected_undo: {
+        revision: uIPlacementRevision("rev-preset-applied"),
+        scopes: [webRegular, globalScope],
+        preset_id: compactFocusId,
+      },
+    };
+    const postUndo: PublicPlacements = {
+      layout: { ...afterConflictLatest.layout, revision: uIPlacementRevision("rev-preset-undone") },
+      recommendation: prePreset.recommendation,
+    };
+
+    const patches: UIPlacementPatch[] = [];
+    const { setCurrent } = await seedLivePlacements(prePreset, (patch) => {
+      patches.push(patch);
+      if (patch.preset_id === "compact_focus" && patch.revision === "rev-pre-1") {
+        setCurrent(afterConflictLatest);
+        return Response.json({ code: "revision_conflict", reread: true }, { status: 409 });
+      }
+      if (patch.preset_id === "compact_focus" && patch.revision === "rev-pre-2") {
+        setCurrent(postPreset);
+        return Response.json({ layout: postPreset.layout, protected_undo: postPreset.protected_undo });
+      }
+      if (patch.operations[0]?.op === "undo_grouped_adoption") {
+        setCurrent(postUndo);
+        return Response.json({ layout: postUndo.layout });
+      }
+      return Response.json({ layout: prePreset.layout });
+    });
+
+    await act(async () => {
+      root.render(<InterfaceLayoutPage />);
+    });
+    await flush(12);
+
+    const trigger = host.querySelector<HTMLButtonElement>('[data-testid="uil-preset-trigger"]')!;
+    expect(trigger).not.toBeNull();
+    await act(async () => trigger.click());
+    await flush(12);
+
+    const dialog = () => document.body.querySelector<HTMLElement>('[data-testid="uil-preset-dialog"]');
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.querySelector(`[data-preset-global-badge="${processRegion}:${bgId}:visibility"]`)).not.toBeNull();
+    expect(dialog()!.querySelector(`[data-preset-override-badge="${headerRegion}::limit"]`)).not.toBeNull();
+    expect(dialog()!.querySelector('[data-testid="uil-preset-override-note"]')).not.toBeNull();
+    expect(dialog()!.querySelector(`[data-preset-row="${chromeRegion}:${relationBarId}:visibility"]`)).not.toBeNull();
+
+    // First confirm hits 409 conflict -> dialog stays open, rereads rev-pre-2, drops already-hidden relationBar, shows conflict notice, NO silent replay!
+    await act(async () => {
+      dialog()!.querySelector<HTMLButtonElement>('[data-testid="uil-preset-confirm"]')!.click();
+    });
+    await flush(16);
+    expect(patches).toHaveLength(1);
+    expect(patches[0].preset_id).toBe("compact_focus");
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.dataset.presetRevision).toBe("rev-pre-2");
+    expect(dialog()!.querySelector('[data-testid="uil-preset-conflict-notice"]')).not.toBeNull();
+    expect(dialog()!.querySelector(`[data-preset-row="${chromeRegion}:${relationBarId}:visibility"]`)).toBeNull();
+
+    // Second confirm applies cleanly with preset_id: "compact_focus" and mixed global + web:regular scopes.
+    await act(async () => {
+      dialog()!.querySelector<HTMLButtonElement>('[data-testid="uil-preset-confirm"]')!.click();
+    });
+    await flush(16);
+    expect(patches).toHaveLength(2);
+    expect(patches[1].preset_id).toBe("compact_focus");
+    expect(patches[1].revision).toBe("rev-pre-2");
+    expect(patches[1].operations).toContainEqual({
+      op: "set_visibility",
+      target: { scope: globalScope, region_id: processRegion, id: bgId },
+      visibility: "hidden",
+    });
+    expect(patches[1].operations).toContainEqual({
+      op: "set_limit",
+      target: { scope: webRegular, region_id: headerRegion },
+      limit: 2,
+    });
+    for (const op of patches[1].operations) assertValidWireOp(op);
+
+    // Dialog closes and server-protected undo banner distinguishes Compact Focus preset + shows both scope badges.
+    expect(dialog()).toBeNull();
+    const undoBanner = host.querySelector<HTMLElement>('[data-testid="uil-protected-undo-banner"]')!;
+    expect(undoBanner).not.toBeNull();
+    expect(undoBanner.dataset.protectedUndoPreset).toBe("compact_focus");
+    expect(undoBanner.textContent).toContain("Compact Focus");
+    expect(undoBanner.querySelector('[data-protected-undo-scope="web:regular"]')).not.toBeNull();
+    expect(undoBanner.querySelector('[data-protected-undo-scope="global"]')).not.toBeNull();
+
+    // Re-opening preset dialog while already matched disables Apply and shows already-matched state.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-preset-trigger"]')!.click());
+    await flush(12);
+    expect(dialog()!.querySelector('[data-testid="uil-preset-noop"]')).not.toBeNull();
+    expect(dialog()!.querySelector<HTMLButtonElement>('[data-testid="uil-preset-confirm"]')!.disabled).toBe(true);
+    await act(async () => dialog()!.querySelector<HTMLButtonElement>('[data-testid="uil-preset-cancel"]')!.click());
+    await flush(8);
+
+    // Clicking protected undo sends singleton undo_grouped_adoption WITHOUT preset_id and hides banner.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-protected-undo-btn"]')!.click());
+    await flush(16);
+    expect(patches).toHaveLength(3);
+    expect(patches[2]).toEqual({
+      owner: OWNER,
+      revision: "rev-preset-applied",
+      operations: [{ op: "undo_grouped_adoption", revision: "rev-preset-applied" }],
+    });
+    expect("preset_id" in patches[2]).toBe(false);
+    expect(host.querySelector('[data-testid="uil-protected-undo-banner"]')).toBeNull();
+    expect(publicPlacementsSnapshot()?.layout.revision).toBe("rev-preset-undone");
   });
 
 });

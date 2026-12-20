@@ -94,6 +94,18 @@ func (n *Node) larkCheck(ctx context.Context, session, cwd, command string, ix p
 }
 
 func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command string, ix proto.Interaction) (larkCheckOutcome, error) {
+	out, err := n.larkCheckOutcomeCore(ctx, session, cwd, command, ix)
+	if err != nil || out.decision == "deny" || out.card.Kind == proto.LarkThroughCard {
+		return out, err
+	}
+	mode, _ := n.modesOf(session)
+	if tout, handled, terr := n.taintPivotOutcome(ctx, session, cwd, command, mode, ix); handled || terr != nil {
+		return tout, terr
+	}
+	return out, nil
+}
+
+func (n *Node) larkCheckOutcomeCore(ctx context.Context, session, cwd, command string, ix proto.Interaction) (larkCheckOutcome, error) {
 	// Cwd on the eventual card may be normalized to the conversation's display
 	// directory. Keep the actual execution directory separately for the
 	// manager's exact-call continuation fingerprint.
@@ -108,7 +120,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	inSpace := n.gates().spaceSession(session) || identity.InSpace(cwd)
 	remote := n.isRemoteRuntimeSession(session)
 	guest, _, _, _, _ := n.guestSessionInfo(session, cwd)
-	confirmWrites := inSpace || remote || guest
+	confirmWrites := inSpace || remote || guest || n.taintEnforcesSession(session)
 	mode, _ := n.modesOf(session)
 	bypassAssistant := !confirmWrites && mode == proto.ModeBypass && n.isAssistantSession(session)
 	origin, launchCwd := n.assistantOriginCwd(session)
@@ -366,7 +378,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 			ix.OutwardWrite = wholeCommandOutwardWrite(cfg.Gates, v, write, title)
 			ix.MessagePreview = n.larkMessagePreviewForVerdict(ctx, cfg, v)
 			describeLarkDownloadApproval(&ix, cfg.Gates, v, command, write, i18n.From(ctx))
-			if familyScope {
+			if familyScope && !confirmWrites {
 				ix.FamilyKeys = larkFamilyKeys(v.Calls, staticBound)
 			}
 			out, err := n.confirmLark(ctx, session, ix, nil, confirmWrites, cfg.OutboundVoiceGate == proto.OutboundVoiceGateModeStrict, title)
@@ -468,7 +480,7 @@ func (n *Node) larkCheckOutcome(ctx context.Context, session, cwd, command strin
 	}
 	// Coarse binary-plus-domain grants persist across conversations. The helper drops every message-send
 	// call and returns nil for a card that mixes one in, so a family can never cover a send.
-	if familyScope {
+	if familyScope && !confirmWrites {
 		ix.FamilyKeys = larkFamilyKeys(ask, staticBound)
 	}
 	ix.OutwardWrite = slices.ContainsFunc(ask, func(c larkCall) bool { return larkCallOutwardWrite(cfg.Gates, c) })
@@ -634,6 +646,9 @@ func wholeCommandTitle(gates []proto.CommandGate, v larkVerdict, command string,
 // When it allows, card is how: the card, with who answered it, or that "Always allow" covered it (the manager's
 // answer says it kept one).
 func (n *Node) confirmLark(ctx context.Context, session string, ix proto.Interaction, ask []larkCall, confirmWrites, voiceGateStrict bool, title string) (larkCheckOutcome, error) {
+	if confirmWrites {
+		ix.AlwaysKeys, ix.FamilyKeys = nil, nil
+	}
 	if ix.ID == "" { // a gated tool's card has none yet: the ledger names the card by it
 		ix.ID = "ix_" + randHex(6)
 	}

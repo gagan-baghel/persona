@@ -330006,6 +330006,75 @@
         }
       }
     },
+    "Persona can’t confirm which Agent will run on this computer. If you confirm, it starts with the selected permission. [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona can’t confirm which Agent will run on this computer. If you confirm, it starts with the selected permission."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このコンピュータで実際にどの Agent が動くか、Persona では確認できません。確認すると、選択した権限で開始します。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persona 无法确认这台电脑上实际会运行哪个 Agent。你确认后，会按所选权限启动。"
+          }
+        }
+      }
+    },
+    "I confirm — start with %@ [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I confirm — start with %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認して%@で開始"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "我确认，用%@启动"
+          }
+        }
+      }
+    },
+    "Confirmed: starts with %@ [Agent Permissions]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Confirmed: starts with %@"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "確認済み：%@で開始します"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已确认：开始时用%@启动"
+          }
+        }
+      }
+    },
     "Start 1 ready task [Agent Permissions]": {
       "extractionState": "manual",
       "localizations": {
@@ -331585,6 +331654,52 @@
           "stringUnit": {
             "state": "translated",
             "value": "検証"
+          }
+        }
+      }
+    },
+    "Background activity is folded into one expandable line by default. Choose Expand to show every background round.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Background activity is folded into one expandable line by default. Choose Expand to show every background round."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "后台活动默认折叠成一条可展开的记录。选择「展开」可完整显示每一轮后台内容。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンドアクティビティはデフォルトで開閉可能な1行に折りたたまれます。「展開」を選ぶとバックグラウンドの各ラウンドをすべて表示します。"
+          }
+        }
+      }
+    },
+    "Choose whether background activity is folded or expanded.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose whether background activity is folded or expanded."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择后台活动是折叠还是展开。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "バックグラウンドアクティビティを折りたたむか展開するかを選びます。"
           }
         }
       }

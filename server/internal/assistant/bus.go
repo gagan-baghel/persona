@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
+	"github.com/nwverse/persona/server/internal/assistant/managerhost"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/navprefs/navprefshttp"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
@@ -60,6 +61,7 @@ type BusOptions struct {
 	Hub        string // the hub's base URL (http(s)://host:port)
 	Token      string // the assistant's bus token (jb_…)
 	HTTPClient *http.Client
+	OnHubPins  func(fp, fpNext string)
 	Version    string // this build's, for the hub's roster
 	Deploy     string // how it was started: "child" (the hub's), DeployService, "external", "docker"
 	// MachineUID is the host's local machine UID (~/.persona/machine-uid) for manager.hello; when empty and
@@ -82,7 +84,9 @@ type BusOptions struct {
 	Outbox OutboxStore
 	// ConfigFile is the manager's manager.json: its sections go over the hub's hello (ownconfig); "": the
 	// hello as it is (tests).
-	ConfigFile string
+	ConfigFile     string
+	OnWake         func(context.Context) error
+	SideEffectGate *rpc.SideEffectGate
 }
 
 // BusHub is Hub over the bus.
@@ -94,6 +98,7 @@ type BusHub struct {
 	hello          Hello
 	own            ownConfig  // startup-only settings
 	deviceConfigMu sync.Mutex // serialize devices.config with retiring its transport
+	devicePinConn  uint64     // conn that already applied devices.config hub pins; guarded by deviceConfigMu
 	sourceMu       sync.Mutex // orders connection changes, file merges and delivery to consumers
 	files          settings.SourceFiles
 	inputs         settings.DomainInputs
@@ -233,6 +238,9 @@ func NewBusHub(o BusOptions) *BusHub {
 					if conn != b.conns.Load() {
 						return
 					}
+					if b.applyHubPins(params, false) {
+						b.devicePinConn = conn
+					}
 				}
 				if o.Devices != nil && o.Devices.Event(event, params) {
 					if event == devicewire.EventConfig {
@@ -251,6 +259,7 @@ func NewBusHub(o BusOptions) *BusHub {
 		},
 		// A node's tool call that its caller stopped waiting for ends at the hub too (fleet_tools.go).
 		OnRequest: b.answerFromHub,
+		OnWake:    o.OnWake,
 	}
 	capabilities := []string{assistantwire.CapabilityConfigOwn, assistantwire.CapabilitySettingsCopy, assistantwire.CapabilityAgentSessionArchives,
 		assistantwire.CapabilityAgentSessionArchiveClose, assistantwire.CapabilityAgentSessionIdleArchive, assistantwire.CapabilityAgentNaming, assistantwire.CapabilityAgentAutoname, assistantwire.CapabilityMachinesOwn,
@@ -391,6 +400,18 @@ func (b *BusHub) IssueSharePlanGrants(ctx context.Context, p assistantwire.Share
 	return buswire.Call(ctx, b.client, assistantwire.ShareIssuePlanGrantsMethod, p)
 }
 
+func (b *BusHub) applyHubPins(raw json.RawMessage, fromHello bool) bool {
+	if b.opts.OnHubPins == nil {
+		return false
+	}
+	fp, fpNext, ok := managerhost.DecodeDevicesPins(raw, fromHello)
+	if !ok {
+		return false
+	}
+	b.opts.OnHubPins(fp, fpNext)
+	return true
+}
+
 // onHello keeps the hub's answer to manager.hello and restores the full snapshot on each connection.
 func (b *BusHub) onHello(conn uint64, res json.RawMessage) error {
 	b.sourceMu.Lock()
@@ -405,6 +426,11 @@ func (b *BusHub) onHello(conn uint64, res json.RawMessage) error {
 	if err := json.Unmarshal(res, &reply); err != nil {
 		return err
 	}
+	b.deviceConfigMu.Lock()
+	if conn == b.conns.Load() && b.devicePinConn != conn {
+		b.applyHubPins(res, true)
+	}
+	b.deviceConfigMu.Unlock()
 	h := reply.Hello
 	b.mu.Lock()
 	svc, ctx := b.svc, b.ctx
@@ -653,6 +679,13 @@ func (b *BusHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage,
 	if out, ok, err := b.localDeviceCall(ctx, p); ok { // the manager's own machines (devices.go)
 		return out, err
 	}
+	if !devicewire.IsReadCallMethod(p.Method) {
+		release, err := b.opts.SideEffectGate.Acquire(ctx, "bus.device:"+p.Method)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
 	method := assistantwire.DeviceMethod
 	if nodeproto.SupportsRetireCancel(p.Method) {
 		method = assistantwire.DeviceRetireMethod
@@ -670,9 +703,14 @@ func (b *BusHub) AppCall(ctx context.Context, p AppCall) (json.RawMessage, error
 	if d, ok := ctx.Deadline(); ok { // the hub stops when the caller stops waiting (a model call it would go on with)
 		p.TimeoutMS = max(time.Until(d).Milliseconds(), 1)
 	}
-	if out, ok, err := b.localAppCall(ctx, p); ok { // the manager's extensions, connectors and bots (extensions.go)
+	if out, ok, err := b.localAppCall(ctx, p); ok { // extensions (ungated: re-entrant callbacks gate outbound sends)
 		return out, err
 	}
+	release, err := b.opts.SideEffectGate.Acquire(ctx, "bus.app:"+p.Method)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	out, err := buswire.Call(ctx, b.client, assistantwire.AppMethod, p)
 	return out, busError(err)
 }
@@ -681,7 +719,22 @@ func (b *BusHub) NotifyRequest(ctx context.Context, p NotifyRequest) (NotifyResu
 	return b.sendPush(ctx, p)
 }
 
-func (b *BusHub) Tell(event string, params any) error { return b.client.Notify(event, params) }
+func (b *BusHub) serveCtx() context.Context {
+	b.mu.Lock()
+	ctx := b.ctx
+	b.mu.Unlock()
+	if ctx != nil {
+		return ctx
+	}
+	return context.Background()
+}
+
+func (b *BusHub) Tell(event string, params any) error {
+	if err := b.opts.SideEffectGate.TryPassOp("bus.tell:"+event, ""); err != nil {
+		return err
+	}
+	return b.client.Notify(event, params)
+}
 
 func (b *BusHub) Broadcast(ctx context.Context, m Broadcast) {
 	if err := b.sendBroadcast(ctx, m); err != nil {
@@ -1028,7 +1081,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 	case assistantwire.MethodHealthDeep:
 		return handleBusRequest(ctx, assistantwire.HealthDeepMethod, decode,
 			func(ctx context.Context, _ buswire.None) (assistantwire.HealthDeepReport, error) {
-				return dbpools.HealthDeepWithDevices(ctx, s.store(), b.opts.Extensions, s.devs, dbpools.ManagerBreakerProbe(ctx, s.modelsComponent.Load(), s.cardBurstTracker(), b.opts.Extensions, s.background.rounds.breakerSnapshots, s.softFailTracker().BreakerSnapshots)), nil
+				return dbpools.HealthDeepWithDevices(ctx, s.store(), b.opts.Extensions, s.devs, dbpools.ManagerBreakerProbe(ctx, s.modelsComponent.Load(), s.cardBurstTracker(), b.opts.Extensions, s.background.rounds.breakerSnapshots, s.softFailTracker().BreakerSnapshots, s.autonomyEngine().TaintExecPolicyBreakerSnapshots, stopLossCtrl(s).BreakerSnapshots)), nil
 			})
 	}
 	if out, ok, err := s.conversationsRequest(ctx, method, params); ok { // extensions' assistant.read (conversations_rpc.go)
@@ -1097,8 +1150,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 				}
 				return s.conversationParamsAvailable(pre, machine, p.Params)
 			}
-			// A write is checked and counted under conversationWrites, which is never held across a node call
-			// (conversation_inflight.go).
+			// A write is checked/counted under the guard's read side, never held across the node call (#18578).
 			if conversationWrite(p.Method) {
 				leave, err := s.admitConversationWrite(pre, p.Params, check)
 				if err != nil {

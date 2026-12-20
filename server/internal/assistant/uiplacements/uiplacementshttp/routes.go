@@ -266,7 +266,7 @@ func (h handler) patch(w http.ResponseWriter, r *http.Request, st Store, owner a
 		if h.backgroundActivity != nil && owner.Kind == assistantwire.UIPlacementOwnerKindHubPublic {
 			afterVis, afterOK := committedBackgroundVisibility(result.Stored, view)
 			requestedVis, explicitSet := backgroundActivityVisibility(req.Operations)
-			touched := backgroundActivityTouched(req.Operations)
+			touched := backgroundActivityVisibilityTouched(req.Operations)
 			moved := afterOK && beforeOK && beforeVis != afterVis
 			// Explicit leaf edits always express intent; target-less grouped undo is caught by the move diff.
 			if (touched || moved) && afterOK {

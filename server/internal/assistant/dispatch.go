@@ -285,6 +285,11 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		params["client_msg_id"] = a2aDeliveryID(task.ID, 1)
 		params["message_source"] = a2aMessageSource(source)
 	}
+	ct := s.autonomyEngine().PropagateTaint(ctx, s.canonical(machine), session, nil, a.Prompt, nil, "", true, now)
+	if tracker != nil && tracker.task.ContentTaint.Active() {
+		ct = tracker.task.ContentTaint
+	}
+	s.autonomyEngine().PutContentTaint(params, ct)
 	note := ""
 	if branch := launch.Branch; branch != "" {
 		wt, err := s.newWorktree(sctx, am.ID, a.Cwd, branch)
@@ -328,6 +333,7 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		return "", fmt.Errorf("the start on %s failed: %w", am.Name, startErr)
 	}
 	started.Cwd = cmp.Or(started.Cwd, a.Cwd)
+	s.autonomyEngine().SetSessionContentTaint(s.canonical(am.ID), started.SessionID, ct, now)
 	s.finishDispatchA2A(sctx, tracker, started, true, nil)
 	finished = true
 	title = s.nameStartedAgent(sctx, am.ID, started, title)

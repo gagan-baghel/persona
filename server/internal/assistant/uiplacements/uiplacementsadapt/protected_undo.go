@@ -21,6 +21,7 @@ func ProtectedUndoProjection(row storedLayout) *assistantwire.UIPlacementProtect
 	}
 	return &assistantwire.UIPlacementProtectedUndo{
 		Revision: marker.CommittedRevision,
+		PresetID: marker.PresetID,
 		Scopes:   slices.Clone(marker.Scopes),
 	}
 }

@@ -287,6 +287,7 @@ func (n *Node) publishRuntimeList(h *runtimeConn, params json.RawMessage, list [
 		}
 	}
 	n.observeAgySessions(h, list)
+	n.noteAgyProfileTurns(h, list)
 	for _, id := range moved {
 		n.transcriptMoved(h, id)
 	}

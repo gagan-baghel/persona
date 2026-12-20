@@ -11,6 +11,7 @@ import persona.core.contracts.api.AssistantConfigUpdate
 import persona.core.contracts.api.ModelPurpose
 import persona.core.contracts.api.ModelRole
 import persona.core.contracts.generated.CollaborationRoleSlug
+import persona.core.contracts.generated.PlanPermissionReview
 import persona.core.contracts.generated.RolePipelineStageKind
 import persona.core.contracts.generated.TaskCoreWireDefects
 
@@ -44,10 +45,14 @@ class PlanPermissionContractTest {
         assertEquals(0, review.blockedCount)
         val first = review.permissions.single()
         assertTrue(first.isReady)
-        assertEquals("builder", first.roleHandle)
-        assertEquals("Builder", first.roleLabel)
+        assertEquals("builder", first.roleId)
+        assertEquals("Builder", first.role)
         assertEquals("herdr", first.host)
         assertEquals(listOf("default", "auto", "bypassPermissions"), first.allowedModes)
+
+        val skippedJson = """{"permissions":[{"allowed_modes":null}],"ready_count":0,"blocked_count":0}"""
+        val skipped = JsonCodec.decodeFromString<PlanPermissionReview>(skippedJson)
+        assertEquals(emptyList<String>(), skipped.permissions.single().allowedModes)
 
         val task = PlanTask(
             title = "Fix auth",

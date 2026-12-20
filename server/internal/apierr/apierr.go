@@ -325,7 +325,7 @@ func callStatus(err error) int {
 				status = http.StatusGone
 			case proto.CodeNotFound: // no such session or file there: the client asked for something that is not (#9551)
 				status = http.StatusNotFound
-			case "conversation_protected":
+			case "conversation_protected", proto.CodeDirectoryMissing, proto.CodeDirectoryUnavailable:
 				status = http.StatusBadRequest
 			case "internal", "node_unreachable", "timeout", "delivery_unknown":
 				status = http.StatusBadGateway
@@ -925,7 +925,9 @@ var rpcFailureKeys = map[string]string{
 	// a call a stopped omp has nothing to answer with: rename, interrupt, modes, queue, close (node/ompcalls.go)
 	"omp_stopped": "rpc-errors.omp_stopped",
 	// a start in a directory whose name can't be typed into a terminal (node/hostorca_launch.go)
-	proto.CodeDirectoryUntypable: "rpc-errors.directory_untypable",
+	proto.CodeDirectoryUntypable:   "rpc-errors.directory_untypable",
+	proto.CodeDirectoryMissing:     "rpc-errors.directory_missing",
+	proto.CodeDirectoryUnavailable: "rpc-errors.directory_unavailable",
 	// a running Agent's switch to another launcher, picked and carried out by the next message (node/launcher_switch.go)
 	proto.CodeSwitchStale:           "rpc-errors.switch_stale",
 	proto.CodeSwitchPickModel:       "rpc-errors.switch_pick_model",
@@ -1148,6 +1150,7 @@ func otherEngineNames(available any, refused string) []string {
 // screen the node could not read before typing (screen_unreadable, #17057); specific refusals that carry their own
 // recovery instructions (a cut dialog, a botmux probe failure) omit reason and keep their own words.
 var notDeliveredKeys = map[string]string{
+	"agy_eligibility":   "rpc-errors.agy_eligibility",
 	"terminal_refused":  "rpc-errors.not_delivered",
 	"terminal_finished": "rpc-errors.not_delivered_finished",
 	"screen_unreadable": "rpc-errors.not_delivered_screen_unreadable",
@@ -1356,6 +1359,8 @@ var codeActions = map[string]string{
 // offer: the fix is on that computer (Codex's sign-in, node/codex_start.go; Claude's sign-in, node/claude_start_signin.go;
 // invalid config.toml model, node/codex_models_cache.go).
 var wordedWithoutAction = map[string]bool{
+	proto.CodeDirectoryMissing:        true,
+	proto.CodeDirectoryUnavailable:    true,
 	proto.CodeCodexNotLoggedIn:        true,
 	proto.CodeCodexInvalidConfigModel: true,
 	proto.CodeClaudeNotLoggedIn:       true,
@@ -1458,7 +1463,7 @@ func Summary(l i18n.Lang, code string, data map[string]any) string {
 // file the launchers are listed in (launcher_shell, rc_file). What a 409 says, and a session's start_error.
 func Sentence(l i18n.Lang, code string, data map[string]any) string {
 	switch code {
-	case "readonly_unsupported", proto.CodeDirectoryUntypable, "omp_options", proto.CodeAgyCompanionOffline,
+	case "readonly_unsupported", proto.CodeDirectoryUntypable, proto.CodeDirectoryMissing, proto.CodeDirectoryUnavailable, "omp_options", proto.CodeAgyCompanionOffline,
 		proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout, proto.CodeAgyIncompatible,
 		proto.CodeWorkspaceStartInFlight, proto.CodeWorkspaceSessionActive: // refusal needs no request parameters
 		return i18n.T(l, rpcFailureKeys[code])

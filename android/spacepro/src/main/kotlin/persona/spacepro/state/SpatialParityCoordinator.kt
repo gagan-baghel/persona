@@ -162,9 +162,22 @@ internal class SpatialParityCoordinator(
                 synchronized(hubStorageLock) {
                     if (currentGenLocked() != hubGen || activeDemoHubLocked() !== demo) return@launch
                     state.update { current ->
-                        // Keep local demo done toggles by id while picking up any refreshed demo items.
-                        val doneById = current.hubParity.inboxItems.associate { it.id to it.done }
-                        val merged = refreshed.map { item -> doneById[item.id]?.let { item.copy(done = it) } ?: item }
+                        // Keep local stateful demo mutations & Wave 36 enrichments across demo parity refreshes.
+                        val prevById = current.hubParity.inboxItems.associateBy { it.id }
+                        val merged = refreshed.map { item ->
+                            val prev = prevById[item.id] ?: return@map item
+                            item.copy(
+                                done = prev.done,
+                                doneBy = prev.doneBy,
+                                unread = prev.unread,
+                                version = prev.version ?: item.version,
+                                folder = prev.folder,
+                                folderBy = prev.folderBy,
+                                suggestion = prev.suggestion,
+                                muteOptions = prev.muteOptions.ifEmpty { item.muteOptions },
+                                linkedStatusLine = prev.linkedStatusLine ?: item.linkedStatusLine,
+                            )
+                        }
                         current.copy(hubParity = current.hubParity.copy(inboxItems = merged, loading = false))
                     }
                 }
@@ -662,7 +675,10 @@ internal class SpatialParityCoordinator(
         var existedInMain = false
         var existedInHistory = false
         synchronized(hubStorageLock) {
-            if (itemId in state.value.mutatingInboxIds) return
+            if (itemId in state.value.mutatingInboxIds ||
+                itemId in state.value.inboxWorkbench.actingItemIds ||
+                state.value.inboxWorkbench.bulkRunning
+            ) return
             hubGen = currentGenLocked()
             inbox = activeInboxTransportLocked()
             isDemo = activeDemoHubLocked() != null && state.value.workspaceMode == WorkspaceMode.Demo

@@ -32,6 +32,10 @@ import (
 // TestMain doubles as a plugin: re-run with PERSONA_TEST_PLUGIN=1 the test binary serves on PERSONA_PLUGIN_SOCKET.
 // Otherwise the tests run on a database of their own (dbtest, #583).
 func TestMain(m *testing.M) {
+	if os.Getenv("PERSONA_TEST_PLUGIN") == "drain" {
+		serveDrainWorker()
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "run-fixture" {
 		builtinext.RegisterStandard(standardFixture())
 	}

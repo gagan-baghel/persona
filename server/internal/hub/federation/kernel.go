@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // record is the immutable mesh topology record one hub publishes. It is the
@@ -16,29 +18,34 @@ import (
 // the injected MachineCfgDecoder) and only JSON-marshals it at the handover
 // boundary, so unknown fields are filtered and zero fields normalized.
 type record struct {
-	HubID                  string          `json:"hub_id"`
-	Name                   string          `json:"name"`
-	Version                string          `json:"version,omitempty"`
-	Epoch                  int64           `json:"epoch"`
-	Rev                    int64           `json:"rev"`
-	TLSPort                int             `json:"tls_port,omitempty"`
-	FP                     string          `json:"fp,omitempty"`
-	Endpoints              []string        `json:"endpoints,omitempty"`
-	PlainEndpoints         []string        `json:"plain_endpoints,omitempty"`
-	Neighbors              []neighbor      `json:"neighbors,omitempty"`
-	Center                 string          `json:"center,omitempty"`
-	Term                   int64           `json:"term,omitempty"`
-	Instance               string          `json:"instance,omitempty"`
-	CenterInstance         string          `json:"center_instance,omitempty"`
-	Machines               []recMachine    `json:"machines,omitempty"`
-	AppOrigins             []string        `json:"app_origins,omitempty"`
-	ShareOrigins           []string        `json:"share_origins,omitempty"`
-	SharingOrigin          string          `json:"sharing_origin,omitempty"`
-	SharingDedicated       bool            `json:"sharing_dedicated,omitempty"`
-	ArtifactsOrigin        string          `json:"artifacts_origin,omitempty"`
-	ArtifactsAliasOrigins  []string        `json:"artifacts_alias_origins,omitempty"`
-	ArtifactsAllowIndexing bool            `json:"artifacts_allow_indexing,omitempty"`
-	SignIn                 *signInIdentity `json:"sign_in,omitempty"`
+	HubID                  string                        `json:"hub_id"`
+	Name                   string                        `json:"name"`
+	Version                string                        `json:"version,omitempty"`
+	Epoch                  int64                         `json:"epoch"`
+	Rev                    int64                         `json:"rev"`
+	TLSPort                int                           `json:"tls_port,omitempty"`
+	FP                     string                        `json:"fp,omitempty"`
+	FPNext                 string                        `json:"fp_next,omitempty"`
+	Endpoints              []string                      `json:"endpoints,omitempty"`
+	PlainEndpoints         []string                      `json:"plain_endpoints,omitempty"`
+	Neighbors              []neighbor                    `json:"neighbors,omitempty"`
+	Center                 string                        `json:"center,omitempty"`
+	Term                   int64                         `json:"term,omitempty"`
+	Instance               string                        `json:"instance,omitempty"`
+	CenterInstance         string                        `json:"center_instance,omitempty"`
+	Machines               []recMachine                  `json:"machines,omitempty"`
+	AppOrigins             []string                      `json:"app_origins,omitempty"`
+	ShareOrigins           []string                      `json:"share_origins,omitempty"`
+	SharingOrigin          string                        `json:"sharing_origin,omitempty"`
+	SharingDedicated       bool                          `json:"sharing_dedicated,omitempty"`
+	ArtifactsOrigin        string                        `json:"artifacts_origin,omitempty"`
+	ArtifactsAliasOrigins  []string                      `json:"artifacts_alias_origins,omitempty"`
+	ArtifactsAllowIndexing bool                          `json:"artifacts_allow_indexing,omitempty"`
+	SignIn                 *signInIdentity               `json:"sign_in,omitempty"`
+	RevokedSync            bool                          `json:"revoked_sync,omitempty"`
+	RevokedMachines        []wireids.MachineID           `json:"revoked_machines,omitempty"`
+	RevokedNodeUIDs        []devicewire.NodeUID          `json:"revoked_node_uids,omitempty"`
+	RevokedEntries         []devicewire.RevokedNodeEntry `json:"revoked_entries,omitempty"`
 }
 
 // Record is the exported alias used across the hub/federation seam.

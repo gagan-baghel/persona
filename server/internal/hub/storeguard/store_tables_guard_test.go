@@ -255,6 +255,32 @@ func assertPutSettingGuardsWriterLeaseForHub(t *testing.T) {
 	t.Fatal("DB.PutSetting not found in internal/db/settings.go")
 }
 
+// assertWriterFenceGuardsHubSet verifies fencedWrite, fencedWriteTx, and fenceWriterTx in internal/db/writer_fence.go
+// all return before reaching fenceWriterTx/checkWriterLeaseTx when d.sets == HubSet, so shared HubSet callers
+// (sent_messages writes) never touch manager_writer_leases.
+func assertWriterFenceGuardsHubSet(t *testing.T) {
+	t.Helper()
+	for _, tc := range []struct {
+		name string
+		cond string
+	}{
+		{"fencedWrite", "d.sets == HubSet"},
+		{"fencedWriteTx", "d.sets == HubSet"},
+		{"fenceWriterTx", "d == nil || d.sets == HubSet"},
+	} {
+		fn := dbDecl(t, "writer_fence.go", tc.name)
+		ok := false
+		if len(fn.Body.List) > 0 {
+			if is, isIf := fn.Body.List[0].(*ast.IfStmt); isIf && is.Init == nil && types.ExprString(is.Cond) == tc.cond {
+				_, ok = soleStmt(is.Body).(*ast.ReturnStmt)
+			}
+		}
+		if !ok {
+			t.Fatalf("DB.%s no longer starts with %q early return: hub callers could reach manager_writer_leases", tc.name, tc.cond)
+		}
+	}
+}
+
 // managerSettingsOnly reports whether cond is exactly settingmap.Split(d.settingsTable(), key), which never holds on
 // the hub's database. Any other shape, such as Split(…) || x or Split("settings", key), is read as usual.
 func managerSettingsOnly(cond ast.Expr) bool {
@@ -532,6 +558,9 @@ func TestStoresTouchTheirOwnTables(t *testing.T) {
 	// PutSetting checks the manager writer lease only when d.sets != HubSet (#34829), so the hub side never reaches
 	// manager_writer_leases through PutSetting.
 	assertPutSettingGuardsWriterLeaseForHub(t)
+	// fencedWrite / fencedWriteTx / fenceWriterTx short-circuit on d.sets == HubSet before checking the writer lease,
+	// so shared HubSet sent_messages writers never reach manager_writer_leases.
+	assertWriterFenceGuardsHubSet(t)
 	// PutSetting and TakeSetting reach the manager's split maps (settings, setting_map_entries) only under
 	// settingmap.Split(d.settingsTable(), key), which never holds on the hub's database (#35891).
 	assertSplitBranchesAreManagerOnly(t)
@@ -547,8 +576,13 @@ func TestStoresTouchTheirOwnTables(t *testing.T) {
 		for _, dir := range side.dirs {
 			for _, m := range storeMethods(t, dir) {
 				var skip map[string]bool
-				if side.set == "hub" && m == "PutSetting" {
-					skip = map[string]bool{"DB.checkWriterLeaseTx": true}
+				if side.set == "hub" {
+					switch m {
+					case "PutSetting":
+						skip = map[string]bool{"DB.checkWriterLeaseTx": true}
+					case "ClaimSend", "RecordEcho", "SettleProjectReviewOwner", "SettleSend":
+						skip = map[string]bool{"DB.fenceWriterTx": true}
+					}
 				}
 				for _, tb := range tablesTouchedSkipping(side.funcs, m, all, skip) {
 					if !slices.Contains(side.tables, tb) {

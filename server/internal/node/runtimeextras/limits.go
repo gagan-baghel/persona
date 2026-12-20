@@ -8,9 +8,12 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+// MethodRuntimeHello registers a companion on the node runtime socket.
+const MethodRuntimeHello = "runtime.hello"
+
 var (
-	nodeControlMethods    = []string{"node.info", "engine.use", nodeproto.MethodDebugTraceQuery}
-	runtimeControlMethods = []string{"runtime.ping", "runtime.hello", "ping"}
+	nodeControlMethods    = []string{"node.info", "engine.use", nodeproto.MethodDebugTraceQuery, nodeproto.MethodStopLossSync}
+	runtimeControlMethods = []string{"runtime.ping", MethodRuntimeHello, "ping"}
 )
 
 func slogLimitCallback(scope string, logf func(string, ...any)) func(rpc.LimitEvent) {

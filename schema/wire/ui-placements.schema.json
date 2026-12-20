@@ -47,6 +47,21 @@
       "minLength": 1,
       "description": "An opaque write precondition bound to the layout owner. Compare for equality."
     },
+    "UIPlacementPresetID": {
+      "type": "string",
+      "x-id": "UIPlacementPresetID",
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "description": "A stable built-in layout preset ID such as compact_focus. Preset IDs are issued by the server recommendation and are never reused."
+    },
+    "UIPlacementPreset": {
+      "type": "object",
+      "description": "A curated set of canonical placement overrides the server offers for one owner. Applying a preset is a normal batch of leaf writes tagged with its ID; the same single-slot protected undo restores the pre-preset image.",
+      "required": ["id", "overrides"],
+      "properties": {
+        "id": {"$ref": "#/$defs/UIPlacementPresetID"},
+        "overrides": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementBucket"}}
+      }
+    },
     "UIPlacementOwnerKind": {
       "type": "string",
       "x-enum": "closed",
@@ -188,7 +203,8 @@
         "baseline": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementBucket"}},
         "variant_choices": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementVariantChoices"}},
         "entry_choices": {"type": "array", "x-go-pointer": true, "items": {"$ref": "#/$defs/UIPlacementEntryChoices"}},
-        "indent_choices": {"type": "array", "x-go-pointer": true, "items": {"$ref": "#/$defs/UIPlacementIndentChoices"}}
+        "indent_choices": {"type": "array", "x-go-pointer": true, "items": {"$ref": "#/$defs/UIPlacementIndentChoices"}},
+        "presets": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementPreset"}, "description": "The built-in curated presets available for this owner. Absent (empty) for owners without a catalog, such as the assistant-private owner; older clients ignore the member."}
       }
     },
     "UIPlacementTarget": {
@@ -333,16 +349,18 @@
       "properties": {
         "owner": {"$ref": "#/$defs/UIPlacementOwnerRef"},
         "revision": {"$ref": "#/$defs/UIPlacementRevision"},
-        "operations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/UIPlacementOp"}}
+        "operations": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/UIPlacementOp"}},
+        "preset_id": {"$ref": "#/$defs/UIPlacementPresetID", "description": "When set, the batch applies the named built-in preset catalog. The server validates the ID against the owner's recommendation and tags the single protected undo with it; the operations still carry every leaf write. Must be empty for a singleton undo_grouped_adoption."}
       }
     },
     "UIPlacementProtectedUndo": {
       "type": "object",
-      "description": "The one protected undo currently available for this owner's latest grouped recommendation adoption. It is emitted only while the layout revision still equals the adoption commit revision, so it doubles as the availability flag. The large previous image stays server-side and is never projected. Older clients ignore the member.",
+      "description": "The one protected undo currently available for this owner's latest grouped recommendation adoption or preset application. It is emitted only while the layout revision still equals the commit revision, so it doubles as the availability flag. The large previous image stays server-side and is never projected. Older clients ignore the member.",
       "required": ["revision"],
       "properties": {
-        "revision": {"$ref": "#/$defs/UIPlacementRevision", "description": "The committed revision of the grouped adoption the undo restores; the undo operation must carry this same revision."},
-        "scopes": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementScope"}, "description": "Scopes the grouped batch changed; the undo broadcast invalidates them."}
+        "revision": {"$ref": "#/$defs/UIPlacementRevision", "description": "The committed revision of the grouped adoption or preset the undo restores; the undo operation must carry this same revision."},
+        "scopes": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementScope"}, "description": "Scopes the grouped batch changed; the undo broadcast invalidates them."},
+        "preset_id": {"$ref": "#/$defs/UIPlacementPresetID", "description": "Set when the protected undo restores a preset application rather than a grouped recommendation adoption, so the undo banner can distinguish the two."}
       }
     },
     "UIPlacementReceipt": {

@@ -161,6 +161,11 @@ func (b *BusHub) sendPush(ctx context.Context, p NotifyRequest) (NotifyResult, e
 	if b.drQuarantined() {
 		return NotifyResult{}, &rpc.Error{Code: assistantwire.CodeDRQuarantined, Message: "manager is in disaster-recovery quarantine safe mode"}
 	}
+	release, gerr := b.opts.SideEffectGate.Acquire(ctx, "outbox.push")
+	if gerr != nil {
+		return NotifyResult{}, gerr
+	}
+	defer release()
 	o, id := b.out, p.Notification.ID
 	var raw []byte
 	if o != nil && id != "" {
@@ -191,6 +196,11 @@ func (b *BusHub) sendBroadcast(ctx context.Context, m Broadcast) error {
 	if b.drQuarantined() {
 		return &rpc.Error{Code: assistantwire.CodeDRQuarantined, Message: "manager is in disaster-recovery quarantine safe mode"}
 	}
+	release, gerr := b.opts.SideEffectGate.Acquire(ctx, "outbox.broadcast")
+	if gerr != nil {
+		return gerr
+	}
+	defer release()
 	if discard, err := b.deletedBroadcast(ctx, m.Message); err != nil {
 		return err
 	} else if discard {
@@ -329,6 +339,11 @@ func (b *BusHub) deliverOutbox(ctx context.Context, peer *rpc.Peer, items []assi
 	if len(items) == 0 {
 		return nil, nil
 	}
+	release, gerr := b.opts.SideEffectGate.Acquire(ctx, "outbox.deliver")
+	if gerr != nil {
+		return nil, gerr
+	}
+	defer release()
 	o := b.out
 	if o.legacy.Load() != peer {
 		res, err := buswire.Call(ctx, peer, assistantwire.OutboxMethod, assistantwire.Outbox{Items: items})

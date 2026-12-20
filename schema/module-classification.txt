@@ -82,6 +82,7 @@ web web/src/modules/*/... *
 gradle :module:* *
 # --- Go (server/, sdk/go/) ----------------------------------------------------------------------------------------
 go sdk/go core
+go sdk/go/bundle core
 go sdk/go/ext core
 go sdk/go/exttest core
 go sdk/go/history core
@@ -439,6 +440,7 @@ go server/internal/assistant/modeleval core
 go server/internal/assistant/models core
 go server/internal/assistant/models/fallback core
 go server/internal/assistant/models/headroom core
+go server/internal/assistant/models/pace core
 go server/internal/assistant/models/probeutil core
 go server/internal/assistant/models/staleread core
 go server/internal/assistant/modruntime core
@@ -819,6 +821,8 @@ go server/internal/hub/machineremove core
 go server/internal/hub/peercount core
 go server/internal/hub/previeworigin core
 go server/internal/hub/publicshare core
+go server/internal/hub/push/app core
+go server/internal/hub/push/rules core
 go server/internal/hub/pushburst core
 go server/internal/hub/reviewshares core
 go server/internal/hub/reviewshares/reviewtest core
@@ -828,6 +832,7 @@ go server/internal/hub/routeowner/routeownertest core
 go server/internal/hub/sessioncache core
 go server/internal/hub/setuproutestest core
 go server/internal/hub/startplan core
+go server/internal/hub/startplan/startplantest core
 go server/internal/hub/storeguard core
 go server/internal/hub/swarmhttp core
 go server/internal/hub/swarmhttptest core
@@ -1053,6 +1058,7 @@ go server/internal/spendcap core
 go server/internal/sqlitecli core
 go server/internal/startdir core
 go server/internal/startdir/settle core
+go server/internal/stoploss core
 go server/internal/streams core
 go server/internal/subscriptions core
 go server/internal/subscriptionsui core
@@ -1101,6 +1107,7 @@ go server/internal/webpush/webpushtest core
 go server/internal/wireids core
 go server/internal/workflowbudget core
 go server/internal/workspaceboard core
+go server/internal/workspaceboard/integration core
 go server/internal/workspacenaming core
 go server/internal/workspacenaming/workspacenamingtest core
 go server/internal/writeboundary core

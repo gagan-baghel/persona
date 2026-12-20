@@ -152,6 +152,9 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 		child.Launcher = firstNonEmpty(resolved.LegacyLauncher, parent.Launcher)
 		child.Model, child.Effort = firstNonEmpty(parentDefaults.Model, resolved.EffectiveModel()), resolved.Effort
 	}
+	if err := checkStopLossStart(s, ctx, t.ID, machine, child.Launcher, child.Model); err != nil {
+		return "", fmt.Errorf("task_spawn: %w", err)
+	}
 	// A caller disconnecting must not abandon a start before its ownership is recorded.
 	startCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()

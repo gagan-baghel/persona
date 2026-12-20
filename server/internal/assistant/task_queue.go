@@ -395,6 +395,9 @@ func (s *Service) sweepAdmissionQueue(ctx context.Context) {
 		if q.NextAt.After(now) && !s.admissionLineClear(cctx, now, pt, q) {
 			continue
 		}
+		if stopLossCtrl(s).Evaluate(stopLossTarget(s, cctx, pt.TodoID, "", pt.Machine, pt.Launcher, pt.Model, "")).DrainsNewOnly() {
+			continue
+		}
 		todo, ok := s.todoNow(pt.TodoID)
 		if !ok || todo.DoneAt != nil || todo.Cancelled() || pt.RequestGate != "" && todo.ReopenedAt != nil && todo.ReopenedAt.After(q.QueuedAt) {
 			if err := s.patchPlanTask(cctx, p.ID, i, func(t *PlanTask) { t.Queue = nil }); err != nil {
@@ -426,6 +429,7 @@ func (s *Service) sweepAdmissionQueue(ctx context.Context) {
 	}
 	s.sweepWorkspaceQueues(cctx)
 	budgetRuntime(s).FlushDigest(cctx, now)
+	sweepExpiredStopLoss(s, cctx)
 }
 
 // admissionLineClear reports whether the single gate line that parked this queue entry passes right now, WITHOUT

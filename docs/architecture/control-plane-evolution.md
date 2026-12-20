@@ -107,7 +107,9 @@ Candidates, with their current homes on the baseline:
   `server/internal/assistant/conversationtopics`.
 - **Dream and lab memory** in `server/internal/assistant/memorydream` and `server/internal/assistant/memorylab`,
   distinct from the knowledge-base core itself.
-- **Captures** in `server/internal/assistant/captures`.
+- **Captures** — the Core read plane in `server/internal/assistant/captures`; the write route and sort/file loop
+  reached L2 as the optional built-in module `server/internal/modules/captures` behind `server/internal/captureshost`
+  (tracking #35361).
 - The **`space*` business flows** (for example `server/internal/assistant/spaceorder`,
   `server/internal/assistant/spacework` and `server/internal/assistant/spacestore`), which are workflows on top of the
   core space and permission primitives.

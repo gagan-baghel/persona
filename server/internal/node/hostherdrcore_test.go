@@ -1,3 +1,5 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
@@ -20,8 +22,6 @@ import (
 
 // herdr-core as the machine's engine (hostherdrcore.go, engine.go), driven through the node's requests against a fake
 // herdr-core socket.
-
-const hcCwd = "/tmp/hcproj"
 
 // The claude terminals are live sessions, each named by its foreground claude's sessions/<pid>.json; other programs,
 // another machine's terminals and finished ones are not; places come from the Herdr app's labels and document.
@@ -202,25 +202,6 @@ func TestHerdrCoreOSC7501Metadata(t *testing.T) {
 			t.Fatalf("foreground %q: stale report in layout %+v, err %v", foreground, layout, err)
 		}
 	}
-}
-
-// hcSession is a node with one claude session in herdr-core terminal t1.
-func hcSession(t *testing.T) (*Node, *fakeHC) {
-	t.Helper()
-	return hcSessionWithPID(t, 4242)
-}
-
-func hcSessionWithPID(t *testing.T, pid int) (*Node, *fakeHC) {
-	t.Helper()
-	n, _, hc, home := hcNode(t)
-	writeTranscript(t, home, hcCwd, sidA, time.Now().Add(-time.Minute), `{"type":"custom-title","customTitle":"x"}`)
-	writeClaudePID(t, home, pid, sidA)
-	hc.setTerminals(hcTerminal("t1", "claude-code", "idle", pid, "claude", hcCwd, "", "", ""))
-	if m := byID(listSessions(t, n)); m[sidA].PaneID != "herdr-core:t1" {
-		t.Fatalf("not listed: %v", m)
-	}
-	hc.reset()
-	return n, hc
 }
 
 // A send reads the plain screen once (no colors: only a dialog refuses it, a draft cannot be told from the

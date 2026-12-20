@@ -1,6 +1,6 @@
 // Derived lists the sidebar, the home page and the palette share.
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { credentialOwner, errorText } from "./api";
+import { credentialOwner, errorText, isAppTooOld } from "./api";
 import { CompleteSessions } from "./complete-sessions";
 import { afterFirstMessages, isMainFirstScreenPending } from "./first-screen-gate";
 import { heldOnlyNeeds } from "./attention-reads";
@@ -147,7 +147,7 @@ function createFullCache(owner: string) {
   const hidden = () => document.visibilityState === "hidden";
   const valid = () => !stopped && credentialOwner() === owner && getState().features.includes(SESSIONS_LIST_FEATURE);
   const read = async (immediate = false) => {
-    if (!started || !valid()) return;
+    if (!started || !valid() || isAppTooOld()) return;
     if (!consumers || pending || (!immediate && hidden())) { dirty = true; urgent ||= immediate; return; }
     // nobody looking at the page (pageAway): AWAY_HINT_MS after the last read, until it is looked at again (onVis)
     const delay = nextReadAt + (pageAway() ? AWAY_HINT_MS - FULL_LIST_REFRESH_MS : 0) - Date.now();
@@ -188,8 +188,10 @@ function createFullCache(owner: string) {
           fullSnapshot = { ...fullSnapshot, error };
           fullChanged();
         }
-        dirty = true;
-        if (consumers) retry = setTimeout(() => { retry = undefined; void read(true); }, FULL_LIST_RETRY_MS);
+        if (!isAppTooOld()) {
+          dirty = true;
+          if (consumers) retry = setTimeout(() => { retry = undefined; void read(true); }, FULL_LIST_RETRY_MS);
+        }
       }
     } finally {
       pending = false;

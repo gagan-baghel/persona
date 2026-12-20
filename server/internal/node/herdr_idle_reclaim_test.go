@@ -1,14 +1,17 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
@@ -18,12 +21,6 @@ import (
 // Regression tests for the idle herdr terminal reclaim gaps left after #18179: a background job behind the shell, a
 // transient engine error, a lost persona_tab mark, a session that moved panes, a hub reconnect and a symlinked
 // working directory. Everything runs against the fake herdr socket and an injected process table.
-
-// zshWithShellPID answers pane.process_info with a login zsh in front whose shell PID is pid.
-func zshWithShellPID(f *fakeHerdr, pid int) {
-	f.reply("pane.process_info", map[string]any{"process_info": map[string]any{"shell_pid": pid, "foreground_processes": []any{
-		map[string]any{"pid": pid, "name": "zsh", "argv0": "-zsh"}}}})
-}
 
 // withProcs makes the node's herdr host read procs instead of the machine's own process table.
 func withProcs(t *testing.T, n *Node, procs map[int]proc) {

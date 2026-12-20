@@ -1301,6 +1301,76 @@
   white-space: nowrap;
 }
 
+/* Curated Layout Preset Preview & Confirmation Dialog (#36368 / #28869 Slice 3B) */
+.uil-preset-dialog {
+  width: min(540px, calc(100vw - 24px));
+}
+
+.uil-preset-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--inset);
+  flex-shrink: 0;
+}
+
+.uil-preset-intro-desc {
+  margin: 0;
+  font-size: var(--text-label);
+  color: var(--ink);
+  line-height: 1.45;
+}
+
+.uil-preset-intro-scope {
+  margin: 0;
+  font-size: var(--text-submeta);
+  color: var(--ink-2);
+  line-height: 1.4;
+}
+
+.uil-preset-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.uil-preset-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.uil-preset-group-count {
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.uil-preset-row {
+  cursor: default;
+}
+
+.uil-preset-global-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: var(--text-submeta);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   [data-locate-pulse="true"] {
     animation: none;

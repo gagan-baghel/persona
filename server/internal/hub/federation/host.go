@@ -57,6 +57,7 @@ type Host interface {
 	ContextLang(ctx context.Context) i18n.Lang
 
 	TLSPin() (port int, fp string)
+	TLSPins() (port int, fp, fpNext string)
 	SealKey(plain string) (string, error)
 	OpenKey(sealed string) (string, error)
 	PublicCertificate() *tls.Certificate
@@ -112,6 +113,8 @@ type Host interface {
 	SetupPeerHTTP(l *Link)
 	NewPairCode(ctx context.Context, machine string) (any, error)
 	MachineRemove(ctx context.Context, from string, params json.RawMessage) (any, error)
+	MachineRevoke(ctx context.Context, from string, params json.RawMessage) (any, error)
+	MachineUnrevoke(ctx context.Context, from string, params json.RawMessage) (any, error)
 
 	MeshHandleArtifactsBus(ctx context.Context, from string, params json.RawMessage) (any, error)
 	MeshHandleArtifactsCardRaise(ctx context.Context, from string, params json.RawMessage) (any, error)

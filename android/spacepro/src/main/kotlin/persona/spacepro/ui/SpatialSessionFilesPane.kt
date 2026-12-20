@@ -1,8 +1,6 @@
 package persona.spacepro.ui
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
+import java.time.Instant
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,8 +27,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -38,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -53,18 +55,29 @@ import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import persona.core.contracts.Item
+import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.SessionFileEntry
 import persona.core.contracts.api.SessionGitFile
 import persona.core.contracts.api.SessionGitMergeMethod
 import persona.spacepro.R
+import persona.spacepro.state.SessionItemsLoadState
 import persona.spacepro.state.SpatialGitStageState
 import persona.spacepro.state.SpatialGitWriteModel
 import persona.spacepro.state.SpatialGitWriteNoticeKind
 import persona.spacepro.state.SpatialKnowledgeFilesModel
+import persona.spacepro.state.SpatialQuotedReply
 import persona.spacepro.state.SpatialSessionFilesState
 import persona.spacepro.state.SpatialSessionFilesTab
+import persona.spacepro.state.SpatialTranscriptActionsModel
+import persona.spacepro.state.SpatialTranscriptMutationState
+import persona.spacepro.state.TranscriptRow
+import persona.spacepro.state.projectTranscriptRows
 import java.util.Locale
 
 @Immutable
@@ -78,12 +91,17 @@ data class SessionFilesActions(
     val onOpenFilePreview: (SessionKey, String) -> Unit,
     val onCloseFilePreview: (SessionKey) -> Unit,
     val gitWrite: SessionGitWriteActions? = null,
+    val onInsertQuoteToDraft: ((SessionKey, SpatialQuotedReply) -> Boolean)? = null,
+    val onLoadOlderTranscript: ((SessionKey) -> Unit)? = null,
+    val onLoadExportVisualizationMeta: (suspend (SessionKey, List<Item>) -> Map<String, persona.spacepro.state.SpatialExportVisualizationMeta>)? = null,
+    val transcriptMutations: TranscriptMutationActions? = null,
 )
 
 /**
  * Cloud Crystal Session Files inspector inside the Agent inspector subwindow:
- * pairs Git Changes & Unified Diff inspection (Wave 7) with a native repository File Browser,
- * folder search, and bounded code/Markdown preview viewer (Wave 29).
+ * pairs Git Changes & Unified Diff inspection (Wave 7/30), a native repository File Browser
+ * (Wave 29), and a Transcript Inspector with search, match jump, quote-to-composer, redacted
+ * Markdown export, queue/undelivered recovery, branch, 2-step rewind, and in-place edit (Waves 38–39).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -91,6 +109,17 @@ internal fun SpatialSessionFilesPane(
     sessionKey: SessionKey,
     filesState: SpatialSessionFilesState?,
     actions: SessionFilesActions?,
+    hubGeneration: Long = 0L,
+    session: Session? = null,
+    transcriptTitle: String = "",
+    transcriptSpeaker: String = "",
+    transcriptComputerName: String? = null,
+    transcriptCanSend: Boolean = false,
+    transcriptItems: List<Item> = emptyList(),
+    transcriptItemsLoad: SessionItemsLoadState? = null,
+    transcriptLocalSending: Boolean = false,
+    transcriptLocalQueued: Boolean = false,
+    transcriptMutationState: SpatialTranscriptMutationState? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalSpatialPalette.current
@@ -173,6 +202,7 @@ internal fun SpatialSessionFilesPane(
                     actions?.onBrowseDirectory?.invoke(sessionKey, null, false)
                 }
             }
+            SpatialSessionFilesTab.Transcript -> Unit
         }
     }
 
@@ -180,6 +210,37 @@ internal fun SpatialSessionFilesPane(
         SpatialSessionFilesTab.Changes -> filesState?.loading == true || filesState?.gitWriteBusy == true
         SpatialSessionFilesTab.Browse ->
             if (filesState?.previewPath != null) filesState.previewLoading else filesState?.dirLoading == true
+        SpatialSessionFilesTab.Transcript -> false
+    }
+
+    val context = LocalContext.current
+    val resources = LocalResources.current
+    val exportScope = rememberCoroutineScope()
+    val userLabel = stringResource(R.string.spacepro_chat_you_label)
+    val effectiveTranscriptSpeaker = transcriptSpeaker.ifBlank { stringResource(R.string.spacepro_app_name) }
+    val committedTranscriptRows = remember(activeTab, transcriptItems) {
+        if (activeTab != SpatialSessionFilesTab.Transcript) {
+            emptyList()
+        } else {
+            projectTranscriptRows(transcriptItems, optimistic = emptyList()).filter { row ->
+                when (row) {
+                    is TranscriptRow.MessageRow -> row.optimisticStatus == null &&
+                        (row.text.isNotBlank() || row.imageCount > 0 || row.imageItemIds.isNotEmpty())
+                    is TranscriptRow.ToolGroupRow -> row.steps.isNotEmpty()
+                }
+            }
+        }
+    }
+    var transcriptExportCopied by remember(sessionKey, hubGeneration) { mutableStateOf(false) }
+    var transcriptExportNonce by remember(sessionKey, hubGeneration) { mutableIntStateOf(0) }
+    var transcriptExportBusy by remember(sessionKey, hubGeneration) { mutableStateOf(false) }
+    val latestSessionKey by rememberUpdatedState(sessionKey)
+    val latestHubGen by rememberUpdatedState(hubGeneration)
+    LaunchedEffect(transcriptExportCopied, transcriptExportNonce) {
+        if (transcriptExportCopied) {
+            delay(3_500L)
+            transcriptExportCopied = false
+        }
     }
 
     Column(
@@ -209,25 +270,117 @@ internal fun SpatialSessionFilesPane(
                     selected = activeTab == SpatialSessionFilesTab.Browse,
                     onClick = { actions?.onSelectTab?.invoke(sessionKey, SpatialSessionFilesTab.Browse) },
                 )
+                SpatialSegment(
+                    label = stringResource(R.string.spacepro_files_tab_transcript),
+                    selected = activeTab == SpatialSessionFilesTab.Transcript,
+                    onClick = { actions?.onSelectTab?.invoke(sessionKey, SpatialSessionFilesTab.Transcript) },
+                )
             }
             Box(modifier = Modifier.weight(1f))
-            SpatialGitPillButton(
-                label = stringResource(R.string.spacepro_workbench_refresh),
-                onClick = {
-                    when (activeTab) {
-                        SpatialSessionFilesTab.Changes -> actions?.onRefreshChanges?.invoke(sessionKey)
-                        SpatialSessionFilesTab.Browse -> {
-                            val openPreview = filesState?.previewPath
-                            if (openPreview != null) {
-                                actions?.onOpenFilePreview?.invoke(sessionKey, openPreview)
-                            } else {
-                                actions?.onBrowseDirectory?.invoke(sessionKey, filesState?.browsePath, true)
+            if (activeTab != SpatialSessionFilesTab.Transcript) {
+                SpatialGitPillButton(
+                    label = stringResource(R.string.spacepro_workbench_refresh),
+                    onClick = {
+                        when (activeTab) {
+                            SpatialSessionFilesTab.Changes -> actions?.onRefreshChanges?.invoke(sessionKey)
+                            SpatialSessionFilesTab.Browse -> {
+                                val openPreview = filesState?.previewPath
+                                if (openPreview != null) {
+                                    actions?.onOpenFilePreview?.invoke(sessionKey, openPreview)
+                                } else {
+                                    actions?.onBrowseDirectory?.invoke(sessionKey, filesState?.browsePath, true)
+                                }
+                            }
+                            SpatialSessionFilesTab.Transcript -> Unit
+                        }
+                    },
+                    enabled = !refreshBusy,
+                )
+            } else if (committedTranscriptRows.isNotEmpty()) {
+                SpatialGitPillButton(
+                    label = stringResource(
+                        if (transcriptExportCopied) R.string.spacepro_chat_export_copied else R.string.spacepro_chat_export_md_cta,
+                    ),
+                    selected = transcriptExportCopied,
+                    enabled = !transcriptExportBusy,
+                    tone = if (transcriptExportCopied) SpatialGitButtonTone.Primary else SpatialGitButtonTone.Neutral,
+                    onClick = {
+                        if (transcriptExportBusy) return@SpatialGitPillButton
+                        val itemsSnapshot = transcriptItems
+                        val exportMeta = persona.spacepro.state.SpatialTranscriptExportMeta(
+                            title = transcriptTitle,
+                            agent = effectiveTranscriptSpeaker,
+                            computer = transcriptComputerName,
+                            folder = session?.cwd,
+                            exported = SpatialTranscriptActionsModel.formatExportUtcTimestamp(Instant.now().toString()),
+                        )
+                        val exportWords = persona.spacepro.state.SpatialTranscriptExportWords(
+                            you = userLabel,
+                            persona = resources.getString(R.string.spacepro_chat_export_persona_label),
+                            from = { name -> resources.getString(R.string.spacepro_chat_export_from_label, name) },
+                            computer = resources.getString(R.string.spacepro_chat_export_computer_label),
+                            folder = resources.getString(R.string.spacepro_chat_export_folder_label),
+                            agent = resources.getString(R.string.spacepro_chat_export_agent_label),
+                            exported = resources.getString(R.string.spacepro_chat_export_exported_label),
+                            thinking = resources.getString(R.string.spacepro_chat_export_thinking_label),
+                            input = resources.getString(R.string.spacepro_chat_export_input_label),
+                            result = resources.getString(R.string.spacepro_chat_export_result_label),
+                            error = resources.getString(R.string.spacepro_chat_export_error_label),
+                            image = resources.getString(R.string.spacepro_chat_export_image_label),
+                            visualization = resources.getString(R.string.spacepro_chat_export_visualization_label),
+                            cut = { n -> resources.getString(R.string.spacepro_chat_export_cut_known, n) },
+                            cutUnknown = resources.getString(R.string.spacepro_chat_export_truncated_warning),
+                            partial = { fromTs -> resources.getString(R.string.spacepro_chat_export_partial_from, fromTs) },
+                            partialUnknown = resources.getString(R.string.spacepro_chat_export_partial_warning),
+                        )
+                        val isPartial = transcriptItemsLoad?.hasOlder == true
+                        val clipLabel = resources.getString(R.string.spacepro_chat_export_clip_label)
+                        val capturedSessionKey = sessionKey
+                        val capturedHubGen = hubGeneration
+                        val loadVizMeta = actions?.onLoadExportVisualizationMeta
+                        transcriptExportBusy = true
+                        exportScope.launch {
+                            try {
+                                val vizMeta = if (loadVizMeta != null &&
+                                    itemsSnapshot.any { it.kind == "unknown" || it.kind == "visualization" }
+                                ) {
+                                    withContext(Dispatchers.IO) {
+                                        loadVizMeta(capturedSessionKey, itemsSnapshot)
+                                    }
+                                } else {
+                                    emptyMap()
+                                }
+                                val exported = withContext(Dispatchers.Default) {
+                                    SpatialTranscriptActionsModel.exportItemsMarkdown(
+                                        items = itemsSnapshot,
+                                        meta = exportMeta,
+                                        words = exportWords,
+                                        includeWork = false,
+                                        partial = isPartial,
+                                        visualizationMetaByItemId = vizMeta,
+                                    )
+                                }
+                                if (latestSessionKey == capturedSessionKey &&
+                                    latestHubGen == capturedHubGen &&
+                                    exported.isNotBlank() &&
+                                    copySensitiveToClipboard(context, clipLabel, exported)
+                                ) {
+                                    transcriptExportCopied = true
+                                    transcriptExportNonce++
+                                }
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                // Best-effort clipboard export: never crash the pane coroutine scope on malformed content.
+                            } finally {
+                                if (latestSessionKey == capturedSessionKey && latestHubGen == capturedHubGen) {
+                                    transcriptExportBusy = false
+                                }
                             }
                         }
-                    }
-                },
-                enabled = !refreshBusy,
-            )
+                    },
+                )
+            }
         }
 
         when (activeTab) {
@@ -256,6 +409,23 @@ internal fun SpatialSessionFilesPane(
                 sessionKey = sessionKey,
                 filesState = filesState,
                 actions = actions,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
+            SpatialSessionFilesTab.Transcript -> SpatialTranscriptInspectorBody(
+                sessionKey = sessionKey,
+                hubGeneration = hubGeneration,
+                session = session,
+                speakerLabel = effectiveTranscriptSpeaker,
+                canSend = transcriptCanSend,
+                rawItems = transcriptItems,
+                committedRows = committedTranscriptRows,
+                itemsLoad = transcriptItemsLoad,
+                hasLocalSending = transcriptLocalSending,
+                hasLocalQueued = transcriptLocalQueued,
+                mutationState = transcriptMutationState,
+                onInsertQuoteToDraft = actions?.onInsertQuoteToDraft,
+                onLoadOlderTranscript = actions?.onLoadOlderTranscript,
+                mutationActions = actions?.transcriptMutations,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
             )
         }
@@ -1101,14 +1271,15 @@ private fun SpatialFilePreviewPane(
             }
             if (canCopy) {
                 val textToCopy = rawText.orEmpty()
+                val filePreviewClipLabel = stringResource(R.string.spacepro_file_preview_copy_clip_label)
                 Button(
                     onClick = {
                         val plain = SpatialKnowledgeFilesModel.formatPreviewCopyText(textToCopy)
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        clipboard?.setPrimaryClip(ClipData.newPlainText(displayName, plain))
-                        confirmHaptic()
-                        playSound(SpatialSoundCue.Success)
-                        copied = true
+                        if (copySensitiveToClipboard(context, filePreviewClipLabel, plain)) {
+                            confirmHaptic()
+                            playSound(SpatialSoundCue.Success)
+                            copied = true
+                        }
                     },
                     size = ButtonDefaults.Regular,
                     modifier = Modifier.spatialCompactHitTarget(),

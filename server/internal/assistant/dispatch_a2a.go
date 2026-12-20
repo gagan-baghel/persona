@@ -91,6 +91,19 @@ func (s *Service) admitDispatchA2A(ctx context.Context, from a2aRef, target, req
 	if refused != nil {
 		return nil, false, refused
 	}
+	effLauncher, effModel := launch.Launcher, launch.Model
+	if launch.Resolved != nil {
+		effLauncher, effModel = cmp.Or(launch.Resolved.LegacyLauncher, effLauncher), cmp.Or(launch.Resolved.EffectiveModel(), effModel)
+	}
+	callerTodo := ""
+	if from.Session != "" {
+		if t, ok := s.taskOf(ctx, from.Machine, from.Session); ok {
+			callerTodo = t.ID
+		}
+	}
+	if err := checkStopLossStart(s, ctx, callerTodo, target, effLauncher, effModel); err != nil {
+		return nil, false, err
+	}
 	taskID := randomHex(16)
 	if err := budgetRuntime(s).ReserveDispatch(ctx, from.Machine, from.Session, taskID); err != nil {
 		return nil, false, err
@@ -161,10 +174,11 @@ func (s *Service) prepareDispatchA2A(ctx context.Context, from a2aRef, target, r
 	}
 	launch.Dispatch, launch.Pending, launch.Subagent = true, true, true
 	now := time.Now().UTC()
+	ct := s.autonomyEngine().PropagateTaint(ctx, s.canonical(from.Machine), from.Session, nil, prompt, nil, "", true, now)
 	task := &a2aTask{
 		A2ARow: db.A2ARow{ID: cmp.Or(taskID, randomHex(16)), Owner: caller.Owner, Request: requestID, Context: randomHex(16),
 			TargetMachine: to.Machine, TargetSession: to.Session, SourceMachine: from.Machine, SourceSession: from.Session},
-		TaskBody: a2aBody{Wake: true, Launch: &launch},
+		TaskBody: a2aBody{Wake: true, Launch: &launch, ContentTaint: ct},
 	}
 	task.Append(a2aEvent{ID: requestID, Kind: "message", Text: relaypriority.CleanText(prompt), State: a2aSubmitted, Delivery: a2aSending, Attempted: now})
 	task.Body, err = json.Marshal(task.TaskBody)

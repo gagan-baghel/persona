@@ -4761,7 +4761,10 @@ test('keeps steering after a foreground reply settles while a background command
 
   const sendSteer = (text) => fx.n.peer.call('session.send', { session_id: fx.pid, text, steer: true, ...opts })
   const first = 'Tell me the next step.'
-  assert.deepEqual(await sendSteer(first), { ok: true })
+  // handed to the open prompt, it is answered once sent, with its marks on the way (#36136)
+  const { timing: steerTiming, ...steered } = await sendSteer(first)
+  assert.deepEqual(steered, { ok: true })
+  assert.equal(typeof steerTiming?.sent, 'number')
   await until('first steer reached ACP', () => prompts().length === 2)
   assert.equal(readFileSync(marker, 'utf8').trim(), '', 'the old reply must stop settling the resumed turn')
   const resumedReply = 'Review the output.'
@@ -4866,9 +4869,11 @@ test('publishes foreground completion after repeated background task wakes and a
   assert.equal(fx.runtime.idle(), false, 'the ACP request still owns the background command')
 
   const relay = 'Please summarize both reports.'
-  assert.deepEqual(await fx.n.peer.call('session.send', {
+  const { timing: relayTiming, ...relayed } = await fx.n.peer.call('session.send', {
     session_id: fx.pid, text: relay, client_msg_id: 'relay-example', ...opts,
-  }), { ok: true })
+  })
+  assert.deepEqual(relayed, { ok: true })
+  assert.equal(typeof relayTiming?.sent, 'number', 'handed to the open prompt, it is answered once sent (#36136)')
   await until('the relay reaches the same ACP as the first prompt', () => prompts().length === 2)
   const queued = ['Compare the reports.', 'List any follow-up actions.']
   for (const text of queued) {

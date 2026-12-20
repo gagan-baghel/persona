@@ -1325,7 +1325,7 @@ struct ChatView: View {
     /// (docs/apple/ios.md "Background rounds", #6595).
     private var foldsBackground: Bool {
         ChatLines.foldsBackground(assistant: style == .assistant, conversation: shownKey.sessionID,
-                                  main: model.assistantMain?.sessionID, on: model.mainBackgroundFolded,
+                                  main: model.assistantMain?.sessionID, on: model.backgroundFolded(for: shownKey.group),
                                   leaders: Set(model.assistantLeaders))
     }
 
@@ -3850,24 +3850,49 @@ struct ChatView: View {
         if backgroundActivity {
             EmptyView()
         } else if let a = viewedAgent {
-            SubagentFooter(agent: a) {
-                if let host { host.leave() } else { view(nil) }
-            }
-                .padding(.horizontal, Theme.Space.m)
-                .padding(.vertical, Theme.Space.s)
+            footerSubagent(a)
         } else if editBranches.viewingHistory {
-            HistoryReadOnlyComposer {
-                invalidateScrollWork()
-                editBranches.returnToCurrent()
-            }
-        } else if let session, session.isArchivedAgent {
-            ArchivedAgentNotice(session: session)
-                .padding(.horizontal, Theme.Space.m)
-                .padding(.bottom, Theme.Space.s)
+            footerHistory()
+        } else if showsArchivedNotice {
+            footerArchived()
         } else {
             // No room of its own above: the list's margin at its newest end is the room over its first row (`newestGap`).
             mainFooter
         }
+    }
+
+    // The footer's other branches, each in a function of its own (#36129, as #24562): unoptimized, every closure and
+    // session copy they make held its own slot in `footer`, which sits under the composer on the session page's deepest
+    // path (`MainPagesStackTests`). What shows is unchanged.
+
+    @inline(never) private func footerSubagent(_ a: Subagent) -> AnyView {
+        SubagentFooter(agent: a) {
+            if let host { host.leave() } else { view(nil) }
+        }
+            .padding(.horizontal, Theme.Space.m)
+            .padding(.vertical, Theme.Space.s)
+            .stackSegment()
+    }
+
+    @inline(never) private func footerHistory() -> AnyView {
+        HistoryReadOnlyComposer {
+            invalidateScrollWork()
+            editBranches.returnToCurrent()
+        }
+        .stackSegment()
+    }
+
+    private var showsArchivedNotice: Bool { session?.isArchivedAgent == true }
+
+    @inline(never) private func footerArchived() -> AnyView {
+        Group {
+            if let session {
+                ArchivedAgentNotice(session: session)
+                    .padding(.horizontal, Theme.Space.m)
+                    .padding(.bottom, Theme.Space.s)
+            }
+        }
+        .stackSegment()
     }
 
     #if DEBUG
@@ -4142,16 +4167,18 @@ struct ChatView: View {
 
     private var mainFooter: some View {
             let column = VStack(alignment: .leading, spacing: Theme.Space.m) {
-                if style == .assistant, viewing == nil { taskFooter }
+                // Read once (#36129): unoptimized, every read of `session` kept its own copy of the whole row on the
+                // column's stack, and the column read it about twenty times.
+                let session = self.session
+                if style == .assistant, viewing == nil { footerTasks() }
                 // An agent operating a Mac (its own Cua Driver): with its running work, over the box (#1343).
                 if style == .dev, viewing == nil, ModuleViews.any(.chatFooter, .init(from: key, activity: computerActivity)) {
-                    ModuleViews(place: .chatFooter, context: .init(from: key, activity: computerActivity))
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    footerModules()
                 }
                 if !cardsDocked, !pendingCards.isEmpty, !mentionOpen { footerPendingCards() }
                 // The latest question the assistant answered here (#544), until put away; Session Info lists them all.
                 if let answered = model.delegated(for: key).last {
-                    DelegatedCard(answer: answered)
+                    footerDelegated(answered)
                 }
                 // The last card was answered: one low-key entry to the next conversation that needs you (#4348).
                 if let next = nextNeedsYouSession { footerNextNeedsYou(next) }
@@ -4160,14 +4187,7 @@ struct ChatView: View {
                     let queued = session?.queued ?? []
                     let sending = pendingPlacement.strip
                     if !queued.isEmpty || !sending.isEmpty, style == .dev || session?.assistant == true {
-                        QueueStrip(key: key, queued: queued, own: session?.ownQueuedCount ?? queued.count,
-                                   unconfirmed: session?.unconfirmedQueuedPositions ?? [], sending: sending,
-                                   photoMarks: model.chat(key).queuePhotoMarks,
-                                   sendsNow: session?.steersQueue == true, reorders: session?.reordersQueue == true,
-                                   edits: session?.canEditQueue == true,
-                                   canDeliverRelays: viewing == nil && model.canDeliverQueuedRelays(key),
-                                   persona: session?.assistant == true ? model.assistantShownName : nil,
-                                   agentName: session?.agentLabel ?? "Claude")
+                        footerQueueStrip(session, queued: queued, sending: sending)
                     }
                 }
                 // The newest plan while its line is out of view (#5602): which step of how many; tap, the whole plan.
@@ -4194,16 +4214,13 @@ struct ChatView: View {
                     footerSourceReason(s, reason)
                 } else if session == nil, let reason = model.missingSessionReason(key) {
                     // Opened outside the current manager's filtered list and the hub could not supply the row (#8748).
-                    Text(reason).font(Theme.Font.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    footerMissingReason(reason)
                 }
                 if session?.isStopped != true { // a stopped Agent takes no messages: its line above says so (#4754)
                     if viewing == nil, let stalledSince = session?.backgroundCommandStallSince {
-                        BackgroundStallLine(since: stalledSince)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        footerStallLine(stalledSince)
                     }
-                    footerComposer()
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if abs(footerRoom.composer - $0) >= 1 { footerRoom.composer = $0 } }
-                        .onDisappear { footerRoom.composer = 0 }
+                    footerMeasuredComposer()
                 }
             }
             return AnyView(column.frame(maxWidth: .infinity, alignment: .leading))
@@ -4233,6 +4250,31 @@ struct ChatView: View {
     // The footer's items that make closures, each in a function of its own (#24562): unoptimized, every closure made
     // in `mainFooter`'s column held a copy of this view on the stack, and the column's builder reserved over 300 KB,
     // which took the session page past its budget (`MainPagesStackTests`). What shows, and in which order, is unchanged.
+
+    @inline(never) private func footerTasks() -> AnyView {
+        taskFooter.stackSegment()
+    }
+
+    @inline(never) private func footerModules() -> AnyView {
+        ModuleViews(place: .chatFooter, context: .init(from: key, activity: computerActivity))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .stackSegment()
+    }
+
+    @inline(never) private func footerDelegated(_ answered: DelegatedAnswer) -> AnyView {
+        DelegatedCard(answer: answered).stackSegment()
+    }
+
+    @inline(never) private func footerStallLine(_ since: Date) -> AnyView {
+        BackgroundStallLine(since: since)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .stackSegment()
+    }
+
+    @inline(never) private func footerMissingReason(_ reason: String) -> AnyView {
+        Text(reason).font(Theme.Font.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+            .stackSegment()
+    }
 
     @inline(never) private func footerPendingCards() -> AnyView {
         PendingCards(cards: pendingCards, room: footerRoom)
@@ -4306,14 +4348,32 @@ struct ChatView: View {
         .stackSegment()
     }
 
+    @inline(never) private func footerQueueStrip(_ session: Session?, queued: [String], sending: [PendingMessage]) -> AnyView {
+        QueueStrip(key: key, queued: queued, own: session?.ownQueuedCount ?? queued.count,
+                   unconfirmed: session?.unconfirmedQueuedPositions ?? [], sending: sending,
+                   photoMarks: model.chat(key).queuePhotoMarks,
+                   sendsNow: session?.steersQueue == true, reorders: session?.reordersQueue == true,
+                   edits: session?.canEditQueue == true,
+                   canDeliverRelays: viewing == nil && model.canDeliverQueuedRelays(key),
+                   persona: session?.assistant == true ? model.assistantShownName : nil,
+                   agentName: session?.agentLabel ?? "Claude")
+            .stackSegment()
+    }
+
+    /// The composer with the footer's measure of its height (for the @ list's room).
+    @inline(never) private func footerMeasuredComposer() -> AnyView {
+        footerComposer()
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if abs(footerRoom.composer - $0) >= 1 { footerRoom.composer = $0 } }
+            .onDisappear { footerRoom.composer = 0 }
+            .stackSegment()
+    }
+
+    /// The composer with its page's modifiers. What reaches deep into the model (`openAssistantModel` reads the
+    /// assistant's config) is read first; the composer and its closures, each holding a copy of this view on an
+    /// unoptimized stack, are made after in a frame of their own, so the two no longer add up (#36129).
     @inline(never) private func footerComposer() -> AnyView {
-        AnyView(Composer(key: key, status: status, placeholder: style == .assistant ? String(localized: "Ask \(model.assistantShownName)…") : String(localized: "Message \(session?.agentLabel ?? "Claude") [Chat View c6f021]"),
-                 covered: link != nil, assistantChrome: style == .assistant && viewing == nil,
-                 onCleared: { switchTo($0) }, onOpenSession: { switchTo($0) }, onFocus: { composerTyping = $0 }, pickMode: { requestMode($0) },
-                 openAssistantModel: openAssistantModel, pickAgyAccount: { account in
-                     exhaustedAccount = account
-                     showAssistantModel = true
-                 })
+        let openModel = openAssistantModel
+        return AnyView(composerField(openAssistantModel: openModel)
             // The shell's expanding field stays in the page's layout graph; so does BeautifulUI's prompt bar,
             // whose menus hang above it: an island's hosting view takes no touches outside its bounds.
             .layoutIsland(enabled: !usesShellComposer && !AppStyle.current.usesBeautifulUI)
@@ -4323,6 +4383,16 @@ struct ChatView: View {
                 guard open != mentionOpen else { return }
                 withAnimation(Theme.Motion.standard) { mentionOpen = open }
             })
+    }
+
+    @inline(never) private func composerField(openAssistantModel: (() -> Void)?) -> Composer {
+        Composer(key: key, status: status, placeholder: style == .assistant ? String(localized: "Ask \(model.assistantShownName)…") : String(localized: "Message \(session?.agentLabel ?? "Claude") [Chat View c6f021]"),
+                 covered: link != nil, assistantChrome: style == .assistant && viewing == nil,
+                 onCleared: { switchTo($0) }, onOpenSession: { switchTo($0) }, onFocus: { composerTyping = $0 }, pickMode: { requestMode($0) },
+                 openAssistantModel: openAssistantModel, pickAgyAccount: { account in
+                     exhaustedAccount = account
+                     showAssistantModel = true
+                 })
     }
 
     /// The agent's "while you were away" recap shown open, while it is the newest thing in the chat and has not been
@@ -7231,11 +7301,17 @@ struct ChatView: View {
     /// its place. The composer's words, quotes and pictures are the model's, so it comes back as it was.
     @ViewBuilder private var pickOrFooter: some View {
         if pick.on {
-            PickBar(pick: pick, cancel: { withAnimation(Theme.Motion.standard) { pick.end() } }, forward: forwardPicks,
-                    copy: copyPicks, export: exportPicks, refused: pickRefused)
+            pickBar()
         } else {
             footer
         }
+    }
+
+    /// The bar's closures in a frame of their own (#36129): `pickOrFooter` sits on the session page's deepest path.
+    @inline(never) private func pickBar() -> AnyView {
+        PickBar(pick: pick, cancel: { withAnimation(Theme.Motion.standard) { pick.end() } }, forward: forwardPicks,
+                copy: copyPicks, export: exportPicks, refused: pickRefused)
+            .stackSegment()
     }
 
     private func pickRefused() {

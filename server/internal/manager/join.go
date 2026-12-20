@@ -32,11 +32,12 @@ import (
 
 // JoinOptions are `personad manager join`'s.
 type JoinOptions struct {
-	Hub, Code   string
-	Lang        i18n.Lang // "" → the terminal's language
-	Dir         string    // "" → managerconf.DefaultManagerDir(id)
-	DatabaseURL string    // "" → its own Postgres in Docker, made by install (Docker must be there: checked first)
-	Fingerprint string    // the hub's TLS pin, for an https hub with its own certificate
+	Hub, Code       string
+	Lang            i18n.Lang // "" → the terminal's language
+	Dir             string    // "" → managerconf.DefaultManagerDir(id)
+	DatabaseURL     string    // "" → its own Postgres in Docker, made by install (Docker must be there: checked first)
+	Fingerprint     string    // the hub's TLS pin, for an https hub with its own certificate
+	FingerprintNext string    // optional staged next TLS pin during hub key rotation
 	// CheckDocker says why Docker can't make its database (nil: it can); nil checks this machine.
 	CheckDocker func(ctx context.Context) error
 	// Warn gets what the user should know beyond the join itself (a database container left unused); nil: nobody.
@@ -54,10 +55,27 @@ type JoinOptions struct {
 
 // joinReply is POST /api/v1/bus/join's answer (hub/managers.go).
 type joinReply struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Token string `json:"token"`
-	HubID string `json:"hub_id"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Token  string `json:"token"`
+	HubID  string `json:"hub_id"`
+	FP     string `json:"fp,omitempty"`
+	FPNext string `json:"fp_next,omitempty"`
+}
+
+func joinedPins(wantFP, wantFPNext, replyFP, replyFPNext string) (fp, fpNext string) {
+	fp = strings.TrimSpace(wantFP)
+	fpNext = strings.TrimSpace(wantFPNext)
+	if fp == "" {
+		return "", ""
+	}
+	if fpNext == fp || (link.ValidPin(fp) && fpNext != "" && !link.ValidPin(fpNext)) {
+		fpNext = ""
+	}
+	if strings.TrimSpace(replyFP) != "" {
+		fp, fpNext, _ = link.ApplyPinAnnouncement(fp, fpNext, replyFP, replyFPNext)
+	}
+	return fp, fpNext
 }
 
 // Join trades the install code for the manager's token and writes manager.json; it returns the directory. What it
@@ -105,8 +123,9 @@ func Join(ctx context.Context, o JoinOptions) (string, *managerconf.ManagerConfi
 	if err != nil {
 		return "", nil, err
 	}
+	fp, fpNext := joinedPins(o.Fingerprint, o.FingerprintNext, j.FP, j.FPNext)
 	c := managerconf.ManagerConfig{ID: j.ID, Name: j.Name, Hub: hub, HubID: j.HubID, Token: j.Token,
-		Fingerprint: o.Fingerprint, DatabaseURL: o.DatabaseURL}
+		Fingerprint: fp, FingerprintNext: fpNext, DatabaseURL: o.DatabaseURL}
 	dir := o.Dir
 	if dir == "" {
 		dir = managerconf.DefaultManagerDir(j.ID)
@@ -174,7 +193,8 @@ func redeem(ctx context.Context, o JoinOptions, hub, code string) (joinReply, er
 	case o.HTTPClient != nil:
 		client = *o.HTTPClient
 	case o.Fingerprint != "":
-		client = *link.Pinned(o.Fingerprint)
+		// Keep raw non-empty o.Fingerprint fail-closed (never downgrade whitespace-only pins to system CA).
+		client = *link.Pinned(strings.TrimSpace(o.Fingerprint), strings.TrimSpace(o.FingerprintNext))
 		client.Timeout = 30 * time.Second
 	default:
 		client = http.Client{Timeout: 30 * time.Second}
@@ -280,7 +300,8 @@ func JoinBuiltin(ctx context.Context, o JoinOptions, home string) (managerconf.B
 		return b, ConfigError{fmt.Errorf("that code was manager %s's (it is spent now: get it a new one), not the built-in "+
 			"manager's: persona-hub manager-code on the hub's machine prints one", j.ID)}
 	}
-	b = managerconf.Binding{Hub: hub, HubID: j.HubID, Token: j.Token, Fingerprint: o.Fingerprint}
+	fp, fpNext := joinedPins(o.Fingerprint, o.FingerprintNext, j.FP, j.FPNext)
+	b = managerconf.Binding{Hub: hub, HubID: j.HubID, Token: j.Token, Fingerprint: fp, FingerprintNext: fpNext}
 	if err := managerconf.WriteBinding(home, b); err != nil {
 		return b, fmt.Errorf("could not write %s: %w (the token was traded: get a new code with persona-hub manager-code)", file, err)
 	}

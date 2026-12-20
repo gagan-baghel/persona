@@ -150,10 +150,13 @@ func (s *Service) recordRestartInvalidation(ctx context.Context, ix proto.Intera
 }
 
 // deliverApprovalResult hands one finalized entry to the exact conversation or
-// its durable relay queue. This is the JournalPort.DeliverResult callback; the
-// conversation/relay mechanics stay in the root.
-func (s *Service) deliverApprovalResult(a approvaldurable.JournalEntry) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+// its durable relay queue, within ctx and the writer lease fence: once the fence
+// ended it neither sends nor queues. This is the JournalPort.DeliverResult
+// callback; the conversation/relay mechanics stay in the root.
+func (s *Service) deliverApprovalResult(ctx context.Context, a approvaldurable.JournalEntry) error {
+	ctx, unfence := s.writerLease.Bind(ctx)
+	defer unfence()
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	if a.Continuation {
 		// Serialize with grant consumption through the actual conversation/queue
@@ -211,6 +214,8 @@ func (s *Service) deliverApprovalResult(a approvaldurable.JournalEntry) error {
 	if !working {
 		if err := s.tryDirectRelay(ctx, a.MachineID, a.SessionID, &msg); err == nil {
 			return nil
+		} else if lost := context.Cause(ctx); errors.Is(lost, db.ErrWriterLeaseLost) {
+			return lost // the fence refused it: the journal keeps it for the next pass or manager, nothing is queued
 		} else if s.refusedDirect(ctx, a.MachineID, a.SessionID, msg, err) {
 			return nil // a runtime conversation that cannot take it: the owner was pushed (relayRefused)
 		} else if !placeholder && relayFailureOf(err) == relayFailedGone {
@@ -220,6 +225,9 @@ func (s *Service) deliverApprovalResult(a approvaldurable.JournalEntry) error {
 			// queue; an actually missing conversation was rejected above.
 			s.logf("approval result %s direct send: %v; queued", a.ID, err)
 		}
+	}
+	if lost := context.Cause(ctx); errors.Is(lost, db.ErrWriterLeaseLost) {
+		return lost
 	}
 	return s.queueApprovalResult(a.MachineID, a.SessionID, msg)
 }

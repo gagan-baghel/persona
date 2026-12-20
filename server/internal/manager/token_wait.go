@@ -123,7 +123,7 @@ var probeToken = func(ctx context.Context, c *managerconf.ManagerConfig) error {
 	if c == nil {
 		return nil
 	}
-	client := probeTokenClient(c.Fingerprint)
+	client := probeTokenClient(c.Fingerprint, c.FingerprintNext)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	ws, err := bus.Dial(ctx, c.Hub, c.Token, client)
@@ -137,9 +137,9 @@ var probeToken = func(ctx context.Context, c *managerconf.ManagerConfig) error {
 // probeTokenClient returns the HTTP client probeToken dials the hub's bus with: pinned when a TLS fingerprint is
 // configured (link.Pinned already disables redirects), or a non-redirecting client so 3xx responses cannot leak the
 // bearer token across origins/downgrades or spoof a 101 upgrade.
-func probeTokenClient(fingerprint string) *http.Client {
+func probeTokenClient(fingerprint string, extra ...string) *http.Client {
 	if fingerprint != "" {
-		return link.Pinned(fingerprint)
+		return link.Pinned(fingerprint, extra...)
 	}
 	return &http.Client{CheckRedirect: noRedirect}
 }
