@@ -41,7 +41,9 @@ func (s *Service) visitor(ctx context.Context, machine, session string) string {
 		}
 		if unknown = !known || err != nil; o != nil && (o.Origin == OriginSpawned || o.Origin == OriginAside) { // a side chat: its source's
 			from = append(from, [2]string{s.canonical(o.MachineID), o.Ref})
-		} else if o == nil { // an Agent: what started it
+		} else if o == nil { // an Agent: what started it, and the one its computer draws it under (a side chat's, #19005)
+			row, _ := s.nodeSession(m, id)
+			from = append(from, [2]string{m, row.ParentAgentID()})
 			for _, r := range s.custodyRows(ctx, m, id) {
 				from = append(from, [2]string{s.canonical(r.ParentMachine), r.ParentSession})
 			}

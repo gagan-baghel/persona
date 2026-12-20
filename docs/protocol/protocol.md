@@ -1313,7 +1313,9 @@ and Branch to new chat forks one.
   language, used only for the title of the note below. A subagent, an archived or still-starting session, or one the
   computer does not list is refused with `side_unsupported`. The hub lists the feature `session_side` and sends `side`
   only to a node that announced `session_side_v1`; any other computer (an older node would make a plain branch and drop
-  the question), or one its manager has not reported yet, answers `409 side_unsupported` before the node is asked.
+  the question), or one its manager has not reported yet, answers `409 side_unsupported` before the node is asked. A
+  side chat, its promotion (`promote_side`) and a plain branch of a private-DM visitor's session, or one whose tree cannot
+  be told, answer `409 visitor_session` before the node is asked, as the session's manager says (`agents.forks`).
 - **How the node makes it** (`server/internal/node/fork_side.go`). When the session can fork (`can_fork`: a Claude Code
   transcript, or a runtime with `caps.fork`: Antigravity, Paseo, pi, the runtime SDK) and is not in a turn, it is a
   whole-conversation fork (see `/fork` and `session.fork`), and the question is its first message, sent as any message
@@ -7416,6 +7418,7 @@ configuration read the default manager's module flags.
   and sends `manager.action` again after its next snapshot (immediately if it wasn't connected, after 10 seconds if it returned an error), until it accepts, returns `gone` (this card / question no longer exists: answered, withdrawn, expired; no need to give it again), or the card would have expired anyway.
   Before `agents.start_params` / `agents.resume_params` the hub waits for it to connect (up to 60 seconds after the hub starts, 10 seconds after it disconnects); if it doesn't, the hub applies **Model configuration › Agents** itself.
   `agents.manual_title {machine_id, session_id}` → `{title}` reads the user-set title for terminal Agent Clear Context. The title is empty for an automatically named Agent. The hub can still clear when an older manager does not answer this call.
+  `agents.forks {machine_id, session_id}` → `{forks}` (capability `agent_forks`): before `POST /api/v1/sessions/{mid}/{sid}/fork` (a branch, a side chat with `side`, its promotion with `promote_side`) and `…/continue-in-new-chat` send the computer anything, whether a new session may carry that session's conversation: `false` for a private-DM visitor's session, or one whose tree cannot be told yet (#33523), and the hub answers 409 `visitor_session`, as it does while no manager can be asked; a manager without the capability is not asked.
   If the version it reports at handshake differs from the hub's (dev builds excepted), the hub logs a line: the two sides may disagree about who owns triage.
 - **Models** (moved from the hub into the manager 2026-11-05, `docs/assistant/model-config.md` ("Who owns models"), types in `assistantwire/models.go`):
   `/api/v1/model-config…`, `/api/v1/launchers…` (including quota `…/quota`) and `/api/v1/machines/{mid}/launchers…` are its routes, forwarded by the hub;

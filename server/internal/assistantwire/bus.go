@@ -16,6 +16,9 @@ const AssistantID = "assistant"
 const (
 	// CapabilitySessionHandoff prepares a side conversation from its source on the owning manager.
 	CapabilitySessionHandoff = "session_handoff"
+	// CapabilityAgentForks: the manager answers agents.forks, which the hub asks before it carries a session's
+	// conversation into a new session (a branch, a side chat or its promotion, Continue in new chat).
+	CapabilityAgentForks = "agent_forks"
 	// CapabilityBusLanes: the manager can switch the bus to RPC lanes after the hub confirms it.
 	CapabilityBusLanes = "bus_lanes"
 	// CapabilityConfigOwn: the manager reads its own sections of the configuration from its manager.json (owner,

@@ -12,7 +12,8 @@ import (
 // under the session id the hub gives it, or refuses it (larkxdm.Service.KeepStart). It reads whose tree the start is
 // in from the call's mark (requestrole.WithVisitor; a conversation's DMVisitor), the to-do the start is for
 // (placementTaskKey, or the call's todo_creation_id), or what started it (startResolved's startFromKey). The test finds
-// the start paths as TestEveryStartPathIsSupervisedOrOptedOut does, in every package of the assistant and the modules:
+// the start paths as TestEveryStartPathIsSupervisedOrOptedOut does, in every package of the assistant and the modules
+// and in the hub's own routes:
 // each start entry says the function that decides whose tree it is, the function that refuses a start from a visitor's
 // tree (or from one whose tree cannot be told), or why no visitor's tree makes a new session through it, so a new start
 // path cannot skip the decision silently.
@@ -58,16 +59,21 @@ var visitorOutOfReach = map[string]string{
 	"deliverExternalWatchWake":  "an external watch rule's own wake conversation, the owner's",
 	"StartReplacement":          "the owner's direction handoff in the app: a direction's replacement conversation",
 	"followupSend":              "the owner's follow-up question on a meeting recording, asked in the app",
+	"startSession":              "the apps' POST /api/v1/sessions (the hub's): an app starting an Agent for the owner",
+	"busReplayHeldStart":        "the owner's own start from the app, held while its computer was away and played again",
 	// Only the main conversation or an app asks for a progress run (Progress.mainCaller); else the owner coming back.
 	"assistant/ownerwords/progress.begin": "the owner's progress run's own conversation",
 }
 
 // visitorRefusals are the start entries of the owner's own features that start from a session the app names, the
 // function (package.function, under internal/assistant) that refuses one in a visitor's tree, or whose tree cannot be
-// told, and the Host method it asks that of: it must call it.
+// told, and the Host method it asks that of: it must call it. A hub route's (hub.function) asks the session's manager
+// over the bus (the method it names): the entry must call it.
 var visitorRefusals = map[string][2]string{
-	"openAside": {"aside.asideEligible", "GuestOrVisitor"}, // a side chat of the conversation (and its promotion, aside_promote.go)
-	"Fork":      {"checkpointfork.Fork", "Forks"},          // a checkpoint fork's candidate of the session
+	"openAside":         {"aside.asideEligible", "GuestOrVisitor"}, // a side chat of the conversation (and its promotion, aside_promote.go)
+	"Fork":              {"checkpointfork.Fork", "Forks"},          // a checkpoint fork's candidate of the session
+	"forkSession":       {"hub.forks", "AgentForksMethod"},         // the hub's branch or side chat of a session, or its promotion
+	"continueInNewChat": {"hub.forks", "AgentForksMethod"},         // the hub's Continue in new chat of a session
 }
 
 // visitorDecisions are what a deciding function names.
@@ -104,7 +110,11 @@ func TestEveryStartPathSaysWhoseTreeItIsIn(t *testing.T) {
 		if !slices.Contains(entries, name) {
 			t.Errorf("visitorRefusals lists %s, which starts nothing any more: take it off", name)
 		}
-		if f, ok := parsePackageFuncs(t, filepath.Join("..", "assistant", dir))[fn]; !ok || !f.hostCalls[via[1]] {
+		path, asks := filepath.Join("..", "assistant", dir), func(f pkgFunc) bool { return f.hostCalls[via[1]] }
+		if dir == "hub" { // the hub's route asks the session's manager over the bus
+			path, asks = filepath.Join("..", "hub"), func(f pkgFunc) bool { return f.mentions(via[1]) && funcs[name].calls[fn] }
+		}
+		if f, ok := parsePackageFuncs(t, path)[fn]; !ok || !asks(f) {
 			t.Errorf("%s is said to refuse a visitor's tree in %s, which does not ask its Host's %s", name, via[0], via[1])
 		}
 	}

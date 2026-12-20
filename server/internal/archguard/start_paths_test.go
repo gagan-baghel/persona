@@ -76,6 +76,15 @@ var supervisedStarts = map[string]string{
 	"startRoleWorker": "startPlanWithReleaseOptions",
 }
 
+// hubStartWrappers are the hub's own starts on a node (a node start method named as a string) that pass a start on:
+// their callers are the entry points.
+var hubStartWrappers = map[string]string{
+	"startSessionWith": "the hub's start of a session for an app (http.go), called by startSession, continueInNewChat and busReplayHeldStart",
+}
+
+// nodeStartMethods are the node's methods that make a session, as the hub names them (its own routes call the node).
+var nodeStartMethods = []string{`"session.start"`, `"session.start.work"`, `"session.fork"`, `"session.side_promote"`}
+
 // startOptOuts are the start paths that stay unsupervised on purpose, with why. Each is the user's own conversation or
 // Agent, the supervisor itself, or work some other part of the hub already follows.
 var startOptOuts = map[string]string{
@@ -107,6 +116,11 @@ var startOptOuts = map[string]string{
 	"StartReplacement":                    "the owner's direction handoff in the app opens the direction's replacement conversation, which leads the direction from then on (convpins/handoff.go)",
 	"assistant/ownerwords/progress.begin": "the owner's progress run's own conversation: the run serves its tools and ends it, and its card shows what it found (ownerwords/progress)",
 	"followupSend":                        "a follow-up question the owner asks on a meeting recording: the user's own conversation (modules/recording)",
+	// The hub's own routes, which call the node themselves (internal/hub).
+	"startSession":       "the apps' POST /api/v1/sessions: the user started the Agent by hand (an extension's or a scoped token's start has its origin recorded by the manager)",
+	"busReplayHeldStart": "a start the owner made in the app while its computer was away, played again once it is back: the user's own Agent",
+	"continueInNewChat":  "the owner's Continue in new chat in the app: their own new Agent or conversation, carrying one the manager says may be carried (forks)",
+	"forkSession":        "the owner's branch or side chat of a session in the app, or its promotion: their own, carrying one the manager says may be carried (forks)",
 }
 
 // supervisionCalls make or keep a ledger.
@@ -153,9 +167,10 @@ func TestEveryStartPathIsSupervisedOrOptedOut(t *testing.T) {
 // starts on its own (a component that calls session.start on a node itself, as the models' launcher repair Agent,
 // #23574, and the checkpoint fork's candidate do, or that starts through its Host, as the schedule's runs, #23799, the
 // session review's reviewer, the side chats, #7891, and the A2A engine's A2ALaunch do), and the start entries among
-// them. The packages are found by walking the tree, not named, so a start a new package adds is an entry too. A
-// component's entry whose name the root (or another component) has too is named with its package's path
-// (assistant/ownerwords/progress.begin).
+// them; and those of the hub's own routes that call a node method making a session (nodeStartMethods: the apps' start,
+// a branch or side chat of a session, Continue in new chat). The packages are found by walking the tree, not named, so
+// a start a new package adds is an entry too. A component's entry whose name the root (or another component) has too
+// is named with its package's path (assistant/ownerwords/progress.begin; hub.name for the hub's).
 func startPaths(t *testing.T) (map[string]pkgFunc, []string) {
 	t.Helper()
 	root := filepath.Join("..", "assistant")
@@ -190,6 +205,17 @@ func startPaths(t *testing.T) (map[string]pkgFunc, []string) {
 			t.Fatal(err)
 		}
 	}
+	hub := parsePackageFuncs(t, filepath.Join("..", "hub"))
+	for name, f := range hub {
+		if hubStartWrappers[name] == "" && (f.startLiteral || slices.ContainsFunc(slices.Collect(maps.Keys(hubStartWrappers)), func(w string) bool { return f.calls[w] })) {
+			key := name
+			if _, ok := funcs[name]; ok {
+				key = "hub." + name
+			}
+			funcs[key] = f
+			entries = append(entries, key)
+		}
+	}
 	sort.Strings(entries)
 	return funcs, entries
 }
@@ -203,6 +229,7 @@ type pkgFunc struct {
 	idents                 map[string]bool
 	hasCall                bool
 	startOutsideComparison bool
+	startLiteral           bool // a node method making a session named as a string, outside a comparison or a case (nodeStartMethods)
 }
 
 func (f pkgFunc) callsAny(names []string) bool {
@@ -271,6 +298,10 @@ func parsePackageFuncs(t *testing.T, dir string) map[string]pkgFunc {
 							f.hostCalls[strings.ToLower(fn.Sel.Name[:1])+fn.Sel.Name[1:]] = true
 						}
 					}
+				case *ast.BasicLit:
+					_, inCase := parents[len(parents)-1].(*ast.CaseClause)
+					cmp, inCmp := parents[len(parents)-1].(*ast.BinaryExpr)
+					f.startLiteral = f.startLiteral || slices.Contains(nodeStartMethods, x.Value) && !inCase && (!inCmp || cmp.Op != token.EQL && cmp.Op != token.NEQ)
 				case *ast.Ident:
 					f.idents[x.Name] = true
 					if x.Name == "DeviceSessionStart" {

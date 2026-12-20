@@ -974,6 +974,8 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			return beforeNodeWrite(method, rpc.NotSent(err)) // (outward_reader.go)
 		} else if root != "" {
 			params = p // a typed request too: as kept, under the id it is given
+		} else if known != nil {
+			defer known("") // the owner's: under way until it answers, or is not sent (unless its answer was lost)
 		}
 	}
 	sessionSend := method == DeviceSessionSend || method == DeviceSessionSendOnce || a2aDeliveryMethod(method)

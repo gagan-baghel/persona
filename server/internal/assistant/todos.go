@@ -3062,6 +3062,7 @@ func (s *Service) TodoHandoff(ctx context.Context, h TodoHandoff) (TodoHandoffRe
 // TodoLink: the agent handed work for a todo works for it from now on (assistant.todo_link); the todo's title.
 // Without a title the link's comes from the prompt the agent was started with.
 func (s *Service) TodoLink(ctx context.Context, p TodoLinkParams) (TodoLinkResult, error) {
+	larkxComponent(s).OwnerLinked(p) // an app's start for it answered: under the id it names (larkxdm/visitor_starts.go)
 	title := p.Title
 	if title == "" {
 		title = cleanPromptTitle(p.Prompt)

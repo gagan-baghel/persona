@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 var errLost = errors.New("the answer was lost")
@@ -52,9 +54,12 @@ func TestVisitorStartsAreKept(t *testing.T) {
 	}
 	start := func(s *Service, root, method string, p map[string]any) error {
 		t.Helper()
-		kept, _, err := s.KeepStart(ctx, root, from, machine, method, p, runs, before)
+		kept, answered, err := s.KeepStart(ctx, root, from, machine, method, p, runs, before)
 		if want := map[bool]string{true: root, false: ""}[err == nil && root != Unsure]; root != Unsure && kept != want && p["launcher"] != nil {
 			t.Errorf("KeepStart(%s, %v) kept under %q", root, p, kept)
+		}
+		if root == "" && answered != nil { // the owner's start's call returned (Service.call): no longer under way
+			_, _ = answered("")
 		}
 		return err
 	}
@@ -125,6 +130,9 @@ func TestVisitorStartsAreKept(t *testing.T) {
 		key := map[bool]string{true: "new_session_id", false: "session_id"}[method == "assistant.send"]
 		res := json.RawMessage(fmt.Sprintf(map[bool]string{true: `{"session_id":%q}`, false: `{"session":{"session_id":%q}}`}[method == "assistant.send"], answered))
 		snapshot, _ := before(ctx, "mac")
+		if root == "" { // no visitor's start: nothing was taken before it
+			snapshot = nil
+		}
 		got, err := s.KeepAnswer(ctx, root, "mac", method, map[string]any{key: given}, res, nil, snapshot)
 		if (err == nil) != (string(got) == string(res)) || err != nil && got != nil {
 			t.Errorf("KeepAnswer(%s, %s) answered %s with %v", root, answered, got, err)
@@ -302,6 +310,135 @@ func (f *flakyStore) PutSetting(ctx context.Context, key string, v any) error {
 
 // A typed start request is read as its node reads it, so that whose tree it is in is read from it as from a map; a
 // map is itself, and a call that starts nothing is not read.
+// An owner's start is under way on its computer from when it is sent until it answers: a visitor's start answered
+// meanwhile under an id nothing knows (it may be the owner's) is stopped and refused, nothing kept, and the owner's
+// answer under it is refused too (start it again); one answered later under the owner's answered id is refused with
+// nothing stopped. One whose answer was lost stays under way, one not sent does not. So with the hub's starts for an
+// app (asked of this manager first, their end reported, or their to-do linked). An owner's start answered under a
+// session larkx keeps for a visitor is refused. A start whose answer was lost is found only by its id when larkx keeps
+// it for a visitor, or cannot be read.
+func TestOwnersStartsUnderWay(t *testing.T) {
+	ctx := context.Background()
+	h := &stopHost{testHost: &testHost{store: &testStore{}}, stopped: &[]string{}}
+	ids := 0
+	h.nextSessionID = func() string { ids++; return fmt.Sprint("given-", ids) }
+	s := &Service{newID: h.allocSessionID}
+	s.Bind(h)
+	runs := func(context.Context, string, string) (string, string, bool) { return "claude", "", false }
+	nothing := func(context.Context, string) (func(string) (bool, error), error) {
+		return func(string) (bool, error) { return false, nil }, nil
+	}
+	answered := func(id string) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"session":{"session_id":%q}}`, id))
+	}
+	visitor := func(id string) error { // a visitor's start on mac, answered under id
+		t.Helper()
+		p := map[string]any{"launcher": "claude"}
+		root, known, err := s.KeepStart(ctx, "full", "", "mac", "session.start", p, runs, nothing)
+		if err != nil || root != "full" {
+			t.Fatalf("a visitor's start: %q %v", root, err)
+		}
+		_, err = s.KeepAnswer(ctx, root, "mac", "session.start", p, answered(id), nil, known)
+		return err
+	}
+	owner := func(launcher string) func(json.RawMessage, error) (json.RawMessage, error) { // an owner's start sent to mac
+		t.Helper()
+		p := map[string]any{"launcher": launcher}
+		root, known, err := s.KeepStart(ctx, "", "", "mac", "session.start", p, runs, nothing)
+		if err != nil || root != "" || known == nil {
+			t.Fatalf("an owner's start: %q %v", root, err)
+		}
+		return func(res json.RawMessage, err error) (json.RawMessage, error) {
+			defer known("") // its call returns
+			return s.KeepAnswer(ctx, "", "mac", "session.start", p, res, err, known)
+		}
+	}
+	check := func(id, root string) {
+		t.Helper()
+		if r, err := s.VisitorKept(ctx, id); r != root || err != nil {
+			t.Errorf("VisitorKept(%s) = %q, %v; want %q", id, r, err, root)
+		}
+	}
+	// A visitor's start answered under an id nothing knows, with no owner's start under way: theirs.
+	if err := visitor("node-picked"); err != nil {
+		t.Fatalf("an answer under another id, nothing under way: %v", err)
+	}
+	check("node-picked", "full")
+	// The owner's Codex start is under way when the visitor's start is answered under the id it will answer.
+	codex := owner("codex")
+	if err := visitor("owner-codex"); err == nil || !strings.Contains(err.Error(), "had not answered yet") ||
+		len(*h.stopped) != 1 || (*h.stopped)[0] != "mac/owner-codex" {
+		t.Errorf("an answer while an owner's start was under way: %v, stopped %v", err, *h.stopped)
+	}
+	check("owner-codex", "")
+	if res, err := codex(answered("owner-codex"), nil); res != nil || err == nil || !strings.Contains(err.Error(), "start it again") {
+		t.Errorf("the owner's answer under the session stopped as the visitor's: %s %v", res, err)
+	}
+	// Answered first: the visitor's start answered under the owner's id later is refused, nothing stopped.
+	codex = owner("codex")
+	if res, err := codex(answered("owner-codex-2"), nil); err != nil || string(res) != string(answered("owner-codex-2")) {
+		t.Fatalf("the owner's answer: %s %v", res, err)
+	}
+	if err := visitor("owner-codex-2"); err == nil || !strings.Contains(err.Error(), "already known") || len(*h.stopped) != 1 {
+		t.Errorf("an answer under the id an owner's start answered: %v, stopped %v", err, *h.stopped)
+	}
+	check("owner-codex-2", "")
+	// Not sent, or refused by its computer: no longer under way. Its answer lost: under way still.
+	_, _ = owner("codex")(nil, nil)
+	if _, err := owner("codex")(nil, refused("no such launcher")); err == nil {
+		t.Fatal("a refused owner's start was answered")
+	}
+	if err := visitor("after-the-owners"); err != nil {
+		t.Errorf("an answer once no owner's start is under way: %v", err)
+	}
+	if _, err := owner("codex")(nil, errLost); err != errLost {
+		t.Fatalf("a lost owner's answer: %v", err)
+	}
+	if err := visitor("while-one-was-lost"); err == nil || len(*h.stopped) != 2 {
+		t.Errorf("an answer while an owner's start whose answer was lost may be under way: %v, stopped %v", err, *h.stopped)
+	}
+	s.starts.owners = nil // that one's ownerStartingFor passes
+	// An owner's start answered under a session kept for a visitor: refused, kept theirs.
+	if _, err := owner("claude")(answered("node-picked"), nil); err == nil || !strings.Contains(err.Error(), "kept as theirs") {
+		t.Errorf("an owner's answer under a visitor's session: %v", err)
+	}
+	check("node-picked", "full")
+	// The hub's start for an app: under way from its params until its end is reported, a resume's not at all.
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Params: map[string]any{"resume_session_id": "old"}})
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Plan: &assistantwire.AgentStartIntent{ResumeSessionID: "old"}})
+	if err := visitor("no-app-start"); err != nil {
+		t.Errorf("an answer while only an app's resume was asked for: %v", err)
+	}
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac"})
+	if err := visitor("app-start"); err == nil || len(*h.stopped) != 3 {
+		t.Errorf("an answer while an app's start was under way: %v, stopped %v", err, *h.stopped)
+	}
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", SessionID: "old", OK: true}) // a resume's: not that one
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Result: &assistantwire.AgentStartResult{SessionID: "app-1"}})
+	if err := visitor("app-1"); err == nil || !strings.Contains(err.Error(), "already known") || len(*h.stopped) != 3 {
+		t.Errorf("an answer under the id an app's start answered: %v, stopped %v", err, *h.stopped)
+	}
+	s.OwnerLinked(assistantwire.TodoLinkParams{MachineID: "mac", SessionID: "app-todo", Started: true})
+	if err := visitor("app-todo"); err == nil || !strings.Contains(err.Error(), "already known") {
+		t.Errorf("an answer under the id of an app's start for a to-do: %v", err)
+	}
+	if err := visitor("after-the-app"); err != nil {
+		t.Errorf("an answer once no app's start is under way: %v", err)
+	}
+	// Found only by its id: a visitor's start (kept theirs), or while the books cannot be read.
+	for id, only := range map[string]bool{"node-picked": true, "owner-codex-2": false, "": false} {
+		if got := s.AdoptsOnlyByID(ctx, id); got != only {
+			t.Errorf("AdoptsOnlyByID(%q) = %v, want %v", id, got, only)
+		}
+	}
+	flaky := &flakyStore{testStore: h.store, down: true}
+	down := &Service{}
+	down.Bind(storeHost{*h, flaky})
+	if !down.AdoptsOnlyByID(ctx, "anything") {
+		t.Error("a lost answer's start is guessed while the books cannot be read")
+	}
+}
+
 func TestStartRequestReadsATypedStart(t *testing.T) {
 	type typed struct {
 		Cwd      string `json:"cwd"`

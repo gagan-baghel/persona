@@ -301,6 +301,9 @@ const (
 	MethodAgentTabName = "agents.tab_name"
 	// MethodAgentManualTitle reads the current user-set title of an Agent.
 	MethodAgentManualTitle = "agents.manual_title"
+	// MethodAgentForks: SessionRef → AgentForksResult: whether a new session may carry the session's conversation (a
+	// branch, a side chat or its promotion, a new chat that continues it), asked before the hub sends one.
+	MethodAgentForks = "agents.forks"
 	// MethodAgentExternalOrigin records that a non-owner credential (extension or scoped token) started an Agent session.
 	MethodAgentExternalOrigin = "agents.external_origin"
 	// EventAgentTabNameStarted: AgentTabNameStart, one way: a start has its session, so its model name can finish off the caller's path.
@@ -314,6 +317,15 @@ var AgentTabNameMethod = buswire.Method[AgentTabNameParams, AgentTabNameResult]{
 
 // AgentManualTitleMethod asks the owning manager for an Agent's manual title.
 var AgentManualTitleMethod = buswire.Method[SessionRef, AgentManualTitleResult]{Name: MethodAgentManualTitle}
+
+// AgentForksMethod asks the session's manager whether a new session may carry its conversation.
+var AgentForksMethod = buswire.Method[SessionRef, AgentForksResult]{Name: MethodAgentForks}
+
+// AgentForksResult says whether a new session may carry a session's conversation: not when it is a private-DM
+// visitor's (their full session, or what it opened or started), nor while whose it is cannot be told.
+type AgentForksResult struct {
+	Forks bool `json:"forks"`
+}
 
 // AgentExternalOriginRole classifies a non-owner token role that started an Agent session.
 type AgentExternalOriginRole string
