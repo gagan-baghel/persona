@@ -26,22 +26,35 @@ import (
 
 const startsKey = "assistant.larkx_dm_visitor_starts"
 
+// ownersKey keeps the owner's book (ownerBook): what KeepAnswer goes by of the owner's starts and of the ids starts are
+// given, saved as it changes, so a manager that restarts while an owner's start is under way still knows it is.
+const ownersKey = "assistant.larkx_dm_owner_starts"
+
 type visitorStarts struct {
-	mu      sync.Mutex
-	loaded  bool
-	book    map[string]string // the root of the visitor's tree, by session id
-	given   map[string]time.Time
-	owners  map[int]ownerStart   // the owner's starts sent and not answered yet
-	next    int                  // the last of owners' keys
-	stopped map[string]time.Time // the sessions stopped as a visitor's start's answer while an owner's start was under way
+	mu     sync.Mutex
+	loaded bool
+	book   map[string]string // the root of the visitor's tree, by session id
+	read   bool              // the owner's book was read (readOwners)
+	ownerBook
 }
 
-// ownerStart is an owner's start sent to machine at at: one the hub sends for an app (hub), else the manager's own;
-// lost, one whose answer was lost: under way until ownerStartingFor, as it may be.
+// ownerBook is what this manager knows of starts besides the visitors' book: the ids given to starts or answered by
+// them (Given), the owner's starts sent and not answered yet (Owners, keyed up to Next), and the sessions stopped as a
+// visitor's start's answer while an owner's start was under way (Stopped).
+type ownerBook struct {
+	Given   map[string]time.Time `json:"given,omitempty"`
+	Owners  map[int]ownerStart   `json:"owners,omitempty"`
+	Next    int                  `json:"next,omitempty"`
+	Stopped map[string]time.Time `json:"stopped,omitempty"`
+}
+
+// ownerStart is an owner's start sent to Machine at At: one the hub sends for an app (Hub), else the manager's own;
+// Lost, one whose answer was lost: under way until ownerStartingFor, as it may be.
 type ownerStart struct {
-	machine   string
-	at        time.Time
-	hub, lost bool
+	Machine string    `json:"machine"`
+	At      time.Time `json:"at"`
+	Hub     bool      `json:"hub,omitempty"`
+	Lost    bool      `json:"lost,omitempty"`
 }
 
 // ownerLost is what an owner's start whose answer was lost answers (KeepStart's func): it stays under way.
@@ -52,88 +65,132 @@ const ownerLost = "\x00lost"
 // for one under way: the longest a start waits for its computer.
 const givenFor, ownerStartingFor = 30 * time.Minute, 10 * time.Minute
 
-// give notes id as given to a start now; gave says whether it was, within givenFor.
-func (b *visitorStarts) give(id string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	now := time.Now()
-	if b.given == nil {
-		b.given = map[string]time.Time{}
+// readOwners reads the owner's book into b once (b.mu held; with no store there is none), keeping what was noted while
+// it could not be read.
+func (b *visitorStarts) readOwners(h Host) error {
+	if b.read || h == nil || h.Store() == nil {
+		return nil
 	}
-	maps.DeleteFunc(b.given, func(_ string, at time.Time) bool { return now.Sub(at) > givenFor })
-	b.given[id] = now
+	var saved ownerBook
+	if _, err := h.Store().Setting(context.Background(), ownersKey, &saved); err != nil {
+		return err
+	}
+	b.Next = max(b.Next, saved.Next)
+	for k, o := range saved.Owners {
+		if _, taken := b.Owners[k]; taken {
+			b.Next++
+			k = b.Next
+		}
+		made(&b.Owners)[k] = o
+	}
+	for _, m := range [][2]*map[string]time.Time{{&b.Given, &saved.Given}, {&b.Stopped, &saved.Stopped}} {
+		for id, at := range *m[1] {
+			if at.After(made(m[0])[id]) {
+				(*m[0])[id] = at
+			}
+		}
+	}
+	b.read = true
+	return nil
 }
 
-func (b *visitorStarts) gave(id string) bool {
+// owners applies change to the owner's book and saves what it changed, once the book was read: while it cannot be,
+// memory alone holds the change (a restart meanwhile forgets it).
+func (b *visitorStarts) owners(h Host, change func(now time.Time) bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	at, ok := b.given[id]
-	return ok && time.Since(at) <= givenFor
+	err := b.readOwners(h)
+	if changed := change(time.Now()); err == nil && changed && b.read {
+		err = h.Store().PutSetting(context.Background(), ownersKey, b.ownerBook)
+	}
+	if err != nil {
+		h.Logf("larkx dm: the owner's starts could not be saved: %v", err)
+	}
+}
+
+// made is *m, made first when nil.
+func made[K comparable, V any](m *map[K]V) map[K]V {
+	if *m == nil {
+		*m = map[K]V{}
+	}
+	return *m
+}
+
+// give notes id as given to a start now; gave says whether it was, within givenFor.
+func (b *visitorStarts) give(h Host, id string) {
+	b.owners(h, func(now time.Time) bool { return b.noteGiven(now, id) })
+}
+
+func (b *ownerBook) noteGiven(now time.Time, id string) bool {
+	maps.DeleteFunc(made(&b.Given), func(_ string, at time.Time) bool { return now.Sub(at) > givenFor })
+	b.Given[id] = now
+	return true
+}
+
+func (b *visitorStarts) gave(h Host, id string) (bool, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	err := b.readOwners(h)
+	at, ok := b.Given[id]
+	return ok && time.Since(at) <= givenFor, err
 }
 
 // ownerStarting notes an owner's start sent to machine now (hub: by the hub for an app), and answers its key.
-func (b *visitorStarts) ownerStarting(machine string, hub bool) int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	now := time.Now()
-	if b.owners == nil {
-		b.owners = map[int]ownerStart{}
-	}
-	maps.DeleteFunc(b.owners, func(_ int, o ownerStart) bool { return now.Sub(o.at) > ownerStartingFor })
-	b.next++
-	b.owners[b.next] = ownerStart{machine: machine, at: now, hub: hub}
-	return b.next
+func (b *visitorStarts) ownerStarting(h Host, machine string, hub bool) (key int) {
+	b.owners(h, func(now time.Time) bool {
+		maps.DeleteFunc(made(&b.Owners), func(_ int, o ownerStart) bool { return now.Sub(o.At) > ownerStartingFor })
+		b.Next++
+		key, b.Owners[b.Next] = b.Next, ownerStart{Machine: machine, At: now, Hub: hub}
+		return true
+	})
+	return key
 }
 
 // ownerAnswered is the owner's start key (0: the oldest of those the hub sent to machine; one not under way: none)
 // answered under session id ("" none): it is no longer under way, and id names it (give); ownerLost: its answer was
 // lost, so it stays (and "" leaves it). It says whether id was stopped as a visitor's start's answer meanwhile.
-func (b *visitorStarts) ownerAnswered(key int, machine, id string) bool {
-	b.mu.Lock()
-	if o, ok := b.owners[key]; id == ownerLost || ok && id == "" && o.lost {
-		if ok {
-			o.lost = true
-			b.owners[key] = o
+func (b *visitorStarts) ownerAnswered(h Host, key int, machine, id string) (stopped bool) {
+	b.owners(h, func(now time.Time) bool {
+		if o, ok := b.Owners[key]; id == ownerLost || ok && id == "" && o.Lost {
+			o.Lost = true
+			if ok {
+				b.Owners[key] = o
+			}
+			return ok
 		}
-		b.mu.Unlock()
-		return false
-	}
-	if key == 0 { // the hub's: the oldest it sent to machine
-		var oldest time.Time
-		for k, o := range b.owners {
-			if o.hub && o.machine == machine && (oldest.IsZero() || o.at.Before(oldest)) {
-				key, oldest = k, o.at
+		if key == 0 { // the hub's: the oldest it sent to machine
+			var oldest time.Time
+			for k, o := range b.Owners {
+				if o.Hub && o.Machine == machine && (oldest.IsZero() || o.At.Before(oldest)) {
+					key, oldest = k, o.At
+				}
 			}
 		}
-	}
-	delete(b.owners, key)
-	stopped := id != "" && !b.stopped[id].IsZero() && time.Since(b.stopped[id]) <= givenFor
-	b.mu.Unlock()
-	if id != "" {
-		b.give(id)
-	}
+		_, ended := b.Owners[key]
+		delete(b.Owners, key)
+		stopped = id != "" && !b.Stopped[id].IsZero() && now.Sub(b.Stopped[id]) <= givenFor
+		return id != "" && b.noteGiven(now, id) || ended
+	})
 	return stopped
 }
 
-// ownerUnderWay says whether an owner's start sent to machine has not answered yet.
-func (b *visitorStarts) ownerUnderWay(machine string) bool {
+// ownerUnderWay says whether an owner's start sent to machine has not answered yet, or why that cannot be told.
+func (b *visitorStarts) ownerUnderWay(h Host, machine string) (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return slices.ContainsFunc(slices.Collect(maps.Values(b.owners)), func(o ownerStart) bool {
-		return o.machine == machine && time.Since(o.at) <= ownerStartingFor
-	})
+	err := b.readOwners(h)
+	return slices.ContainsFunc(slices.Collect(maps.Values(b.Owners)), func(o ownerStart) bool {
+		return o.Machine == machine && time.Since(o.At) <= ownerStartingFor
+	}), err
 }
 
 // wasStopped notes session as stopped now, a visitor's start's answer that could not be told from an owner's start's.
-func (b *visitorStarts) wasStopped(session string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	now := time.Now()
-	if b.stopped == nil {
-		b.stopped = map[string]time.Time{}
-	}
-	maps.DeleteFunc(b.stopped, func(_ string, at time.Time) bool { return now.Sub(at) > givenFor })
-	b.stopped[session] = now
+func (b *visitorStarts) wasStopped(h Host, session string) {
+	b.owners(h, func(now time.Time) bool {
+		maps.DeleteFunc(made(&b.Stopped), func(_ string, at time.Time) bool { return now.Sub(at) > givenFor })
+		b.Stopped[session] = now
+		return true
+	})
 }
 
 // KeepStart readies p, the request of method starting a session on machine (session.start; assistant.send of a new
@@ -160,13 +217,13 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 	before func(ctx context.Context, machine string) (func(id string) (bool, error), error)) (string, func(string) (bool, error), error) {
 	key := map[bool]string{true: "new_session_id", false: "session_id"}[method == assistantwire.DeviceAssistantSend]
 	if id, _ := p[key].(string); id != "" {
-		s.starts.give(id)
+		s.starts.give(s.host, id)
 	}
 	if resume, _ := p["resume_session_id"].(string); resume != "" || p["guest"] != nil {
 		return "", nil, nil
 	} else if root == "" { // the owner's: under way on machine until it answers (KeepAnswer), or is not sent ("")
-		k := s.starts.ownerStarting(machine, false)
-		return "", func(id string) (bool, error) { return s.starts.ownerAnswered(k, machine, id), nil }, nil
+		k := s.starts.ownerStarting(s.host, machine, false)
+		return "", func(id string) (bool, error) { return s.starts.ownerAnswered(s.host, k, machine, id), nil }, nil
 	} else if p == nil || root == Unsure && from == "" {
 		return "", nil, refused("whose conversation this start is for cannot be told yet (what says so cannot be read); nothing was started, try again shortly")
 	}
@@ -258,18 +315,20 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 		k, err := known(id)
 		knew, unread = k, errors.Join(unread, err)
 	}
-	if knew || kept != "" || s.starts.gave(id) {
+	gave, err := s.starts.gave(s.host, id)
+	if unread = errors.Join(unread, err); knew || kept != "" || gave {
 		s.host.Logf("larkx dm: a visitor's start (%s) was answered as %s on %s, a session the hub knows; refused, nothing kept", root, id, machine)
 		return nil, refused("a visitor's start was answered under another session id than the one it was given, which names a " +
 			"session already known; nothing was kept as theirs or stopped")
 	}
-	if err = unread; err == nil && s.starts.ownerUnderWay(machine) {
-		err = errors.New("an owner's start there had not answered yet")
+	under, err := s.starts.ownerUnderWay(s.host, machine)
+	if err = errors.Join(unread, err); err == nil && under { // it may be that one's (whose, the visitor is not told)
+		err = errors.New("another start there had not answered yet")
 	} else if err == nil {
 		err = s.keepStart(ctx, root, id)
 	}
 	if err != nil {
-		s.starts.wasStopped(id) // an owner's start answered under it later is refused
+		s.starts.wasStopped(s.host, id) // an owner's start answered under it later is refused
 		if wh, ok := s.host.(WorkspaceHost); !ok || !wh.StopGuestSession(ctx, machine, id) {
 			s.host.Logf("larkx dm: a visitor's start answered as %s on %s, which could not be told of or kept, or stopped: %v", id, machine, err)
 		}
@@ -284,35 +343,51 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 // for ownerStartingFor when it does not (a background start's), as KeepStart notes the manager's own.
 func (s *Service) OwnerStarting(p assistantwire.AgentStartParams) {
 	if resume, _ := p.Params["resume_session_id"].(string); resume == "" && (p.Plan == nil || p.Plan.ResumeSessionID == "") {
-		s.starts.ownerStarting(p.MachineID, true)
+		s.starts.ownerStarting(s.host, p.MachineID, true)
 	}
 }
 
-// OwnerStartEnded is the hub's report of a start it sent for an app (a resume's: no session made): the oldest of those
-// under way on its machine is no more, and the session it answered under names it (KeepAnswer).
-func (s *Service) OwnerStartEnded(r assistantwire.StartEnded) {
-	if r.SessionID != "" {
-		return
+// OwnerForks is forks, this manager's answer to the hub's agents.forks of p: whether a new session may carry p's
+// session's conversation. One it lets the hub make (p.Starting: a branch, a side chat) is an owner's start under way
+// on its machine until the hub reports its end (OwnerStartEnded), as OwnerStarting notes an app's.
+func (s *Service) OwnerForks(p assistantwire.AgentForksParams, forks bool) bool {
+	if forks && p.Starting {
+		s.starts.ownerStarting(s.host, p.MachineID, true)
 	}
+	return forks
+}
+
+// OwnerStartEnded is the hub's report of a start it sent (OwnerStarting, OwnerForks; a resume's made no session): the
+// oldest of those under way on its machine is no more, and the session it answered under names it (KeepAnswer). One
+// answered without saying its id (a to-do's start, or one through a manager that takes no agent_start_results) stays
+// under way until its to-do's link names it (OwnerLinked), or for ownerStartingFor.
+func (s *Service) OwnerStartEnded(r assistantwire.StartEnded) {
 	id := ""
 	if r.Result != nil {
 		id = string(r.Result.SessionID)
+	} else if r.Started != nil { // Claude's desktop app's
+		id = string(r.Started.SessionID)
 	}
-	s.ownerAnswered(0, r.MachineID, id)
+	if r.SessionID == "" && (id != "" || r.Result != nil || !r.OK) {
+		s.ownerAnswered(0, r.MachineID, id)
+	}
 }
 
-// OwnerLinked is the hub's link of a session an app's start made for a to-do (Started; else one it resumed): it names
-// that start (KeepAnswer).
+// OwnerLinked is the hub's link of a to-do to a session: one an app's start for it made (Started), which ends the
+// oldest of the hub's starts under way on its machine (OwnerStartEnded leaves a to-do's), or one its messages went to
+// (the thread a waiting Codex's first message began, hub/send.go). Either names a start (KeepAnswer).
 func (s *Service) OwnerLinked(p assistantwire.TodoLinkParams) {
 	if p.Started && p.SessionID != "" {
-		s.ownerAnswered(-1, p.MachineID, p.SessionID)
+		s.ownerAnswered(0, p.MachineID, p.SessionID)
+	} else if p.SessionID != "" {
+		s.starts.give(s.host, p.SessionID)
 	}
 }
 
-// ownerAnswered is visitorStarts.ownerAnswered of a start the hub sent (key 0: the oldest on machine; -1: none of those
-// under way), logged when it names a session a visitor's start's answer was stopped as: the app shows that one.
+// ownerAnswered is visitorStarts.ownerAnswered of a start the hub sent (key 0: the oldest on machine), logged when it
+// names a session a visitor's start's answer was stopped as: the app shows that one.
 func (s *Service) ownerAnswered(key int, machine, id string) {
-	if stopped := s.starts.ownerAnswered(key, machine, id); stopped && s.host != nil {
+	if stopped := s.starts.ownerAnswered(s.host, key, machine, id); stopped && s.host != nil {
 		s.host.Logf("larkx dm: an app's start was answered as %s on %s, a visitor's start's answer stopped as theirs; start it again", id, machine)
 	}
 }

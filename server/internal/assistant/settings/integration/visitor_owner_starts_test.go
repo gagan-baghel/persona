@@ -2,14 +2,19 @@ package integration_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // keptStart is what larkx's book of visitor starts keeps session as ("" none).
@@ -49,6 +54,181 @@ func (w *visitorWorld) stoppedNow() []string {
 	w.hub.vmu.Lock()
 	defer w.hub.vmu.Unlock()
 	return slices.Clone(w.hub.stopped)
+}
+
+// told tells the manager one of the hub's events over the bus (peer: overBus), and waits until it was taken: the
+// manager takes the hub's events one at a time in their order, so a credential's sign-out told after it reaches the
+// devices once it was (busDevices.Event).
+func (w *visitorWorld) told(peer *rpc.Peer, event string, params any) {
+	w.t.Helper()
+	taken := make(chan struct{}, 1)
+	w.hub.vmu.Lock()
+	w.hub.taken = func() { taken <- struct{}{} }
+	w.hub.vmu.Unlock()
+	must(w.t, peer.Notify(event, params))
+	must(w.t, peer.Notify(bus.EventCredentialRevoked, bus.DeviceCredential{ID: "cred_told"}))
+	wait, stop := context.WithTimeout(w.t.Context(), time.Minute)
+	defer stop()
+	select {
+	case <-taken:
+	case <-wait.Done():
+		w.t.Fatalf("the manager never took %s", event)
+	}
+}
+
+// answersUnder makes the nodes answer a start that asks for an id under id ("": under the one it asked for).
+func (w *visitorWorld) answersUnder(id string) {
+	w.hub.vmu.Lock()
+	defer w.hub.vmu.Unlock()
+	w.hub.pick = map[bool]func(string) string{true: func(string) string { return id }}[id != ""]
+}
+
+// ownersApp checks that nothing of the owner's session id is the visitor's (out: what their start answered; sentBefore:
+// as visitorNames) and that it keeps the owner's mail_list, now and after a restart.
+func (w *visitorWorld) ownersApp(id, out string, sentBefore int) {
+	w.t.Helper()
+	if strings.Contains(out, id) || w.keptStart(id) != "" || w.boundToVisitor(id) || w.visitorNames(id, sentBefore) {
+		w.t.Errorf("the owner's %s is the visitor's: kept %q, bound %v, named to them %v: %s", id, w.keptStart(id), w.boundToVisitor(id),
+			w.visitorNames(id, sentBefore), out)
+	}
+	if !ranMail(w.on("owner", id, false)) {
+		w.t.Errorf("the owner lost mail_list on %s", id)
+	}
+	w.bus, w.devices = nil, nil
+	w.restart(w.db)
+	if !ranMail(w.on("owner after a restart", id, false)) || w.keptStart(id) != "" {
+		w.t.Errorf("after a restart the owner lost mail_list on %s, kept %q", id, w.keptStart(id))
+	}
+}
+
+// The owner's Start in an app (of their to-do, or of an Agent through a manager that carries no computers, which takes
+// no agent_start_results): the hub asks this manager for its params, its computer answers under an id of its own, and
+// the hub reports the start's end without that id, then links the to-do to it. A visitor's start answered under that id
+// meanwhile, whether its snapshot came before the report or after, is stopped and refused; nothing of it is theirs, and
+// the owner's Agent keeps mail_list, also after a restart.
+func TestVisitorStartsAnsweredUnderAnAppsStartReportedWithoutItsID(t *testing.T) {
+	for _, c := range []struct {
+		name, todo string
+		reportedFirst bool
+	}{{"to-do, reported before the visitor's start", "todo_visitor", true}, {"to-do, reported while the visitor's start is under way", "todo_visitor", false},
+		{"no to-do, no results", "", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newVisitorWorld(t)
+			peer := w.overBus()
+			ctx := t.Context()
+			const id = "app-picked"
+			params := map[string]any{"launcher": "claude", "cwd": "/home/u/work/app"}
+			if c.todo != "" {
+				params["todo_id"] = c.todo
+			}
+			var startParams map[string]any
+			must(t, peer.Call(ctx, assistantwire.MethodAgentStartParams, assistant.AgentStartParams{MachineID: "server", Params: params}, &startParams))
+			ended := func(string, string) {
+				w.told(peer, assistantwire.EventStartEnded, assistantwire.StartEnded{MachineID: "server", Launcher: "claude", OK: true})
+			}
+			if c.reportedFirst {
+				ended("", "")
+			} else {
+				w.hub.on(ended, nil)
+			}
+			w.hub.vmu.Lock()
+			sentBefore := w.hub.sent
+			w.hub.vmu.Unlock()
+			w.answersUnder(id)
+			out, refused := w.on("full session", w.full, true).Call("agent_start", `{"machine":"server","cwd":"/home/u/work/app","prompt":"build it"}`)
+			w.hub.on(nil, nil)
+			w.answersUnder("")
+			if c.todo != "" {
+				var linked assistantwire.TodoLinkResult
+				must(t, peer.Call(ctx, assistantwire.MethodTodoLink, assistantwire.TodoLinkParams{TodoID: c.todo, MachineID: "server", SessionID: id,
+					Started: true}, &linked))
+			}
+			if !refused || !slices.Contains(w.stoppedNow(), id) {
+				t.Errorf("a visitor's start answered under an app's start's id before its link: stopped %v: %s", w.stoppedNow(), out)
+			}
+			w.ownersApp(id, out, sentBefore)
+		})
+	}
+}
+
+// The owner's branch or side chat of their own Agent in an app: the hub asks this manager agents.forks, starting one,
+// and the computer makes it under an id of its own, which the hub's start_ended then names. A visitor's start answered
+// under that id before the report is stopped and refused, one answered after it is refused with nothing stopped;
+// nothing of it is theirs, and the owner's keeps mail_list, also after a restart.
+func TestVisitorStartsAnsweredUnderAnOwnersFork(t *testing.T) {
+	for _, c := range []struct {
+		kind     string
+		reported bool
+	}{{"branch", false}, {"branch", true}, {"side chat", false}} {
+		t.Run(fmt.Sprintf("%s, reported %v", c.kind, c.reported), func(t *testing.T) {
+			w := newVisitorWorld(t)
+			peer := w.overBus()
+			id := "owner-" + strings.ReplaceAll(c.kind, " ", "-")
+			var forks assistantwire.AgentForksResult
+			must(t, peer.Call(t.Context(), assistantwire.MethodAgentForks, map[string]any{"machine_id": "server", "session_id": w.ownAgent,
+				"starting": true}, &forks))
+			if !forks.Forks {
+				t.Fatalf("the owner's %s may not be carried into a new session", w.ownAgent)
+			}
+			ended := func() {
+				w.told(peer, assistantwire.EventStartEnded, assistantwire.StartEnded{MachineID: "server", OK: true,
+					Result: &assistantwire.AgentStartResult{SessionID: wireids.SessionID(id)}})
+			}
+			if c.reported {
+				ended()
+			}
+			w.hub.vmu.Lock()
+			sentBefore := w.hub.sent
+			w.hub.vmu.Unlock()
+			w.answersUnder(id)
+			out, refused := w.on("full session", w.full, true).Call("agent_start", `{"machine":"server","cwd":"/home/u/work/fork","prompt":"build it"}`)
+			w.answersUnder("")
+			made := proto.Session{SessionID: id, MachineID: "server", Cwd: "/home/u/work", Agent: "claude", Launcher: "claude",
+				Status: proto.StatusIdle, UpdatedAt: w.at, StartedByPersona: true}
+			if c.kind == "side chat" {
+				made.SetParentAgentID(w.ownAgent)
+				made.SetFold(w.ownAgent, "side", "", nil)
+			}
+			w.hub.list("server", made)
+			if !c.reported {
+				ended()
+			}
+			if stopped := slices.Contains(w.stoppedNow(), id); !refused || stopped == c.reported {
+				t.Errorf("a visitor's start answered under the owner's %s (reported first %v): stopped %v: %s", c.kind, c.reported, stopped, out)
+			}
+			w.ownersApp(id, out, sentBefore)
+		})
+	}
+}
+
+// An app's start is under way when the manager restarts (an update, a crash), and its computer answers after: a
+// visitor's start answered there under its id is stopped and refused, nothing of it theirs, and the owner's Agent keeps
+// mail_list. On a computer no owner's start was sent to, a visitor's start answered under an id of its node's own is
+// theirs as before, also one its computer listed before the start answered.
+func TestVisitorStartsAnsweredUnderAnAppsStartAcrossARestart(t *testing.T) {
+	w := newVisitorWorld(t)
+	if _, err := w.s.AgentStartParams(t.Context(), assistant.AgentStartParams{MachineID: "server", Params: map[string]any{"launcher": "claude"}}); err != nil {
+		t.Fatal(err)
+	}
+	w.restart(w.db)
+	const id = "app-across"
+	w.answersUnder(id)
+	out, refused := w.on("full session", w.full, true).Call("agent_start", `{"machine":"server","cwd":"/home/u/work/app","prompt":"build it"}`)
+	if !refused || !slices.Contains(w.stoppedNow(), id) {
+		t.Errorf("a visitor's start answered under an app's start's id after a restart: stopped %v: %s", w.stoppedNow(), out)
+	}
+	w.hub.vmu.Lock()
+	w.hub.early = true
+	w.hub.vmu.Unlock()
+	w.answersUnder("box-picked")
+	if out, refused := w.on("full session", w.full, true).Call("agent_start", `{"machine":"box","cwd":"/home/u/work/box","prompt":"build it"}`); refused ||
+		w.keptStart("box-picked") != w.full {
+		t.Errorf("a visitor's start on a computer no owner's start was sent to, after a restart: kept %q: %s", w.keptStart("box-picked"), out)
+	}
+	w.answersUnder("")
+	w.hub.list("server", proto.Session{SessionID: id, MachineID: "server", Cwd: "/home/u/work/app", Agent: "claude", Launcher: "claude",
+		Status: proto.StatusIdle, UpdatedAt: w.at, StartedByPersona: true})
+	w.ownersApp(id, out, 0)
 }
 
 // A computer answers a visitor's agent_start and an owner's own agent_start, made at the same moment on it, under one

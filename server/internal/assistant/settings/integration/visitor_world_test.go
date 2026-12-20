@@ -52,6 +52,7 @@ type visitorHub struct {
 	nodes    map[string]func(p map[string]any) (any, error)
 	unlisted []proto.Session
 	early    bool
+	taken    func() // a credential's sign-out reached the devices (busDevices.Event): the hub's events before it were taken
 }
 
 func newVisitorHub(at time.Time) *visitorHub {

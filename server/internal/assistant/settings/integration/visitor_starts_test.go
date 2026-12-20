@@ -406,6 +406,18 @@ func (d busDevices) CallNode(ctx context.Context, id, method string, params json
 	return d.hub.DeviceCall(ctx, assistant.DeviceCall{Device: id, Method: method, Params: params})
 }
 
+// Event is one of the hub's events offered to the devices: a credential's sign-out comes in the line of the hub's
+// events, which the manager takes one at a time in order (bus_events.go), so it says those before it were taken.
+func (d busDevices) Event(name string, _ json.RawMessage) bool {
+	d.hub.vmu.Lock()
+	taken := d.hub.taken
+	d.hub.vmu.Unlock()
+	if taken != nil && name == bus.EventCredentialRevoked {
+		taken()
+	}
+	return false
+}
+
 // overBus serves w's assistant over the bus as the hub does (w.hub answers what it asks of the hub), and is the hub's
 // end of it, through which the extension manager's larkx.guest turns come.
 func (w *visitorWorld) overBus() *rpc.Peer {

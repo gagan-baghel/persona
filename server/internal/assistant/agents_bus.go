@@ -45,9 +45,9 @@ func (b *BusHub) agentRequest(ctx context.Context, s *Service, method string, de
 	case assistantwire.MethodAgentExternalOrigin:
 		return handleBusRequest(ctx, assistantwire.AgentExternalOriginMethod, decode, s.recordExternalAgentOrigin)
 	case assistantwire.MethodAgentForks: // a new session carrying a visitor's session's conversation is none of theirs (session_checkpoints.go)
-		return handleBusRequest(ctx, assistantwire.AgentForksMethod, decode, func(ctx context.Context, p assistantwire.SessionRef) (assistantwire.AgentForksResult, error) {
+		return handleBusRequest(ctx, assistantwire.AgentForksMethod, decode, func(ctx context.Context, p assistantwire.AgentForksParams) (assistantwire.AgentForksResult, error) {
 			_, forks := s.Forks(ctx, p.MachineID, p.SessionID)
-			return assistantwire.AgentForksResult{Forks: forks}, nil
+			return assistantwire.AgentForksResult{Forks: larkxComponent(s).OwnerForks(p, forks)}, nil // one it starts: under way (larkxdm/visitor_starts.go)
 		})
 	default: // MethodAgentTabName
 		return handleBusRequest(ctx, assistantwire.AgentTabNameMethod, decode, func(ctx context.Context, p assistantwire.AgentTabNameParams) (assistantwire.AgentTabNameResult, error) {

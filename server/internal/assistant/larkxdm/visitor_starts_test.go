@@ -397,7 +397,7 @@ func TestOwnersStartsUnderWay(t *testing.T) {
 	if err := visitor("while-one-was-lost"); err == nil || len(*h.stopped) != 2 {
 		t.Errorf("an answer while an owner's start whose answer was lost may be under way: %v, stopped %v", err, *h.stopped)
 	}
-	s.starts.owners = nil // that one's ownerStartingFor passes
+	s.starts.Owners = nil // that one's ownerStartingFor passes
 	// An owner's start answered under a session kept for a visitor: refused, kept theirs.
 	if _, err := owner("claude")(answered("node-picked"), nil); err == nil || !strings.Contains(err.Error(), "kept as theirs") {
 		t.Errorf("an owner's answer under a visitor's session: %v", err)
@@ -425,6 +425,39 @@ func TestOwnersStartsUnderWay(t *testing.T) {
 	if err := visitor("after-the-app"); err != nil {
 		t.Errorf("an answer once no app's start is under way: %v", err)
 	}
+	// A to-do's start ends without saying its id: under way until its to-do's link names it.
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac", Params: map[string]any{"todo_id": "todo-1"}})
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true})
+	if err := visitor("todo-start"); err == nil || len(*h.stopped) != 4 {
+		t.Errorf("an answer while a to-do's start had ended without its id: %v, stopped %v", err, *h.stopped)
+	}
+	s.OwnerLinked(assistantwire.TodoLinkParams{MachineID: "mac", SessionID: "todo-start", Started: true})
+	if err := visitor("after-the-todo"); err != nil {
+		t.Errorf("an answer once the to-do's start was linked: %v", err)
+	}
+	// A branch or side chat the hub makes once agents.forks lets it (starting): under way until its end names it.
+	fork := func(starting, forks bool) bool {
+		return s.OwnerForks(assistantwire.AgentForksParams{SessionRef: assistantwire.SessionRef{MachineID: "mac", SessionID: "owner-agent"},
+			Starting: starting}, forks)
+	}
+	if !fork(false, true) || fork(true, false) {
+		t.Error("agents.forks was not answered as asked")
+	}
+	if err := visitor("no-fork"); err != nil {
+		t.Errorf("an answer while no fork was let start: %v", err)
+	}
+	fork(true, true)
+	if err := visitor("unknown-under-a-fork"); err == nil || len(*h.stopped) != 5 {
+		t.Errorf("an answer while a fork was under way: %v, stopped %v", err, *h.stopped)
+	}
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Result: &assistantwire.AgentStartResult{SessionID: "branch-1"}})
+	// The session a to-do's message went to (the thread a waiting Codex's first message began) is named too.
+	s.OwnerLinked(assistantwire.TodoLinkParams{MachineID: "mac", SessionID: "codex-thread"})
+	for _, id := range []string{"branch-1", "codex-thread"} {
+		if err := visitor(id); err == nil || !strings.Contains(err.Error(), "already known") || len(*h.stopped) != 5 {
+			t.Errorf("an answer under %s: %v, stopped %v", id, err, *h.stopped)
+		}
+	}
 	// Found only by its id: a visitor's start (kept theirs), or while the books cannot be read.
 	for id, only := range map[string]bool{"node-picked": true, "owner-codex-2": false, "": false} {
 		if got := s.AdoptsOnlyByID(ctx, id); got != only {
@@ -436,6 +469,88 @@ func TestOwnersStartsUnderWay(t *testing.T) {
 	down.Bind(storeHost{*h, flaky})
 	if !down.AdoptsOnlyByID(ctx, "anything") {
 		t.Error("a lost answer's start is guessed while the books cannot be read")
+	}
+}
+
+// ownerBookDown is a store whose owner's book cannot be read while down.
+type ownerBookDown struct {
+	*testStore
+	down bool
+}
+
+func (o *ownerBookDown) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if o.down && key == ownersKey {
+		return false, errLost
+	}
+	return o.testStore.Setting(ctx, key, out)
+}
+
+// What of the owner's starts KeepAnswer goes by is saved, so a manager that restarts still knows it: an owner's start
+// under way on a computer (until ownerStartingFor), the ids starts were given or answered under, and the sessions
+// stopped as a visitor's start's answer. A computer none was sent to has none under way. While the owner's book cannot
+// be read, a visitor's start answered under another id is stopped and refused anywhere; what is noted meanwhile is kept
+// and saved once it reads.
+func TestOwnersStartsOutliveARestart(t *testing.T) {
+	ctx := context.Background()
+	store, stopped, ids := &ownerBookDown{testStore: &testStore{}}, &[]string{}, 0
+	base := &testHost{store: store.testStore}
+	base.nextSessionID = func() string { ids++; return fmt.Sprint("given-", ids) }
+	boot := func() *Service { // the manager (re)started
+		h := storeHost{stopHost{testHost: base, stopped: stopped}, store}
+		s := &Service{newID: h.allocSessionID}
+		s.Bind(h)
+		return s
+	}
+	runs := func(context.Context, string, string) (string, string, bool) { return "claude", "", false }
+	nothing := func(context.Context, string) (func(string) (bool, error), error) {
+		return func(string) (bool, error) { return false, nil }, nil
+	}
+	visitor := func(s *Service, machine, id string) error { // a visitor's start on machine, answered under id
+		t.Helper()
+		p := map[string]any{"launcher": "claude"}
+		root, known, err := s.KeepStart(ctx, "full", "", machine, "session.start", p, runs, nothing)
+		if err != nil {
+			t.Fatalf("a visitor's start: %v", err)
+		}
+		_, err = s.KeepAnswer(ctx, root, machine, "session.start", p, json.RawMessage(fmt.Sprintf(`{"session_id":%q}`, id)), nil, known)
+		return err
+	}
+	s := boot()
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "mac"}) // an app's start, then the manager restarts
+	_, answered, _ := s.KeepStart(ctx, "", "", "mini", "session.start", map[string]any{}, runs, nothing)
+	_ = answered // the manager's own, whose call the restart ends
+	s = boot()
+	for _, machine := range []string{"mac", "mini"} {
+		if err := visitor(s, machine, "across-"+machine); err == nil || !strings.Contains(err.Error(), "had not answered yet") {
+			t.Errorf("an answer on %s after a restart while an owner's start was under way there: %v", machine, err)
+		}
+	}
+	if err := visitor(s, "other", "theirs-elsewhere"); err != nil {
+		t.Errorf("an answer on a computer no owner's start was sent to, after a restart: %v", err)
+	}
+	s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Result: &assistantwire.AgentStartResult{SessionID: "across-mac"}})
+	s = boot()
+	if err := visitor(s, "mac", "across-mac"); err == nil || !strings.Contains(err.Error(), "already known") {
+		t.Errorf("an answer under an id an app's start answered, after a restart: %v", err)
+	}
+	if err := visitor(s, "mac", "after-the-app"); err != nil {
+		t.Errorf("an answer once the app's start answered, after a restart: %v", err)
+	}
+	if !s.starts.ownerAnswered(s.host, -1, "mac", "across-mini") {
+		t.Error("a session stopped as a visitor's start's answer was forgotten across a restart")
+	}
+	store.down = true
+	s = boot()
+	s.OwnerStarting(assistantwire.AgentStartParams{MachineID: "studio"}) // noted while the book cannot be read
+	if err := visitor(s, "other", "unread"); err == nil || !strings.Contains(err.Error(), errLost.Error()) {
+		t.Errorf("an answer while the owner's book could not be read: %v", err)
+	}
+	store.down = false
+	if err := visitor(s, "studio", "under-the-unread"); err == nil || !strings.Contains(err.Error(), "had not answered yet") {
+		t.Errorf("an answer under an owner's start noted while the book could not be read: %v", err)
+	}
+	if err := visitor(boot(), "studio", "saved-once-read"); err == nil || !strings.Contains(err.Error(), "had not answered yet") {
+		t.Errorf("an owner's start noted while the book could not be read was not saved once it read: %v", err)
 	}
 }
 
