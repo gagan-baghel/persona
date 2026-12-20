@@ -1492,4 +1492,17 @@
     <string name="spacepro_inbox_mute_confirm_cta">Confirm mute</string>
     <string name="spacepro_demo_inbox_suggestion_text">Looks good — I will verify the Dark Cloud Crystal contrast on PICO and approve right after CI finishes.</string>
     <string name="spacepro_demo_inbox_suggestion_note">Drafted in your voice based on recent PR reviews.</string>
+    <string name="spacepro_transcript_load_older">Load earlier messages</string>
+    <string name="spacepro_transcript_loading_older">Loading earlier messages…</string>
+    <string name="spacepro_transcript_show_full">Show full message (%1$s)</string>
+    <string name="spacepro_transcript_expanding_full">Loading full message…</string>
+    <string name="spacepro_transcript_retry_full">Retry full message (%1$s)</string>
+    <string name="spacepro_transcript_jump_to_latest">Jump to latest</string>
+    <plurals name="spacepro_transcript_new_messages">
+        <item quantity="one">%1$d new message</item>
+        <item quantity="other">%1$d new messages</item>
+    </plurals>
+    <string name="spacepro_demo_older_user_prompt">Before we wrap up today, can you summarize our PICO Space Pro verification checklist from this morning?</string>
+    <string name="spacepro_demo_older_report_preview">Morning verification summary:\n1. Arm64 and 16 KB ELF page alignment passed preflight.\n2. Cloud Crystal Light and Dark surface contrast checked across Assistant and Inbox… (truncated)</string>
+    <string name="spacepro_demo_older_report_full">Morning verification summary:\n\n1. Arm64 and 16 KB ELF page alignment passed preflight on the latest debug APK.\n2. Cloud Crystal Light and Dark surface contrast passed across Assistant, Inbox, Todos, Knowledge, and Extensions.\n3. Sequential unit tests passed with zero Kotlin warnings and zero Android Lint errors.\n4. Ready for older transcript history paging, full-message expansion, and unread jump-to-latest verification on PICO.</string>
 </resources>

@@ -1,6 +1,7 @@
 package foldadapt
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -10,15 +11,41 @@ import (
 	"github.com/nwverse/persona/server/internal/toolfold"
 )
 
+func taskPlanOffersRolePipeline(tools []proto.Tool) bool {
+	for _, tool := range tools {
+		if tool.Name != "task_plan" {
+			continue
+		}
+		var schema struct {
+			Properties struct {
+				Tasks struct {
+					Items struct {
+						Properties map[string]json.RawMessage `json:"properties"`
+					} `json:"items"`
+				} `json:"tasks"`
+			} `json:"properties"`
+		}
+		if err := json.Unmarshal(tool.InputSchema, &schema); err != nil {
+			return false
+		}
+		return len(schema.Properties.Tasks.Items.Properties["role_pipeline"]) > 0
+	}
+	return false
+}
+
 // MainSurface adapts the catalog for MCP peers that support only the original compact Main schema.
 func MainSurface(tools []proto.Tool, lang string, denied ...string) []proto.Tool {
-	return surface(toolfold.SceneMain, tools, lang, prompts.Tool(toolfold.DispatchTool, lang), denied)
+	dispatch := prompts.Tool(toolfold.DispatchTool, lang)
+	if taskPlanOffersRolePipeline(tools) {
+		dispatch = prompts.RoleDispatchTool(toolfold.DispatchTool, lang)
+	}
+	return surface(toolfold.SceneMain, tools, lang, dispatch, denied)
 }
 
 // Surface adapts the already-authorized catalog, creating adapter tools only when their parent operation is
 // visible. The local MCP server makes the budget decision with the final definitions and client's limit.
 func Surface(scene toolfold.Scene, tools []proto.Tool, lang string, denied ...string) []proto.Tool {
-	return surface(scene, tools, lang, prompts.SOTATool(toolfold.DispatchTool, lang), denied)
+	return surface(scene, tools, lang, prompts.SOTAToolWithRoles(toolfold.DispatchTool, lang, taskPlanOffersRolePipeline(tools)), denied)
 }
 
 func surface(scene toolfold.Scene, tools []proto.Tool, lang string, dispatch prompts.MCPTool, denied []string) []proto.Tool {

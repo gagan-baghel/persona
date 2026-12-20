@@ -1360,53 +1360,6 @@ func TestGateProxyReadsAnAnswerItsTransportDecompressed(t *testing.T) {
 	}
 }
 
-// gunzipCapped and readCapped read at most most+1 bytes: an answer gzipped from a few kilobytes into many megabytes (a
-// bomb) is refused after the cap, not inflated.
-func TestGunzipCapped(t *testing.T) {
-	const most = 1 << 10
-	for _, c := range []struct {
-		name string
-		in   []byte
-		ok   bool
-	}{
-		{"a small answer", gzipped(t, `{"message_id":"om_1"}`), true},
-		{"exactly the most", gzipped(t, strings.Repeat("a", most)), true},
-		{"one byte over", gzipped(t, strings.Repeat("a", most+1)), false},
-		{"a bomb", gzipped(t, strings.Repeat("\x00", 8<<20)), false},
-		{"not gzip", []byte(`{"message_id":"om_2"}`), false},
-		{"cut off", gzipped(t, strings.Repeat("a", most))[:20], false},
-	} {
-		if got, ok := gunzipCapped(c.in, most); ok != c.ok || (ok && len(got) == 0) || len(got) > most {
-			t.Errorf("%s: %d bytes, %v, want %v", c.name, len(got), ok, c.ok)
-		}
-	}
-}
-
-// endless is a reader that never ends: it fails once it has served far more than anyone should read, so a read without a
-// limit ends in a failure of the test and not a hang.
-type endless struct{ served, giveUp int }
-
-func (e *endless) Read(p []byte) (int, error) {
-	if e.served >= e.giveUp {
-		return 0, errors.New("read far past the limit")
-	}
-	n := min(len(p), e.giveUp-e.served)
-	clear(p[:n])
-	e.served += n
-	return n, nil
-}
-
-func TestReadCappedReadsOneByteOverAtMost(t *testing.T) {
-	const most = 1 << 10
-	e := &endless{giveUp: 8 << 20}
-	if got, ok := readCapped(e, most); ok || got != nil || e.served > most+1 {
-		t.Fatalf("an endless reader: %d bytes, %v, after %d bytes served (at most %d may be)", len(got), ok, e.served, most+1)
-	}
-	if got, ok := readCapped(strings.NewReader(strings.Repeat("a", most)), most); !ok || len(got) != most {
-		t.Fatalf("exactly the most: %d bytes, %v", len(got), ok)
-	}
-}
-
 // hangup is a client that took the first part of an answer and went away: its later writes fail.
 type hangup struct {
 	*httptest.ResponseRecorder

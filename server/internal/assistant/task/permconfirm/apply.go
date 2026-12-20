@@ -2,6 +2,7 @@ package permconfirm
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -247,6 +248,21 @@ func ConfirmPlanTasks[T any](
 		}
 	}
 	return nil
+}
+
+// ResumedUnchanged reports whether every task a permission resume claims (each one not excluded) is still as the
+// owner's review read it. A started plan's other tasks keep saving their progress while the owner reviews, so a resume
+// admits over the plan's current save rather than the reviewed version, and claims nothing once a resumed task changed.
+func ResumedUnchanged[T any](current, reviewed []T, excluded map[int]bool, encode func([]T) json.RawMessage) bool {
+	if len(current) != len(reviewed) {
+		return false
+	}
+	for i := range current {
+		if !excluded[i] && (i >= len(reviewed) || !slices.Equal(encode(current[i:i+1]), encode(reviewed[i:i+1]))) {
+			return false
+		}
+	}
+	return true
 }
 
 // WriteOverlapConflict writes a localized plan overlap conflict JSON response.

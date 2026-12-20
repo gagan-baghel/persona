@@ -135,9 +135,9 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		return nil, err
 	}
 	var retryVersion *time.Time
+	var reviewed *TaskPlan // a resume's plan as the owner's permission review read it
 	if resume {
-		version := p.UpdatedAt
-		retryVersion = &version
+		retryVersion, reviewed = new(p.UpdatedAt), clonePlan(p)
 	}
 	admitted := false
 	if automatic != nil && automatic.replacement != nil {
@@ -386,6 +386,8 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			}
 			break
 		}
+	} else if resume { // claim the deferred tasks over the plan's current save: its started tasks keep moving
+		ok, err = s.saveAdmittedTasks(ctx, p, opts, reviewed)
 	} else {
 		p.State = planStarted
 		ok, err = s.movePlanVersion(ctx, p, from, retryVersion)
@@ -628,10 +630,8 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			s.logf("task %s: feed: %v", todo.ID, err)
 		}
 	}
-	if saved, err := s.saveAdmittedTasks(ctx, p, opts); err != nil || !saved { // keep the todo ids
-		if err == nil {
-			err = errPlanNotOpen
-		}
+	if saved, err := s.saveAdmittedTasks(ctx, p, opts, nil); err != nil || !saved { // keep the todo ids
+		err = cmp.Or(err, errPlanNotOpen)
 		s.logf("plan %s: %v", p.ID, err)
 		if len(opts.excluded) > 0 || slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.RequestGate != "" || task.HandoffID != "" }) {
 			for i := range p.Tasks {

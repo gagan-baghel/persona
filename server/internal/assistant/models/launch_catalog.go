@@ -647,10 +647,10 @@ func (c *Component) resolvedStartAgent(ctx context.Context, machine string, list
 		for i, l := range list {
 			discovered[i] = assistantwire.ConfiguredLauncher{Launcher: l}
 		}
-		if a := ConfiguredStartAgentLookup(discovered, overrides)(launcher); a.Agent != "" {
+		if a := ConfiguredStartAgentLookup(discovered, overrides)(launcher); a.Agent != "" && (a.Snapshot != "" || a.Source != "persona") {
 			return a
 		}
-	}
+	} // a provider Persona stores names its own kind below, which proves it
 	if managed, ok := c.ManagedNamed(ctx, launcher); ok {
 		k := managed.AgentType()
 		return StartAgent{Agent: k, Snapshot: k, Source: "persona"}

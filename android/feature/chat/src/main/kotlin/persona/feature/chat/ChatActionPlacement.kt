@@ -75,6 +75,16 @@ enum class MessageProcessBlock(
     }
 }
 
+/**
+ * Effective visibility of the background-activity fold leaf for [form], or null when the Hub does not advertise the
+ * leaf for Android (an older Hub). The chat fold prefers this governed value over the legacy
+ * `assistant.main_background_folded` boolean (#36137). This is a direct snapshot projection, not a shell action
+ * placement, so it needs no new governed host mount.
+ */
+fun UIPlacementSnapshot.backgroundActivityVisibility(form: UIPlacementFormFactor): UIPlacementVisibility? =
+    project(MessageProcessBlock.region, form)
+        .entries.firstOrNull { it.id == MessageProcessBlock.BackgroundActivity.id }?.visibility
+
 /** The accepted public layout is usable during a write. A read-only or unavailable Hub uses the native controls. */
 internal fun UIPlacementEditorState.chatActionsSnapshot(): UIPlacementSnapshot? =
     snapshot.takeIf { access == UIPlacementAccess.Ready || access == UIPlacementAccess.Saving }

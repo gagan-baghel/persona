@@ -1177,8 +1177,8 @@ class SpatialAppController(
         markDone: Boolean = false,
         expectedHubGen: Long? = null,
     ) = inboxCoordinator.createTaskFromItem(itemId, title, notes, markDone, expectedHubGen)
-    fun loadPersonalTodoSections(manager: String? = null, expectedHubGen: Long? = null) =
-        inboxCoordinator.loadPersonalTodoSections(manager, expectedHubGen)
+    fun loadPersonalTodoSections(manager: String? = null, force: Boolean = false, expectedHubGen: Long? = null) =
+        inboxCoordinator.loadPersonalTodoSections(manager = manager, force = force, expectedHubGen = expectedHubGen)
     fun createPersonalTodoFromInboxItem(
         itemId: String,
         title: String,
@@ -2600,6 +2600,10 @@ class SpatialAppController(
     fun loadSessionItems(sessionKey: SessionKey) = sessionStreamCoordinator.loadSessionItems(sessionKey)
     fun retrySessionItems(sessionKey: SessionKey, expectedHubGen: Long? = null) =
         sessionStreamCoordinator.retrySessionItems(sessionKey, expectedHubGen)
+    fun loadOlderSessionItems(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        sessionStreamCoordinator.loadOlderSessionItems(sessionKey, expectedHubGen)
+    fun expandFullItem(sessionKey: SessionKey, itemId: String, expectedHubGen: Long? = null) =
+        sessionStreamCoordinator.expandFullItem(sessionKey, itemId, expectedHubGen)
     internal fun buildSessionSubscribePayload(sessionKey: SessionKey): JsonObject =
         sessionStreamCoordinator.buildSessionSubscribePayload(sessionKey)
 

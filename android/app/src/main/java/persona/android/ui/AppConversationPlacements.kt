@@ -12,6 +12,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import persona.core.contracts.UIPlacementAccess
 import persona.core.contracts.UIPlacementEdit
 import persona.core.contracts.UIPlacementEditorState
+import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.designsystem.JModelPill
 import persona.core.designsystem.JRadio
 import persona.core.designsystem.JRow
@@ -32,7 +33,9 @@ import persona.feature.chat.ConversationShell
 import persona.feature.chat.LocalSavedPromptPlacements
 import persona.feature.chat.LocalSavedPrompts
 import persona.feature.chat.MessageFooterAction
+import persona.feature.chat.MessageProcessBlock
 import persona.feature.chat.SavedPromptPlacement
+import persona.feature.chat.backgroundActivityVisibility
 import persona.feature.settings.ConversationPlacements
 import persona.feature.settings.PlacementRow
 import persona.feature.settings.PlacementSection
@@ -73,6 +76,29 @@ internal object AppConversationPlacements : ConversationPlacements {
             MessageFooterAction.entries.map { PlacementRow(it.id, stringResource(it.label), layout.choice(it)) } +
                 SecondaryPlacementRegion.MessageFooter.actions.map { PlacementRow(it.id, stringResource(it.layoutLabel), layout.choice(it)) }
         }
+
+    @Composable
+    override fun processBlocks(state: UIPlacementEditorState, form: UIPlacementFormFactor): PlacementSection {
+        val shell = remember(state, form) { ConversationShell(state, form) }
+        val preview = shell.actionSnapshot
+        val region = MessageProcessBlock.region
+        val id = MessageProcessBlock.BackgroundActivity.id
+        val choice = preview?.backgroundActivityVisibility(form)
+            ?: MessageProcessBlock.BackgroundActivity.defaultVisibility
+        val choiceLabels = mapOf(
+            UIPlacementVisibility.Hidden to stringResource(R.string.settings_layout_background_collapsed),
+            UIPlacementVisibility.Pinned to stringResource(R.string.settings_layout_background_expanded),
+        )
+        val row = PlacementRow(
+            id = id,
+            title = stringResource(R.string.settings_layout_background_activity),
+            choice = choice,
+            target = preview?.visibilityTarget(region, form, id),
+            choices = listOf(UIPlacementVisibility.Hidden, UIPlacementVisibility.Pinned),
+            choiceLabels = choiceLabels,
+        )
+        return PlacementSection(listOf(row), preview?.restoreRegion(region, form))
+    }
 
     @Composable
     override fun composer(state: UIPlacementEditorState, form: UIPlacementFormFactor) =

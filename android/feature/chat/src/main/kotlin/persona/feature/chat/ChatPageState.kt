@@ -355,7 +355,17 @@ internal fun rememberChatPageTrays(key: SessionKey, chrome: ChatChromeBindings, 
         persona.core.domain.tasks.BackgroundFolding.supervisesConversation(
             key.sessionId, resolvedMain, chrome.leaderConversations,
         )
-    val foldsBackground = supervisingConversation && foldSetting.on
+    // #36137: the governed core/message.background-activity leaf is the single fold switch on current hubs
+    // (hidden folds, pinned expands). A hub that does not advertise the leaf falls back to the legacy
+    // assistant.main_background_folded value read above.
+    val placementStateFlow = persona.core.moduleapi.LocalUIPlacementState.current
+    val placementEditorState = key(placementStateFlow) { placementStateFlow?.collectAsStateWithLifecycle()?.value }
+    val placementForm = persona.core.moduleapi.secondaryPlacementForm()
+    val backgroundActivityVisibility = remember(placementEditorState, placementForm) {
+        placementEditorState?.snapshot?.backgroundActivityVisibility(placementForm)
+    }
+    val foldsBackground = supervisingConversation &&
+        persona.core.domain.tasks.BackgroundActivityFold.folds(backgroundActivityVisibility, foldSetting.on)
     LaunchedEffect(chrome.inboxTrays, chrome.inboxScope, assistantTrays.expanded) {
         if (renderStyle == ChatRenderStyle.Assistant && assistantTrays.expanded == AssistantTray.NeedsYou) {
             try { chrome.inboxScope?.let { chrome.inboxTrays?.refresh(it) } }

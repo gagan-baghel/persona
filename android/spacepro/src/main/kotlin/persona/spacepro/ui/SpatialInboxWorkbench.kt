@@ -358,7 +358,8 @@ internal fun SpatialInboxWorkbench(
                                 busy = busy,
                                 draftState = draftState,
                                 folders = folders,
-                                personalTodoSections = inboxState.personalTodoSections,
+                                personalTodoSections = inboxState.personalTodoSectionsFor(item.manager),
+                                personalTodoSectionsError = inboxState.personalTodoSectionsErrorFor(item.manager),
                                 actionEpoch = inboxState.actionEpoch,
                                 callbacks = deepCallbacks,
                             )

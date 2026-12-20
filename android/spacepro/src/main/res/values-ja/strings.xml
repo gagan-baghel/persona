@@ -1468,4 +1468,16 @@
     <string name="spacepro_inbox_mute_confirm_cta">ミュートを確定</string>
     <string name="spacepro_demo_inbox_suggestion_text">了解しました。PICO 上でダークモードのコントラストを確認し、CI 通過後に承認します。</string>
     <string name="spacepro_demo_inbox_suggestion_note">最近の PR レビュー傾向からあなたの口調で作成しました。</string>
+    <string name="spacepro_transcript_load_older">以前のメッセージを読み込む</string>
+    <string name="spacepro_transcript_loading_older">以前のメッセージを読み込み中…</string>
+    <string name="spacepro_transcript_show_full">全文を表示（%1$s）</string>
+    <string name="spacepro_transcript_expanding_full">全文を読み込み中…</string>
+    <string name="spacepro_transcript_retry_full">全文を再試行（%1$s）</string>
+    <string name="spacepro_transcript_jump_to_latest">最新へ移動</string>
+    <plurals name="spacepro_transcript_new_messages">
+        <item quantity="other">新着 %1$d 件</item>
+    </plurals>
+    <string name="spacepro_demo_older_user_prompt">今日のまとめ前に、今朝の PICO Space Pro 検証チェックリストを要約してもらえますか？</string>
+    <string name="spacepro_demo_older_report_preview">今朝の検証サマリー：\n1. Arm64 と 16 KB ELF ページ整合のプリフライトを通過しました。\n2. アシスタントと受信トレイのライト・ダーク対比を確認済み…（省略）</string>
+    <string name="spacepro_demo_older_report_full">今朝の検証サマリー：\n\n1. 最新デバッグ APK で Arm64 と 16 KB ELF ページ整合のプリフライトを通過しました。\n2. アシスタント、受信トレイ、ToDo、ナレッジ、拡張機能ワークベンチのライト・ダーク Cloud Crystal 対比を確認済みです。\n3. ユニットテストは全件合格、Kotlin 警告 0 件、Android Lint エラー 0 件です。\n4. 以前の履歴ページング、全文展開、最新へ移動ピルの PICO 検証準備が整っています。</string>
 </resources>

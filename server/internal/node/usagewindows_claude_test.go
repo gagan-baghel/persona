@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -297,7 +298,7 @@ func TestClaudeCLIUsageInitializeFailureDoesNotFallbackAndModelTurnDisablesPrint
 	}
 	// Past the idle backoff as well: a directory with no windows waits for it however active it is (#25907), and the
 	// control step running again is what shows the print fallback stays off.
-	now = now.Add(claudeUsageIdleBackoff + time.Minute)
+	now = now.Add(usagequota.ClaudeIdleBackoff + time.Minute)
 	n.refreshUsageWindows(t.Context())
 	if got := readProbeCount(t, fallbackDir); got != 3 {
 		t.Fatalf("expected no second print fallback after modelTurn, got %d total spawns", got)
@@ -818,34 +819,12 @@ func TestReadClaudeLocalPlanAndApply(t *testing.T) {
 		t.Fatalf("custom config plan = %+v, want team", got)
 	}
 
-	// applyClaudeLocalPlan fills empty plans, refines matching families, prefers explicit planDisplayName,
-	// and preserves an unrelated CLI plan when local only has an inferred tier.
-	empty := proto.UsageAccount{Provider: "claude", Name: "Claude"}
-	applyClaudeLocalPlan(&empty, claudeLocalPlan{plan: "max 20x"})
-	if empty.Plan != "max 20x" || empty.Name != "Claude Max 20x" {
-		t.Errorf("empty account = %+v", empty)
-	}
-	maxAcct := proto.UsageAccount{Provider: "claude", Name: "Claude Max", Plan: "max"}
-	applyClaudeLocalPlan(&maxAcct, claudeLocalPlan{plan: "ultra", fromDisplayName: true})
-	if maxAcct.Plan != "ultra" || maxAcct.Name != "Claude Ultra" {
-		t.Errorf("displayName override = %+v", maxAcct)
-	}
-	maxFamily := proto.UsageAccount{Provider: "claude", Name: "Claude Max", Plan: "max"}
-	applyClaudeLocalPlan(&maxFamily, claudeLocalPlan{plan: "max 20x"})
-	if maxFamily.Plan != "max 20x" || maxFamily.Name != "Claude Max 20x" {
-		t.Errorf("family refinement = %+v", maxFamily)
-	}
-	proAcct := proto.UsageAccount{Provider: "claude", Name: "Claude Pro", Plan: "pro"}
-	applyClaudeLocalPlan(&proAcct, claudeLocalPlan{plan: "max"})
-	if proAcct.Plan != "pro" || proAcct.Name != "Claude Pro" {
-		t.Errorf("unrelated non-display local tier overwrote CLI plan: %+v", proAcct)
-	}
-	// A generic same-family planDisplayName ("max") must never downgrade a more specific tier ("max 20x").
-	max20x := proto.UsageAccount{Provider: "claude", Name: "Claude Max 20x", Plan: "max 20x"}
-	applyClaudeLocalPlan(&max20x, claudeLocalPlan{plan: "max", fromDisplayName: true})
-	if max20x.Plan != "max 20x" || max20x.Name != "Claude Max 20x" {
-		t.Errorf("generic same-family planDisplayName downgraded tier: %+v", max20x)
-	}
+	// The pure applyClaudeLocalPlan plan/name matrix (empty fill, displayName
+	// override, same-family refinement, unrelated-tier preservation and the
+	// generic same-family downgrade guard) moved to
+	// agentexec/usagequota/claude_plan_apply_rules_test.go as
+	// TestApplyClaudeLocalPlanMatrix (W10-1b4, #33387); the filesystem and
+	// stat-cache behavior below stays with this Node-hosted test.
 
 	// Oversized file beyond claudeLocalPlanMaxBytes degrades cleanly to empty.
 	prevMax := claudeLocalPlanMaxBytes

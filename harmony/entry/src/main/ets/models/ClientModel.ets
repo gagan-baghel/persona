@@ -89,7 +89,16 @@ import {
 import type { CollaborationRoleCatalog, CollaborationRoleInput, CollaborationRoleTransport } from '../core/CollaborationRoles';
 import { parseBranchGroup } from '../core/RewindEdit';
 import type { HubAccess } from '../core/HubAccess';
-import { extractAssistantReplyFiles, liftedMessageWords, markdownVisibleText, parseMarkdown } from '../core/Markdown';
+import { ConversationMarkdownCache, extractAssistantReplyFiles, liftedMessageWords, markdownVisibleText, parseMarkdown } from '../core/Markdown';
+import {
+  BoundedLruMap,
+  COMPUTER_STATUS_CACHE_LIMIT,
+  EXPANDED_ATTACHMENTS_CACHE_LIMIT,
+  MESSAGE_METADATA_CACHE_LIMIT,
+  planMemoryTrim,
+  resolveListCachedCount
+} from '../core/RuntimeMemoryBudget';
+import type { ListCacheRole, MemoryPressureTier } from '../core/RuntimeMemoryBudget';
 import type { ConversationRecapItem } from './Wire';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { AssistantViewModel } from './AssistantView';
@@ -188,7 +197,7 @@ import {
 import type { TraySyncDecision, TraySyncSnapshot } from './AssistantTrays';
 import type { ConversationTray } from './ConversationTrayWire';
 import { HubRepository, segment } from './HubRepository';
-import { composerModelVariantPatch, conversationHeaderPatch, conversationPlacementPatch, conversationPlacementReset } from '../core/ConversationPlacements';
+import { backgroundActivityFolded, backgroundActivityFoldPatch, backgroundActivityPlacementVisibility, composerModelVariantPatch, conversationHeaderPatch, conversationPlacementPatch, conversationPlacementReset } from '../core/ConversationPlacements';
 import type { ComposerModelChoice, ConversationHeaderAction, ConversationPlacementSection } from '../core/ConversationPlacements';
 import { savedPromptPlacementPatch, savedPromptPlacementReset } from '../core/SavedPromptPlacements';
 import { savedPromptsConcernsManager } from '../core/SavedPrompts';
@@ -459,6 +468,10 @@ export class ClientModel {
   static registerMemoryTrimHook(hook: (level: number) => void): void {
     ClientModel.memoryTrimHooks.add(hook);
   }
+  private static activePaneCountProvider: (() => number) | undefined = undefined;
+  static registerActivePaneCountProvider(provider: (() => number) | undefined): void {
+    ClientModel.activePaneCountProvider = provider;
+  }
   private static modelSyncHooks: Set<(model: ClientModel, context: common.Context) => void> = new Set();
   static registerModelSyncHook(hook: (model: ClientModel, context: common.Context) => void): void {
     ClientModel.modelSyncHooks.add(hook);
@@ -522,6 +535,7 @@ export class ClientModel {
   @Trace publicPlacementEditorStatus: UIPlacementEditorStatus = 'offline';
   private readonly placementReads = new UIPlacementReads((value: UIPlacementRead | undefined) => {
     this.publicPlacementRead = value;
+    this.syncTranscriptBackgroundFold();
   }, (status: UIPlacementEditorStatus) => {
     this.publicPlacementEditorStatus = status;
   });
@@ -989,8 +1003,11 @@ export class ClientModel {
   private pendingStreamTurnReset: boolean = false;
   @Trace localOutboxRevision: number = 0;
   private settlingWithdrawnQueued: Set<string> = new Set<string>();
-  private messageSideRequests: Map<string, SideRequestExtraction> = new Map<string, SideRequestExtraction>();
-  private messageCardReplies: Map<string, CardReplyParsed> = new Map<string, CardReplyParsed>();
+  @Trace memoryPressureTier: MemoryPressureTier = 'normal';
+  @Trace memoryTrimGeneration: number = 0;
+  private lastMemoryTrimLevel: number = -1;
+  private messageSideRequests: BoundedLruMap<string, SideRequestExtraction> = new BoundedLruMap<string, SideRequestExtraction>(MESSAGE_METADATA_CACHE_LIMIT);
+  private messageCardReplies: BoundedLruMap<string, CardReplyParsed> = new BoundedLruMap<string, CardReplyParsed>(MESSAGE_METADATA_CACHE_LIMIT);
   private cachedHeldReceiptKind(targetKey: string): 'conversation' | 'session' {
     try {
       const parts = JSON.parse(targetKey) as Object;
@@ -1063,6 +1080,12 @@ export class ClientModel {
   @Trace operationState: string = '';
   @Trace mainId: string = '';
   @Trace mainMachineId: string = '';
+  /** Legacy assistant profile fold switch; the server omits it for the default folded behavior. */
+  @Trace mainBackgroundFolded: boolean = true;
+  /** Device form factor used to resolve form-scoped placement layers; updated by the conversation shell. */
+  private backgroundFoldFormFactor: UIPlacementFormFactor = 'compact';
+  /** Last effective fold value already pushed to the transcript; the first sync only seeds it. */
+  private backgroundFoldApplied: boolean | undefined = undefined;
   private launchDisplayModels: Map<string, string> = new Map();
   @Trace launchDisplayRevision: number = 0;
   @Trace sidebarConfig: string = '';
@@ -1535,7 +1558,7 @@ export class ClientModel {
   private publishedCollaborationRoles: boolean = false;
   private revisionItemsVersion: number = 0;
   get transcriptVersion(): number { return this.revisionItemsVersion; }
-  private expandedAttachments: Map<string, ExpandedAttachmentList> = new Map();
+  private expandedAttachments: BoundedLruMap<string, ExpandedAttachmentList> = new BoundedLruMap<string, ExpandedAttachmentList>(EXPANDED_ATTACHMENTS_CACHE_LIMIT);
   private planReplay: ConversationPlanReplay | undefined;
   private planFromStart: boolean = true;
   executionPlan(report?: JsonObject): ConversationPlan | undefined {
@@ -1602,7 +1625,8 @@ export class ClientModel {
       publish(this.demoRepository.historyItems(row) as Object as TranscriptItem[], false, true);
       return undefined;
     }
-    return new TranscriptModel(row, this.repo(), this.local, this.target(row), publish, failure, undefined, undefined, false);
+    return new TranscriptModel(row, this.repo(), this.local, this.target(row), publish, failure, undefined, undefined, false,
+      { backgroundFold: this.backgroundFoldEnabled() });
   }
 
   feedInBackground(kind: string, at: number): boolean {
@@ -2134,15 +2158,59 @@ export class ClientModel {
   }
   /** Trims truly disposable in-memory caches in response to `UIAbility.onMemoryLevel` without touching authoritative send/echo state. */
   trimMemory(level: number): void {
+    let activePaneCount = 1;
+    if (ClientModel.activePaneCountProvider) {
+      try { activePaneCount = ClientModel.activePaneCountProvider(); } catch (_) { activePaneCount = 1; }
+    }
+    const plan = planMemoryTrim(level, activePaneCount, this.chatVisible);
+    this.memoryPressureTier = plan.tier;
+    this.lastMemoryTrimLevel = level;
+    this.memoryTrimGeneration++;
     if (!this.detached) {
       for (const hook of ClientModel.memoryTrimHooks) {
         try { hook(level); } catch (_) {}
       }
     }
-    if (level >= 1 && !this.chatVisible && this.context && (this.profile.hubId || this.profile.id)) {
+    if (plan.clearComputerStatusCache) {
+      this.computerStatusCache.clear();
+    } else if (plan.pruneStaleComputerStatus) {
+      const curGen = this.generation;
+      const curScope = this.scope();
+      const now = Date.now();
+      this.computerStatusCache.pruneWhere((entry: CachedComputerStatus): boolean =>
+        entry.generation !== curGen || entry.scope !== curScope || now - entry.fetchedAt > 30000
+      );
+    }
+    if (plan.pruneInactiveMessageMetadata && (this.messageSideRequests.size > 0 || this.messageCardReplies.size > 0)) {
+      const activeIds = new Set<string>();
+      for (let i = 0; i < this.messages.length; i++) {
+        const msg = this.messages[i];
+        if (msg.id && (this.messageSideRequests.has(msg.id) || this.messageCardReplies.has(msg.id))) {
+          activeIds.add(msg.id);
+        }
+        if (msg.itemId && (this.messageSideRequests.has(msg.itemId) || this.messageCardReplies.has(msg.itemId))) {
+          activeIds.add(msg.itemId);
+        }
+      }
+      this.messageSideRequests.pruneNotIn(activeIds);
+      this.messageCardReplies.pruneNotIn(activeIds);
+    }
+    this.expandedAttachments.trimToCapacity(plan.expandedAttachmentsMaxEntries);
+    if (plan.clearImagePreviews && this.context && (this.profile.hubId || this.profile.id)) {
       try { clearImagePreviews(this.context, this.profile.hubId || this.profile.id); } catch (_) {}
     }
     for (const view of this.views.values()) view.trimMemory(level);
+  }
+  listCachedCount(role: ListCacheRole, activePaneCount: number = 1): number {
+    return resolveListCachedCount(role, activePaneCount, this.memoryPressureTier);
+  }
+  trimDocumentCache(
+    cache: ConversationMarkdownCache,
+    activePaneCount: number = 1,
+    chatVisible: boolean = this.chatVisible
+  ): number {
+    const plan = planMemoryTrim(this.lastMemoryTrimLevel, activePaneCount, chatVisible);
+    return cache.trimToBudget(plan.markdownDocMaxEntries, plan.markdownDocMaxChars);
   }
   private applyHubCompatRejection(compat: HubCompatState, detail: string = ''): void {
     if (compat === 'ok') return;
@@ -4026,6 +4094,110 @@ export class ClientModel {
     return this.local.put(this.agentsDisplayKey(profileId), k.length ? JSON.stringify(Wire.payload(k, v)) : '{}').catch(() => {});
   }
   dismissAgentIntroducedUnreadHint(): void { this.agentIntroducedUnreadHintDismissed = true; this.local.put('agents-introduced-unread-hint-dismissed', '1').catch(() => {}); }
+  /**
+   * Effective background-round fold default (#36137): the governed `core/message.background-activity` placement
+   * leaf wins (hidden folds, pinned expands); a Hub snapshot without the leaf falls back to
+   * `assistant.main_background_folded`, and both absent default to folded.
+   */
+  backgroundFoldEnabled(): boolean {
+    return backgroundActivityFolded(this.publicPlacementRead, this.backgroundFoldFormFactor, this.mainBackgroundFolded);
+  }
+
+  /** Update the device form factor used for placement-layer resolution and re-sync the live transcript request. */
+  setPlacementFormFactor(formFactor: UIPlacementFormFactor): void {
+    if (this.backgroundFoldFormFactor === formFactor) return;
+    this.backgroundFoldFormFactor = formFactor;
+    this.syncTranscriptBackgroundFold();
+  }
+
+  private syncTranscriptBackgroundFold(): void {
+    const enabled = this.backgroundFoldEnabled();
+    this.transcript?.setBackgroundFoldEnabled?.(enabled);
+    // The first sync seeds the value the transcript was constructed with; only a real policy change
+    // re-reads the open chat with the new fold_background hint (mirrors Android
+    // HubChatRepository.setBackgroundFoldRequest: same value is a no-op, a change dispatches FetchLatest).
+    if (this.backgroundFoldApplied === undefined) {
+      this.backgroundFoldApplied = enabled;
+      return;
+    }
+    if (this.backgroundFoldApplied === enabled) return;
+    this.backgroundFoldApplied = enabled;
+    this.reloadOpenChatForBackgroundFold();
+  }
+
+  /**
+   * Re-fetch the currently open chat after a fold-policy change so the snapshot is rebuilt from the
+   * hub's answer: enabling gains server background placeholders, disabling drops them and restores the
+   * per-round view. This mirrors Android's existing-session check; a closed chat has no transcript and
+   * picks the value up on its next open via the new TranscriptModel.
+   */
+  private reloadOpenChatForBackgroundFold(): void {
+    if (!this.isChat() || !this.transcript) return;
+    if (this.transcriptKey !== this.target(this.selected)) return;
+    void this.loadChat(this.selected).catch((error: Error) => this.failure(error));
+  }
+
+  /**
+   * A remote `main_background_folded` edit (another device or a settings tool) can leave the cached
+   * governed leaf stale. When the incoming canonical value disagrees with the leaf projected for the
+   * current form factor, re-fetch the authoritative placements projection so the leaf cannot mask the
+   * new setting. An older Hub without the leaf is already governed by the canonical value and needs no
+   * refresh; the caller only invokes this for a value that actually changed, so a local optimistic echo
+   * of the same value does not trigger a redundant GET.
+   */
+  private refreshPlacementsForDivergentBackgroundFold(nextFolded: boolean): void {
+    const visibility = backgroundActivityPlacementVisibility(this.publicPlacementRead, this.backgroundFoldFormFactor);
+    if (visibility === undefined) return;
+    const leafFolded = visibility === 'hidden';
+    if (leafFolded === nextFolded) return;
+    void this.retryPublicPlacements();
+  }
+
+  /**
+   * User-facing Fold/Expand write (#36137). A Hub that manages the governed leaf takes the placement PATCH; the
+   * server bridge persists the canonical `main_background_folded`. An older Hub without the leaf receives the legacy
+   * assistant setting PUT directly. The transcript query switches immediately on the optimistic value. The settings
+   * sheet passes its own form factor because the chat shell is at its extraction line budget and does not push it.
+   */
+  async setBackgroundFolded(folded: boolean, formFactor?: UIPlacementFormFactor): Promise<boolean> {
+    if (this.demo) {
+      this.mainBackgroundFolded = folded;
+      if (formFactor) this.backgroundFoldFormFactor = formFactor;
+      this.syncTranscriptBackgroundFold();
+      return true;
+    }
+    if (!this.connected || !this.repository || this.viewerRole !== 'full') return false;
+    if (formFactor) this.backgroundFoldFormFactor = formFactor;
+    const generation = this.generation, scope = this.scope(), repo = this.repository;
+    const previous = this.mainBackgroundFolded;
+    const read = this.publicPlacementRead;
+    const patch = read ? backgroundActivityFoldPatch(read, this.backgroundFoldFormFactor, folded) : undefined;
+    this.mainBackgroundFolded = folded;
+    this.syncTranscriptBackgroundFold();
+    try {
+      if (patch) {
+        await this.placementReads.patch(patch);
+      } else {
+        const manager = this.profile.manager;
+        const path = '/api/v1/assistant' + (manager ? '?manager=' + segment(manager) : '');
+        const result = await repo.call(path, 'PUT', Wire.payload(['main_background_folded'], [folded]),
+          '', undefined, false, undefined, false, undefined, managerHeaderMap(manager));
+        if (!this.owns(generation, scope) || this.repository !== repo) return false;
+        this.acceptAssistantSettings(result, true);
+      }
+      this.assistantSettingsRevision++;
+      if (this.demo) this.refreshDemo();
+      return true;
+    } catch (error) {
+      if (this.owns(generation, scope) && this.repository === repo) {
+        this.mainBackgroundFolded = previous;
+        this.syncTranscriptBackgroundFold();
+        this.failure(error as Error);
+      }
+      return false;
+    }
+  }
+
   async editConversationHeader(formFactor: UIPlacementFormFactor, id: ConversationHeaderAction, edit: UIPlacementChoice): Promise<void> {
     const read = this.publicPlacementRead;
     if (!read || !this.connected || this.viewerRole !== 'full') return;
@@ -5586,6 +5758,17 @@ export class ClientModel {
 
   acceptAssistantSettings(assistant: Record<string, Object>, confirmedEdit: boolean = false, fullSnapshot: boolean = false): void {
     this.acceptConversationOrder(assistant, fullSnapshot);
+    if (fullSnapshot || Wire.has(assistant, 'main_background_folded')) {
+      const nextBackgroundFolded = Wire.bool(assistant, 'main_background_folded', true);
+      const previousBackgroundFolded = this.mainBackgroundFolded;
+      this.mainBackgroundFolded = nextBackgroundFolded;
+      this.syncTranscriptBackgroundFold();
+      // A real incoming change (the optimistic write already set the same value, so its echo is not a
+      // change) that disagrees with the cached governed leaf means the leaf is stale; re-fetch it.
+      if (nextBackgroundFolded !== previousBackgroundFolded) {
+        this.refreshPlacementsForDivergentBackgroundFold(nextBackgroundFolded);
+      }
+    }
     const tlSupported = typeof assistant['timeline_highlights'] === 'boolean';
     const nextTimelineHighlights = tlSupported ? assistant['timeline_highlights'] === true : false;
     const nextPrefs = resolveClientTodosV2Prefs(assistant, this.todosV2Prefs);
@@ -7238,6 +7421,9 @@ export class ClientModel {
     }).catch((error: Error) => { if (current() && sequence === this.decisionRefreshSequence) this.failure(error); });
     if (!this.transcript || this.transcriptKey !== target) {
       this.closeTranscript(); this.transcriptKey = target;
+      const initialBackgroundFold = this.backgroundFoldEnabled();
+      // The new transcript is built with this hint, so it is the baseline for change detection.
+      this.backgroundFoldApplied = initialBackgroundFold;
       chatTrace.noteStoreMade(target, 0, 0);
       this.transcript = new TranscriptModel(row, this.repo(), this.local, target, (items: readonly TranscriptItem[], hasMore: boolean, historyReady: boolean) => {
         if (!this.owns(generation, scope) || this.target() !== target) return;
@@ -7266,6 +7452,7 @@ export class ClientModel {
         this.renderedMessages = this.projectMessages(this.revisionItems, this.turnWorking());
         this.publishMessages();
       }, true, {
+        backgroundFold: initialBackgroundFold,
         onLoadState: (state: TranscriptLoadState): void => {
           if (this.owns(generation, scope) && this.target() === target) this.applyTranscriptLoadState(state);
         }
@@ -10225,7 +10412,7 @@ export class ClientModel {
     repository?.close();
     for (const view of this.views.values()) view.suspendBackgroundTransport();
   }
-  activateForeground(): void { this.foreground = true; this.scheduleCenterRecheck(); if (!this.detached) { nativeLiveView.setForeground(true); replyTranslationStore.resumeAll(); } this.feedbackChanged(); for (const view of this.views.values()) view.activateForeground(); }
+  activateForeground(): void { this.foreground = true; this.memoryPressureTier = 'normal'; this.lastMemoryTrimLevel = -1; this.scheduleCenterRecheck(); if (!this.detached) { nativeLiveView.setForeground(true); replyTranslationStore.resumeAll(); } this.feedbackChanged(); for (const view of this.views.values()) view.activateForeground(); }
   async foregrounded(): Promise<void> { if (this.retired) return; this.activateForeground(); await this.retryCleanup(); if (this.retired || !this.foreground) return; if (this.profile.id && !this.demo && !this.connected && this.hubCompat !== 'appTooOld') await this.selectProfile(this.profile, true); await this.flushNotification(); }
   async shutdown(): Promise<void> { await this.background(); this.retireViews(); if (!this.detached) { await this.local.close(); await this.archiveStore.close(); await this.localAiBridge.release(); } }
 
@@ -10316,16 +10503,20 @@ export class ClientModel {
     return true;
   }
 
-  private computerStatusCache: Map<string, CachedComputerStatus> = new Map();
+  private computerStatusCache: BoundedLruMap<string, CachedComputerStatus> = new BoundedLruMap<string, CachedComputerStatus>(COMPUTER_STATUS_CACHE_LIMIT);
   private computerStatusPending: Map<string, Promise<Record<string, Object> | undefined>> = new Map();
 
   cachedComputerStatus(row: ResourceRow, maxAgeMs: number = 30000): Record<string, Object> | undefined {
     if (!row || !row.id) return undefined;
     const key = (row.isLinuxDesktop() ? 'desktop:' : 'computer:') + row.id;
-    const entry = this.computerStatusCache.get(key);
+    const entry = this.computerStatusCache.peek(key);
     if (!entry) return undefined;
-    if (entry.generation !== this.generation || entry.scope !== this.scope()) return undefined;
+    if (entry.generation !== this.generation || entry.scope !== this.scope()) {
+      this.computerStatusCache.delete(key);
+      return undefined;
+    }
     if (Date.now() - entry.fetchedAt > maxAgeMs) return undefined;
+    this.computerStatusCache.get(key);
     return entry.data;
   }
 

@@ -11633,6 +11633,14 @@
       "value": "隐藏"
     },
     {
+      "name": "conversation_layout_background_fold",
+      "value": "折叠"
+    },
+    {
+      "name": "conversation_layout_background_activity_hint",
+      "value": "将后台消息折叠为一行，或展开显示每一轮。"
+    },
+    {
       "name": "conversation_layout_prompt_shortcuts",
       "value": "已保存提示词快捷入口"
     },

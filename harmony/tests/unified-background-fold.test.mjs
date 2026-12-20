@@ -25,6 +25,16 @@ import {
   summarizeUnifiedBackground,
   unifiedCategoryLabelKey,
   summarizeServerBackgroundFold,
+  taskPlanReceiptId,
+  taskReviewEscalatedToOwner,
+  isInternalAskEscalateResult,
+  resolveToolCall,
+  carriesOwnerQuote,
+  backgroundNewsNotice,
+  hasOwnerRequestContext,
+  isAutomatedDeliveryClientId,
+  isTerminalAssistantText,
+  isRealUserBoundary,
 } from '../entry/src/main/ets/core/UnifiedBackgroundFold.ts';
 import {
   nextAutoEarlierFill,
@@ -554,3 +564,323 @@ test('selectStandaloneServerFolds excludes folds already rendered inside a manag
   assert.deepEqual(standalone.map(f => f.id), ['i5']);
 });
 
+
+// ------------------------------------------------------- Plan A boundary alignment (#36137)
+
+test('Plan A: an accepted task_review folds without a background receipt marker', () => {
+  // Ordinary acceptance closeout: the server Plan A rule accepts `accepted` unless user_check is true,
+  // and does not require the receipt to carry background:true.
+  const review = call(2, 'task_review', 'r1', { tool_input: { verdict: 'accepted', summary: 'done' } });
+  const receipt = result(3, 'r1', { verdict: 'accepted', ok: true });
+  assert.equal(roundSignal([review, receipt], buildResultMap([review, receipt])), 'settled');
+  const group = buildUnifiedBackgroundGroup(
+    [userText(1, { source: { kind: 'patrol' } }), review, receipt],
+  );
+  assert.equal(group.collapsed, true);
+  assert.deepEqual(group.categories, [{ kind: 'settled_approval', count: 1 }]);
+});
+
+test('Plan A: accepted task_review with user_check stays fail-visible', () => {
+  const review = call(2, 'task_review', 'r1', { tool_input: { verdict: 'accepted', user_check: true } });
+  const receipt = result(3, 'r1', { verdict: 'accepted' });
+  assert.equal(roundSignal([review, receipt], buildResultMap([review, receipt])), 'owner');
+  const group = buildUnifiedBackgroundGroup([userText(1, { source: { kind: 'patrol' } }), review, receipt]);
+  assert.equal(group.collapsed, false);
+  assert.equal(group.reason, 'owner');
+});
+
+test('Plan A: needs_user task_review stays visible even with a background marker', () => {
+  const review = call(2, 'task_review', 'r1', { tool_input: { verdict: 'needs_user' } });
+  const receipt = result(3, 'r1', { background: true, verdict: 'needs_user' });
+  assert.equal(roundSignal([review, receipt], buildResultMap([review, receipt])), 'owner');
+});
+
+test('Plan A: parked/rework review folds unless the receipt escalated to the owner', () => {
+  for (const verdict of ['parked', 'rework']) {
+    const review = call(2, 'task_review', 'r-' + verdict, { tool_input: { verdict } });
+    const settledReceipt = result(3, 'r-' + verdict, { verdict, note: 'queued for the next candidate' });
+    assert.equal(
+      roundSignal([review, settledReceipt], buildResultMap([review, settledReceipt])),
+      'settled',
+      verdict + ' without escalation folds',
+    );
+
+    const escalatedText = 'The owner was asked whether to postpone it. Waiting.';
+    const escalatedReceipt = result(4, 'r-' + verdict, escalatedText);
+    assert.equal(taskReviewEscalatedToOwner(escalatedText), true);
+    assert.equal(
+      roundSignal([review, escalatedReceipt], buildResultMap([review, escalatedReceipt])),
+      'owner',
+      verdict + ' escalation stays visible',
+    );
+
+    const ownerJson = result(5, 'r-' + verdict, { verdict, owner_action: true });
+    assert.equal(taskReviewEscalatedToOwner(JSON.stringify({ verdict, owner_action: true })), true);
+    assert.equal(
+      roundSignal([review, ownerJson], buildResultMap([review, ownerJson])),
+      'owner',
+      verdict + ' owner_action JSON stays visible',
+    );
+  }
+});
+
+test('Plan A: clipped or unparseable task_review arguments fail closed', () => {
+  const clipped = call(2, 'task_review', 'r-clip', {
+    tool_input: { verdict: 'accepted' },
+    full_size: '{"verdict":"accepted","diff":"..."}',
+  });
+  const receipt = result(3, 'r-clip', { verdict: 'accepted' });
+  assert.equal(roundSignal([clipped, receipt], buildResultMap([clipped, receipt])), 'owner');
+
+  const storedIncomplete = call(2, 'task_review', 'r-stored', {
+    tool_input: { verdict: 'accepted' },
+    stored: { complete: false },
+  });
+  const receipt2 = result(3, 'r-stored', { verdict: 'accepted' });
+  assert.equal(roundSignal([storedIncomplete, receipt2], buildResultMap([storedIncomplete, receipt2])), 'owner');
+
+  const missingInput = call(2, 'task_review', 'r-noinput');
+  const receipt3 = result(3, 'r-noinput', { verdict: 'accepted' });
+  assert.equal(roundSignal([missingInput, receipt3], buildResultMap([missingInput, receipt3])), 'owner');
+});
+
+test('Plan A: ask_escalate recognizes only the strict internal background receipt', () => {
+  assert.equal(isInternalAskEscalateResult('{"background":true}'), true);
+  assert.equal(isInternalAskEscalateResult('{"background":true,"message":"queued"}'), true);
+  assert.equal(isInternalAskEscalateResult('Created At: 2026-12-19T12:00:00Z\nCompleted At: 2026-12-19T12:00:01Z\n{"background":true}'), true);
+  assert.equal(isInternalAskEscalateResult('{"background":false}'), false);
+  assert.equal(isInternalAskEscalateResult('{"background":true,"extra":1}'), false);
+  assert.equal(isInternalAskEscalateResult('{"background":"true"}'), false);
+  assert.equal(isInternalAskEscalateResult('The card went one level up its custody chain, to reviewer-2.'), true);
+  assert.equal(
+    isInternalAskEscalateResult('3 card(s) of task t-1 went one level up, to reviewer-2, with your reason; the owner is not asked. Tell the main conversation how it ends with conversation_send when that matters.'),
+    true,
+  );
+  assert.equal(isInternalAskEscalateResult('The card went one level up its custody chain, to reviewer-2 because of a bug.'), false);
+
+  const internal = call(2, 'ask_escalate', 'e1');
+  const internalReceipt = result(3, 'e1', '{"background":true}');
+  assert.equal(roundSignal([internal, internalReceipt], buildResultMap([internal, internalReceipt])), 'settled');
+
+  const ownerFacing = result(3, 'e2', 'The owner was asked whether to postpone it');
+  const ownerCall = call(2, 'ask_escalate', 'e2');
+  assert.equal(roundSignal([ownerCall, ownerFacing], buildResultMap([ownerCall, ownerFacing])), 'owner');
+});
+
+test('Plan A: plain-text "Plan <id> needs the user\'s Start" receipt arms the active plan boundary', () => {
+  const text = "Plan plan-42 needs the user's Start before the tools run.";
+  assert.equal(taskPlanReceiptId(text), 'plan-42');
+  assert.equal(taskPlanReceiptId('Created At: 2026-12-19T12:00:00Z\nCompleted At: 2026-12-19T12:00:01Z\nOutput:\n' + text), 'plan-42');
+  assert.equal(taskPlanReceiptId(JSON.stringify({ plan_id: 'json-plan' })), 'json-plan');
+  assert.equal(taskPlanReceiptId(JSON.stringify({ id: 'id-plan' })), 'id-plan');
+  assert.equal(taskPlanReceiptId('some unrelated output'), undefined);
+
+  const plan = call(2, 'task_plan', 'p1', { tool_input: { tasks: [] } });
+  const startReceipt = result(3, 'p1', text);
+  const active = buildUnifiedBackgroundGroup(
+    [userText(1, { source: { kind: 'conversation' } }), plan, startReceipt],
+    { active: { activePlanIds: new Set(['plan-42']) } },
+  );
+  assert.equal(active.collapsed, false);
+  assert.equal(active.reason, 'owner');
+  const settled = buildUnifiedBackgroundGroup(
+    [userText(1, { source: { kind: 'conversation' } }), plan, startReceipt],
+  );
+  assert.equal(settled.collapsed, true);
+});
+
+test('Plan A: every unpaired tool call is a hard boundary even for an ordinary tool', () => {
+  const orphan = call(5, 'mcp__persona__todo_get', 'orphan-1');
+  assert.equal(roundSignal([orphan], new Map()), 'owner');
+  const paired = result(6, 'orphan-1', '{}');
+  assert.equal(roundSignal([orphan, paired], buildResultMap([orphan, paired])), false);
+});
+
+test('Plan A: dispatch envelopes unwrap for owner quote and real tool name checks', () => {
+  const envelope = item(2, 'tool_use', 'assistant', {
+    tool_name: 'persona_call',
+    tool_use_id: 'env1',
+    tool_input: JSON.stringify({ name: 'task_review', arguments: { verdict: 'accepted', owner_quote: 'please do this' } }),
+  });
+  const resolved = resolveToolCall(envelope);
+  assert.equal(resolved.name, 'task_review');
+  assert.equal(carriesOwnerQuote(resolved.input), true);
+  assert.equal(roundSignal([envelope], new Map()), 'owner');
+
+  const innerAccepted = item(7, 'tool_use', 'assistant', {
+    tool_name: 'persona_tool_call',
+    tool_use_id: 'env2',
+    tool_input: { name: 'task_review', arguments: { verdict: 'accepted' } },
+  });
+  const innerReceipt = result(8, 'env2', { verdict: 'accepted' });
+  const resolved2 = resolveToolCall(innerAccepted);
+  assert.equal(resolved2.name, 'task_review');
+  assert.equal(roundSignal([innerAccepted, innerReceipt], buildResultMap([innerAccepted, innerReceipt])), 'settled');
+});
+
+test('Plan A: notify_user P1 without owner words is background news; quoted or other levels stay owner', () => {
+  assert.equal(backgroundNewsNotice({ push_level: 'P1', owner_quote: '' }), true);
+  assert.equal(backgroundNewsNotice({ push_level: 'P1' }), true);
+  assert.equal(backgroundNewsNotice({ push_level: 'P1', owner_quote: 'ping me' }), false);
+  assert.equal(backgroundNewsNotice({ push_level: 'P2' }), false);
+
+  const news = call(2, 'notify_user', 'n1', { tool_input: { push_level: 'P1', title: 'done' } });
+  const newsReceipt = result(3, 'n1', { delivered: true });
+  assert.equal(roundSignal([news, newsReceipt], buildResultMap([news, newsReceipt])), false);
+
+  const quoted = call(4, 'notify_user', 'n2', { tool_input: { push_level: 'P1', owner_quote: 'tell me when ready' } });
+  const quotedReceipt = result(5, 'n2', { delivered: true });
+  assert.equal(roundSignal([quoted, quotedReceipt], buildResultMap([quoted, quotedReceipt])), 'owner');
+});
+
+test('Plan A: terminal non-narration assistant text errors stay visible; narration does not', () => {
+  const apiError = item(2, 'text', 'assistant', { text: 'request failed: 502', is_error: true });
+  assert.equal(isTerminalAssistantText(apiError), true);
+  assert.equal(roundSignal([apiError], new Map()), 'owner');
+
+  const narrationError = item(2, 'text', 'assistant', { text: 'request failed: 502', is_error: true, narration: true });
+  assert.equal(isTerminalAssistantText(narrationError), false);
+
+  const codeError = item(2, 'text', 'assistant', { text: JSON.stringify({ code: 'app_too_old', error: 'Upgrade' }) });
+  assert.equal(isTerminalAssistantText(codeError), true);
+
+  const retry = item(2, 'text', 'assistant', { text: 'Request failed（正在重试）' });
+  assert.equal(isTerminalAssistantText(retry), false);
+});
+
+test('Plan A review fix: terminal detection is anchored and never scans prose or example JSON blocks', () => {
+  // Ordinary background conclusions that merely contain the old broad-regex words must fold.
+  const proseCases = [
+    'The retry logic handles an unauthorized response and retries once.',
+    'When the API error rate rises, request failed counts are logged.',
+    'A bad request returns 400 and forbidden routes return 403.',
+    'Here is the shape of an error receipt:\n```json\n{"code":"unauthorized","error":"token expired"}\n```\nThe run then continued.',
+    'Example output: { "code": "app_too_old", "error": "Update the app" } explains the payload.',
+    'We discussed the phrase "API Error:" in the design doc and then finished the report.',
+  ];
+  for (const text of proseCases) {
+    assert.equal(isTerminalFailVisibleNotice(item(2, 'notice', 'assistant', { text })), false, `notice prose must fold: ${text.slice(0, 48)}`);
+    assert.equal(isTerminalAssistantText(item(2, 'text', 'assistant', { text })), false, `assistant prose must fold: ${text.slice(0, 48)}`);
+  }
+
+  // A fenced example block inside a real background round must not keep the whole run expanded.
+  const exampleRound = [
+    userText(1),
+    call(2, 'todo_list', 't1'),
+    result(3, 't1', '{}'),
+    item(4, 'text', 'assistant', {
+      text: 'Summary of the patrol. Reference receipt:\n```json\n{"code":"forbidden","error":"x"}\n```\nAll done.',
+    }),
+  ];
+  const group = buildUnifiedBackgroundGroup(exampleRound);
+  assert.equal(group.collapsed, true, 'a background conclusion containing an example error block folds');
+
+  // Genuine whole-text error receipts and anchored markers stay visible.
+  const rootReceipts = [
+    JSON.stringify({ code: 'app_too_old', error: 'Update the app.' }),
+    JSON.stringify({ error: { message: 'boom' } }),
+    JSON.stringify({ is_error: true, message: 'failed' }),
+    'API 错误：模型请求失败',
+    'API Error: 500 internal server error',
+    'API error: connection reset by peer',
+    "There's an issue with the selected model",
+    'Failed to authenticate: invalid token',
+    'Please run /login to sign in again',
+  ];
+  for (const text of rootReceipts) {
+    assert.equal(isTerminalFailVisibleNotice(item(2, 'notice', 'assistant', { text })), true, `notice must stay visible: ${text.slice(0, 48)}`);
+    assert.equal(isTerminalAssistantText(item(2, 'text', 'assistant', { text })), true, `assistant must stay visible: ${text.slice(0, 48)}`);
+  }
+
+  // The anchored marker must be at the start; the same words later in a sentence are prose.
+  assert.equal(isTerminalFailVisibleNotice(item(2, 'notice', 'assistant', { text: 'Note: API Error: is a prefix marker.' })), false);
+  assert.equal(isTerminalAssistantText(item(2, 'text', 'assistant', { text: 'The log said Failed to authenticate after the fact.' })), false);
+
+  // is_error===true remains a hard boundary even without marker text.
+  assert.equal(isTerminalAssistantText(item(2, 'text', 'assistant', { text: 'something broke', is_error: true })), true);
+});
+
+test('Plan A: supervision_user markers stay fail-visible', () => {
+  const flagged = userText(1, { supervision_user: true });
+  assert.equal(roundSignal([flagged], new Map()), 'owner');
+  const foldFlagged = userText(1, { fold: { supervision_user: true } });
+  assert.equal(roundSignal([foldFlagged], new Map()), 'owner');
+});
+
+test('Plan A: routine automated relays are not typed owner boundaries but owner-request quotes are', () => {
+  const relayIds = [
+    'segment-once:relay-' + 'a'.repeat(24),
+    'segment-once:relay-' + 'b'.repeat(24) + '-retry',
+    'persona-a2a-task-123',
+  ];
+  for (const id of relayIds) {
+    assert.equal(isAutomatedDeliveryClientId(id), true, id);
+    assert.equal(isRealUserBoundary(userText(1, { client_msg_id: id, text: 'routine relay payload' })), false, id);
+  }
+  assert.equal(isAutomatedDeliveryClientId('u-owner-1'), false);
+  assert.equal(isRealUserBoundary(userText(1, { client_msg_id: 'u-owner-1', text: 'my actual words' })), true);
+
+  const ownerRequest = '<persona-context kind="owner-request" message_id="om-1">please approve the deploy</persona-context>';
+  assert.equal(hasOwnerRequestContext(ownerRequest), true);
+  assert.equal(
+    hasOwnerRequestContext('<persona-context message_id="om-2" kind="owner-request">x</persona-context>'),
+    true,
+  );
+  assert.equal(hasOwnerRequestContext('<persona-context kind="relay" message_id="r-1">x</persona-context>'), false);
+
+  const relayRun = [
+    userText(1, { client_msg_id: relayIds[0], source: { kind: 'scheduled_task' }, text: 'scheduled report' }),
+    call(2, 'mcp__persona__todo_get', 't1'),
+    result(3, 't1', '{}'),
+  ];
+  const relayGroups = projectUnifiedBackgroundGroups(relayRun);
+  assert.equal(relayGroups.length, 1);
+  assert.equal(relayGroups[0].collapsed, true);
+
+  const directedRun = [
+    userText(10, { client_msg_id: relayIds[0], text: ownerRequest }),
+    call(11, 'mcp__persona__todo_get', 't2'),
+    result(12, 't2', '{}'),
+  ];
+  const directedGroups = projectUnifiedBackgroundGroups(directedRun);
+  assert.equal(directedGroups.length, 1);
+  assert.equal(directedGroups[0].collapsed, false);
+  assert.equal(directedGroups[0].reason, 'owner');
+});
+
+test('Plan A: settled dispatch summary, acceptance closeout and patrols coalesce continuously', () => {
+  // Three contiguous non-user rounds opened by automated background inputs, all settled:
+  // a settled task_review acceptance, an internal ask_escalate, and an ordinary patrol tool round.
+  const run = [
+    userText(1, { source: { kind: 'scheduled_task' }, text: 'dispatch summary' }),
+    call(2, 'task_review', 'r1', { tool_input: { verdict: 'accepted' } }),
+    result(3, 'r1', { verdict: 'accepted' }),
+    userText(4, { source: { kind: 'patrol' }, text: 'supervision patrol' }),
+    call(5, 'ask_escalate', 'e1'),
+    result(6, 'e1', '{"background":true}'),
+    userText(7, { source: { kind: 'patrol' }, text: 'routine relay' }),
+    call(8, 'mcp__persona__todo_list', 't1'),
+    result(9, 't1', '{"tasks":[]}'),
+  ];
+  const groups = projectUnifiedBackgroundGroups(run);
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].collapsed, true);
+  assert.equal(groups[0].count, 3);
+  const map = Object.fromEntries(groups[0].categories.map(c => [c.kind, c.count]));
+  assert.equal(map.settled_approval, 2);
+  assert.equal(map.patrol, 1);
+});
+
+test('Plan A: one active card inside a continuous background run keeps the whole run fail-visible', () => {
+  const run = [
+    userText(1, { source: { kind: 'patrol' } }),
+    call(2, 'mcp__persona__todo_get', 't1'),
+    result(3, 't1', '{}'),
+    userText(4, { source: { kind: 'conversation' } }),
+    call(5, 'mcp__persona__ask_user', 'ask1', { tool_input: { question: 'Continue?' } }),
+    result(6, 'ask1', { interaction_id: 'ix-live' }),
+  ];
+  const group = buildUnifiedBackgroundGroup(run, { active: { activeInteractionIds: new Set(['ix-live']) } });
+  assert.equal(group.collapsed, false);
+  assert.equal(group.reason, 'owner');
+});

@@ -10,10 +10,12 @@ import persona.core.contracts.JsonCodec
 import persona.core.contracts.MessageSource
 import persona.core.contracts.ProtocolCompatibility
 import persona.core.contracts.canonicalMcpToolName
+import persona.core.contracts.generated.UIPlacementVisibility
 import persona.core.contracts.stripToolResultTimestampHeaders
 import persona.core.domain.injectedOf
 import persona.core.domain.isPersonaTool
 import persona.core.domain.plainMarkdown
+import persona.core.domain.lines.ApiErrorInfo
 import persona.core.domain.lines.ChatLine
 import persona.core.domain.lines.isTurnInterrupt
 
@@ -78,6 +80,28 @@ data class BackgroundFolding(
          */
         fun foldsConversation(sessionId: String, main: String?, on: Boolean, leaders: Set<String>): Boolean =
             on && supervisesConversation(sessionId, main, leaders)
+    }
+}
+
+/**
+ * Effective fold switch for the unified non-user background boundary (#36137), shared by the chat projection, the
+ * `fold_background` request hint and the settings editor. The governed `core/message.background-activity` placement
+ * leaf is the single governed view of the canonical `assistant.main_background_folded` boolean on current hubs:
+ * `hidden` folds background activity (the default), `pinned` expands it. A hub that does not carry the leaf
+ * (an older Hub, or a host the leaf is not bound to) falls back to the legacy boolean, whose own default is folded.
+ */
+object BackgroundActivityFold {
+    const val PLACEMENT_ID = "core/message.background-activity"
+    const val REGION_ID = "core/message.process-blocks"
+
+    /**
+     * @param visibility the leaf's effective visibility, or null when the Hub does not advertise it.
+     * @param legacyFolded the legacy `assistant.main_background_folded` value (default true: folded).
+     */
+    fun folds(visibility: UIPlacementVisibility?, legacyFolded: Boolean = true): Boolean = when (visibility) {
+        UIPlacementVisibility.Hidden -> true
+        UIPlacementVisibility.Pinned -> false
+        else -> legacyFolded
     }
 }
 
@@ -172,7 +196,7 @@ private fun receiptInteractionId(rawText: String): String? = runCatching {
 
 /** Explicit P1 notify without the owner's own words is background news, not a ring (web `backgroundNewsNotice`). */
 private fun backgroundNewsNotice(input: JsonObject?): Boolean =
-    stringField(input, "push_level") == "P1" && stringField(input, "owner_quote") == null
+    stringField(input, "push_level") == "P1" && stringField(input, "owner_quote").isNullOrBlank()
 
 /**
  * Single-pass scan of a round for owner-visible signals vs a settled approval/plan. Returns `"owner"` when the round
@@ -190,7 +214,7 @@ fun roundSignal(
         // the injected level="user" supervision fail-visible rule (#35946 follow-up; docs/android/android.md).
         if (it.supervisionUser == true || it.fold?.supervisionUser == true ||
             persona.core.domain.sourceOf(it)?.ownerVisible == true || isTurnInterrupt(it) ||
-            it.modelRefusal != null ||
+            it.modelRefusal != null || isTerminalBlockingError(it) ||
             injectedOf(it)?.let { injected -> injected.state == "supervise" && injected.level == "user" } == true
         ) return "owner"
         if (it.kind != "tool_use") continue
@@ -219,18 +243,128 @@ fun roundSignal(
         if (name == "supervision_finish") {
             if (stringField(input, "visibility") == "user" || stringField(summaryReceipt(result ?: it), "visibility") == "user") return "owner"
         } else if (name == "task_review") {
-            val verdict = stringField(input, "verdict")
-            if (verdict == "needs_user") return "owner"
-            if (verdict == "accepted") {
-                val userCheck = (input?.get("user_check") as? JsonPrimitive)?.booleanOrNull == true
-                val backgroundReceipt = stringField(summaryReceipt(result ?: it), "background")?.toBooleanStrictOrNull() == true
-                if (userCheck || !backgroundReceipt) return "owner"
-            }
-        } else if (name == "ask_escalate" && stringField(summaryReceipt(result ?: it), "background") != "true") {
-            return "owner"
+            // Plan A (#36137), aligned with the server's taskReviewIsOwnerFacing: only a verdict that genuinely asks
+            // the owner to decide or confirm stays visible. An autonomous accepted closeout (even with a prose
+            // conclusion and no background marker) is background activity and folds. A still-unpaired call is a live
+            // turn and fails visible (the server's generic unpaired-tool-call boundary).
+            if (result == null || taskReviewOwnerFacing(it, result)) return "owner"
+        } else if (name == "ask_escalate") {
+            // A still-pending escalation fails visible; a settled internal custody-chain escalation is background
+            // news. Mirrors the server's internalAskEscalateResult (strict receipt or legacy chain text).
+            if (result == null || !internalAskEscalateResult(result)) return "owner"
         }
     }
     return if (settled) "settled" else null
+}
+
+/**
+ * Whether a settled `task_review` call genuinely asks the owner to decide or confirm (server
+ * `taskReviewIsOwnerFacing` under Plan A). An oversized row stored incomplete carries truncated arguments and is
+ * fail-closed (server `ownerFacingToolOutcome`'s `Stored.Complete` guard); a missing/non-object argument block leaves
+ * the verdict unknown and also fails closed. An error outcome is not a successful owner verdict (terminal errors are
+ * guarded earlier).
+ */
+private fun taskReviewOwnerFacing(use: Item, result: Item?): Boolean {
+    if (use.stored?.complete == false) return true
+    if (result == null || result.isError == true) return false
+    val args = use.toolInput as? JsonObject ?: return true
+    return when (stringField(args, "verdict")) {
+        "needs_user" -> true
+        "accepted" -> (args["user_check"] as? JsonPrimitive)?.booleanOrNull == true
+        "parked", "rework" -> taskReviewEscalatedToOwner(result)
+        else -> false
+    }
+}
+
+/**
+ * Whether a `task_review` receipt shows the server converted a postponed/reworked review into an owner decision
+ * (server `taskReviewEscalatedToOwner`): explicit owner-asked text, a `needs_user`/`owner_action` receipt, or the
+ * legacy rework-ladder handoff string.
+ */
+fun taskReviewEscalatedToOwner(result: Item?): Boolean {
+    if (result == null) return false
+    val raw = stripToolResultTimestampHeaders(result.text.orEmpty()).trim()
+    if (raw.isEmpty()) return false
+    if (raw.contains("The owner was asked whether to postpone it") ||
+        raw.contains("waits for the user") ||
+        raw.contains("started on the next model candidate")
+    ) return true
+    if (!raw.startsWith("{")) return false
+    val obj = runCatching { JsonCodec.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return false
+    val needsUser = (obj["needs_user"] as? JsonPrimitive)?.booleanOrNull == true
+    val ownerAction = (obj["owner_action"] as? JsonPrimitive)?.booleanOrNull == true
+    return needsUser || ownerAction || stringField(obj, "verdict") == "needs_user"
+}
+
+// Legacy pre-JSON escalateChainAskLocked / climbTaskAsks results the server still recognizes (#36137 parity).
+private val legacyStandaloneChainEscalateRe =
+    Regex("""^The card went one level up its custody chain, to [^\s.]+\.$""")
+private val legacySpaceChainEscalateRe =
+    Regex("""^[1-9]\d* card\(s\) of task [^\s,]+ went one level up, to [^\s,]+, with your reason; the owner is not asked\. Tell the main conversation how it ends with conversation_send when that matters\.$""")
+
+/**
+ * Whether an `ask_escalate` result is an internal custody-chain escalation rather than an owner-facing ask
+ * (server `internalAskEscalateResult`). The strict JSON receipt is exactly `{"background": true}` with an optional
+ * string `message`; historical plain-text chain receipts match the two legacy patterns.
+ */
+fun internalAskEscalateResult(result: Item): Boolean {
+    val raw = stripToolResultTimestampHeaders(result.text.orEmpty()).trim()
+    if (raw.isEmpty()) return false
+    if (raw.startsWith("{") || raw.startsWith("[")) {
+        val obj = runCatching { JsonCodec.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return false
+        if ((obj["background"] as? JsonPrimitive)?.booleanOrNull != true) return false
+        return obj.keys.all { key ->
+            key == "background" ||
+                (key == "message" && (obj[key] as? JsonPrimitive)?.isString == true)
+        }
+    }
+    return legacyStandaloneChainEscalateRe.matches(raw) || legacySpaceChainEscalateRe.matches(raw)
+}
+
+// Canonical hub transcript markers the server's terminalInterruptOrAPIError gates on (#36137 parity).
+private const val API_ERROR_NOTICE_PREFIX = "API 错误：" // i18n-ignore: hub transcript marker
+private const val API_RETRYING_SUFFIX = "（正在重试）" // i18n-ignore: hub retry-in-progress marker
+
+// Anchored start markers of the server's assistantwire.APIErrorMarkers / refusalMarkers (the structured
+// ApiErrorInfo parser already covers the "API Error:" and canonical context-too-long shapes).
+private val terminalCutoffPrefixes = listOf(
+    "There's an issue with the selected model",
+    "Failed to authenticate",
+    "OAuth token has expired",
+    "Invalid API key",
+    "Not logged in ·",
+    "Request too large",
+    "Please run /login",
+    "Login expired ·",
+    "OAuth token revoked ·",
+    "Login reached its time limit ·",
+)
+
+/** Whether text is a terminal model failure / cutoff answer the server keeps as a hard fold boundary. */
+private fun terminalCutoffText(text: String?): Boolean {
+    val value = text?.trim().orEmpty()
+    if (value.isEmpty()) return false
+    if (ApiErrorInfo.parse(value) != null) return true
+    return terminalCutoffPrefixes.any { value.startsWith(it) }
+}
+
+/**
+ * A terminal blocking error that must stay visible (server `terminalInterruptOrAPIError`): a terminal (non-retrying)
+ * hub API-error notice, or a failed / cut-off assistant answer. The plain interrupt notice is already caught by
+ * [isTurnInterrupt]. A retry-in-progress notice and ordinary recoverable tool errors are not terminal.
+ */
+internal fun isTerminalBlockingError(it: Item): Boolean {
+    if (it.kind == "notice" && !it.text.isNullOrEmpty() && it.task == null && it.wake != true) {
+        val text = it.text!!.trimEnd(' ', '\t', '\r', '\n')
+        // The hub's Chinese retry notice carries the retrying suffix and must not split the run.
+        if (text.startsWith(API_ERROR_NOTICE_PREFIX)) return !text.endsWith(API_RETRYING_SUFFIX)
+        return terminalCutoffText(text)
+    }
+    if (it.role == "assistant" && it.kind == "text" && it.narration != true) {
+        if (it.isError == true) return true
+        return terminalCutoffText(it.text)
+    }
+    return false
 }
 
 /**
@@ -288,6 +422,7 @@ fun unifiedRoundCategory(
 fun supervisionVisible(ordered: List<Item>, results: Map<String, Item>, live: Boolean): Boolean {
     if (ordered.any {
             it.supervisionUser == true || it.fold?.supervisionUser == true || persona.core.domain.sourceOf(it)?.ownerVisible == true ||
+                isTurnInterrupt(it) || isTerminalBlockingError(it) ||
                 injectedOf(it)?.let { injected -> injected.state == "supervise" && injected.level == "user" } == true
         }) return true
     var silent = false
@@ -302,7 +437,9 @@ fun supervisionVisible(ordered: List<Item>, results: Map<String, Item>, live: Bo
         }
         if (result.isError == true) continue
         when (name) {
-            "task_review" -> if (stringField(use.toolInput as? JsonObject, "verdict") in setOf("accepted", "needs_user")) return true
+            // Plan A (#36137): an autonomous accepted closeout without owner confirmation is background, matching
+            // roundSignal/taskReviewOwnerFacing and the server boundary.
+            "task_review" -> if (taskReviewOwnerFacing(use, result)) return true
             "supervision_finish" -> {
                 // A failed or malformed receipt does not decide visibility.
                 val receipt = summaryReceipt(result)

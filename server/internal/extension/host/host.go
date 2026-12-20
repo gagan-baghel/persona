@@ -228,6 +228,8 @@ func (r refused) Unwrap() error { return r.error }
 
 // session is one run's protocol connection.
 type session struct {
+	drainSeq uint64 // orders lifecycle calls under Proc.mu
+	drained  bool   // guarded by Proc.mu, valid only for this run
 	lifetime context.Context
 	run      string // host-minted identity of callbacks from this exact process attempt
 	peer     *rpc.Peer
@@ -292,7 +294,7 @@ type Proc struct {
 // DefaultRPCLimits returns observe-first RPC budgets for non-source extensions (Deno sets its own RPCBounds).
 func DefaultRPCLimits(id string, logf func(string, ...any)) rpc.Limits {
 	return rpc.Limits{FrameBytes: 32 << 20, ConcurrentRequests: 32, PendingCalls: 64, ControlReserve: 8,
-		Mode: rpc.LimitsModeFromEnv(), ControlMethods: []string{extension.MPing, extension.MInitialize, extension.MManifest},
+		Mode: rpc.LimitsModeFromEnv(), ControlMethods: []string{extension.MPing, extension.MDrain, extension.MInitialize, extension.MManifest},
 		OnLimit: rpc.LogLimit("ext:"+id, logf)}
 }
 
@@ -616,6 +618,39 @@ func callCode(ctx context.Context, err error) string {
 		return CodeCanceled
 	}
 	return CodeError
+}
+
+// Drain probes an existing session without activating lazy programs or affecting timeout strikes.
+func (p *Proc) Drain(ctx context.Context, params extension.DrainParams) (res extension.DrainResult, supported bool, err error) {
+	p.mu.Lock()
+	s := p.sess
+	if !p.ready || s == nil || s.lifetime.Err() != nil {
+		p.mu.Unlock()
+		return res, false, nil
+	}
+	if params.Action == extension.DrainActionDrain && params.Reason == "manager_shutdown" && s.drained {
+		p.mu.Unlock()
+		return extension.DrainResult{Drained: true, SafeToCutover: true}, true, nil
+	}
+	s.drainSeq++
+	seq := s.drainSeq
+	if params.Action == extension.DrainActionResume {
+		s.drained = false
+	}
+	p.mu.Unlock()
+	err = s.peer.Call(ctx, extension.MDrain, params, &res)
+	var remote *rpc.Error
+	if errors.As(err, &remote) && (remote.Code == extension.CodeUnknownMethod || remote.Code == extension.CodeUnsupported) {
+		return extension.DrainResult{}, false, nil
+	}
+	if err == nil && params.Action != extension.DrainActionResume {
+		p.mu.Lock()
+		if p.sess == s && s.drainSeq == seq {
+			s.drained = res.Drained && res.SafeToCutover && !res.Committing
+		}
+		p.mu.Unlock()
+	}
+	return res, true, err
 }
 
 func (p *Proc) call(ctx context.Context, method string, params, out any) error {

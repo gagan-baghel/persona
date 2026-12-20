@@ -134,3 +134,49 @@ func TestCompactCallsAndAdvancedRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestDispatchPlanRolePipeline(t *testing.T) {
+	valid := `{"title":"Fix login","prompt":"Fix and review","readonly":false,"user_requested":true,"cwd":"/workspace/app","role_pipeline":{"enabled":true,"stages":[{"role":"@dev","prompt":"Implement fix"},{"role":"@review","kind":"review","prompt":"Review commit","parallel_roles":["@review","@verify"]}]}}`
+	name, raw, err := AdaptSOTACallWithRoles(DispatchTool, json.RawMessage(valid), true)
+	if err != nil || name != "task_plan" {
+		t.Fatalf("roles on: %q, %v", name, err)
+	}
+	var plan struct {
+		Tasks []struct {
+			RolePipeline struct {
+				Enabled bool `json:"enabled"`
+				Stages  []struct {
+					Role          string   `json:"role"`
+					Kind          string   `json:"kind"`
+					Prompt        string   `json:"prompt"`
+					ParallelRoles []string `json:"parallel_roles"`
+				} `json:"stages"`
+			} `json:"role_pipeline"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(raw, &plan); err != nil || len(plan.Tasks) != 1 {
+		t.Fatalf("decode translated plan: %s, %v", raw, err)
+	}
+	rp := plan.Tasks[0].RolePipeline
+	if !rp.Enabled || len(rp.Stages) != 2 || rp.Stages[0].Role != "@dev" || rp.Stages[0].Prompt != "Implement fix" || len(rp.Stages[1].ParallelRoles) != 2 {
+		t.Fatalf("unexpected role_pipeline: %+v", rp)
+	}
+
+	if _, _, err := AdaptSOTACallWithRoles(DispatchTool, json.RawMessage(valid), false); err == nil || !strings.Contains(err.Error(), "collaboration roles are off") {
+		t.Fatalf("expected refusal when roles off, got %v", err)
+	}
+
+	const base = `{"title":"A","prompt":"P","readonly":false,"user_requested":true,"role_pipeline":`
+	for _, tc := range []struct{ raw, want string }{
+		{base + `null}`, "must be a JSON object"},
+		{base + `[]}`, "must be a JSON object"},
+		{base + `{"enabled":true}}`, "requires explicit stages"},
+		{base + `{"enabled":true,"stages":[]}}`, "requires explicit stages"},
+		{base + `{"enabled":true,"stages":[{"role":"@dev"}]}}`, "non-empty prompt"},
+		{base + `{"enabled":true,"stages":[{"prompt":"Do work"}]}}`, "requires a role or parallel_roles"},
+	} {
+		if _, _, err := AdaptSOTACallWithRoles(DispatchTool, json.RawMessage(tc.raw), true); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", tc.raw, err, tc.want)
+		}
+	}
+}

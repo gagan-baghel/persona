@@ -12,6 +12,7 @@ internal data class ScrollTailFingerprint(
     val tailLength: Int,
     val tailId: String,
     val tailRevision: Int = 0,
+    val headId: String = "",
 )
 
 /** Pure JVM-testable follow-bottom scroll policy shared by [ConversationPane] and [LiveTerminalPanel] (Wave 4). */
@@ -61,6 +62,14 @@ internal object SpatialFollowBottomPolicy {
         if (current == null || current.itemCount <= 0) return false
         if (previous == null || previous.sessionKey != current.sessionKey) return true
         if (!wasPinnedToBottom) return false
+        val pureHeadPrepend = previous.headId.isNotEmpty() &&
+            current.headId.isNotEmpty() &&
+            current.headId != previous.headId &&
+            current.itemCount > previous.itemCount &&
+            current.tailId == previous.tailId &&
+            current.tailLength == previous.tailLength &&
+            current.tailRevision == previous.tailRevision
+        if (pureHeadPrepend) return false
         return current.itemCount > previous.itemCount ||
             current.tailId != previous.tailId ||
             current.tailLength != previous.tailLength ||

@@ -132,7 +132,6 @@ export struct PhoneBackgroundActivity {
 
   @Local taskRows: ResourceRow[] = [];
   @Local private env: NativeEnvironment = nativeEnvironment;
-  @Local viewport: number = 0;
   @Local rounds: BoundRow<BackgroundRound>[] = [];
   // Phase 4C: one coalesced heterogeneous summary row (total + category breakdown) and the
   // session-memory expansions of server scope="background" placeholders (never persisted).
@@ -256,6 +255,7 @@ export struct PhoneBackgroundActivity {
   accountChanged(): void { if (!this.current(this.ticket)) this.onClose(); }
 
   aboutToAppear(): void {
+    this.model.setPlacementFormFactor(this.placementFormFactor);
     this.stallTickNow = Date.now();
     if (this.stallTimer !== -1) clearInterval(this.stallTimer);
     this.stallTimer = setInterval(() => {
@@ -1142,16 +1142,49 @@ export struct PhoneBackgroundActivity {
           .fontColor(Colors.secondary).margin({ top: 6 }).id('background-activity-empty')
         Blank()
       } else {
-        Scroll() {
-          Column({ space: 16 }) {
-            this.unifiedSummaryRow()
-            this.standaloneServerFoldRows()
-            ForEach(this.records, (record: BackgroundRecord) => {
-              if (record.reviewGroup) this.reviewGroupRecord(record)
-              else if (record.round) this.activity(record.round, record.at)
-              else if (record.event) this.auditRecord(record.event.value, record.at)
-            }, (record: BackgroundRecord): string => record.key)
-            if (this.more || this.cursor) {
+        List({ space: 16 }) {
+          if (this.unifiedSummary && this.unifiedSummary.total > 0) {
+            ListItem() {
+              this.unifiedSummaryRow()
+            }
+          }
+          if (this.standaloneServerFolds.length > 0) {
+            ListItem() {
+              this.standaloneServerFoldRows()
+            }
+          }
+          Repeat<BackgroundRecord>(this.records)
+            .each((row: RepeatItem<BackgroundRecord>) => {
+              ListItem() {
+                if (row.item.reviewGroup) this.reviewGroupRecord(row.item)
+                else if (row.item.round) this.activity(row.item.round, row.item.at)
+                else if (row.item.event) this.auditRecord(row.item.event.value, row.item.at)
+              }
+            })
+            .template('review', (row: RepeatItem<BackgroundRecord>) => {
+              ListItem() {
+                if (row.item.reviewGroup) this.reviewGroupRecord(row.item)
+              }
+            })
+            .template('round', (row: RepeatItem<BackgroundRecord>) => {
+              ListItem() {
+                if (row.item.round) this.activity(row.item.round, row.item.at)
+              }
+            })
+            .template('audit', (row: RepeatItem<BackgroundRecord>) => {
+              ListItem() {
+                if (row.item.event) this.auditRecord(row.item.event.value, row.item.at)
+              }
+            })
+            .templateId((record: BackgroundRecord): string =>
+              record.reviewGroup ? 'review' : (record.round ? 'round' : 'audit'))
+            .key((record: BackgroundRecord): string => record.key)
+            .virtualScroll({
+              totalCount: this.records.length,
+              reusable: false
+            })
+          if (this.more || this.cursor) {
+            ListItem() {
               Button(tr('load_more'))
                 .constraintSize({ minHeight: Tokens.controlBar })
                 .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
@@ -1159,10 +1192,12 @@ export struct PhoneBackgroundActivity {
                 .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
                 .accessibilityText(tr('load_more')).enabled(!this.busy).onClick(() => this.older()).id('activity.older')
             }
-          }.width('100%').constraintSize({ minHeight: this.viewport }).justifyContent(FlexAlign.Start)
-            .padding({ left: 16, right: 16, top: 12, bottom: 82 })
-        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off)
-          .onAreaChange((_old: Area, area: Area) => { this.viewport = Number(area.height); }).id('activity.scroll')
+          }
+        }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
+          .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+          .padding({ left: 16, right: 16, top: 12, bottom: 82 })
+          .cachedCount(this.model.listCachedCount('background_activity', this.env.activePaneCount))
+          .id('activity.scroll')
       }
     }.width('100%').height('100%').backgroundColor(Colors.stylePage || $r('app.color.activity_sheet_fill')).id('background-activity-page')
       .bindSheet($$this.taskSheet, this.taskDetail(), { height: SheetSize.LARGE, dragBar: true, showClose: false,

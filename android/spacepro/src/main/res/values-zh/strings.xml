@@ -1468,4 +1468,16 @@
     <string name="spacepro_inbox_mute_confirm_cta">确认静音</string>
     <string name="spacepro_demo_inbox_suggestion_text">没问题，我在 PICO 上核对完深色模式对比度后，CI 一过就批准合入。</string>
     <string name="spacepro_demo_inbox_suggestion_note">结合你最近的 PR 评审习惯自动起草。</string>
+    <string name="spacepro_transcript_load_older">加载更早消息</string>
+    <string name="spacepro_transcript_loading_older">正在加载更早消息…</string>
+    <string name="spacepro_transcript_show_full">查看完整消息（%1$s）</string>
+    <string name="spacepro_transcript_expanding_full">正在加载完整消息…</string>
+    <string name="spacepro_transcript_retry_full">重试完整消息（%1$s）</string>
+    <string name="spacepro_transcript_jump_to_latest">回到最新消息</string>
+    <plurals name="spacepro_transcript_new_messages">
+        <item quantity="other">%1$d 条新消息</item>
+    </plurals>
+    <string name="spacepro_demo_older_user_prompt">今天收尾前，能总结一下今早 PICO Space Pro 的验证清单吗？</string>
+    <string name="spacepro_demo_older_report_preview">今早验证摘要：\n1. Arm64 与 16 KB ELF 页对齐已通过预检。\n2. 助手与收件箱的浅色与深色模式对比度已核对…（已截断）</string>
+    <string name="spacepro_demo_older_report_full">今早验证摘要：\n\n1. 最新调试包已通过 Arm64 与 16 KB ELF 页对齐预检。\n2. 助手、收件箱、待办、知识库与扩展工作台的浅色与深色 Cloud Crystal 对比度均已通过核对。\n3. 顺序单元测试全部通过，Kotlin 警告为 0，Android Lint 错误为 0。\n4. 已就绪，可在 PICO 上验证更早历史分页、完整消息展开与回到最新消息提示。</string>
 </resources>

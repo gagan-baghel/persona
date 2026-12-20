@@ -11,21 +11,22 @@ import (
 )
 
 type dispatchInput struct {
-	Title         string   `json:"title"`
-	Prompt        string   `json:"prompt"`
-	TodoID        string   `json:"todo_id,omitempty"`
-	Machine       string   `json:"machine,omitempty"`
-	Cwd           string   `json:"cwd,omitempty"`
-	Tier          string   `json:"tier,omitempty"`
-	Readonly      *bool    `json:"readonly"`
-	Workspace     *string  `json:"workspace,omitempty"`
-	DoneWhen      []string `json:"done_when,omitempty"`
-	Goal          string   `json:"goal,omitempty"`
-	UserRequested *bool    `json:"user_requested"`
+	Title         string          `json:"title"`
+	Prompt        string          `json:"prompt"`
+	TodoID        string          `json:"todo_id,omitempty"`
+	Machine       string          `json:"machine,omitempty"`
+	Cwd           string          `json:"cwd,omitempty"`
+	Tier          string          `json:"tier,omitempty"`
+	RolePipeline  json.RawMessage `json:"role_pipeline,omitempty"`
+	Readonly      *bool           `json:"readonly"`
+	Workspace     *string         `json:"workspace,omitempty"`
+	DoneWhen      []string        `json:"done_when,omitempty"`
+	Goal          string          `json:"goal,omitempty"`
+	UserRequested *bool           `json:"user_requested"`
 }
 
 var compactFields = map[string][]string{
-	DispatchTool:        {"title", "prompt", "todo_id", "machine", "cwd", "tier", "readonly", "workspace", "done_when", "goal", "user_requested"},
+	DispatchTool:        {"title", "prompt", "todo_id", "machine", "cwd", "tier", "role_pipeline", "readonly", "workspace", "done_when", "goal", "user_requested"},
 	"agent_send":        {"machine", "session_id", "text", "effort", "resume", "resume_why", "attachments"},
 	"schedule_followup": {"at", "prompt", "title", "wake_on", "push", "user_requested"},
 }
@@ -78,6 +79,11 @@ func DispatchPlan(raw json.RawMessage) (json.RawMessage, error) {
 	if len(in.DoneWhen) > 6 {
 		return nil, errors.New("task_dispatch accepts at most six done_when criteria")
 	}
+	if len(strings.TrimSpace(string(in.RolePipeline))) > 0 {
+		if err := validateDispatchRolePipeline(in.RolePipeline); err != nil {
+			return nil, err
+		}
+	}
 	in.TodoID = strings.TrimSpace(in.TodoID)
 	var workspace any
 	if in.Workspace != nil {
@@ -113,9 +119,56 @@ func DispatchPlan(raw json.RawMessage) (json.RawMessage, error) {
 	}{Tasks: []planTask{{dispatchInput: in, Workspace: workspace, Role: "worker"}}})
 }
 
+func validateDispatchRolePipeline(raw json.RawMessage) error {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return errors.New("task_dispatch: role_pipeline must be a JSON object")
+	}
+	var spec struct {
+		Enabled bool `json:"enabled"`
+		Stages  []struct {
+			Role          string   `json:"role"`
+			Prompt        string   `json:"prompt"`
+			ParallelRoles []string `json:"parallel_roles"`
+		} `json:"stages"`
+	}
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		return fmt.Errorf("task_dispatch: invalid role_pipeline: %w", err)
+	}
+	if !spec.Enabled {
+		return nil
+	}
+	if len(spec.Stages) == 0 {
+		return errors.New("task_dispatch: role_pipeline with enabled=true requires explicit stages with each stage's role and prompt")
+	}
+	for i, st := range spec.Stages {
+		if strings.TrimSpace(st.Prompt) == "" {
+			return fmt.Errorf("task_dispatch: role_pipeline stage %d requires a non-empty prompt authored for that stage", i+1)
+		}
+		hasParallel := slices.ContainsFunc(st.ParallelRoles, func(r string) bool { return strings.TrimSpace(r) != "" })
+		if strings.TrimSpace(st.Role) == "" && !hasParallel {
+			return fmt.Errorf("task_dispatch: role_pipeline stage %d requires a role or parallel_roles", i+1)
+		}
+	}
+	return nil
+}
+
 // AdaptSOTACall translates a validated alias to its existing operation. Legacy calls pass through untouched.
 func AdaptSOTACall(name string, raw json.RawMessage) (string, json.RawMessage, error) {
+	return AdaptSOTACallWithRoles(name, raw, true)
+}
+
+// AdaptSOTACallWithRoles translates a validated alias while enforcing whether collaboration roles are enabled.
+func AdaptSOTACallWithRoles(name string, raw json.RawMessage, rolesEnabled bool) (string, json.RawMessage, error) {
 	if name == DispatchTool {
+		if !rolesEnabled && len(raw) > 0 {
+			var args map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &args); err == nil && args != nil {
+				if _, present := args["role_pipeline"]; present {
+					return SOTAAuthority(name), nil, errors.New(`task_dispatch does not accept "role_pipeline" when collaboration roles are off`)
+				}
+			}
+		}
 		plan, err := DispatchPlan(raw)
 		return SOTAAuthority(name), plan, err
 	}

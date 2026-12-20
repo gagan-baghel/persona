@@ -61,7 +61,7 @@ func (n *Node) runtimeUsageReport(h *runtimeConn, params json.RawMessage, now ti
 		dir = n.usageDirKey(cwd, dirs.Temps)
 		dirs.Want(dir)
 	}
-	n.runtimeUsage.Record(h.serial, p.SessionID, p.RequestID, now, proto.UsageBucket{
+	n.runtimeUsage.Record(h.serial, p.SessionID, p.RequestID, now, p.TS, proto.UsageBucket{
 		Minute: minute.Unix(), Model: p.Model, Launcher: st.Launcher, Agent: agent, Dir: dir,
 		Input: p.Input, Output: p.Output, CacheRead: p.CacheRead, CacheWrite: p.CacheWrite, Requests: 1,
 	})
