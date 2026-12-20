@@ -464,7 +464,7 @@ func TestSupervisionTriageBriefingBacklogSurvivesAnInterruptedSchedule(t *testin
 	}
 }
 
-func TestRetryTodoClearsStaleSupervisionWhileReopenPreservesAccepted(t *testing.T) {
+func TestRetryTodoAndReopenPreserveAcceptedAndCancelled(t *testing.T) {
 	d := open(t)
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(time.Microsecond)

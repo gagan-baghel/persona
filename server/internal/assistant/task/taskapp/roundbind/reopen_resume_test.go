@@ -135,16 +135,16 @@ func TestClassifyAndConfirmUnconfirmedIdle(t *testing.T) {
 	// New closed turn invokes onNewTurn and fails closed.
 	settledNew := false
 	if ConfirmUnconfirmedIdle("turn-2", true, true, []proto.Session{idleRow}, nil,
-		func(proto.Session) (string, bool, bool, bool, bool, []proto.Item) {
-			return "turn-3", true, false, false, true, nil
+		func(proto.Session) (string, bool, bool, bool, bool, bool, []proto.Item) {
+			return "turn-3", true, false, false, false, true, nil
 		},
 		func(proto.Session) { settledNew = true }, func() { cleared = true }) || !settledNew || cleared {
 		t.Fatalf("new closed turn: settledNew=%v cleared=%v", settledNew, cleared)
 	}
 	// Same closed turn with no open items confirms idle and clears mark.
 	if !ConfirmUnconfirmedIdle("turn-2", true, true, []proto.Session{idleRow}, nil,
-		func(proto.Session) (string, bool, bool, bool, bool, []proto.Item) {
-			return "turn-2", true, false, true, true, nil
+		func(proto.Session) (string, bool, bool, bool, bool, bool, []proto.Item) {
+			return "turn-2", true, false, true, false, true, nil
 		},
 		nil, func() { cleared = true }) || !cleared {
 		t.Fatalf("genuine idle compaction: cleared=%v", cleared)
@@ -304,6 +304,76 @@ func TestBriefCompletionRound(t *testing.T) {
 	}
 	if _, _, skip = BriefCompletionRound("r1", t0, &prev, "task_review", &resumed); !skip {
 		t.Fatal("non-report source on already-completed round must be skipped")
+	}
+	// Unconfirmed suppressed real round with report_to_supervisor(done) after prev records a new completion.
+	id, start, skip = BriefCompletionRoundLazy("r1", t0, &prev, "report_to_supervisor", nil, func() bool { return true }, resumed)
+	if skip || id == "r1" || !start.Equal(resumed) {
+		t.Fatalf("unconfirmed suppressed round report = (%q, %v, %v)", id, start, skip)
+	}
+	if _, _, skip = BriefCompletionRoundLazy("r1", t0, &prev, "report_to_supervisor", nil, func() bool { return false }, resumed); !skip {
+		t.Fatal("non-unconfirmed report without resumed_at must still be skipped")
+	}
+}
+
+func TestDeferUnconfirmedListStartAndWatchRetryBackoff(t *testing.T) {
+	t0 := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	compactItems := []proto.Item{
+		{ID: "t1", Role: "system", Kind: "turn_duration", TS: t0.Add(-10 * time.Second), TurnDuration: &proto.TurnDuration{TurnID: "turn-1"}},
+		{ID: "cb", Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice, Compact: &proto.Compact{Trigger: "auto"}, TS: t0},
+	}
+	realItems := []proto.Item{
+		{ID: "u2", Role: "user", Kind: proto.KindText, Text: "Do more work", TS: t0},
+	}
+
+	// Off-queue confirmed idle compaction: no synchronous read on caller, persists seed then confirms tailKey.
+	var seeded, confirmed string
+	readStarted, releaseRead, doneCh := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	deferred := DeferUnconfirmedListStart(true, true, func() bool { return false },
+		func() (bool, bool, bool, bool, string) { return true, true, true, true, "turn-1" },
+		true, t0.Add(time.Second), t0,
+		func(k string) { seeded = k },
+		func() bool { return true }, func() { close(doneCh) },
+		func() ([]proto.Item, bool) { close(readStarted); <-releaseRead; return compactItems, true },
+		func(fn func()) { fn() }, func() bool { return true },
+		func(k string) { confirmed = k },
+		func() (bool, bool, string, time.Time) {
+			t.Fatal("must not start real work for idle compaction")
+			return false, false, "", time.Time{}
+		},
+		nil, nil, func() { t.Fatal("must not call startWork for idle compaction") })
+	if !deferred || seeded != "turn-1" {
+		t.Fatalf("deferred=%v seeded=%q", deferred, seeded)
+	}
+	<-readStarted
+	close(releaseRead)
+	<-doneCh
+	if confirmed != "turn-1" {
+		t.Fatalf("confirmed tailKey = %q, want turn-1", confirmed)
+	}
+
+	// Off-queue real start: preserves newer settle timer and newer done report while starting work.
+	doneCh2 := make(chan struct{})
+	canceledTimer, clearedDone, startedWork := false, false, false
+	DeferUnconfirmedListStart(true, true, func() bool { return false },
+		func() (bool, bool, bool, bool, string) { return true, true, true, true, "turn-1" },
+		true, t0.Add(time.Second), t0,
+		func(string) {}, func() bool { return true }, func() { close(doneCh2) },
+		func() ([]proto.Item, bool) { return realItems, true },
+		func(fn func()) { fn() }, func() bool { return true },
+		func(string) { t.Fatal("must not confirm real prompt as idle compaction") },
+		func() (bool, bool, string, time.Time) { return false, true, "done", t0.Add(time.Second) },
+		func() { canceledTimer = true }, func() { clearedDone = true }, func() { startedWork = true })
+	<-doneCh2
+	if canceledTimer || clearedDone || !startedWork {
+		t.Fatalf("real start flags: canceledTimer=%v clearedDone=%v startedWork=%v", canceledTimer, clearedDone, startedWork)
+	}
+
+	// WatchNeedsResumedOrUnconfirmed respects retryHold even when an unconfirmed mark is present.
+	if WatchNeedsResumedOrUnconfirmed(true, true, false, true, false, false, true, false, false, false) {
+		t.Fatal("retryHold must suppress watchTurn backoff even while unconfirmed mark is present")
+	}
+	if !WatchNeedsResumedOrUnconfirmed(true, true, false, true, false, false, false, false, false, false) {
+		t.Fatal("unconfirmed mark without retryHold must trigger watchTurn")
 	}
 }
 

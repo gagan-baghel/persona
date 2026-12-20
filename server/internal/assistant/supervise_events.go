@@ -433,7 +433,14 @@ func checkStaleAccept(ctx context.Context, s *Service, tp *Todo, verdict string,
 		return nil
 	}
 	uKey, suppressed := unconfirmedStart(ctx, s, tp.ID, "", false, false)
-	detailErr := func() error { return taskapp.ResumedWorkErrorWithDetail(tp.ID, s.resumedAcceptWaitDetail(ctx, *tp)) }
+	detailErr := func() error {
+		cur := *tp
+		if cur.Supervision != nil && cur.Supervision.ResumedAt == nil && suppressed {
+			sup, now := *cur.Supervision, time.Now().UTC()
+			sup.ResumedAt, cur.Supervision = &now, &sup
+		}
+		return taskapp.ResumedWorkErrorWithDetail(tp.ID, s.resumedAcceptWaitDetail(ctx, cur))
+	}
 	return roundbind.CheckStaleAccept(tp.Supervision.ResumedAt != nil, suppressed, allowReconcile, func() bool {
 		if !slices.ContainsFunc(tp.Agents, func(a TodoAgent) bool { return a.active() }) {
 			return false

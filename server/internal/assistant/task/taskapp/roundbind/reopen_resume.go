@@ -138,7 +138,7 @@ func ConfirmUnconfirmedIdle(
 	reached, hasActive bool,
 	sessions []proto.Session,
 	sessionBlocked func(proto.Session) bool,
-	readTurn func(proto.Session) (endKey string, closed, awaitingAnswer, matchesLedger, read bool, items []proto.Item),
+	readTurn func(proto.Session) (endKey string, closed, awaitingAnswer, matchesLedger, lateAbort, read bool, items []proto.Item),
 	onNewTurn func(proto.Session),
 	clearUnconfirmed func(),
 ) bool {
@@ -156,7 +156,7 @@ func ConfirmUnconfirmedIdle(
 		if sessionBlocked != nil && sessionBlocked(c) {
 			return false
 		}
-		endKey, closed, awaitingAnswer, matchesLedger, read, items := readTurn(c)
+		endKey, closed, awaitingAnswer, matchesLedger, _, read, items := readTurn(c)
 		if !read {
 			return false
 		}
@@ -200,6 +200,15 @@ func CheckCoversResumed(resumedAt *time.Time, checkVerdict string, checkAt, chec
 	mark := resumedAt.UTC().Truncate(time.Microsecond)
 	return !checkAt.UTC().Truncate(time.Microsecond).Before(mark) &&
 		!checkWorkSince.UTC().Truncate(time.Microsecond).Before(mark)
+}
+
+// CheckCoversAt is CheckCoversResumed returning (true, checkAt) when covered and (false, zero)
+// otherwise.
+func CheckCoversAt(resumedAt *time.Time, hasCheck bool, checkVerdict string, checkAt, checkWorkSince time.Time) (bool, time.Time) {
+	if hasCheck && CheckCoversResumed(resumedAt, checkVerdict, checkAt, checkWorkSince) {
+		return true, checkAt
+	}
+	return false, time.Time{}
 }
 
 // CanReconcileStoppedResumed reports whether task_review(accepted) may reconcile a stopped task's
@@ -263,21 +272,117 @@ func DecideRecoveredTurn(turnDone, turnInterrupted, deferred, hasJudgeFailures, 
 // BriefCompletionRound computes the round id and start timestamp for recording a brief completion
 // event. The first completion for baseRound keeps baseRound so calibration matches it; a subsequent
 // report_to_supervisor(done) on a newly resumed round (resumedAt strictly after the previous
-// completion) gets a distinct resumed round id so brief.log and completion_reported_at update.
-func BriefCompletionRound(baseRound string, baseStart time.Time, prevCompletionAt *time.Time, source string, resumedAt *time.Time) (roundID string, start time.Time, skip bool) {
+// completion, or an unconfirmed suppressed round whose report arrived after the previous completion)
+// gets a distinct resumed round id so brief.log and completion_reported_at update.
+func BriefCompletionRound(baseRound string, baseStart time.Time, prevCompletionAt *time.Time, source string, resumedAt *time.Time, unconfirmedNow ...time.Time) (roundID string, start time.Time, skip bool) {
 	if prevCompletionAt == nil {
 		return baseRound, baseStart, false
 	}
-	if source == "report_to_supervisor" && resumedAt != nil && resumedAt.After(*prevCompletionAt) {
-		r := resumedAt.UTC()
-		return baseRound + "@resumed:" + r.Format(time.RFC3339Nano), r, false
+	if source == "report_to_supervisor" {
+		if resumedAt != nil && resumedAt.After(*prevCompletionAt) {
+			r := resumedAt.UTC()
+			return baseRound + "@resumed:" + r.Format(time.RFC3339Nano), r, false
+		}
+		if len(unconfirmedNow) > 0 && !unconfirmedNow[0].IsZero() && unconfirmedNow[0].After(*prevCompletionAt) {
+			r := unconfirmedNow[0].UTC()
+			return baseRound + "@resumed:" + r.Format(time.RFC3339Nano), r, false
+		}
 	}
 	return "", time.Time{}, true
 }
 
-// MaybeDeferIdleCompaction checks whether a FromList working edge on an idle supervised task is
-// an unconfirmed idle-compaction tail and records its closed turn key via markUnconfirmed when so.
-func MaybeDeferIdleCompaction(fromList, hasSup bool, heard func() bool, turnInfo func() (known, hasKey, notBefore, sameSession bool, key string), shouldCheck bool, readItems func() ([]proto.Item, bool), at time.Time, markUnconfirmed func(string)) bool {
+// BriefCompletionRoundLazy is BriefCompletionRound with a lazy unconfirmed-start check so callers
+// only query the turn ledger when a report_to_supervisor(done) arrives with prevCompletionAt != nil
+// and resumedAt == nil.
+func BriefCompletionRoundLazy(baseRound string, baseStart time.Time, prevCompletionAt *time.Time, source string, resumedAt *time.Time, isUnconfirmed func() bool, now time.Time) (string, time.Time, bool) {
+	if prevCompletionAt != nil && source == "report_to_supervisor" && resumedAt == nil && isUnconfirmed != nil && isUnconfirmed() {
+		return BriefCompletionRound(baseRound, baseStart, prevCompletionAt, source, nil, now)
+	}
+	return BriefCompletionRound(baseRound, baseStart, prevCompletionAt, source, resumedAt)
+}
+
+// ApplyDeferredRealStart lands a real FromList start after off-queue transcript verification,
+// skipping stale/already-heard starts and preserving any settle timer or done report recorded after
+// deferAt.
+func ApplyDeferredRealStart(deferAt time.Time, skipStart, hasNewerTimer bool, progKind string, progAt time.Time, cancelTimer, clearDone, startWork func()) {
+	if skipStart {
+		return
+	}
+	if !hasNewerTimer && cancelTimer != nil {
+		cancelTimer()
+	}
+	if (progKind != "done" || progAt.Before(deferAt)) && clearDone != nil {
+		clearDone()
+	}
+	startWork()
+}
+
+// ResumedPrecheckOutcome classifies the initial ledger state in recoverUnjudgedResumed.
+const (
+	ResumedPrecheckProceed = iota
+	ResumedPrecheckSkip
+	ResumedPrecheckClearAlreadyJudged
+)
+
+// ClassifyResumedPrecheck decides whether recoverUnjudgedResumed should proceed, skip, or clear a
+// resumed_at marker already covered by a judged turnDone ledger entry.
+func ClassifyResumedPrecheck(loaded, forAccept, recovered, settling, known, hasFailures, hasDeferred, turnDone, hasJudged bool, judgedAt, resumedAt time.Time) int {
+	if !loaded || (!forAccept && recovered) || settling {
+		return ResumedPrecheckSkip
+	}
+	if known && (hasFailures || hasDeferred) {
+		return ResumedPrecheckSkip
+	}
+	if known && turnDone && hasJudged && !judgedAt.Before(resumedAt) {
+		return ResumedPrecheckClearAlreadyJudged
+	}
+	return ResumedPrecheckProceed
+}
+
+// AccessStringFlag reads or updates *m[id] under a caller-held lock once loaded is true, calling
+// save only when the map changed.
+func AccessStringFlag(loaded, write bool, m *map[string]string, id, key string, on bool, save func()) (string, bool) {
+	if !loaded {
+		return "", false
+	}
+	if !write {
+		k, ok := (*m)[id]
+		return k, ok
+	}
+	if SetStringFlag(m, id, key, on) {
+		save()
+	}
+	return key, on
+}
+
+// SameTurnAnchor reports whether two turn-ledger snapshots describe the same turn identity.
+func SameTurnAnchor(aKnown, bKnown bool, aKey, bKey, aState, bState string, aAt, bAt time.Time) bool {
+	return aKnown == bKnown && aKey == bKey && aState == bState && aAt.Equal(bAt)
+}
+
+// DeferUnconfirmedListStart checks whether a FromList working edge on an idle supervised task
+// might be an older-node idle compaction and defers it without touching the node on the fleet
+// queue. It persists the unconfirmed marker synchronously (seeded with the current ledger turn key
+// when known for the same session), then runs an off-queue transcript read under enter/done without
+// completionMu; when that read finishes, it re-enters runLocked and applies onConfirmed or
+// ApplyDeferredRealStart only when stillCurrent reports that the task, marker, and ledger have not
+// moved. If the node read fails, the marker stays persisted so accept and settlement fail closed.
+func DeferUnconfirmedListStart(
+	fromList, hasSup bool,
+	heard func() bool,
+	turnInfo func() (known, hasKey, notBefore, sameSession bool, key string),
+	shouldCheck bool,
+	at, deferAt time.Time,
+	markUnconfirmed func(string),
+	enter func() bool,
+	done func(),
+	readItems func() ([]proto.Item, bool),
+	runLocked func(func()),
+	stillCurrent func() bool,
+	onConfirmed func(tailKey string),
+	realStartState func() (skipStart, hasNewerTimer bool, progKind string, progAt time.Time),
+	cancelTimer, clearDone, startWork func(),
+) bool {
 	if !fromList || !hasSup || heard() {
 		return false
 	}
@@ -285,15 +390,31 @@ func MaybeDeferIdleCompaction(fromList, hasSup bool, heard func() bool, turnInfo
 	if !ShouldCheckIdleCompactionListEdge(known, hasKey, notBefore, shouldCheck, false) {
 		return false
 	}
-	items, read := readItems()
-	if !read {
-		return false
+	seedKey := ""
+	if known && notBefore && sameSession && hasKey {
+		seedKey = key
 	}
-	tailKey, match := IsIdleCompactionListEdge(items, at, known && sameSession, key)
-	if !match {
-		return false
-	}
-	markUnconfirmed(tailKey)
+	markUnconfirmed(seedKey)
+	GoUnderGate(false, enter, done, func() {
+		items, read := readItems()
+		if !read {
+			return
+		}
+		tailKey, match := IsIdleCompactionListEdge(items, at, known && sameSession, key)
+		runLocked(func() {
+			if !stillCurrent() {
+				return
+			}
+			if match {
+				if onConfirmed != nil {
+					onConfirmed(tailKey)
+				}
+				return
+			}
+			skipStart, hasNewerTimer, progKind, progAt := realStartState()
+			ApplyDeferredRealStart(deferAt, skipStart, hasNewerTimer, progKind, progAt, cancelTimer, clearDone, startWork)
+		})
+	})
 	return true
 }
 
@@ -345,27 +466,27 @@ const (
 )
 
 // SettleUnconfirmedEnd decides how settleTurnReporting handles a Working->Idle edge for a task
-// with an unconfirmed compaction start mark.
-func SettleUnconfirmedEnd(uKey string, settling bool, readTurn func() (endKey string, closed, awaitingAnswer, matchesLedger, lateAbort, read bool, items []proto.Item), clearUnconfirmed func()) int {
+// with an unconfirmed compaction start mark, returning the outcome along with the transcript read.
+func SettleUnconfirmedEnd(uKey string, settling bool, readTurn func() (endKey string, closed, awaitingAnswer, matchesLedger, lateAbort, read bool, items []proto.Item), clearUnconfirmed func()) (int, []proto.Item, bool) {
 	if settling {
-		return UnconfirmedSettleLater
+		return UnconfirmedSettleLater, nil, false
 	}
 	endKey, closed, awaitingAnswer, matchesLedger, lateAbort, read, items := readTurn()
 	if !read {
-		return UnconfirmedSettleLater
+		return UnconfirmedSettleLater, nil, false
 	}
 	switch ClassifyUnconfirmedEnd(uKey, endKey, closed, awaitingAnswer, matchesLedger, items) {
 	case UnconfirmedStillOpen:
-		return UnconfirmedSettleLater
+		return UnconfirmedSettleLater, items, true
 	case UnconfirmedIdleCompaction:
 		clearUnconfirmed()
-		return UnconfirmedSettleLater
+		return UnconfirmedSettleLater, items, true
 	default:
 		if lateAbort {
 			clearUnconfirmed()
-			return UnconfirmedSettleRefused
+			return UnconfirmedSettleRefused, items, true
 		}
-		return UnconfirmedMissedStart
+		return UnconfirmedMissedStart, items, true
 	}
 }
 
@@ -428,13 +549,13 @@ func SetMapEntry[K comparable, V any](m *map[K]V, k K, v V) {
 // WatchNeedsResumedOrUnconfirmed reports whether watchTurn should schedule a recovery pass for a
 // task that either has a persisted unconfirmed compaction start or an unrecovered resumed_at round.
 func WatchNeedsResumedOrUnconfirmed(allFresh, hasLast, settling, hasUnconf, hasResumed, recovered, retryHold, lookedSame, hasFailures, hasDeferred bool) bool {
-	if !allFresh || !hasLast || settling {
+	if !allFresh || !hasLast || settling || retryHold {
 		return false
 	}
 	if hasUnconf {
 		return true
 	}
-	return hasResumed && !recovered && !retryHold && !lookedSame && !hasFailures && !hasDeferred
+	return hasResumed && !recovered && !lookedSame && !hasFailures && !hasDeferred
 }
 
 // SaveTimeFlag locks mu, checks loaded, sets key to at when changed, and invokes save.

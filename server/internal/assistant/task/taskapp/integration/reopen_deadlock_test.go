@@ -24,11 +24,18 @@ import (
 
 type reopenDeadlockHub struct {
 	*settleIntegrationHub
-	startMu  sync.Mutex
-	nextSess int
+	startMu      sync.Mutex
+	nextSess     int
+	onDeviceCall func(assistant.DeviceCall)
 }
 
 func (h *reopenDeadlockHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
+	h.startMu.Lock()
+	hook := h.onDeviceCall
+	h.startMu.Unlock()
+	if hook != nil {
+		hook(p)
+	}
 	if p.Method == assistantwire.DeviceSessionStart {
 		h.startMu.Lock()
 		h.nextSess++
@@ -854,10 +861,32 @@ func TestSuppressedCompactionRealPromptStaysRefusedAndJudged(t *testing.T) {
 		blocked.PendingInteractions = 1
 		setBoxSessions(s, hub, blocked)
 		canary.drain(t, s, hub, blocked)
-		if res, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
+		res, err := runToolOn(t, s, "server", "main0001", "task_review", map[string]any{
 			"todo_id": todoID, "verdict": "accepted", "note": "Over permission prompt", "checks": acceptChecks(),
-		}); err == nil {
+		})
+		if err == nil {
 			t.Fatalf("accepted while agent waited on permission prompt: %s", res)
+		}
+		if !strings.Contains(err.Error(), "needs_you") {
+			t.Fatalf("expected refusal detail to mention needs_you, got: %v", err)
+		}
+	})
+
+	t.Run("suppressed_real_round_done_report_records_brief_completion", func(t *testing.T) {
+		s, _, _, _, todoID, sid, _, _ := setupSuppressed(t)
+		before := readReopenTodo(t, s, todoID)
+		beforeCount := completionEventsCount(before)
+		if beforeCount == 0 {
+			t.Fatalf("expected round 1 completion before suppressed round, got %+v", before.Brief)
+		}
+		if _, err := runAgentToolOn(t, s, "box", sid, "report_to_supervisor", map[string]any{
+			"kind": "done", "text": "Suppressed round done", "phase": "done",
+		}); err != nil {
+			t.Fatalf("suppressed report_to_supervisor(done): %v", err)
+		}
+		after := readReopenTodo(t, s, todoID)
+		if got := completionEventsCount(after); got <= beforeCount {
+			t.Fatalf("expected brief.log completion count to grow on suppressed real round: before=%d after=%d brief=%+v", beforeCount, got, after.Brief)
 		}
 	})
 
@@ -1208,5 +1237,86 @@ func TestParkedPRWakeAfterCheckDoneResumedRoundAccepts(t *testing.T) {
 		}); err == nil || !strings.Contains(err.Error(), "new round of work") {
 			t.Fatalf("expected refusal while genuinely new round is running, got res=%q err=%v", res, err)
 		}
+	})
+}
+
+// A session-list working edge on a supervised task must never read the agent's transcript
+// synchronously on the fleet queue: a slow node RPC must not stall other machines' session updates,
+// and once the off-queue transcript read proves a real prompt, resumed_at and working phase land.
+func TestListWorkingEdgeVerifiesOffFleetQueueWithoutStallingOtherMachines(t *testing.T) {
+	s, hub, _, todoID, sid := setupReopenDeadlockEnv(t, `{"verdict":"done","reason":"round 1 done"}`)
+	canary := newFleetDrainCanary(t, s, hub, todoID)
+	ctx := t.Context()
+	ref := assistant.SessionRef{MachineID: "box", SessionID: sid}
+
+	t1 := time.Now().UTC()
+	hub.setItems(sid, closedClaudeItems(t1, "turn-1", "Round 1 done.")...)
+	setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 10, t1, nil)
+	s.TurnStarted(ctx, ref)
+	if _, err := runAgentToolOn(t, s, "box", sid, "report_to_supervisor", map[string]any{
+		"kind": "done", "text": "Done", "phase": "done",
+	}); err != nil {
+		t.Fatalf("report done: %v", err)
+	}
+	setBoxSession(s, hub, sid, proto.StatusIdle, proto.StateIdle, 12, t1.Add(time.Second), nil)
+	s.TurnEnded(ctx, ref)
+	waitUntil(t, "round 1 pending_review", func() bool {
+		cur := readReopenTodo(t, s, todoID)
+		return cur.Supervision != nil && cur.Supervision.State == "pending_review" && cur.Supervision.ResumedAt == nil
+	})
+
+	// Block box's transcript read while a FromList working edge for a real prompt is delivered.
+	readEntered, releaseRead := make(chan struct{}), make(chan struct{})
+	var once, rel sync.Once
+	free := func() { rel.Do(func() { close(releaseRead) }) }
+	t.Cleanup(free)
+	hub.startMu.Lock()
+	hub.onDeviceCall = func(p assistant.DeviceCall) {
+		if p.Device == "box" && p.Method == assistantwire.DeviceSessionItems {
+			raw, _ := json.Marshal(p.Params)
+			if strings.Contains(string(raw), sid) {
+				once.Do(func() { close(readEntered) })
+				<-releaseRead
+			}
+		}
+	}
+	hub.startMu.Unlock()
+
+	t2 := time.Now().UTC().Add(2 * time.Second)
+	hub.setItems(sid, append(closedClaudeItems(t1, "turn-1", "Round 1 done."),
+		proto.Item{ID: "u-turn-2", Role: "user", Kind: proto.KindText, Text: "Redo iPad layout", TS: t2},
+	)...)
+	workingRow := setBoxSession(s, hub, sid, proto.StatusWorking, proto.StateWorking, 20, t2, nil)
+
+	// Wait for the off-queue probe to enter the blocked RPC, then prove the fleet queue still
+	// drains another session's update without waiting on the blocked RPC.
+	waitCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	select {
+	case <-readEntered:
+	case <-waitCtx.Done():
+		t.Fatalf("timed out waiting for off-queue transcript verification RPC")
+	}
+
+	drained := make(chan struct{})
+	go func() {
+		canary.drain(t, s, hub, workingRow)
+		close(drained)
+	}()
+	drainCtx, drainCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer drainCancel()
+	select {
+	case <-drained:
+	case <-drainCtx.Done():
+		free()
+		<-drained
+		t.Fatalf("fleet queue stalled behind slow DeviceSessionItems RPC during FromList working edge")
+	}
+
+	// Release the transcript read and confirm the real start lands resumed_at and working phase.
+	free()
+	waitUntil(t, "off-queue real start recorded", func() bool {
+		cur := readReopenTodo(t, s, todoID)
+		return cur.Supervision != nil && cur.Supervision.ResumedAt != nil && cur.Phase == "working"
 	})
 }

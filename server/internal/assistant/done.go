@@ -111,11 +111,11 @@ func progressKindAt(v *Supervision) (string, time.Time) {
 	return "", time.Time{}
 }
 func effectiveWorkFor(t Todo, work time.Time, worked bool) (time.Time, bool) {
-	if t.Supervision == nil {
-		return work, worked
+	if t.Supervision != nil {
+		k, at := progressKindAt(t.Supervision)
+		return roundbind.EffectiveReopenedWork(t.ReopenedAt, work, worked, t.Supervision.ResumedAt, k, at)
 	}
-	k, at := progressKindAt(t.Supervision)
-	return roundbind.EffectiveReopenedWork(t.ReopenedAt, work, worked, t.Supervision.ResumedAt, k, at)
+	return work, worked
 }
 
 // autoDoneSkip says why the hub would not judge t now: "" when it would. work is when one of its agents last started

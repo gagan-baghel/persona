@@ -1355,7 +1355,7 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 			return false
 		}
 		_, conn := s.machineProofEpochLocked(row.MachineID)
-		return !s.candidateSkipLocked(t.ID, row, e, known, conn, now, actNow, false)
+		return !s.candidateSkipLocked(t.ID, row, e, known, conn, now, actNow, false, false)
 	})
 	if !needsWork {
 		_, unconf := b.doc.UnconfirmedStart[t.ID]
@@ -1402,7 +1402,7 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 			b.mu.Lock()
 			e, known := b.doc.Turns[t.ID]
 			_, unconf := b.doc.UnconfirmedStart[t.ID]
-			skip := !unconf && s.candidateSkipLocked(t.ID, row, e, known, conn, time.Now(), s.taskActivityNow(), true)
+			skip := s.candidateSkipLocked(t.ID, row, e, known, conn, time.Now(), s.taskActivityNow(), true, unconf)
 			b.mu.Unlock()
 			if skip || !s.machineFresh(row.MachineID) {
 				continue
@@ -1429,7 +1429,7 @@ func (s *Service) watchTurn(ctx context.Context, t Todo, agents []proto.Session)
 	}()
 }
 
-func (s *Service) candidateSkipLocked(todoID string, row proto.Session, e taskTurn, known bool, conn, now, actNow time.Time, pruneStaleRetry bool) bool {
+func (s *Service) candidateSkipLocked(todoID string, row proto.Session, e taskTurn, known bool, conn, now, actNow time.Time, pruneStaleRetry, ignoreLooked bool) bool {
 	b, key, look := &s.tasks.turns, turnRecoveryKey{Todo: todoID, Machine: row.MachineID, Session: row.SessionID}, lookOf(row)
 	same := known && e.Machine == row.MachineID && e.Session == row.SessionID && e.Rev == row.Rev
 	if same && e.Signal == nil {
@@ -1437,8 +1437,8 @@ func (s *Service) candidateSkipLocked(todoID string, row proto.Session, e taskTu
 			return true
 		}
 	}
-	skip := b.looked[key] == look
-	if !skip && same && row.Rev != 0 && e.settled() && !(e.State == turnInterrupted && e.Silent == "" && !e.Receipt && e.Signal == nil) {
+	skip := !ignoreLooked && b.looked[key] == look
+	if !skip && !ignoreLooked && same && row.Rev != 0 && e.settled() && !(e.State == turnInterrupted && e.Silent == "" && !e.Receipt && e.Signal == nil) {
 		b.looked[key], skip = look, true
 	}
 	if r, waits := b.retry[key]; waits && (r.look != look || !r.conn.Equal(conn)) {
@@ -1490,21 +1490,19 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo, curRaw []p
 		return
 	}
 	// No review-state gate: a watch wake can enter pending_review while retaining resumed_at; downstream checks stay fail-closed.
-	resumedAt, b := *cur.Supervision.ResumedAt, &s.tasks.turns
-	b.mu.Lock()
-	if !s.turnsLocked(ctx) || (!forAccept && b.doc.ResumedRecovered[cur.ID].Equal(resumedAt)) || b.settling(cur.ID) {
-		b.mu.Unlock()
-		return
-	}
-	if e, known := b.doc.Turns[cur.ID]; known && (e.JudgeFailures > 0 || e.deferredAction() != nil || e.State == turnDone && e.Judged != nil && !e.Judged.At.Before(resumedAt)) {
-		b.mu.Unlock()
-		if e.JudgeFailures == 0 && e.deferredAction() == nil {
-			clearSupervisionResumed(ctx, s, cur.ID, e.Work, nil)
+	resumedAt, b, pre, preWork := *cur.Supervision.ResumedAt, &s.tasks.turns, roundbind.ResumedPrecheckProceed, time.Time{}
+	roundbind.RunLocked(&b.mu, func() {
+		e, known := b.doc.Turns[cur.ID]
+		jAt := time.Time{}
+		if e.Judged != nil {
+			jAt = e.Judged.At
 		}
-		return
+		pre, preWork = roundbind.ClassifyResumedPrecheck(s.turnsLocked(ctx), forAccept, b.doc.ResumedRecovered[cur.ID].Equal(resumedAt), b.settling(cur.ID), known, e.JudgeFailures > 0, e.deferredAction() != nil, e.State == turnDone, e.Judged != nil, jAt, resumedAt), e.Work
+	})
+	if pre == roundbind.ResumedPrecheckClearAlreadyJudged {
+		clearSupervisionResumed(ctx, s, cur.ID, preWork, nil)
 	}
-	b.mu.Unlock()
-	if slices.ContainsFunc(curRaw, func(c proto.Session) bool { return !s.machineFresh(c.MachineID) }) {
+	if pre != roundbind.ResumedPrecheckProceed || slices.ContainsFunc(curRaw, func(c proto.Session) bool { return !s.machineFresh(c.MachineID) }) {
 		return
 	}
 	agents, proofs := s.proveStoppedRound(ctx, cur, curRaw)
@@ -1516,10 +1514,11 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo, curRaw []p
 	gen, conn := s.machineProofEpoch(target.MachineID)
 	key, look, targetProof := turnRecoveryKey{Todo: cur.ID, Machine: target.MachineID, Session: target.SessionID}, lookOf(target), proofLookOf(target, conn, gen)
 	if !forAccept {
-		b.mu.Lock()
-		r, waits := b.retry[key]
-		skip := b.resumedLooked[cur.ID] == (resumedLook{resumedAt: resumedAt, target: targetProof}) || waits && r.look == look && r.conn.Equal(conn) && time.Now().Before(r.at)
-		b.mu.Unlock()
+		skip := false
+		roundbind.RunLocked(&b.mu, func() {
+			r, waits := b.retry[key]
+			skip = b.resumedLooked[cur.ID] == (resumedLook{resumedAt: resumedAt, target: targetProof}) || waits && r.look == look && r.conn.Equal(conn) && time.Now().Before(r.at)
+		})
 		if skip {
 			return
 		}
@@ -1530,11 +1529,10 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo, curRaw []p
 		return
 	}
 	end, closed := turnEndForSession(target, items)
-	checkCovers, checkAt := checkCoversResumed(cur, &resumedAt)
-	checkWork, e, known := maxTime(maxTime(taskWorkingSince(s, cur.ID), resumedAt), checkAt), taskTurn{}, false
-	e, known = s.turnOf(ctx, cur.ID)
+	checkCovers, checkAt := checkCoversTodo(cur.Check, &resumedAt)
+	e, known := s.turnOf(ctx, cur.ID)
 	progKind, progAt := progressKindAt(cur.Supervision)
-	matches, checkCovered := known && e.of(target, end), checkCovers && (!closed || !end.At.After(checkAt)) && s.taskWorkCurrent(cur.ID, checkAt)
+	checkWork, matches, checkCovered := maxTime(maxTime(taskWorkingSince(s, cur.ID), resumedAt), checkAt), known && e.of(target, end), checkCovers && (!closed || !end.At.After(checkAt)) && s.taskWorkCurrent(cur.ID, checkAt)
 	markLooked := func() {
 		roundbind.SaveMapEntry(&b.mu, &b.resumedLooked, cur.ID, resumedLook{resumedAt: resumedAt, target: targetProof})
 	}
@@ -1556,7 +1554,6 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo, curRaw []p
 		},
 		func() int { return int(s.settleTurn(ctx, target.MachineID, target.SessionID, cur.ID)) }, func() { clearSupervisionResumed(ctx, s, cur.ID, maxTime(resumedAt, checkAt), nil) },
 		func() { roundbind.RunLocked(&b.mu, func() { recordTurnRetryLocked(s, key, look, conn) }) },
-		// settleTaken: settleTurn handled the closed turn (judged turnDone, or recorded turnInterrupted/turnPlaceholder/turnLoopNoop).
 		func() {
 			after, _ := s.todoNow(cur.ID)
 			e, known := s.turnOf(ctx, cur.ID)
@@ -1564,110 +1561,111 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo, curRaw []p
 				func() { s.resumeTurn(ctx, after, e) }, func() { finishStoppedResumedAccept(ctx, s, after, resumedAt, checkWork, progKind, progAt, checkCovers) })
 		})
 }
-
 func sameResumedTodo(s *Service, id string, resumedAt time.Time) bool {
 	c, ok := s.todoNow(id)
 	return ok && c.DoneAt == nil && c.Supervision != nil && c.Supervision.ResumedAt != nil && c.Supervision.ResumedAt.Equal(resumedAt)
 }
-func checkCoversResumed(cur Todo, resumedAt *time.Time) (bool, time.Time) {
-	if cur.Check != nil && roundbind.CheckCoversResumed(resumedAt, cur.Check.Verdict, cur.Check.At, cur.Check.WorkSince) {
-		return true, cur.Check.At
+func finishStoppedResumedAccept(ctx context.Context, s *Service, cur Todo, resumedAt, checkWork time.Time, progKind string, progAt time.Time, checkCovers bool) {
+	roundbind.FinishStoppedResumed(resumedAt, progKind, progAt, autoDoneSkip(cur, checkWork, true) == "", checkCovers, func() bool { return s.tasks.turns.settling(cur.ID) }, func() bool { return sameResumedTodo(s, cur.ID, resumedAt) }, func() bool {
+		e, ok := s.turnOf(ctx, cur.ID)
+		_, unconf := unconfirmedStart(ctx, s, cur.ID, "", false, false)
+		return !unconf && (!ok || e.JudgeFailures == 0 && e.deferredAction() == nil) && s.taskWorkCurrent(cur.ID, checkWork)
+	}, func() { s.autoFinishTask(cur, checkWork, true) }, func() { clearSupervisionResumed(ctx, s, cur.ID, checkWork, nil) })
+}
+func checkCoversTodo(c *TodoCheck, resumedAt *time.Time) (bool, time.Time) {
+	if c != nil {
+		return roundbind.CheckCoversAt(resumedAt, true, c.Verdict, c.At, c.WorkSince)
 	}
 	return false, time.Time{}
 }
-func finishStoppedResumedAccept(ctx context.Context, s *Service, cur Todo, resumedAt, checkWork time.Time, progKind string, progAt time.Time, checkCovers bool) {
-	canClear := func() bool {
-		e, ok := s.turnOf(ctx, cur.ID)
-		return (!ok || e.JudgeFailures == 0 && e.deferredAction() == nil) && s.taskWorkCurrent(cur.ID, checkWork)
-	}
-	roundbind.FinishStoppedResumed(resumedAt, progKind, progAt, autoDoneSkip(cur, checkWork, true) == "", checkCovers, func() bool { return s.tasks.turns.settling(cur.ID) }, func() bool { return sameResumedTodo(s, cur.ID, resumedAt) }, canClear, func() { s.autoFinishTask(cur, checkWork, true) }, func() { clearSupervisionResumed(ctx, s, cur.ID, checkWork, nil) })
+func deferUnconfirmedListStart(ctx context.Context, s *Service, todoID, mid, sid string, row startRow, hasSup, shouldCheck bool) bool {
+	deferAt, probeCtx, origKnown, origTurn, cur, ok, tm := time.Now(), context.WithoutCancel(ctx), false, taskTurn{}, Todo{}, false, (*taskSettleTimer)(nil)
+	return roundbind.DeferUnconfirmedListStart(row.FromList, hasSup, func() bool { h, _ := s.turnStartHeard(todoID); return h }, func() (bool, bool, bool, bool, string) {
+		origTurn, origKnown = s.turnOf(ctx, todoID)
+		return origKnown, origTurn.Key != "", origTurn.State != turnBefore, origTurn.Machine == mid && origTurn.Session == sid, origTurn.Key
+	}, shouldCheck, row.At, deferAt, func(k string) { unconfirmedStart(ctx, s, todoID, k, true, true) }, s.tasks.turns.recover.Enter, s.tasks.turns.recover.Done,
+		func() ([]proto.Item, bool) { return s.lastTurnItems(probeCtx, mid, sid) }, func(fn func()) { roundbind.RunLocked(&s.tasks.completionMu, fn) },
+		func() bool {
+			cur, ok = s.taskOf(probeCtx, mid, sid)
+			_, still := unconfirmedStart(probeCtx, s, todoID, "", false, false)
+			curE, curKnown := s.turnOf(probeCtx, todoID)
+			return ok && cur.ID == todoID && still && roundbind.SameTurnAnchor(curKnown, origKnown, curE.Key, origTurn.Key, curE.State, origTurn.State, curE.At, origTurn.At)
+		}, func(tailKey string) { unconfirmedStart(probeCtx, s, todoID, tailKey, true, true) },
+		func() (bool, bool, string, time.Time) {
+			heard, _ := s.turnStartHeard(todoID)
+			roundbind.RunLocked(&s.tasks.mu, func() { tm = s.tasks.settleTimers[SessionRef{MachineID: s.canonical(mid), SessionID: sid}] })
+			k, at := progressKindAt(cur.Supervision)
+			return heard || s.startBeforeTakenTurn(todoID, mid, sid, row), tm != nil && !tm.endedAt.Before(deferAt), k, at
+		}, func() { s.cancelTaskSettleTimer(mid, sid) }, func() { s.clearDoneProgress(probeCtx, cur.ID) }, func() { s.taskWorks(probeCtx, cur, row.NativeLoop || row.GoalTurn, false) })
 }
 func sessionBlocksResumed(ctx context.Context, s *Service, c proto.Session, now time.Time) bool {
 	return taskapp.SessionBlocksResumedRecovery(c, logicalrow.HasPendingInput(&c) || s.queuedFor(c.SessionID) > 0, limitTakenUp(c, now), transientRateLimited(c), s.endHeld(ctx, c.MachineID, c.SessionID))
 }
-func readUnconfirmedTurn(ctx context.Context, s *Service, id string, c proto.Session) (string, bool, bool, bool, bool, []proto.Item) {
+func readUnconfirmedTurn(ctx context.Context, s *Service, id string, c proto.Session) (string, bool, bool, bool, bool, bool, []proto.Item) {
 	items, read := s.lastTurnItems(ctx, c.MachineID, c.SessionID)
 	if !read {
-		return "", false, false, false, false, nil
+		return "", false, false, false, false, false, nil
 	}
 	end, closed := turnEndForSession(c, items)
 	e, known := s.turnOf(ctx, id)
-	return end.Key, closed, taskTurnAwaitingAnswer(items), known && e.State != turnBefore && (e.of(c, end) || e.sameUnnamed(c, items, end)), true, items
+	return end.Key, closed, taskTurnAwaitingAnswer(items), known && e.State != turnBefore && (e.of(c, end) || e.sameUnnamed(c, items, end)), taskapp.TurnEndInterrupted(items) && taskapp.IsLateNativeAbortAfterTurnEnd(items), true, items
 }
 func unconfirmedStart(ctx context.Context, s *Service, id, key string, write, on bool) (string, bool) {
-	b := &s.tasks.turns
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.turnsLocked(ctx) {
-		return "", false
-	}
-	if write {
-		if roundbind.SetStringFlag(&b.doc.UnconfirmedStart, id, key, on) {
-			s.saveTurnsLocked(ctx)
-		}
-		return key, on
-	}
-	k, ok := b.doc.UnconfirmedStart[id]
-	return k, ok
+	s.tasks.turns.mu.Lock()
+	defer s.tasks.turns.mu.Unlock()
+	return roundbind.AccessStringFlag(s.turnsLocked(ctx), write, &s.tasks.turns.doc.UnconfirmedStart, id, key, on, func() { s.saveTurnsLocked(ctx) })
 }
 func confirmUnconfirmedIdle(ctx context.Context, s *Service, t Todo, suppressedKey string) bool {
 	raw, reached := s.taskAgentsReached(ctx, t)
 	gone, now := supersededAgents(t, raw), time.Now()
-	cur := s.proveStoppedAgents(ctx, t, currentTaskAgents(raw, gone))
-	readTurn := func(c proto.Session) (string, bool, bool, bool, bool, []proto.Item) {
-		return readUnconfirmedTurn(ctx, s, t.ID, c)
-	}
-	onNew := func(c proto.Session) {
-		roundbind.GoUnderGate(s.tasks.turns.settling(t.ID), s.tasks.turns.recover.Enter, s.tasks.turns.recover.Done, func() { _ = s.settleTurn(context.WithoutCancel(ctx), c.MachineID, c.SessionID, t.ID) })
-	}
-	return roundbind.ConfirmUnconfirmedIdle(suppressedKey, reached, len(activeUnsupersededAgents(t, gone)) > 0, cur,
-		func(c proto.Session) bool { return sessionBlocksResumed(ctx, s, c, now) }, readTurn, onNew, func() { unconfirmedStart(ctx, s, t.ID, "", true, false) })
+	return roundbind.ConfirmUnconfirmedIdle(suppressedKey, reached, len(activeUnsupersededAgents(t, gone)) > 0, s.proveStoppedAgents(ctx, t, currentTaskAgents(raw, gone)),
+		func(c proto.Session) bool { return sessionBlocksResumed(ctx, s, c, now) }, func(c proto.Session) (string, bool, bool, bool, bool, bool, []proto.Item) {
+			return readUnconfirmedTurn(ctx, s, t.ID, c)
+		},
+		func(c proto.Session) {
+			roundbind.GoUnderGate(s.tasks.turns.settling(t.ID), s.tasks.turns.recover.Enter, s.tasks.turns.recover.Done, func() { _ = s.settleTurn(context.WithoutCancel(ctx), c.MachineID, c.SessionID, t.ID) })
+		}, func() { unconfirmedStart(ctx, s, t.ID, "", true, false) })
 }
 func reconcileStoppedResumedForAccept(ctx context.Context, s *Service, t Todo) Todo {
-	if t.DoneAt != nil || t.Supervision == nil || t.Supervision.ResumedAt == nil {
-		return t
-	}
-	b := &s.tasks.turns
-	roundbind.RunRecovering(&b.mu, &b.recovering, t.ID, func() bool { return b.settling(t.ID) }, b.recover.Enter, b.recover.Done, func() {
-		resumedAt, checkWork, lastRev, extra, timer := *t.Supervision.ResumedAt, maxTime(taskWorkingSince(s, t.ID), *t.Supervision.ResumedAt), time.Time{}, []time.Time(nil), false
+	roundbind.RunRecovering(&s.tasks.turns.mu, &s.tasks.turns.recovering, t.ID, func() bool { return s.tasks.turns.settling(t.ID) }, s.tasks.turns.recover.Enter, s.tasks.turns.recover.Done, func() {
+		resumedAt, lastRev, extra, timer := *t.Supervision.ResumedAt, time.Time{}, []time.Time(nil), false
 		progKind, progAt := progressKindAt(t.Supervision)
 		if n := len(t.Supervision.Reviews); n > 0 {
 			lastRev = t.Supervision.Reviews[n-1].At
 		}
-		s.tasks.agentSendWaits.mu.Lock()
-		for k, wb := range s.tasks.agentSendWaits.batches {
-			for _, tgt := range wb.targets {
-				if k.TodoID == t.ID && !tgt.settled {
-					extra = append(extra, tgt.sentAt)
-				}
-			}
-		}
-		s.tasks.agentSendWaits.mu.Unlock()
-		s.tasks.mu.Lock()
-		for _, a := range t.Agents {
-			if a.active() {
-				canon := s.canonical(a.MachineID)
-				timer = timer || s.tasks.settleTimers[SessionRef{MachineID: canon, SessionID: a.SessionID}] != nil
-				if o := s.tasks.sendsOut[[2]string{canon, a.SessionID}]; o != nil {
-					for _, n := range o.notes {
-						extra = append(extra, n.at)
+		roundbind.RunLocked(&s.tasks.agentSendWaits.mu, func() {
+			for k, wb := range s.tasks.agentSendWaits.batches {
+				for _, tgt := range wb.targets {
+					if k.TodoID == t.ID && !tgt.settled {
+						extra = append(extra, tgt.sentAt)
 					}
 				}
 			}
-		}
-		s.tasks.mu.Unlock()
+		})
+		roundbind.RunLocked(&s.tasks.mu, func() {
+			for _, a := range t.Agents {
+				if canon := s.canonical(a.MachineID); a.active() {
+					timer = timer || s.tasks.settleTimers[SessionRef{MachineID: canon, SessionID: a.SessionID}] != nil
+					if o := s.tasks.sendsOut[[2]string{canon, a.SessionID}]; o != nil {
+						for _, n := range o.notes {
+							extra = append(extra, n.at)
+						}
+					}
+				}
+			}
+		})
 		e, known := s.turnOf(ctx, t.ID)
 		heard, settling := s.turnStartHeard(t.ID)
-		raw, gone := []proto.Session(nil), map[[2]string]bool(nil)
-		checkCovers, checkAt := checkCoversResumed(t, &resumedAt)
-		checkWork, queued := maxTime(checkWork, checkAt), slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { return a.active() && s.queuedFor(a.SessionID) > 0 })
-		roundbind.ReconcileStoppedResumed(resumedAt, progKind, progAt, known, e.State == turnDone, e.State == turnInterrupted, e.At, heard, settling, timer, queued, s.taskStartOnWay(t.ID), checkCovers, t.Supervision.FollowedUpAt, lastRev, extra,
+		checkCovers, checkAt := checkCoversTodo(t.Check, &resumedAt)
+		raw, gone, checkWork := []proto.Session(nil), map[[2]string]bool(nil), maxTime(maxTime(taskWorkingSince(s, t.ID), resumedAt), checkAt)
+		roundbind.ReconcileStoppedResumed(resumedAt, progKind, progAt, known, e.State == turnDone, e.State == turnInterrupted, e.At, heard, settling, timer,
+			slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { return a.active() && s.queuedFor(a.SessionID) > 0 }), s.taskStartOnWay(t.ID), checkCovers, t.Supervision.FollowedUpAt, lastRev, extra,
 			func() (bool, bool) {
-				if r, ok := s.taskAgentsReached(ctx, t); ok {
+				r, ok := s.taskAgentsReached(ctx, t)
+				if ok {
 					raw, gone = r, supersededAgents(t, r)
-					return len(activeUnsupersededAgents(t, gone)) > 0, true
 				}
-				return false, false
+				return ok && len(activeUnsupersededAgents(t, gone)) > 0, ok
 			}, func() { finishStoppedResumedAccept(ctx, s, t, resumedAt, checkWork, progKind, progAt, checkCovers) }, func() { s.recoverUnjudgedResumed(ctx, t, currentTaskAgents(raw, gone), gone, true) })
 	})
 	cur, _ := s.todoNow(t.ID)
@@ -1747,6 +1745,7 @@ func (s *Service) recoverTurn(ctx context.Context, t Todo, last proto.Session) (
 			roundbind.SetMapEntry(&b.resumedLooked, t.ID, resumedLook{resumedAt: *t.Supervision.ResumedAt, target: proofLookOf(last, conn, gen)})
 		}
 		e, known := b.doc.Turns[t.ID]
+		_, unconf := b.doc.UnconfirmedStart[t.ID]
 		b.mu.Unlock()
 		if !interrupted && known && e.State == turnDone && !e.settled() && e.Key == "" &&
 			(e.JudgeFailures > 0 || last.Status == proto.StatusDone || last.Status == proto.StatusIdle) &&
@@ -1755,7 +1754,7 @@ func (s *Service) recoverTurn(ctx context.Context, t Todo, last proto.Session) (
 			// even when an older runtime never writes a native end; taskCompletionCurrent still rejects any newer work.
 			return s.resumeTurn(ctx, t, e)
 		}
-		return true // open, interrupted stopped row, or nothing to go by: looked at again when its row moves
+		return !unconf // open, interrupted stopped row, or nothing to go by: looked at again when its row moves (or after backoff if unconfirmed)
 	}
 	if !interrupted {
 		if curGen, curConn := s.machineProofEpochLocked(last.MachineID); curGen == gen && curConn.Equal(conn) {

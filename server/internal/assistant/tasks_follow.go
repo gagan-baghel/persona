@@ -233,11 +233,7 @@ func (s *Service) taskWorking(ctx context.Context, mid, sid string, row startRow
 		s.logf("task %s: its agent %s/%s's start came after the turn it began was taken up: no new stretch", t.ID, mid, short(sid))
 		return
 	}
-	if ok && roundbind.MaybeDeferIdleCompaction(row.FromList, t.Supervision != nil, func() bool { h, _ := s.turnStartHeard(t.ID); return h }, func() (bool, bool, bool, bool, string) {
-		e, known := s.turnOf(ctx, t.ID)
-		return known, e.Key != "", e.State != turnBefore, e.Machine == mid && e.Session == sid, e.Key
-	}, t.Supervision != nil && (taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil) || t.Phase == assistantwire.TaskPhaseDone),
-		func() ([]proto.Item, bool) { return s.lastTurnItems(ctx, mid, sid) }, row.At, func(k string) { unconfirmedStart(ctx, s, t.ID, k, true, true) }) {
+	if ok && deferUnconfirmedListStart(ctx, s, t.ID, mid, sid, row, t.Supervision != nil, t.Supervision != nil && (taskapp.ShouldMarkSupervisionResumed(t.Supervision.State, len(t.Supervision.Reviews), t.Supervision.Waits != nil) || t.Phase == assistantwire.TaskPhaseDone)) {
 		return
 	}
 	if !ok {
@@ -986,11 +982,10 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		}
 	} else if uKey, hasUnconf := unconfirmedStart(ctx, s, t.ID, "", false, false); hasUnconf {
 		_, settling := s.turnStartHeard(t.ID)
-		if res := roundbind.SettleUnconfirmedEnd(uKey, settling, func() (string, bool, bool, bool, bool, bool, []proto.Item) {
-			endKey, closed, await, match, ok, got := readUnconfirmedTurn(ctx, s, t.ID, last)
-			items, read = got, ok
-			return endKey, closed, await, match, ok && taskapp.TurnEndInterrupted(got) && taskapp.IsLateNativeAbortAfterTurnEnd(got), ok, got
-		}, func() { unconfirmedStart(ctx, s, t.ID, "", true, false) }); res != roundbind.UnconfirmedMissedStart {
+		res, got, ok := roundbind.SettleUnconfirmedEnd(uKey, settling, func() (string, bool, bool, bool, bool, bool, []proto.Item) {
+			return readUnconfirmedTurn(ctx, s, t.ID, last)
+		}, func() { unconfirmedStart(ctx, s, t.ID, "", true, false) })
+		if items, read = got, ok; res != roundbind.UnconfirmedMissedStart {
 			return turnSettle(res)
 		}
 		missedStart = true
