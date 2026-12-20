@@ -800,7 +800,7 @@ export struct Conversation {
     this.voiceHost?.reset();
     this.saveReading();
     this.manuallyReading = false; this.selectedReadingLine = ''; this.lastManualAnchor = undefined;
-    this.documents = new ConversationMarkdownCache();
+    this.documents.clear();
     if (this.resumeHistory) this.releaseHistoryRendering();
     const epoch = ++this.readingEpoch;
     this.readingKey = key;
@@ -3311,6 +3311,7 @@ export struct Conversation {
     const index = open ? this.lineIndexCache.get(this.lines, this.linesPosVersion, 'line', id) : -1;
     this.beforePlan = index > 0 ? this.lines[index - 1].id : '';
   }
+  @Monitor('model.memoryTrimGeneration') onMemoryTrim(): void { this.model.trimDocumentCache(this.documents, this.environment.activePaneCount, this.active); }
   aboutToAppear(): void {
     this.onLongDraftHeader(this.floatsDraftHeader);
     this.mounted = true;
@@ -3336,7 +3337,6 @@ export struct Conversation {
     this.closeOwnedLift();
     this.clearFocusTimer();
     this.seekingHit = ''; this.clearSearchHighlight();
-    this.mounted = false;
     this.docScannerSheet = false;
     nativeHarmonyShare.unregister(this.harmonyShareProviderId);
     this.questions.retire(); this.actionIntent = undefined; this.chooser.retire();
@@ -4465,7 +4465,7 @@ export struct Conversation {
           if (!this.viewingHistory && this.sessionIssue && !this.issueEchoId) ListItem() {
             AgentEventLine({ event: this.sessionIssue ?? EMPTY_AGENT_EVENT, identity: this.model.target() + (this.sessionIssue?.label ?? '') })
           }.padding({ left: Tokens.page, right: Tokens.page }).id('chat.turn.issue')
-        }.cachedCount(6).contentEndOffset(this.transcriptEndInset()).width('100%').height('100%').id('chat.transcript')
+        }.cachedCount(this.model.listCachedCount('transcript', this.environment.activePaneCount)).contentEndOffset(this.transcriptEndInset()).width('100%').height('100%').id('chat.transcript')
           .onAreaChange((_old: Area, area: Area) => this.transcriptViewportChanged(Number(area.height)))
           .bindSheet(this.questions.shown, this.questionContent(), { title: { title: tr('interaction_question_reopen') }, height: SheetSize.LARGE, keyboardAvoidMode: SheetKeyboardAvoidMode.RESIZE_ONLY, showClose: true, onWillAppear: () => this.presentedQuestion = this.questions.beginPresentation(), onAppear: () => { this.questionLayoutReady = true; this.measureQuestion(); }, onWillDismiss: (action: DismissSheetAction) => this.questions.dismiss(this.presentedQuestion, () => action.dismiss()), onDisappear: () => { this.questionLayoutReady = false; this.questions.endPresentation(this.presentedQuestion); this.presentedQuestion = undefined; } })
           .maintainVisibleContentPosition(!this.atEnd || this.photoOpen)

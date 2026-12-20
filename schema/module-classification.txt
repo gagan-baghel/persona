@@ -439,6 +439,7 @@ go server/internal/assistant/modeleval core
 go server/internal/assistant/models core
 go server/internal/assistant/models/fallback core
 go server/internal/assistant/models/headroom core
+go server/internal/assistant/models/pace core
 go server/internal/assistant/models/probeutil core
 go server/internal/assistant/models/staleread core
 go server/internal/assistant/modruntime core

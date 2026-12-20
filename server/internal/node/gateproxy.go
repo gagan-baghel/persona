@@ -2,7 +2,6 @@ package node
 
 import (
 	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -30,6 +29,7 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/actionbatchgate"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -615,29 +615,9 @@ func isAmbiguousJSONPayload(raw []byte) bool {
 
 func decodeGateJSON(data []byte) (any, bool) { return actionbatch.DecodeJSON(data) }
 
-// hasNonIdentityContentEncoding reports whether Content-Encoding headers specify any coding other than
-// RFC 9110 "identity" (uncompressed). Non-empty comma-only headers fail closed as opaque.
+// hasNonIdentityContentEncoding keeps the root entry point; the rule lives in secgate.
 func hasNonIdentityContentEncoding(vals []string) bool {
-	for _, v := range vals {
-		if strings.TrimSpace(v) == "" {
-			continue
-		}
-		sawToken := false
-		for _, tok := range strings.Split(v, ",") {
-			tok = strings.TrimSpace(tok)
-			if tok == "" {
-				continue
-			}
-			sawToken = true
-			if !strings.EqualFold(tok, "identity") {
-				return true
-			}
-		}
-		if !sawToken {
-			return true
-		}
-	}
-	return false
+	return secgate.HasNonIdentityContentEncoding(vals)
 }
 
 func inspectableJSONObject(data []byte) bool {
@@ -882,38 +862,10 @@ func (p *gateProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // interior segments ("//"), dot segments (".", "..", literal or
 // percent-encoded), percent-encoded path separators ("%2f"), backslashes, URL
 // delimiters ("?", "#"), and ASCII control characters.
+// validateGateProxyPath keeps the lowercase root entry point for the root
+// suite and the interspersed parser guard; the rule itself lives in secgate.
 func validateGateProxyPath(rawRest string) (string, error) {
-	if rawRest == "" {
-		return "/", nil
-	}
-	segs := strings.Split(rawRest, "/")
-	var b strings.Builder
-	b.Grow(len(rawRest) + 1)
-	for i, rawSeg := range segs {
-		if rawSeg == "" {
-			if i == len(segs)-1 && len(segs) > 1 {
-				b.WriteByte('/')
-				continue
-			}
-			return "", errors.New("empty path segment")
-		}
-		seg, err := url.PathUnescape(rawSeg)
-		if err != nil {
-			return "", err
-		}
-		if seg == "." || seg == ".." {
-			return "", errors.New("dot path segment")
-		}
-		for j := 0; j < len(seg); j++ {
-			ch := seg[j]
-			if ch < 0x20 || ch == 0x7f || ch == '/' || ch == '\\' || ch == '?' || ch == '#' {
-				return "", errors.New("disallowed character in path")
-			}
-		}
-		b.WriteByte('/')
-		b.WriteString(seg)
-	}
-	return b.String(), nil
+	return secgate.ValidateProxyPath(rawRest)
 }
 
 // gateBody is a request's body on its way to the API: what is read of it, and the server's body to close.
@@ -971,10 +923,8 @@ func (s *statusWriter) answered(code int) {
 }
 
 // gateJSON says whether a Content-Type is JSON's (the gate reads a request's body by the same words).
-func gateJSON(contentType string) bool {
-	mt, _, _ := mime.ParseMediaType(contentType)
-	return mt == "application/json" || strings.HasSuffix(mt, "+json")
-}
+// gateJSON keeps the root entry point; the rule lives in secgate.
+func gateJSON(contentType string) bool { return secgate.GateJSONContentType(contentType) }
 
 // replyCopy is the start of an answer's body, as it went to the command: at most gateReplyMax bytes, and whether there
 // was more. Nothing is kept for an answer that is not a 2xx JSON one.
@@ -1017,24 +967,10 @@ func (r *replyCopy) takeBytes() []byte {
 	return nil
 }
 
-// gunzipCapped is b gunzipped, which may be at most most bytes; false when it is not gzip or has more. It reads most+1
-// bytes at the most, so a small stream that inflates to gigabytes costs no more than an answer of most bytes.
+// gunzipCapped keeps the root entry point for the reply-copy decompression;
+// the rule lives in secgate.
 func gunzipCapped(b []byte, most int) ([]byte, bool) {
-	zr, err := gzip.NewReader(bytes.NewReader(b))
-	if err != nil {
-		return nil, false
-	}
-	return readCapped(zr, most)
-}
-
-// readCapped is all of r, which may be at most most bytes; false when it has more or fails. It reads most+1 bytes at
-// the most.
-func readCapped(r io.Reader, most int) ([]byte, bool) {
-	body, err := io.ReadAll(io.LimitReader(r, int64(most)+1))
-	if err != nil || len(body) > most {
-		return nil, false
-	}
-	return body, true
+	return secgate.GunzipCapped(b, most)
 }
 
 // reportSent tells the manager of a write the API took. It runs once the API's answer has gone to the command and does
@@ -1077,13 +1013,9 @@ func (p *gateProxy) reportSent(n gateEndpoint, s proto.LarkSent, body []byte, is
 
 // gatePassHeader: a header of the request that goes on to the API. A credential of the sender's own, cookies and
 // forwarding headers stay here.
+// gatePassHeader keeps the root entry point for gaterelay.go and the proxy; the rule lives in secgate.
 func gatePassHeader(name string, allowed []string) bool {
-	switch name = strings.ToLower(name); name {
-	case "accept", "accept-encoding", "accept-language", "content-type", "user-agent", "origin", "range", "if-none-match",
-		"if-modified-since":
-		return true
-	}
-	return name != "authorization" && slices.Contains(allowed, name)
+	return secgate.PassHeader(name, allowed)
 }
 
 var gateAuthRef = lazyre.New(`\$\{([A-Z_][A-Z0-9_]*)\}`)

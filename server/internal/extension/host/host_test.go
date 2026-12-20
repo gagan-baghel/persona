@@ -31,6 +31,8 @@ import (
 // TestMain doubles as the plugin: HOST_TEST_PLUGIN=<mode> runs the test binary as one.
 func TestMain(m *testing.M) {
 	switch os.Getenv("HOST_TEST_PLUGIN") {
+	case "drain":
+		serveDrainFixture()
 	case "":
 		RestartFirst, RanAWhile, StopGrace, PingEvery, PingTimeout, HealthFirst = 50*time.Millisecond, time.Hour, time.Second, time.Hour, time.Second, 50*time.Millisecond
 		os.Exit(m.Run())

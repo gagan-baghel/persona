@@ -303,9 +303,11 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		at = r.At.UTC()
 	}
 	// A native agy turn under another account (#36260: the scopes differ only by the account folded in) is as old
-	// as it is: a model success, or the account switch's fence (forgetPreviousAgyAccountQuota), since supersedes it.
-	if agyModel != "" && rec != nil && (scopeMatches || nativeAgyScope(launcher, rec.QuotaScope) && nativeAgyScope(launcher, r.Scope)) &&
-		r.Source == HealthSourceSession && kind == ErrKindUsageLimit && !at.After(rec.ModelSucceededAt[stripNUL(agyModel)]) {
+	// as it is: a model success since supersedes it, and so does a later account change (AccountSince), whatever
+	// scope the turn now carries.
+	if agyModel != "" && rec != nil && r.Source == HealthSourceSession && kind == ErrKindUsageLimit &&
+		((scopeMatches || nativeAgyScope(launcher, rec.QuotaScope) && nativeAgyScope(launcher, r.Scope)) && !at.After(rec.ModelSucceededAt[stripNUL(agyModel)]) ||
+			!rec.AccountSince.IsZero() && !at.After(rec.AccountSince)) {
 		return keep(false)
 	}
 	if o := r.Observed; o != nil {
@@ -394,6 +396,9 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 	}
 	if !scopeMatches {
 		rec.ModelSucceededAt = nil
+	}
+	if rec.AccountScope == "" && nativeAgyScope(launcher, r.Scope) {
+		rec.AccountScope = r.Scope // until the computer lists one (forgetPreviousAgyAccountQuota)
 	}
 	if agyModel != "" && r.Ok {
 		rec.recordModelSuccess(agyModel, at)

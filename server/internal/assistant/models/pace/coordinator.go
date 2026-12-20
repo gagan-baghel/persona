@@ -1,4 +1,4 @@
-package channelpace
+package pace
 
 import (
 	"cmp"

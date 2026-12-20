@@ -748,6 +748,58 @@ test('Plan A: terminal non-narration assistant text errors stay visible; narrati
   assert.equal(isTerminalAssistantText(retry), false);
 });
 
+test('Plan A review fix: terminal detection is anchored and never scans prose or example JSON blocks', () => {
+  // Ordinary background conclusions that merely contain the old broad-regex words must fold.
+  const proseCases = [
+    'The retry logic handles an unauthorized response and retries once.',
+    'When the API error rate rises, request failed counts are logged.',
+    'A bad request returns 400 and forbidden routes return 403.',
+    'Here is the shape of an error receipt:\n```json\n{"code":"unauthorized","error":"token expired"}\n```\nThe run then continued.',
+    'Example output: { "code": "app_too_old", "error": "Update the app" } explains the payload.',
+    'We discussed the phrase "API Error:" in the design doc and then finished the report.',
+  ];
+  for (const text of proseCases) {
+    assert.equal(isTerminalFailVisibleNotice(item(2, 'notice', 'assistant', { text })), false, `notice prose must fold: ${text.slice(0, 48)}`);
+    assert.equal(isTerminalAssistantText(item(2, 'text', 'assistant', { text })), false, `assistant prose must fold: ${text.slice(0, 48)}`);
+  }
+
+  // A fenced example block inside a real background round must not keep the whole run expanded.
+  const exampleRound = [
+    userText(1),
+    call(2, 'todo_list', 't1'),
+    result(3, 't1', '{}'),
+    item(4, 'text', 'assistant', {
+      text: 'Summary of the patrol. Reference receipt:\n```json\n{"code":"forbidden","error":"x"}\n```\nAll done.',
+    }),
+  ];
+  const group = buildUnifiedBackgroundGroup(exampleRound);
+  assert.equal(group.collapsed, true, 'a background conclusion containing an example error block folds');
+
+  // Genuine whole-text error receipts and anchored markers stay visible.
+  const rootReceipts = [
+    JSON.stringify({ code: 'app_too_old', error: 'Update the app.' }),
+    JSON.stringify({ error: { message: 'boom' } }),
+    JSON.stringify({ is_error: true, message: 'failed' }),
+    'API 错误：模型请求失败',
+    'API Error: 500 internal server error',
+    'API error: connection reset by peer',
+    "There's an issue with the selected model",
+    'Failed to authenticate: invalid token',
+    'Please run /login to sign in again',
+  ];
+  for (const text of rootReceipts) {
+    assert.equal(isTerminalFailVisibleNotice(item(2, 'notice', 'assistant', { text })), true, `notice must stay visible: ${text.slice(0, 48)}`);
+    assert.equal(isTerminalAssistantText(item(2, 'text', 'assistant', { text })), true, `assistant must stay visible: ${text.slice(0, 48)}`);
+  }
+
+  // The anchored marker must be at the start; the same words later in a sentence are prose.
+  assert.equal(isTerminalFailVisibleNotice(item(2, 'notice', 'assistant', { text: 'Note: API Error: is a prefix marker.' })), false);
+  assert.equal(isTerminalAssistantText(item(2, 'text', 'assistant', { text: 'The log said Failed to authenticate after the fact.' })), false);
+
+  // is_error===true remains a hard boundary even without marker text.
+  assert.equal(isTerminalAssistantText(item(2, 'text', 'assistant', { text: 'something broke', is_error: true })), true);
+});
+
 test('Plan A: supervision_user markers stay fail-visible', () => {
   const flagged = userText(1, { supervision_user: true });
   assert.equal(roundSignal([flagged], new Map()), 'owner');

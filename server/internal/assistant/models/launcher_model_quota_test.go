@@ -410,3 +410,142 @@ func TestAGYModelQuotaDroppedWhenNativeAccountChanges(t *testing.T) {
 		})
 	}
 }
+
+// agyAccountFixture is a hub with one computer whose native agy launcher the tests sign in to other accounts: list
+// lists it with scope (a fresh launchers.list), turn is an agy turn that met the quota of model at, labelled scope,
+// and blocked reports whether model is out of the picker and of admission (which must agree).
+type agyAccountFixture struct {
+	t *testing.T
+	s *Component
+	d *fleetDevsT5
+}
+
+func newAGYAccountFixture(t *testing.T) agyAccountFixture {
+	s, f := launcherHealthHub(t)
+	d := newFleetDevsT5()
+	d.add("l4", "l4")
+	f.setDevsT5(d)
+	return agyAccountFixture{t: t, s: s, d: d}
+}
+
+func (x agyAccountFixture) list(scope string) {
+	x.t.Helper()
+	x.s.host.(*serviceHost).launcherList = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "agy", QuotaScope: scope}}
+	x.s.InvalidateLauncherListCache("l4")
+	if _, err := x.s.MachineLaunchers(context.Background(), "l4"); err != nil {
+		x.t.Fatal(err)
+	}
+}
+
+func (x agyAccountFixture) turn(id, model, scope string, at time.Time) proto.Session {
+	reset := time.Now().Add(48 * time.Hour)
+	sess := proto.Session{SessionID: id, Launcher: "agy", Agent: "agy", Model: model, Status: proto.StatusIdle, UpdatedAt: at,
+		TurnErrorKind: proto.TurnErrorUsageLimit, TurnError: "Individual quota reached. Resets in 48h.", TurnErrorResetsAt: &reset}
+	sess.SetQuotaScope(scope)
+	return sess
+}
+
+// read records sess as the hub does when it reconciles the computer's sessions.
+func (x agyAccountFixture) read(sess proto.Session) {
+	x.d.setSessions("l4", []proto.Session{sess})
+	x.s.RecordLauncherSessionLimit(context.Background(), "l4", sess)
+}
+
+func (x agyAccountFixture) blocked(model string) bool {
+	x.t.Helper()
+	ctx := context.Background()
+	view, _ := x.s.LauncherModelQuotaView(ctx, "l4", "agy", proto.LauncherModels{Agent: "agy", Models: []proto.AgentModel{{ID: model}}})
+	_, admission := x.s.ModelQuotaUnavailable(ctx, "l4", "agy", model)
+	if (view[model] != nil) != admission {
+		x.t.Fatalf("view %v and admission %v disagree on %s", view, admission, model)
+	}
+	return admission
+}
+
+// #36260 review: the node relabels a republished old turn with the account in force, and the hub may read it before
+// it next lists the launcher. The record then carries the new scope, but the account it last knew is still the old
+// one, so the listing still drops the old account's block.
+func TestAGYAccountSwitchSeenAfterRelabelledOldTurn(t *testing.T) {
+	a := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-a")
+	b := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-b")
+	for _, listedBefore := range []bool{true, false} {
+		t.Run(map[bool]string{true: "listed before", false: "never listed"}[listedBefore], func(t *testing.T) {
+			x := newAGYAccountFixture(t)
+			if listedBefore {
+				x.list(a)
+			}
+			old := x.turn("old-turn", "gemini-4-carbon", a, time.Now().Add(-time.Minute))
+			x.read(old)
+			if !x.blocked("gemini-4-carbon") {
+				t.Fatal("the failed model is not blocked under its own account")
+			}
+			relabelled := old
+			relabelled.SetQuotaScope(b)
+			x.read(relabelled) // before the next listing
+			x.list(b)
+			if x.blocked("gemini-4-carbon") {
+				t.Fatalf("the previous account's block holds after the switch: %+v", healthState(x.s, "l4", "agy"))
+			}
+			x.read(relabelled)
+			if x.blocked("gemini-4-carbon") {
+				t.Fatalf("the relabelled old turn restored the block: %+v", healthState(x.s, "l4", "agy"))
+			}
+		})
+	}
+}
+
+// #36260 review: an account switch keeps each model's success time, so an old failed turn of a model that had
+// already recovered stays superseded under the new account.
+func TestAGYAccountSwitchKeepsRecoveredModelSuccess(t *testing.T) {
+	a := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-a")
+	b := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-b")
+	x := newAGYAccountFixture(t)
+	ctx := context.Background()
+	x.list(a)
+	neon := x.turn("neon-turn", "gemini-4-neon-high", a, time.Now().Add(-2*time.Minute))
+	x.read(neon)
+	recovered := time.Now().Add(-time.Minute).UTC()
+	x.s.RecordHealth(ctx, "l4", "agy", HealthResult{Ok: true, Agent: "agy", Model: "gemini-4-neon-high", Scope: a, Source: HealthSourceCheck, At: recovered})
+	x.read(x.turn("carbon-turn", "gemini-4-carbon", a, time.Now().Add(-30*time.Second)))
+	if x.blocked("gemini-4-neon-high") || !x.blocked("gemini-4-carbon") {
+		t.Fatalf("before the switch: %+v", healthState(x.s, "l4", "agy"))
+	}
+	x.list(b)
+	if got := healthState(x.s, "l4", "agy").ModelSucceededAt["model:gemini-4-neon-high"]; !got.Equal(recovered) {
+		t.Fatalf("the switch lost the recovered model's success time: %v, want %v", got, recovered)
+	}
+	relabelled := neon
+	relabelled.SetQuotaScope(b)
+	x.read(relabelled)
+	if x.blocked("gemini-4-neon-high") {
+		t.Fatalf("the recovered model's old failed turn blocks it under the new account: %+v", healthState(x.s, "l4", "agy"))
+	}
+}
+
+// #36260 review: a healthy record follows each account change too, so switching back (A → B → A) does not hand
+// autopull the first account's old turns as live limits (QuotaRecoveredForSession, read by FleetQuota).
+func TestAGYAccountSwitchBackKeepsOldTurnsRecovered(t *testing.T) {
+	a := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-a")
+	b := proto.RuntimeAccountQuotaScope("agy", "agy", "oauth-account-b")
+	x := newAGYAccountFixture(t)
+	ctx := context.Background()
+	x.list(a)
+	old := x.turn("old-turn", "gemini-4-carbon", a, time.Now().Add(-time.Minute))
+	x.read(old)
+	x.list(b)
+	if x.blocked("gemini-4-carbon") {
+		t.Fatal("the switch to B kept A's block")
+	}
+	x.list(a) // the record is healthy now
+	h := healthState(x.s, "l4", "agy")
+	if h.QuotaScope != a {
+		t.Fatalf("the healthy record did not follow the switch back: scope %q, want %q", h.QuotaScope, a)
+	}
+	if !x.s.QuotaRecoveredForSession(ctx, h, old, false) {
+		t.Fatalf("A's old turn is a live limit again after switching back: %+v", h)
+	}
+	x.read(old)
+	if x.blocked("gemini-4-carbon") {
+		t.Fatalf("A's old turn restored the block after switching back: %+v", healthState(x.s, "l4", "agy"))
+	}
+}

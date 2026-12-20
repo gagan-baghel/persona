@@ -228,6 +228,9 @@ type runtimeApplyLock struct {
 
 // plugins is the registry and what runs of it.
 type extensions struct {
+	// Only subprocesses outlive Run cancellation, until shutdown finishes its bounded drain.
+	processCtx    context.Context
+	stopProcesses context.CancelFunc
 	// checks limit how often each extension's settings.check runs (extension_settings_check.go).
 	checks checkLimiter
 	// resolves limit how often each secret provider is asked for a value; words keeps references' descriptions
@@ -1173,7 +1176,11 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 		if p.SpeechProvider() != nil {
 			ps.bindSpeechProvider(p, hp, &spec, published)
 		}
-		hp.proc = host.Start(ctx, spec)
+		processCtx := ctx
+		if ps.processCtx != nil {
+			processCtx = ps.processCtx
+		}
+		hp.proc = host.Start(processCtx, spec)
 		for _, l := range hp.links {
 			l.Proc = hp.proc
 		}
