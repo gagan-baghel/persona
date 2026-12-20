@@ -72,8 +72,10 @@ var visitorOutOfReach = map[string]string{
 var visitorRefusals = map[string][2]string{
 	"openAside":         {"aside.asideEligible", "GuestOrVisitor"}, // a side chat of the conversation (and its promotion, aside_promote.go)
 	"Fork":              {"checkpointfork.Fork", "Forks"},          // a checkpoint fork's candidate of the session
-	"forkSession":       {"hub.forks", "AgentForksMethod"},         // the hub's branch or side chat of a session, or its promotion
+	"forkSession":       {"hub.carry", "forks"},                    // the hub's branch or side chat of a session, or its promotion
+	"clearSession":      {"hub.carry", "forks"},                    // the hub's Clear of a session: a fresh one in its place
 	"continueInNewChat": {"hub.forks", "AgentForksMethod"},         // the hub's Continue in new chat of a session
+	"sessionModes":      {"hub.forks", "AgentForksMethod"},         // the hub's launcher switch of a session (the next message carries it out)
 }
 
 // visitorDecisions are what a deciding function names.
