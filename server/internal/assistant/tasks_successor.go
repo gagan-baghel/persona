@@ -104,6 +104,7 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 	})
 	if err != nil {
 		if sendUnknown(err) {
+			_ = s.recordNewWorkBoundary(sctx, t.ID, false)
 			return proto.Session{}, &uncertainTaskStart{Message: i18n.Message{
 				Key: "assistant-tasks.route_start_unconfirmed", Args: i18n.Args{"reason": err},
 			}, cause: err}
@@ -117,6 +118,12 @@ func (s *Service) startTaskSuccessor(ctx context.Context, t Todo, last proto.Ses
 	}
 	if err := link(sctx, t.ID, m.ID, c.SessionID, t.Title, cmp.Or(c.Cwd, last.Cwd), cmp.Or(c.Agent, last.Agent)); err != nil {
 		s.logf("task %s: new agent %s/%s not linked: %v", t.ID, m.ID, short(c.SessionID), err)
+		if berr := s.recordNewWorkBoundary(sctx, t.ID, false); berr != nil {
+			cause := errors.Join(err, berr)
+			return proto.Session{}, &uncertainTaskStart{Message: i18n.Message{
+				Key: "assistant-tasks.route_start_unconfirmed", Args: i18n.Args{"reason": cause},
+			}, cause: cause}
+		}
 	}
 	// The task's ledger goes on with the new agent: an open task without a supervisor gets one, as any Agent Persona
 	// starts does (#4669); a done one is left as it is.

@@ -33,6 +33,9 @@ func (s *Service) noteTaskFollowup(ctx context.Context, self, mid, sid string) {
 	// UpdatedAt identifies the review round. A send is follow-up, not a new review.
 	if st := s.supervisionDB(); st != nil && s.todoDB() != nil {
 		if err := st.PutTodoSupervision(ctx, v.row(t.ID)); err != nil {
+			if requireInv {
+				s.rolePipelines.MarkNewWork(t.ID, now)
+			}
 			s.logf("task %s: record supervisor follow-up: %v", t.ID, err)
 			return
 		}

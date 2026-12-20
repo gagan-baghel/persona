@@ -536,7 +536,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		}
 		if spec, enabled := rolepipeline.StartRequest(t.RolePipeline, s.collaborationRoles(ctx), readonly); enabled && s.rolePipelineOn(ctx) {
 			var saved *assistantwire.RolePipeline
-			if t.ReuseTodo == "" || len(spec.Stages) > 0 && spec.Stages[0].PersonalAgent != nil {
+			if !todoHasActiveAgent(todo) || len(spec.Stages) > 0 && spec.Stages[0].PersonalAgent != nil {
 				saved, err = s.createRolePipelineDocument(ctx, todo, spec, time.Now())
 			} else {
 				saved, err = s.createRolePipeline(ctx, todo, spec, time.Now())
@@ -551,7 +551,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 				s.releaseTakenTodo(held)
 				continue
 			}
-			if t.ReuseTodo == "" && saved != nil && len(saved.Stages) > 0 {
+			if !todoHasActiveAgent(todo) && saved != nil && len(saved.Stages) > 0 {
 				stage := saved.Stages[0]
 				if stage.PersonalAgent == nil {
 					s.prepareRolePlanStart(ctx, t, stage, rolepipeline.StageMessage(saved, 0, string(s.lang(ctx)), t.Title, t.Prompt))

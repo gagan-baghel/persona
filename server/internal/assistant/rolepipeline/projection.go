@@ -116,7 +116,6 @@ func Active(p *assistantwire.RolePipeline) bool {
 type roundAgent struct {
 	MachineID, SessionID, Source string
 	LinkedAt                     time.Time
-	Dismissed, StartError        bool
 }
 
 type RoundAgent = roundAgent
@@ -129,16 +128,16 @@ type roundReview struct {
 type RoundReview = roundReview
 
 type roundState struct {
-	Done                                     bool
-	ReopenedAt, ResumedAt, SentAfterReviewAt *time.Time
-	Agents                                   []RoundAgent
+	Done                                                bool
+	ReopenedAt, ResumedAt, SentAfterReviewAt, NewWorkAt *time.Time
+	Agents                                              []RoundAgent
 }
 
 type RoundState = roundState
 
 // BuildRoundState derives the round validity facts from the to-do's timestamps, review history, and agents.
-func BuildRoundState(done bool, reopenedAt, resumedAt, followedUpAt *time.Time, reviews []RoundReview, agents []RoundAgent) RoundState {
-	st := RoundState{Done: done, ReopenedAt: reopenedAt, ResumedAt: resumedAt, Agents: agents}
+func BuildRoundState(done bool, reopenedAt, resumedAt, followedUpAt, newWorkAt *time.Time, reviews []RoundReview, agents []RoundAgent) RoundState {
+	st := RoundState{Done: done, ReopenedAt: reopenedAt, ResumedAt: resumedAt, NewWorkAt: newWorkAt, Agents: agents}
 	var latest, invalidated time.Time
 	for _, r := range reviews {
 		if r.At.After(latest) {
@@ -158,18 +157,41 @@ func BuildRoundState(done bool, reopenedAt, resumedAt, followedUpAt *time.Time, 
 	return st
 }
 
-// ClampAfter ensures a newly created post-reopen pipeline timestamp is strictly after reopenedAt at microsecond precision.
-func ClampAfter(now time.Time, reopenedAt *time.Time) time.Time {
-	if reopenedAt != nil && !now.Truncate(time.Microsecond).After(reopenedAt.Truncate(time.Microsecond)) {
-		return reopenedAt.Truncate(time.Microsecond).Add(time.Microsecond)
+// ClampAfter ensures a timestamp is strictly after every given bound at microsecond precision.
+func ClampAfter(now time.Time, bounds ...*time.Time) time.Time {
+	for _, b := range bounds {
+		if b != nil && !b.IsZero() && !now.Truncate(time.Microsecond).After(b.Truncate(time.Microsecond)) {
+			now = b.Truncate(time.Microsecond).Add(time.Microsecond)
+		}
 	}
 	return now
+}
+
+// BoundaryTime computes a new-work boundary strictly after prior follow-ups, pipeline creation,
+// final pass receipts, and every recorded review at microsecond precision.
+func BoundaryTime(now time.Time, p *assistantwire.RolePipeline, prior *time.Time, reviews []RoundReview) time.Time {
+	bounds := make([]*time.Time, 0, len(reviews)+3)
+	bounds = append(bounds, prior)
+	if p != nil {
+		if !p.CreatedAt.IsZero() {
+			created := p.CreatedAt
+			bounds = append(bounds, &created)
+		}
+		if passed, ok := FinalPassedAt(p); ok {
+			bounds = append(bounds, &passed)
+		}
+	}
+	for i := range reviews {
+		at := reviews[i].At
+		bounds = append(bounds, &at)
+	}
+	return ClampAfter(now.UTC(), bounds...)
 }
 
 // IsCurrent reports whether p still governs the task's current round (active, final-passed, or blocked post-reopen).
 func IsCurrent(p *assistantwire.RolePipeline, st RoundState) bool {
 	return CurrentActive(p, st) || CurrentFinalPassed(p, st) ||
-		p != nil && p.State == assistantwire.RolePipelineNeedsUser && afterMicros(p.CreatedAt, st.ReopenedAt)
+		p != nil && p.State == assistantwire.RolePipelineNeedsUser && afterMicros(p.CreatedAt, st.ReopenedAt) && afterMicros(p.CreatedAt, st.NewWorkAt)
 }
 
 // CheckReplace refuses overwriting a current-round pipeline that already holds receipts, deliveries, or a live turn.
@@ -342,18 +364,18 @@ func FinalPassedAt(p *assistantwire.RolePipeline) (time.Time, bool) {
 }
 
 // CurrentActive reports whether p is actively running for the current supervision round (not invalidated by a reopen
-// or a later non-pipeline replacement agent link).
+// or a later non-pipeline replacement agent link, even if that link was later dismissed, released, or failed start).
 func CurrentActive(p *assistantwire.RolePipeline, st RoundState) bool {
 	if p == nil || (p.State != assistantwire.RolePipelineReady && p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework) {
 		return false
 	}
-	if !afterMicros(p.CreatedAt, st.ReopenedAt) {
+	if !afterMicros(p.CreatedAt, st.ReopenedAt) || !afterMicros(p.CreatedAt, st.NewWorkAt) {
 		return false
 	}
 	if hasBoundPipelineWork(p) {
 		created := p.CreatedAt.Truncate(time.Microsecond)
 		for _, a := range st.Agents {
-			if a.Dismissed || a.StartError || a.SessionID == "" || OwnsAgent(p, a) {
+			if a.SessionID == "" || OwnsAgent(p, a) {
 				continue
 			}
 			if !a.LinkedAt.IsZero() && a.LinkedAt.Truncate(time.Microsecond).After(created) {
@@ -365,7 +387,8 @@ func CurrentActive(p *assistantwire.RolePipeline, st RoundState) bool {
 }
 
 // CurrentFinalPassed reports whether p's final-stage pass belongs strictly to the current round and has not been
-// invalidated by reopening, resuming, follow-up sends, or a later agent link.
+// invalidated by reopening, resuming, follow-up sends, new-work boundaries, or any later non-owned agent link
+// (even if that replacement link was later dismissed, released, or failed start).
 func CurrentFinalPassed(p *assistantwire.RolePipeline, st RoundState) bool {
 	if p == nil || p.State == assistantwire.RolePipelineCancelled {
 		return false
@@ -377,12 +400,12 @@ func CurrentFinalPassed(p *assistantwire.RolePipeline, st RoundState) bool {
 	if !ok {
 		return false
 	}
-	if !afterMicros(finalAt, st.ReopenedAt) || !afterMicros(finalAt, st.ResumedAt) || !afterMicros(finalAt, st.SentAfterReviewAt) {
+	if !afterMicros(finalAt, st.ReopenedAt) || !afterMicros(finalAt, st.ResumedAt) || !afterMicros(finalAt, st.SentAfterReviewAt) || !afterMicros(finalAt, st.NewWorkAt) {
 		return false
 	}
 	finalTrunc := finalAt.Truncate(time.Microsecond)
 	for _, a := range st.Agents {
-		if a.Dismissed || a.StartError || a.SessionID == "" {
+		if a.SessionID == "" || OwnsAgent(p, a) {
 			continue
 		}
 		if !a.LinkedAt.IsZero() && a.LinkedAt.Truncate(time.Microsecond).After(finalTrunc) {

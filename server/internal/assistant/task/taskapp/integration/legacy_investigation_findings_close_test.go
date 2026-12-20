@@ -1986,7 +1986,7 @@ func TestLegacyZeroInvestigationFindingsRolePipeline(t *testing.T) {
 		}
 		// Linked non-current-stage session must be refused by Reporter with exact message.
 		otherSID := "sess-other-linked"
-		now := time.Now().UTC().Truncate(time.Second)
+		now := savedRolePipeline(t, store, todoID).CreatedAt
 		if _, err := store.LinkTodoAgentWithSource(t.Context(), todoID, "box", otherSID, "Other", "/code/app", "claude", "", "", "", now); err != nil {
 			t.Fatal(err)
 		}
@@ -3540,5 +3540,602 @@ func TestLegacyZeroInvestigationFindingsRolePipelineReopenContinuation(t *testin
 			<-runDone
 			assertRound2FailClosedThenClose(t, fx, store, todoID, sRep, assistantwire.RolePipelineRunning, false)
 		})
+	})
+}
+
+type durableRolePipelineStore struct {
+	*legacyFindingsStore
+	dmu       sync.Mutex
+	linkErr   error
+	linkCalls int
+	putSupErr error
+}
+
+func (s *durableRolePipelineStore) setLinkErr(err error) {
+	s.dmu.Lock()
+	s.linkErr = err
+	s.dmu.Unlock()
+}
+
+func (s *durableRolePipelineStore) resetLinkCalls() int {
+	s.dmu.Lock()
+	n := s.linkCalls
+	s.linkCalls = 0
+	s.dmu.Unlock()
+	return n
+}
+
+func (s *durableRolePipelineStore) setPutSupErr(err error) {
+	s.dmu.Lock()
+	s.putSupErr = err
+	s.dmu.Unlock()
+}
+
+func cloneTimePtr(in *time.Time) *time.Time {
+	if in == nil {
+		return nil
+	}
+	cp := *in
+	return &cp
+}
+
+func cloneSupervisionRow(r db.TodoSupervisionRow) db.TodoSupervisionRow {
+	r.Reviews = append(json.RawMessage(nil), r.Reviews...)
+	r.AutoReview = append(json.RawMessage(nil), r.AutoReview...)
+	r.InvestigationFindings = append(json.RawMessage(nil), r.InvestigationFindings...)
+	r.Waits = append(json.RawMessage(nil), r.Waits...)
+	r.OwnerWork = append(json.RawMessage(nil), r.OwnerWork...)
+	r.PendingSince = cloneTimePtr(r.PendingSince)
+	r.CardlessToldAt = cloneTimePtr(r.CardlessToldAt)
+	r.FollowedUpAt = cloneTimePtr(r.FollowedUpAt)
+	r.ResumedAt = cloneTimePtr(r.ResumedAt)
+	r.QuietUntil = cloneTimePtr(r.QuietUntil)
+	r.QuietSince = cloneTimePtr(r.QuietSince)
+	return r
+}
+
+func (s *durableRolePipelineStore) ListTodoSupervision(context.Context) ([]db.TodoSupervisionRow, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]db.TodoSupervisionRow, 0, len(s.sups))
+	for _, r := range s.sups {
+		out = append(out, cloneSupervisionRow(r))
+	}
+	return out, nil
+}
+
+func (s *durableRolePipelineStore) PutTodoSupervision(_ context.Context, r db.TodoSupervisionRow) error {
+	s.dmu.Lock()
+	err := s.putSupErr
+	s.dmu.Unlock()
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.sups[r.TodoID] = cloneSupervisionRow(r)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *durableRolePipelineStore) EditTodo(ctx context.Context, id string, e db.TodoEdit, updatedAt time.Time) (*db.TodoRow, error) {
+	s.mu.Lock()
+	prev, existed := s.todos[id]
+	wasDone := existed && prev.DoneAt != nil
+	s.mu.Unlock()
+	row, err := s.legacyFindingsStore.EditTodo(ctx, id, e, updatedAt)
+	if err != nil {
+		return nil, err
+	}
+	if e.Done != nil && !*e.Done && wasDone {
+		s.mu.Lock()
+		cur := s.todos[id]
+		at := updatedAt
+		cur.ReopenedAt = &at
+		s.todos[id] = cur
+		cp := cur
+		s.mu.Unlock()
+		return &cp, nil
+	}
+	return row, nil
+}
+
+func (s *durableRolePipelineStore) LinkTodoAgentWithSource(_ context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time, _ ...*db.TodoRun) ([]string, error) {
+	s.dmu.Lock()
+	s.linkCalls++
+	err := s.linkErr
+	s.dmu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var released []string
+	for i := range s.agents {
+		a := &s.agents[i]
+		if a.MachineID == machineID && a.SessionID == sessionID && a.TodoID != todoID && a.ReleasedAt == nil {
+			at := linkedAt
+			a.ReleasedAt = &at
+			released = append(released, a.TodoID)
+		}
+	}
+	for i := range s.agents {
+		a := &s.agents[i]
+		if a.TodoID == todoID && a.MachineID == machineID && a.SessionID == sessionID {
+			a.LinkedAt = linkedAt
+			a.ReleasedAt = nil
+			a.DismissedAt = nil
+			a.Source = source
+			a.Via = via
+			if title != "" {
+				a.Title = title
+			}
+			if cwd != "" {
+				a.Cwd = cwd
+			}
+			if agent != "" {
+				a.Agent = agent
+			}
+			a.StartError = startError
+			return released, nil
+		}
+	}
+	s.agents = append(s.agents, db.TodoAgentRow{
+		TodoID: todoID, MachineID: machineID, SessionID: sessionID,
+		Title: title, Cwd: cwd, Agent: agent, StartError: startError,
+		Source: source, Via: via, LinkedAt: linkedAt,
+	})
+	return released, nil
+}
+
+func (s *durableRolePipelineStore) LinkTodoAgentOfDoneTask(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time, runs ...*db.TodoRun) ([]string, error) {
+	return s.LinkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, linkedAt, runs...)
+}
+
+func (s *durableRolePipelineStore) UnlinkTodoAgent(_ context.Context, todoID, machineID, sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now().UTC()
+	for i := range s.agents {
+		if s.agents[i].TodoID == todoID && s.agents[i].MachineID == machineID && s.agents[i].SessionID == sessionID {
+			rel, dis := now, now
+			s.agents[i].ReleasedAt = &rel
+			s.agents[i].DismissedAt = &dis
+			return nil
+		}
+	}
+	s.agents = append(s.agents, db.TodoAgentRow{
+		TodoID: todoID, MachineID: machineID, SessionID: sessionID,
+		LinkedAt: now, ReleasedAt: &now, DismissedAt: &now,
+	})
+	return nil
+}
+
+func (s *durableRolePipelineStore) UpdateTodoAgentSnapshot(_ context.Context, machineID, sessionID, title, startError string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.agents {
+		if s.agents[i].MachineID == machineID && s.agents[i].SessionID == sessionID && s.agents[i].ReleasedAt == nil {
+			if title != "" {
+				s.agents[i].Title = title
+			}
+			s.agents[i].StartError = startError
+		}
+	}
+	return nil
+}
+
+func newDurableRolePipelineFixture(t *testing.T) (*dispositionFixture, *durableRolePipelineStore, *reopenFailStartHub) {
+	t.Helper()
+	base := &legacyFindingsStore{dispositionTestStore: newDispositionTestStore()}
+	store := &durableRolePipelineStore{legacyFindingsStore: base}
+	fx := newDispositionFixture(t)
+	hub := &reopenFailStartHub{readonlyFollowupHub: fx.hub}
+	fx.hub = hub.readonlyFollowupHub
+	ctx := t.Context()
+	if err := base.PutSetting(ctx, "assistant", map[string]any{
+		"machine_id":          "server",
+		"main":                "conv1",
+		"tasks_kernel":        true,
+		"collaboration_roles": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	profiles := models.ModelProfiles{
+		Revision: 1,
+		Profiles: []assistantwire.ModelProfile{{
+			ID:   "test",
+			Name: "Test",
+			Tiers: map[string]assistantwire.ModelTier{
+				"codeinsight": {Launcher: "claude", DisplayName: "Code Insight", Readonly: true, PipelineKind: assistantwire.RolePipelineStageKindInvestigate},
+				"review":      {Launcher: "claude", DisplayName: "Reviewer", Readonly: true, PipelineKind: assistantwire.RolePipelineStageKindReview},
+				"codexreview": {Launcher: "codex", Runtime: "codex", DisplayName: "Codex Reviewer", Readonly: true, PipelineKind: assistantwire.RolePipelineStageKindReview},
+				"dev":         {Launcher: "claude", DisplayName: "Developer", PipelineKind: assistantwire.RolePipelineStageKindImplement, PipelineWorktree: assistantwire.OptionalBoolPtr(false)},
+			},
+		}},
+	}
+	if err := base.PutSetting(ctx, models.ModelProfilesKey, profiles); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.PutSetting(ctx, models.ModelProfileStateKey, models.ModelProfileState{Active: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	fx.s = assistant.New(assistant.Options{
+		Hub:     hub,
+		Devices: &legacyFindingsDevices{Devices: devices.New(devices.Options{}), hub: hub.readonlyFollowupHub},
+		Store:   func() assistant.Store { return store },
+		Logf:    func(string, ...any) {},
+	})
+	t.Cleanup(func() { fx.s.Close() })
+	return fx, store, hub
+}
+
+func restartDurableRolePipelineService(t *testing.T, fx *dispositionFixture, store *durableRolePipelineStore, hub *reopenFailStartHub) {
+	t.Helper()
+	fx.s.Close()
+	fx.s = assistant.New(assistant.Options{
+		Hub:     hub,
+		Devices: &legacyFindingsDevices{Devices: devices.New(devices.Options{}), hub: hub.readonlyFollowupHub},
+		Store:   func() assistant.Store { return store },
+		Logf:    func(string, ...any) {},
+	})
+	t.Cleanup(func() { fx.s.Close() })
+}
+
+func deleteTodoAgentHTTP(t *testing.T, s *assistant.Service, todoID, machine, sid string) (int, string) {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/v1/todos/"+todoID+"/agents/"+machine+"/"+sid, nil)
+	req.Header.Set(assistant.RoleHeader, "full")
+	req.Header.Set(assistantwire.ManagerHeader, assistantwire.AssistantID)
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	return w.Code, w.Body.String()
+}
+
+func TestLegacyZeroInvestigationFindingsRolePipelineMonotonicAndLinkFailure(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	pureStages := []map[string]any{
+		{"role": "@codeinsight", "prompt": "Inspect the repo."},
+		{"role": "@review", "prompt": "Review the result."},
+	}
+
+	driveToPendingReview := func(t *testing.T, fx *dispositionFixture, store *legacyFindingsStore, title string) (todoID, s0, s1 string) {
+		t.Helper()
+		todoID, s0 = startRolePipelineHTTP(t, fx, title, pureStages)
+		setSessionState(fx.hub, "box", s0, proto.StatusWorking, false)
+		if r0 := callAgentTool(t, fx.s, "box", s0, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"stage 0 done","artifact_ref":"report.md"}`)); r0.IsError {
+			t.Fatalf("stage 0 done failed: %+v", r0)
+		}
+		s1 = waitHTTPPipelineStageSession(t, fx.s, store, todoID, 1, 0, s0)
+		setSessionState(fx.hub, "box", s1, proto.StatusWorking, false)
+		if r1 := callAgentTool(t, fx.s, "box", s1, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"review pass","head":"`+head+`","verdict":"pass"}`)); r1.IsError {
+			t.Fatalf("stage 1 done failed: %+v", r1)
+		}
+		return todoID, s0, s1
+	}
+
+	assertCloseoutsRejected := func(t *testing.T, fx *dispositionFixture, todoID string, label string) {
+		t.Helper()
+		if acc := fx.tool("conv1", "task_review", map[string]any{
+			"todo_id": todoID, "verdict": "accepted", "note": "Attempt close without findings.",
+			"checks": []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "none"}},
+		}); !acc.IsError || !strings.Contains(acc.Content[0].Text, "findings_required") && !strings.Contains(acc.Content[0].Text, "Review the current investigation") {
+			t.Fatalf("%s accepted unexpectedly succeeded or gave wrong error: %+v", label, acc)
+		}
+		if comp := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); !comp.IsError || !strings.Contains(comp.Content[0].Text, "Review the current investigation") {
+			t.Fatalf("%s todo_complete = %+v, want Review the current investigation", label, comp)
+		}
+		if code, body := patchTodoDone(t, fx.s, todoID); code != http.StatusConflict {
+			t.Fatalf("%s PATCH done=true status=%d want=409 body=%s", label, code, body)
+		}
+	}
+
+	t.Run("final_passed_bind_then_unbind_dismissed_and_restart", func(t *testing.T) {
+		fx, store, hub := newDurableRolePipelineFixture(t)
+		todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Bind then dismiss")
+		sRep := "sess-rep-dismiss"
+		setSessionState(fx.hub, "box", sRep, proto.StatusWorking, false)
+		if code, body := postTodoLinkAgentHTTP(t, fx.s, todoID, "box", sRep, "/code/app", "claude"); code != http.StatusOK {
+			t.Fatalf("bind replacement status=%d body=%s", code, body)
+		}
+		if code, body := deleteTodoAgentHTTP(t, fx.s, todoID, "box", sRep); code != http.StatusOK {
+			t.Fatalf("unbind replacement status=%d body=%s", code, body)
+		}
+		store.mu.Lock()
+		foundDismissed := false
+		for _, a := range store.agents {
+			if a.TodoID == todoID && a.SessionID == sRep && a.DismissedAt != nil && a.ReleasedAt != nil {
+				foundDismissed = true
+			}
+		}
+		store.mu.Unlock()
+		if !foundDismissed {
+			t.Fatalf("expected persisted dismissed+released row for %s", sRep)
+		}
+		setSessionState(fx.hub, "box", s0, proto.StatusDone, true)
+		setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+		assertCloseoutsRejected(t, fx, todoID, "before_restart")
+		restartDurableRolePipelineService(t, fx, store, hub)
+		assertCloseoutsRejected(t, fx, todoID, "after_restart")
+	})
+
+	t.Run("final_passed_bind_then_released_and_restart", func(t *testing.T) {
+		fx, store, hub := newDurableRolePipelineFixture(t)
+		otherID := "todo_other_holder"
+		seedLegacyInvestigationTodo(t, fx, store.legacyFindingsStore, otherID, 0, "")
+		todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Bind then released")
+		sRep := "sess-rep-release"
+		setSessionState(fx.hub, "box", sRep, proto.StatusWorking, false)
+		if code, body := postTodoLinkAgentHTTP(t, fx.s, todoID, "box", sRep, "/code/app", "claude"); code != http.StatusOK {
+			t.Fatalf("bind replacement status=%d body=%s", code, body)
+		}
+		if code, body := postTodoLinkAgentHTTP(t, fx.s, otherID, "box", sRep, "/code/app", "claude"); code != http.StatusOK {
+			t.Fatalf("rebind replacement onto other todo status=%d body=%s", code, body)
+		}
+		store.mu.Lock()
+		foundReleasedOnly := false
+		for _, a := range store.agents {
+			if a.TodoID == todoID && a.SessionID == sRep && a.ReleasedAt != nil && a.DismissedAt == nil {
+				foundReleasedOnly = true
+			}
+		}
+		store.mu.Unlock()
+		if !foundReleasedOnly {
+			t.Fatalf("expected persisted released-only row for %s on %s", sRep, todoID)
+		}
+		setSessionState(fx.hub, "box", s0, proto.StatusDone, true)
+		setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+		assertCloseoutsRejected(t, fx, todoID, "before_restart")
+		restartDurableRolePipelineService(t, fx, store, hub)
+		assertCloseoutsRejected(t, fx, todoID, "after_restart")
+	})
+
+	t.Run("active_pipeline_dismissed_replacement_and_restart", func(t *testing.T) {
+		fx, store, hub := newDurableRolePipelineFixture(t)
+		todoID, s0 := startRolePipelineHTTP(t, fx, "Active dismissed replacement", pureStages)
+		sRep := "sess-rep-active"
+		setSessionState(fx.hub, "box", sRep, proto.StatusWorking, false)
+		if code, body := postTodoLinkAgentHTTP(t, fx.s, todoID, "box", sRep, "/code/app", "claude"); code != http.StatusOK {
+			t.Fatalf("bind replacement status=%d body=%s", code, body)
+		}
+		if code, body := deleteTodoAgentHTTP(t, fx.s, todoID, "box", sRep); code != http.StatusOK {
+			t.Fatalf("unbind replacement status=%d body=%s", code, body)
+		}
+		restartDurableRolePipelineService(t, fx, store, hub)
+		setSessionState(fx.hub, "box", s0, proto.StatusWorking, false)
+		if rep := callAgentTool(t, fx.s, "box", s0, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"no findings","artifact_ref":"report.md"}`)); !rep.IsError || !strings.Contains(rep.Content[0].Text, "findings_required") {
+			t.Fatalf("active pipeline done after dismissed replacement = %+v, want findings_required", rep)
+		}
+		setSessionState(fx.hub, "box", s0, proto.StatusDone, true)
+		assertCloseoutsRejected(t, fx, todoID, "after_restart")
+	})
+
+	t.Run("final_passed_start_error_replacement_and_restart", func(t *testing.T) {
+		fx, store, hub := newDurableRolePipelineFixture(t)
+		todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "StartError replacement")
+		sRep := "sess-rep-starterr"
+		setSessionState(fx.hub, "box", sRep, proto.StatusWorking, false)
+		if code, body := postTodoLinkAgentHTTP(t, fx.s, todoID, "box", sRep, "/code/app", "claude"); code != http.StatusOK {
+			t.Fatalf("bind replacement status=%d body=%s", code, body)
+		}
+		if err := store.UpdateTodoAgentSnapshot(t.Context(), "box", sRep, "Replacement", "launch failed"); err != nil {
+			t.Fatalf("UpdateTodoAgentSnapshot: %v", err)
+		}
+		// Restart reloads StartError from store; verify both before and after reload.
+		setSessionState(fx.hub, "box", s0, proto.StatusDone, true)
+		setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+		assertCloseoutsRejected(t, fx, todoID, "before_restart")
+		restartDurableRolePipelineService(t, fx, store, hub)
+		store.mu.Lock()
+		hasErr := false
+		for _, a := range store.agents {
+			if a.TodoID == todoID && a.SessionID == sRep && a.StartError == "launch failed" {
+				hasErr = true
+			}
+		}
+		store.mu.Unlock()
+		if !hasErr {
+			t.Fatalf("expected persisted StartError on %s", sRep)
+		}
+		assertCloseoutsRejected(t, fx, todoID, "after_restart")
+	})
+
+	t.Run("successor_link_failure_persists_boundary_and_restart", func(t *testing.T) {
+		t.Run("link_fails_boundary_persists", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Successor link fail")
+			setSessionStopped(fx.hub, "box", s0)
+			setSessionStopped(fx.hub, "box", s1)
+			store.resetLinkCalls()
+			store.setLinkErr(errors.New("agent link write failed"))
+			if code, body := postConversationRouteHTTP(t, fx.s, todoID, "Check one more detail."); code != http.StatusOK {
+				t.Fatalf("POST route status=%d body=%s, want 200 after persisted boundary", code, body)
+			}
+			if calls := store.resetLinkCalls(); calls < 1 {
+				t.Fatalf("expected successor to attempt linking replacement agent, calls=%d", calls)
+			}
+			store.setLinkErr(nil)
+			store.mu.Lock()
+			for _, a := range store.agents {
+				if a.TodoID == todoID && a.SessionID != s0 && a.SessionID != s1 {
+					store.mu.Unlock()
+					t.Fatalf("forged agent link persisted on failure: %+v", a)
+				}
+			}
+			sup := store.sups[todoID]
+			store.mu.Unlock()
+			inv := string(sup.InvestigationFindings)
+			if sup.FollowedUpAt == nil || !strings.Contains(inv, `"version":0`) || !strings.Contains(inv, `"required":true`) || !strings.Contains(inv, `"items":[]`) {
+				t.Fatalf("expected persisted boundary and required zero investigation, followed=%v inv=%s", sup.FollowedUpAt, inv)
+			}
+			assertCloseoutsRejected(t, fx, todoID, "before_restart")
+			restartDurableRolePipelineService(t, fx, store, hub)
+			assertCloseoutsRejected(t, fx, todoID, "after_restart")
+		})
+
+		t.Run("link_and_boundary_both_fail", func(t *testing.T) {
+			fx, store, _ := newDurableRolePipelineFixture(t)
+			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Successor both fail")
+			setSessionStopped(fx.hub, "box", s0)
+			setSessionStopped(fx.hub, "box", s1)
+			store.setLinkErr(errors.New("agent link write failed"))
+			store.setPutSupErr(errors.New("supervision write failed"))
+			code, body := postConversationRouteHTTP(t, fx.s, todoID, "Check one more detail.")
+			if code == http.StatusOK {
+				t.Fatalf("POST route unexpectedly returned 200 when both link and boundary failed: %s", body)
+			}
+			store.setLinkErr(nil)
+			store.setPutSupErr(nil)
+			assertCloseoutsRejected(t, fx, todoID, "in_process_after_dual_failure")
+		})
+	})
+
+	t.Run("owner_handoff_link_failure_persists_boundary_and_restart", func(t *testing.T) {
+		t.Run("open_pending_review_twice_link_fails_boundary_persists", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Handoff link fail")
+			setSessionStopped(fx.hub, "box", s0)
+			setSessionStopped(fx.hub, "box", s1)
+			store.resetLinkCalls()
+			store.setLinkErr(errors.New("agent link write failed"))
+			code, body := postTodoHandoffHTTP(t, fx.s, todoID, map[string]any{
+				"machine": "box", "launcher": "claude", "permission": "plan", "prompt": "Continue readonly.",
+			})
+			if code != http.StatusServiceUnavailable || !strings.Contains(body, "link_failed") {
+				t.Fatalf("handoff link failure status=%d body=%s, want 503 link_failed", code, body)
+			}
+			if calls := store.resetLinkCalls(); calls < 2 {
+				t.Fatalf("expected two link attempts, got %d", calls)
+			}
+			store.setLinkErr(nil)
+			store.mu.Lock()
+			for _, a := range store.agents {
+				if a.TodoID == todoID && a.SessionID != s0 && a.SessionID != s1 {
+					store.mu.Unlock()
+					t.Fatalf("forged agent link persisted on handoff failure: %+v", a)
+				}
+			}
+			sup := store.sups[todoID]
+			store.mu.Unlock()
+			inv := string(sup.InvestigationFindings)
+			if sup.FollowedUpAt == nil || !strings.Contains(inv, `"version":0`) || !strings.Contains(inv, `"required":true`) || !strings.Contains(inv, `"items":[]`) {
+				t.Fatalf("expected persisted boundary and required zero investigation, followed=%v inv=%s", sup.FollowedUpAt, inv)
+			}
+			assertCloseoutsRejected(t, fx, todoID, "before_restart")
+			restartDurableRolePipelineService(t, fx, store, hub)
+			assertCloseoutsRejected(t, fx, todoID, "after_restart")
+		})
+
+		t.Run("open_pending_review_link_and_boundary_both_fail", func(t *testing.T) {
+			fx, store, _ := newDurableRolePipelineFixture(t)
+			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Handoff both fail")
+			setSessionStopped(fx.hub, "box", s0)
+			setSessionStopped(fx.hub, "box", s1)
+			store.setLinkErr(errors.New("agent link write failed"))
+			store.setPutSupErr(errors.New("supervision write failed"))
+			code, body := postTodoHandoffHTTP(t, fx.s, todoID, map[string]any{
+				"machine": "box", "launcher": "claude", "permission": "plan", "prompt": "Continue readonly.",
+			})
+			if code != http.StatusServiceUnavailable || !strings.Contains(body, "link_failed") {
+				t.Fatalf("handoff dual failure status=%d body=%s, want 503 link_failed", code, body)
+			}
+			store.setLinkErr(nil)
+			store.setPutSupErr(nil)
+			assertCloseoutsRejected(t, fx, todoID, "in_process_after_dual_failure")
+		})
+
+		t.Run("closed_accepted_delivery_unknown_does_not_reopen_to_writable", func(t *testing.T) {
+			fx, store, hub := newDurableRolePipelineFixture(t)
+			todoID, s0, s1 := driveToPendingReview(t, fx, store.legacyFindingsStore, "Handoff unknown closed")
+			setSessionState(fx.hub, "box", s0, proto.StatusDone, true)
+			setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+			if acc := fx.tool("conv1", "task_review", map[string]any{
+				"todo_id": todoID, "verdict": "accepted", "note": "Round 1 accepted.",
+				"checks": []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "Stage 1 passed."}},
+			}); acc.IsError {
+				t.Fatalf("round 1 accept failed: %+v", acc)
+			}
+			setSessionStopped(fx.hub, "box", s0)
+			setSessionStopped(fx.hub, "box", s1)
+			hub.failStart = context.DeadlineExceeded
+			code, body := postTodoHandoffHTTP(t, fx.s, todoID, map[string]any{
+				"machine": "box", "launcher": "claude", "permission": "plan", "prompt": "Continue readonly.",
+			})
+			if code != http.StatusAccepted || !strings.Contains(body, "delivery_unknown") {
+				t.Fatalf("handoff unknown status=%d body=%s, want 202 delivery_unknown", code, body)
+			}
+			td, ok := getHTTPTodo(t, fx.s, todoID)
+			if !ok || td.DoneAt == nil {
+				t.Fatalf("unknown handoff reopened closed todo: %+v", td)
+			}
+			var stages map[string]struct {
+				Readonly bool `json:"readonly"`
+			}
+			if found, err := store.Setting(t.Context(), db.TodoStagesKey, &stages); err != nil || !found || !stages[todoID].Readonly {
+				t.Fatalf("unknown handoff lost readonly stage: found=%t err=%v stage=%+v", found, err, stages[todoID])
+			}
+			store.mu.Lock()
+			sup := store.sups[todoID]
+			store.mu.Unlock()
+			inv := string(sup.InvestigationFindings)
+			if sup.FollowedUpAt == nil || !strings.Contains(inv, `"version":0`) || !strings.Contains(inv, `"required":true`) || !strings.Contains(inv, `"items":[]`) {
+				t.Fatalf("unknown handoff missing boundary/required investigation: followed=%v inv=%s", sup.FollowedUpAt, inv)
+			}
+			hub.failStart = nil
+			open := false
+			if _, err := store.EditTodo(t.Context(), todoID, db.TodoEdit{Done: &open}, time.Now().UTC()); err != nil {
+				t.Fatalf("store reopen: %v", err)
+			}
+			restartDurableRolePipelineService(t, fx, store, hub)
+			assertCloseoutsRejected(t, fx, todoID, "after_reopen_and_restart")
+		})
+	})
+
+	t.Run("own_stage_links_and_hotswap_survive_restart", func(t *testing.T) {
+		fx, store, hub := newDurableRolePipelineFixture(t)
+		todoID, s0 := startRolePipelineHTTP(t, fx, "Own links hot-swap restart", pureStages)
+		setSessionStopped(fx.hub, "box", s0)
+		if code, body := postPipelineHotSwapHTTP(t, fx.s, todoID, map[string]any{"role": "@codexreview", "reason": "Use codex reviewer"}); code != http.StatusOK {
+			t.Fatalf("hot-swap status=%d body=%s", code, body)
+		}
+		var sSwap string
+		waitWorkspaceCond(t, "hot-swap session bound", func() bool {
+			p := savedRolePipeline(t, store.legacyFindingsStore, todoID)
+			if len(p.HotSwaps) == 0 || !p.HotSwaps[len(p.HotSwaps)-1].HandoffSent {
+				return false
+			}
+			td, ok := getHTTPTodo(t, fx.s, todoID)
+			if !ok {
+				return false
+			}
+			for i := len(td.Agents) - 1; i >= 0; i-- {
+				a := td.Agents[i]
+				if a.ReleasedAt == nil && a.DismissedAt == nil && a.SessionID != "" && a.SessionID != s0 {
+					sSwap = a.SessionID
+					return true
+				}
+			}
+			return false
+		})
+		setSessionState(fx.hub, "box", sSwap, proto.StatusWorking, false)
+		if r0 := callAgentTool(t, fx.s, "box", sSwap, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"swapped stage 0","artifact_ref":"swap.md"}`)); r0.IsError {
+			t.Fatalf("swapped stage 0 failed: %+v", r0)
+		}
+		s1 := waitHTTPPipelineStageSession(t, fx.s, store.legacyFindingsStore, todoID, 1, 0, sSwap)
+		setSessionState(fx.hub, "box", s1, proto.StatusWorking, false)
+		if r1 := callAgentTool(t, fx.s, "box", s1, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"review pass","head":"`+head+`","verdict":"pass"}`)); r1.IsError {
+			t.Fatalf("stage 1 failed: %+v", r1)
+		}
+		setSessionState(fx.hub, "box", sSwap, proto.StatusDone, true)
+		setSessionState(fx.hub, "box", s1, proto.StatusDone, true)
+		restartDurableRolePipelineService(t, fx, store, hub)
+		if acc := fx.tool("conv1", "task_review", map[string]any{
+			"todo_id": todoID, "verdict": "accepted", "note": "Accepted after hot-swap restart.",
+			"checks": []map[string]any{{"criterion": "Pipeline complete", "met": true, "evidence": "Stage 1 passed."}},
+		}); acc.IsError {
+			t.Fatalf("accept after own-stage hot-swap restart failed: %+v", acc)
+		}
+		if p := savedRolePipeline(t, store.legacyFindingsStore, todoID); p.State != assistantwire.RolePipelineCompleted {
+			t.Fatalf("accept pipeline state=%s, want completed", p.State)
+		}
 	})
 }

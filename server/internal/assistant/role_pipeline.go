@@ -33,30 +33,7 @@ var (
 
 const rolePipelineBodyMost = 64 << 10
 
-type rolePipelineBook struct {
-	mu       sync.Mutex
-	byTodo   map[string]*assistantwire.RolePipeline
-	starting map[string]bool
-}
-
-func (b *rolePipelineBook) get(id string) *assistantwire.RolePipeline {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return rolepipeline.Clone(b.byTodo[id])
-}
-func (b *rolePipelineBook) set(id string, p *assistantwire.RolePipeline) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.byTodo == nil {
-		b.byTodo = map[string]*assistantwire.RolePipeline{}
-	}
-	b.byTodo[id] = rolepipeline.Clone(p)
-}
-func (b *rolePipelineBook) drop(id string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	delete(b.byTodo, id)
-}
+type rolePipelineBook = rolepipeline.Book
 
 type rolePipelineStore interface {
 	TodoRolePipeline(ctx context.Context, todoID string) (*db.TodoRolePipelineRow, error)
@@ -103,28 +80,7 @@ func (s *Service) hydrateTodoRolePipelines(ctx context.Context, list []listedTod
 		}
 		return
 	}
-	ids := make([]string, 0, len(list))
-	seen := make(map[string]bool, len(list))
-	for i := range list {
-		if id := list[i].ID; id != "" && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		return
-	}
-	summaries := make(map[string]*assistantwire.RolePipelineSummary, len(ids))
-	var missing []string
-	s.rolePipelines.mu.Lock()
-	for _, id := range ids {
-		if p := s.rolePipelines.byTodo[id]; p != nil {
-			summaries[id] = rolepipeline.SummaryOf(p)
-		} else {
-			missing = append(missing, id)
-		}
-	}
-	s.rolePipelines.mu.Unlock()
+	summaries, missing := s.rolePipelines.SummariesOf(len(list), func(i int) string { return list[i].ID })
 	for id, p := range s.loadMissingRolePipelines(ctx, missing) {
 		summaries[id] = rolepipeline.SummaryOf(p)
 		s.scheduleSeatTimeoutFor(ctx, id, p.Current, p)
@@ -163,9 +119,7 @@ func (s *Service) loadMissingRolePipelines(ctx context.Context, ids []string) ma
 			loaded[row.TodoID] = p
 		}
 	}
-	s.rolePipelines.mu.Lock()
-	s.rolePipelines.byTodo = rolepipeline.FillMissing(s.rolePipelines.byTodo, loaded)
-	s.rolePipelines.mu.Unlock()
+	s.rolePipelines.FillMissing(loaded)
 	return loaded
 }
 
@@ -178,7 +132,7 @@ func (s *Service) loadRolePipeline(ctx context.Context, todoID string) (*assista
 }
 
 func (s *Service) loadStoredRolePipeline(ctx context.Context, todoID string, armTimeouts bool) (*assistantwire.RolePipeline, error) {
-	if p := s.rolePipelines.get(todoID); p != nil {
+	if p := s.rolePipelines.Get(todoID); p != nil {
 		return p, nil
 	}
 	st := s.rolePipelineStore()
@@ -196,10 +150,10 @@ func (s *Service) loadStoredRolePipeline(ctx context.Context, todoID string, arm
 	if err != nil {
 		return nil, err
 	}
-	s.rolePipelines.set(todoID, p)
+	s.rolePipelines.Set(todoID, p)
 	if armTimeouts {
 		s.scheduleSeatTimeoutFor(ctx, todoID, p.Current, p)
-		if fresh := s.rolePipelines.get(todoID); fresh != nil {
+		if fresh := s.rolePipelines.Get(todoID); fresh != nil {
 			return fresh, nil
 		}
 	}
@@ -226,11 +180,7 @@ func (s *Service) rearmRolePipelineTimeouts(ctx context.Context) {
 func (s *Service) saveRolePipeline(ctx context.Context, p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error) {
 	p.UpdatedAt = now
 	if st := s.rolePipelineStore(); st == nil {
-		s.rolePipelines.mu.Lock()
-		next, err := rolepipeline.ApplyMemoryCAS(s.rolePipelines.byTodo, p, expected)
-		s.rolePipelines.byTodo = next
-		s.rolePipelines.mu.Unlock()
-		if err != nil {
+		if err := s.rolePipelines.ApplyMemoryCAS(p, expected); err != nil {
 			return nil, err
 		}
 	} else {
@@ -240,14 +190,14 @@ func (s *Service) saveRolePipeline(ctx context.Context, p *assistantwire.RolePip
 		}
 		row, err := st.PutTodoRolePipeline(ctx, string(p.TodoID), data, expected, now)
 		if errors.Is(err, db.ErrTodoRolePipelineConflict) {
-			s.rolePipelines.drop(string(p.TodoID))
+			s.rolePipelines.Drop(string(p.TodoID))
 			return nil, errRolePipelineConflict
 		}
 		if err != nil {
 			return nil, err
 		}
 		p.Revision = row.Revision
-		s.rolePipelines.set(string(p.TodoID), p)
+		s.rolePipelines.Set(string(p.TodoID), p)
 	}
 	s.todosChanged(ctx)
 	return rolepipeline.Clone(p), nil
@@ -259,23 +209,65 @@ func (s *Service) deleteRolePipeline(ctx context.Context, todoID string) {
 			s.logf("task %s: deleting its collaboration pipeline: %v", todoID, err)
 		}
 	}
-	s.rolePipelines.drop(todoID)
+	s.rolePipelines.Drop(todoID)
+}
+
+func roundReviews(v *Supervision) []rolepipeline.RoundReview {
+	if v == nil {
+		return nil
+	}
+	reviews := make([]rolepipeline.RoundReview, len(v.Reviews))
+	for i, r := range v.Reviews {
+		reviews[i] = rolepipeline.RoundReview{At: r.At, Invalidates: r.Verdict == reviewRework || r.Verdict == reviewCancelled}
+	}
+	return reviews
 }
 
 func (s *Service) rolePipelineRoundState(t Todo) rolepipeline.RoundState {
 	agents := make([]rolepipeline.RoundAgent, len(t.Agents))
 	for i, a := range t.Agents {
-		agents[i] = rolepipeline.RoundAgent{MachineID: a.MachineID, SessionID: a.SessionID, Source: a.Source, LinkedAt: a.LinkedAt, Dismissed: a.DismissedAt != nil, StartError: a.StartError != ""}
+		agents[i] = rolepipeline.RoundAgent{MachineID: a.MachineID, SessionID: a.SessionID, Source: a.Source, LinkedAt: a.LinkedAt}
 	}
 	var resumed, followed *time.Time
-	var reviews []rolepipeline.RoundReview
 	if v := t.Supervision; v != nil {
-		resumed, followed, reviews = v.ResumedAt, v.FollowedUpAt, make([]rolepipeline.RoundReview, len(v.Reviews))
-		for i, r := range v.Reviews {
-			reviews[i] = rolepipeline.RoundReview{At: r.At, Invalidates: r.Verdict == reviewRework || r.Verdict == reviewCancelled}
-		}
+		resumed, followed = v.ResumedAt, v.FollowedUpAt
 	}
-	return rolepipeline.BuildRoundState(t.DoneAt != nil, t.ReopenedAt, resumed, followed, reviews, agents)
+	return rolepipeline.BuildRoundState(t.DoneAt != nil, t.ReopenedAt, resumed, followed, s.rolePipelines.NewWorkAt(t.ID), roundReviews(t.Supervision), agents)
+}
+
+// recordNewWorkBoundary persists a monotonic new-work marker when a replacement agent start
+// is uncertain or fails to link, without reopening a closed to-do or forging findings/links.
+func (s *Service) recordNewWorkBoundary(ctx context.Context, todoID string, forceRequireInv bool) error {
+	t, ok := s.todoNow(todoID)
+	if !ok {
+		return nil
+	}
+	p, pErr := s.loadStoredRolePipeline(ctx, todoID, false)
+	readonly, rErr := s.readonlyStage(ctx, todoID)
+	var prior *time.Time
+	if t.Supervision != nil {
+		prior = t.Supervision.FollowedUpAt
+	}
+	at := rolepipeline.BoundaryTime(time.Now().UTC(), p, prior, roundReviews(t.Supervision))
+	s.rolePipelines.MarkNewWork(todoID, at)
+	if pErr != nil || rErr != nil {
+		return cmp.Or(pErr, rErr)
+	}
+	if t.Supervision == nil && !forceRequireInv {
+		return nil
+	}
+	_, _, err := s.updateSupervision(ctx, todoID, func(v *Supervision) bool {
+		at = rolepipeline.BoundaryTime(time.Now().UTC(), p, v.FollowedUpAt, roundReviews(v))
+		v.FollowedUpAt = &at
+		if v.Investigation != nil && v.Investigation.Version > 0 {
+			v.Investigation.Stale = true
+		} else if forceRequireInv || (readonly && p != nil) {
+			v.requireInvestigation()
+		}
+		return true
+	})
+	s.rolePipelines.MarkNewWork(todoID, at)
+	return err
 }
 
 // createRolePipeline validates, stores and dispatches the first stage to the to-do's working agent.
@@ -296,7 +288,7 @@ func (s *Service) createRolePipelineDocument(ctx context.Context, todo Todo, in 
 	if err := rolepipeline.CheckReplace(prev, s.rolePipelineRoundState(todo)); err != nil {
 		return nil, err
 	}
-	now = rolepipeline.ClampAfter(now, todo.ReopenedAt)
+	now = rolepipeline.ClampAfter(now, todo.ReopenedAt, s.rolePipelines.NewWorkAt(todo.ID))
 	p, err := rolepipeline.Normalize(todo.ID, cmpOr(in.Title, todo.Title), in, maxReworkRoundsOf(s.settings(ctx)), now, s.collaborationRoles(ctx))
 	if err != nil {
 		return nil, err
@@ -600,21 +592,10 @@ type verifySeatStart struct {
 
 // dispatchParallelVerify starts one read-only session per seat at the locked upstream commit, releasing the writer.
 func (s *Service) dispatchParallelVerify(ctx context.Context, todoID string, stageIndex int) {
-	s.rolePipelines.mu.Lock()
-	if s.rolePipelines.starting == nil {
-		s.rolePipelines.starting = map[string]bool{}
-	}
-	if s.rolePipelines.starting[todoID] {
-		s.rolePipelines.mu.Unlock()
+	if !s.rolePipelines.ClaimStart(todoID) {
 		return
 	}
-	s.rolePipelines.starting[todoID] = true
-	s.rolePipelines.mu.Unlock()
-	defer func() {
-		s.rolePipelines.mu.Lock()
-		delete(s.rolePipelines.starting, todoID)
-		s.rolePipelines.mu.Unlock()
-	}()
+	defer s.rolePipelines.ReleaseStart(todoID)
 	now := time.Now()
 	p, err := s.loadRolePipeline(ctx, todoID)
 	if err != nil || !rolepipeline.ParallelStageActive(p, stageIndex) {
@@ -1287,13 +1268,7 @@ func (s *Service) pollPersonalStages(ctx context.Context) {
 			return
 		}
 	} else {
-		s.rolePipelines.mu.Lock()
-		for id, p := range s.rolePipelines.byTodo {
-			if p.PersonalTurn != nil && p.PersonalTurn.ID != "" {
-				ids = append(ids, id)
-			}
-		}
-		s.rolePipelines.mu.Unlock()
+		ids = s.rolePipelines.PersonalTurnIDs()
 	}
 	if len(ids) == 0 || s.ensureTodosLoaded(ctx) != nil {
 		return
@@ -1319,10 +1294,7 @@ func (s *Service) pollRoleDeliveries(ctx context.Context) {
 	if !s.rolePipelineOn(ctx) {
 		return
 	}
-	s.rolePipelines.mu.Lock()
-	pending := rolepipeline.Outstanding(s.rolePipelines.byTodo)
-	s.rolePipelines.mu.Unlock()
-	for id, p := range pending {
+	for id, p := range s.rolePipelines.Outstanding() {
 		if t, ok := s.todoNow(id); ok {
 			if err := rolepipeline.ReconcileDelivery(ctx, personalHost{s, t}, p, time.Now()); err != nil {
 				s.logf("task %s: check handoff: %v", id, err)

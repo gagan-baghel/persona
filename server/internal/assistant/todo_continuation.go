@@ -279,6 +279,12 @@ func (s *Service) launchOwnerContinuation(ctx context.Context, task *PlanTask, t
 	cancel()
 	if err != nil {
 		if taskStartUnconfirmed(err) {
+			bctx, bcancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
+			berr := s.recordNewWorkBoundary(bctx, todo.ID, task.needsFindings)
+			bcancel()
+			if berr != nil {
+				return handoffLaunchResult{status: http.StatusServiceUnavailable, code: "delivery_unknown", err: errors.Join(err, berr)}
+			}
 			return handoffLaunchResult{status: http.StatusAccepted, code: "delivery_unknown", err: err}
 		}
 		return handoffLaunchResult{status: http.StatusConflict, code: "target_start_rejected", err: err}
@@ -289,35 +295,46 @@ func (s *Service) launchOwnerContinuation(ctx context.Context, task *PlanTask, t
 	link, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
 	defer cancel()
 	result := handoffLaunchResult{status: http.StatusServiceUnavailable, machine: mid, session: sid, agent: cmp.Or(task.startedAgent, targetAgent)}
-	if err := s.releaseStoppedAgents(link, todo.ID, stopped); err != nil {
-		result.code, result.err = "release_failed", fmt.Errorf("replacement started but releasing the predecessor links failed: %w", err)
+	fail := func(code, msg string, cause error) handoffLaunchResult {
+		if berr := s.recordNewWorkBoundary(link, todo.ID, task.needsFindings); berr != nil {
+			cause = errors.Join(cause, berr)
+		}
+		result.code, result.err = code, fmt.Errorf(msg+": %w", cause)
 		return result
+	}
+	if err := s.releaseStoppedAgents(link, todo.ID, stopped); err != nil {
+		return fail("release_failed", "replacement started but releasing the predecessor links failed", err)
 	}
 	if todo.DoneAt != nil {
 		if err := s.reopenTodo(link, todo.ID); err != nil {
-			result.code, result.err = "reopen_failed", fmt.Errorf("replacement started but reopening the to-do failed: %w", err)
-			return result
+			return fail("reopen_failed", "replacement started but reopening the to-do failed", err)
 		}
 	}
 	s.startSupervisionRound(link, todo.ID)
 	readonly := task.Readonly || task.Resolved != nil && task.Resolved.Capability == "readonly"
-	s.restage(link, todo.ID, func(st *todoStage) {
-		st.Readonly = readonly
-		if readonly {
-			st.ReadonlyOrigin, st.ReadonlyAt = true, time.Now().UTC()
-		}
-	})
+	setStage := func() {
+		s.restage(link, todo.ID, func(st *todoStage) {
+			st.Readonly = readonly
+			if readonly {
+				st.ReadonlyOrigin, st.ReadonlyAt = true, time.Now().UTC()
+			}
+		})
+	}
+	if readonly {
+		setStage()
+	}
 	if err := s.linkPlanAgent(link, *task, mid, sid, false); err != nil {
 		// Retain the same confirmed session if the first link write failed.
 		if err := s.linkPlanAgent(link, *task, mid, sid, false); err != nil {
-			result.code, result.err = "link_failed", fmt.Errorf("replacement started but linking it to the to-do failed: %w", err)
-			return result
+			return fail("link_failed", "replacement started but linking it to the to-do failed", err)
 		}
+	}
+	if !readonly {
+		setStage()
 	}
 	if task.needsFindings {
 		if err := s.ensureInvestigationRequired(link, todo.ID); err != nil {
-			result.code, result.err = "supervision_failed", fmt.Errorf("replacement started but recording investigation requirement failed: %w", err)
-			return result
+			return fail("supervision_failed", "replacement started but recording investigation requirement failed", err)
 		}
 	}
 	result.status = http.StatusOK
