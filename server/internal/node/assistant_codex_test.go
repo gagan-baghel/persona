@@ -429,6 +429,7 @@ type fakeHub struct {
 	onModel       func()                // called as assistant.model is asked, before it answers (model_restore_test.go)
 	onContext     func(context.Context) // optional isolated snapshot delay (assistant_send_latency_test.go)
 	pushed        map[string][]pushRow  // each row the node pushed (sessions.changed), by session id
+	byEvent       map[string][]string   // each event's params, by its name
 	// pushedSessions is the latest full row the node pushed for each session id (including Compaction), so tests
 	// can assert the exact state clients receive.
 	pushedSessions map[string]proto.Session
@@ -474,7 +475,7 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 	peer := rpc.New("n", n2hW)
 	n.peer = peer
 	hub := rpc.New("h", h2nW)
-	fh := &fakeHub{answer: func(proto.Interaction) proto.Resolution { yes := true; return proto.Resolution{Allow: &yes} }}
+	fh := &fakeHub{answer: func(proto.Interaction) proto.Resolution { yes := true; return proto.Resolution{Allow: &yes} }, byEvent: map[string][]string{}}
 	hub.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		switch method {
 		case "assistant.lark":
@@ -574,7 +575,7 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 	}
 	hub.OnEvent = func(event string, params json.RawMessage) {
 		fh.mu.Lock()
-		fh.events = append(fh.events, event)
+		fh.events, fh.byEvent[event] = append(fh.events, event), append(fh.byEvent[event], string(params))
 		fh.mu.Unlock()
 		if event == proto.EventModeSet {
 			var e proto.ModeSetEvent

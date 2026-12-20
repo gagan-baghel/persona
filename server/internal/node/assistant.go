@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/codexspare"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/resident"
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/steerrest"
 	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/node/turnresume"
@@ -1995,7 +1996,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if strings.TrimSpace(text) != "" || len(images) == 0 {
 		content = append(content, map[string]any{"type": "text", "text": text})
 	}
-	in := assistantInput{text: text, images: images, content: content, supervision: ctx.Value(supervisionDeliveryKey{}) == true, beforeWrite: turnresume.BeforeWriteHook(ctx, n, id)}
+	in := assistantInput{text: text, images: images, content: content, supervision: ctx.Value(supervisionDeliveryKey{}) == true, beforeWrite: turnresume.BeforeWriteHook(ctx, n, id), turn: runtimeextras.InputOf(ctx, clientMsgIDFrom(ctx))}
 	startAttemptsAt := time.Now()
 	if fresh && !p.born.IsZero() {
 		startAttemptsAt = p.born
@@ -2050,7 +2051,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		}
 		p.mu.Lock()
 		wasBusy := p.busy
-		p.busy = true
+		in.turn, p.busy = in.turn.Written(!wasBusy), true
 		p.printed() // Claude's idle record and transcript can still describe the previous turn.
 		p.turnInterrupted = false
 		p.turnError = ""
@@ -2392,6 +2393,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 		case "command_lifecycle":
 			if ev.State == "started" {
 				n.ttft.arm(p.id, time.Now(), ev.Command)
+				p.turnStarted(ev.Command).Send(n.peer) // the turn the message runs in (assistant_queue.go)
 			}
 			if p.commandLifecycle(ev.Command, ev.State) {
 				n.notifySessionsSoon() // the queue strip shows it, or no longer
@@ -2511,7 +2513,7 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 				}
 			}
 			p.mu.Lock()
-			reportCompaction := p.manual || p.releaseCompaction
+			reportCompaction, reportsTurns := p.manual || p.releaseCompaction, p.lifecycle
 			compactLang, compactCanceled := p.compactLang, p.compactCanceled
 			contextTokens := p.context
 			p.interruptedAt = steerrest.ObserveInterrupt(p.interruptedAt, ev.Result, ev.InterruptAt, time.Now()) // transcript time beats read time (#33624 R2-Q3)
@@ -2550,6 +2552,9 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			}
 			n.emitDelta(p.id, "")
 			if !recovering {
+				if reportsTurns { // it said which turn runs each message (command_lifecycle): the turn's end too
+					runtimeextras.TurnEnded(p.id).Send(n.peer)
+				}
 				n.notifySessionsSoon() // not here on the reader: a long build held up the control answers a send waits on
 				go n.checkTurnUsage(p, ev.IsError && promptTooLong(ev.Result))
 				if p.cacheWarmTripped() {

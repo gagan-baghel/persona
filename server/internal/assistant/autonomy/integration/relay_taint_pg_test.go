@@ -27,9 +27,9 @@ var mainRef = assistant.SessionRef{MachineID: "server", SessionID: "main-sess"}
 // relayAnswers is how relayService's node answers the assistant's messages (relayHub); clock, when set, is the
 // relay queue's clock (Options.RelayNow).
 type relayAnswers struct {
-	queued, queuedLine, hold bool
-	fail                     error
-	clock                    func() time.Time
+	queued, queuedLine, hold, duplicates bool
+	fail                                 error
+	clock                                func() time.Time
 }
 
 // relayService is seedPGService with a relay hub answering the assistant's messages as a says and examplefeed_post
@@ -38,7 +38,7 @@ func relayService(t *testing.T, a relayAnswers) (*assistant.Service, *autonomyTe
 	t.Helper()
 	var r *relayHub
 	svc, hub, database := seedPGServiceWith(t, settings.OrchestrationAutonomous, nil, func(o *assistant.Options) { o.RelayNow = a.clock }, func(h *autonomyTestHub) assistant.Hub {
-		r = &relayHub{autonomyTestHub: h, sent: make(chan string, 16), queued: a.queued, queuedLine: a.queuedLine, fail: a.fail}
+		r = &relayHub{autonomyTestHub: h, sent: make(chan string, 16), queued: a.queued, queuedLine: a.queuedLine, fail: a.fail, duplicates: a.duplicates}
 		if a.hold {
 			r.hold = make(chan struct{})
 		}
@@ -108,6 +108,7 @@ type relayRow struct {
 	DeliveryQueued bool      `json:"delivery_queued"`
 	TriedAt        time.Time `json:"tried_at"`
 	Looks          int       `json:"looks"`
+	LookAfter      time.Time `json:"look_after"`
 }
 
 // waitRelayRows waits until main-sess's rows in the relay queue on database satisfy ok (what they should show).

@@ -1150,10 +1150,6 @@ func (b *runtimeRegistry) originQueueTTLLocked() time.Duration {
 	return runtimereg.DefaultOriginQueuedTTL
 }
 
-func (b *runtimeRegistry) pruneExpiredOriginStartsLocked(now time.Time) {
-	runtimereg.PruneExpired(b.originStarts, now)
-}
-
 func (b *runtimeRegistry) pruneIdleOriginEpochsLocked() {
 	if len(b.originEpoch) <= runtimereg.MaxOriginEpochs {
 		return
@@ -1344,10 +1340,6 @@ func canonicalGuestTools(tools []string) []string {
 	return runtimereg.CanonicalTools(tools)
 }
 
-func (b *runtimeRegistry) pruneExpiredGuestStartsLocked(now time.Time) {
-	runtimereg.PruneExpired(b.guestStarts, now)
-}
-
 func (b *runtimeRegistry) revokeGuestStartsForSessionLocked(h *runtimeConn, sessionID string) {
 	if sessionID == "" {
 		return
@@ -1410,16 +1402,6 @@ func (b *runtimeRegistry) abortGuestStartIfUnattested(rec *pendingGuestStart) (s
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return runtimereg.AbortIfUnattested(b.guestStarts, rec)
-}
-
-func (b *runtimeRegistry) releaseGuestStartForCall(token string, queued bool, err error) {
-	if b == nil || token == "" {
-		return
-	}
-	b.mu.Lock()
-	rec := b.guestStarts[token]
-	b.mu.Unlock()
-	b.releaseGuestStartRecForCall(rec, queued, err)
 }
 
 func (b *runtimeRegistry) releaseGuestStartRecForCall(rec *pendingGuestStart, queued bool, err error) {

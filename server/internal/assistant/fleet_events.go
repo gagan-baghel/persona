@@ -76,6 +76,9 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 			s.setSessions(machine, p.Sessions)
 		}
 		return false // the hub gets the list as the apps do (fleet.sessions)
+	case nodeproto.EventSessionTurn: // which message a turn runs: its third-party mark is that turn's (autonomy/taint)
+		s.autonomyEngine().NoteNodeTurnJSON(s.canonical(machine), params)
+		return false
 	case "sessions.revs":
 		s.syncPlanInteractions(machine)
 	case "session.items": // the channels' (fleet_follow.go); the apps get them from the hub

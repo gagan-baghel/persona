@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -462,8 +463,20 @@ type relayHub struct {
 	queued     bool
 	fail       error
 	queuedLine bool
+	duplicates bool // a repeat under a once_id already sent is answered as a duplicate, as a current node does
 	mu         sync.Mutex
 	last       string
+	onceIDs    []string // the once_id of each message sent, in order
+}
+
+// onceID is the once_id the nth message sent went under ("" before it was sent).
+func (h *relayHub) onceID(n int) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if n >= len(h.onceIDs) {
+		return ""
+	}
+	return h.onceIDs[n]
 }
 
 func (h *relayHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (json.RawMessage, error) {
@@ -472,10 +485,14 @@ func (h *relayHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (j
 		var p struct {
 			SessionID string `json:"session_id"`
 			Text      string `json:"text"`
+			OnceID    string `json:"once_id"`
 		}
+		repeat := false
 		if json.Unmarshal(call.Params, &p) == nil {
 			h.mu.Lock()
 			h.last = p.Text
+			repeat = p.OnceID != "" && slices.Contains(h.onceIDs, p.OnceID)
+			h.onceIDs = append(h.onceIDs, p.OnceID)
 			h.mu.Unlock()
 			select {
 			case h.sent <- p.Text:
@@ -494,6 +511,9 @@ func (h *relayHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (j
 		h.mu.Unlock()
 		if fail != nil {
 			return nil, fail
+		}
+		if repeat && h.duplicates { // its first send's receipt
+			return json.Marshal(map[string]any{"session_id": p.SessionID, "queued": h.queued, "duplicate": true})
 		}
 		return json.Marshal(map[string]any{"session_id": p.SessionID, "queued": h.queued})
 	case assistant.DeviceSessionItems:

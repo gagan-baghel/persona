@@ -13,13 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-const globalStateSQLiteSchema = `CREATE TABLE settings (
-	scope TEXT NOT NULL,
-	key TEXT NOT NULL,
-	value TEXT NOT NULL,
-	PRIMARY KEY (scope, key)
-) WITHOUT ROWID;`
-
 func writeGlobalStateSQLite(t *testing.T, home string, global map[string]any) string {
 	t.Helper()
 	p := filepath.Join(home, ".codex-global-state.sqlite")

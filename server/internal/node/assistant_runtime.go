@@ -1100,13 +1100,17 @@ func clientMsgIDFrom(ctx context.Context) string {
 }
 
 // assistantSendResult builds the assistant.send answer: queued (the runtime holds the input behind its active turn;
-// nil: this send cannot tell, left out), queued_durable, and the permission_mode a runtime may have degraded to.
+// nil: this send cannot tell, left out), queued_durable, duplicate (a repeat answered with its first send's receipt:
+// nothing new went in), and the permission_mode a runtime may have degraded to.
 func (n *Node) assistantSendResult(id string, queued *sessionexec.QueueReceipt) map[string]any {
 	res := map[string]any{"session_id": id}
 	if queued != nil {
 		res["queued"] = queued.Queued()
 		if queued.Durable() {
 			res["queued_durable"] = true
+		}
+		if queued.Replayed() {
+			res["duplicate"] = true
 		}
 	}
 	if id != "" {

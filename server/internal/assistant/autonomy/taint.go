@@ -70,6 +70,11 @@ func (e *Engine) NoteExternalDataEchoJSON(machine, method string, params json.Ra
 	e.tracker().NoteExternalDataEchoJSON(machine, method, params)
 }
 
+// NoteNodeTurnJSON is taint.Tracker.NoteNodeTurnJSON.
+func (e *Engine) NoteNodeTurnJSON(machine string, p json.RawMessage) {
+	e.tracker().NoteNodeTurnJSON(machine, p)
+}
+
 // NoteExternalDataTurnStarted is taint.Tracker.NoteExternalDataTurnStarted.
 func (e *Engine) NoteExternalDataTurnStarted(machine, session string) {
 	e.tracker().NoteExternalDataTurnStarted(machine, session)

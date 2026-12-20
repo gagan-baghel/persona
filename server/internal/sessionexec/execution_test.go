@@ -269,18 +269,19 @@ func TestQueuedReceiptSurvivesRetryUntilRestartOrExpiry(t *testing.T) {
 			MarkQueued(ctx, durable)
 			return *q, nil
 		}
-		check := func(log *Deliveries, want int) {
+		// A repeat answered from the first send's receipt says it is one (Replayed): it sent nothing new.
+		check := func(log *Deliveries, want int, replay bool) {
 			t.Helper()
 			q, err := log.OnceQueued("relay", send)
-			if err != nil || calls != want || !q.Queued() || q.Durable() != durable {
-				t.Fatalf("durable=%v: receipt=%+v calls=%d want=%d err=%v", durable, q, calls, want, err)
+			if err != nil || calls != want || !q.Queued() || q.Durable() != durable || q.Replayed() != replay {
+				t.Fatalf("durable=%v: receipt=%+v calls=%d want=%d replayed want %v err=%v", durable, q, calls, want, replay, err)
 			}
 		}
-		check(&d, 1)
+		check(&d, 1, false)
 		d.sent["relay"].at = time.Now().Add(-11 * time.Minute)
-		check(&d, 1)
+		check(&d, 1, true)
 		d.sent["relay"].at = time.Now().Add(-relayTTL)
-		check(&d, 2)
-		check(new(Deliveries), 3)
+		check(&d, 2, false)
+		check(new(Deliveries), 3, false)
 	}
 }

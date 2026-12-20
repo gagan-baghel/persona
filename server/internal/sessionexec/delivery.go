@@ -29,9 +29,10 @@ func (l *Deliveries) Replace(id string, err error) {
 	l.sent[id] = r
 }
 
-// QueueReceipt describes a successful send. Its zero value did not enter a queue.
+// QueueReceipt describes a successful send. Its zero value did not enter a queue. replay: it is an earlier send's,
+// answering a repeat that sent nothing (Deliveries.OnceQueued).
 type QueueReceipt struct {
-	queued, durable bool
+	queued, durable, replay bool
 }
 
 type queueReceiptKey struct{}
@@ -57,6 +58,9 @@ func MarkQueued(ctx context.Context, durable bool) {
 
 func (q QueueReceipt) Queued() bool  { return q.queued }
 func (q QueueReceipt) Durable() bool { return q.queued && q.durable }
+
+// Replayed reports whether q answers a repeat with the receipt of the send that went before it: nothing new was sent.
+func (q QueueReceipt) Replayed() bool { return q.replay }
 
 // Deliveries remembers recent sends so a retry is not typed twice.
 type Deliveries struct {
@@ -105,7 +109,8 @@ func (l *Deliveries) OnceReplacing(id string, previous *Receipt, send func() err
 	return err
 }
 
-// OnceQueued returns the original receipt even when another caller performed the send.
+// OnceQueued returns the original receipt even when another caller performed the send, Replayed when this call
+// sent nothing.
 func (l *Deliveries) OnceQueued(id string, send func() (QueueReceipt, error)) (QueueReceipt, error) {
 	return l.once(id, nil, relayTTL, send)
 }
@@ -130,7 +135,9 @@ func (l *Deliveries) once(id string, previous *Receipt, ttl time.Duration, send 
 	if r := l.sent[id]; r != nil && r != previous {
 		l.mu.Unlock()
 		<-r.done
-		return r.queue, r.err
+		q := r.queue
+		q.replay = true
+		return q, r.err
 	}
 	r := &Receipt{at: time.Now(), done: make(chan struct{}), ttl: ttl}
 	l.sent[id] = r

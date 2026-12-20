@@ -1161,6 +1161,22 @@ going offline and a hub restart (D10 and D13 of `docs/plans/plan-derived-counts.
 | New node with older backup watchdog (disk drift) | Because the watchdog process is launched from the backup binary on disk, `BeginDrain` both marks `draining: true` in the marker and slides `deadline` forward while the draining resident is alive, so even an older backup binary that ignores `draining` never rolls back a live draining resident. Adopted external binaries (#15708) refresh only their adoption deadline and never create a backup or watchdog. |
 | Older client and new hub | `deploy_phase: "draining"` is an optional string alongside `deploying: true`; clients that do not know `"draining"` keep treating the machine as actively deploying until completion. |
 
+## Which turn runs a third-party message (`session.turn`, `duplicate`, #34444)
+
+Two additive node fields feed the manager's external-data taint (`server/internal/assistant/autonomy/taint`), with no
+capability, protocol version, table or migration. A node event `session.turn` (`nodeproto.EventSessionTurn`) says which
+message a conversation's turn runs, from a runtime that says so (headless Claude Code's `command_lifecycle`):
+`{session_id, client_msg_id?, once_id?, joined?}` when a turn opens with an input, or takes one in (`joined`), and
+`{session_id, ended: true}` when it ends. The `assistant.send` answer to a repeat under a `once_id`, which replays its
+first send's receipt, carries `duplicate: true`.
+
+| Pair | Behavior |
+| --- | --- |
+| New node, new manager | A third-party message's mark goes to the turn the node says runs it, not to the turn at the head of the line, and ends with that turn's reported end; a repeat answered as a duplicate taints one turn at most. |
+| New node, older manager | The older manager ignores `session.turn` (its node-event switch has no case for it) and `duplicate` (an unknown answer field), and moves marks by the session list as before. |
+| Older node, new manager | No `session.turn` comes and no answer says `duplicate`: the manager moves marks by the session list and the `queued` answers exactly as before. |
+| Node runtime that does not report (Codex, interactive Claude Code, runtimes on the runtime socket) | Sends no `session.turn`; its conversations' marks move as with an older node. |
+
 ## Withdrawn messages (`withdrawn`, #24231)
 
 A message Claude Code took back before answering it (`docs/protocol/protocol.md` "Withdrawn messages") changes three

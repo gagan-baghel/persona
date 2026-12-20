@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -42,6 +43,7 @@ type assistantInput struct {
 	beforeWrite func() error
 	// urgent: inserted through the opt-in urgent A2A channel so subsequent normal inputs stay behind it.
 	urgent bool
+	turn   runtimeextras.TurnInput // the message it carries, for the report of the turn that runs it (turnStarted)
 }
 
 // assistantInputKeep is how long a message whose lifecycle never comes (a Claude Code without command_lifecycle,
@@ -101,6 +103,18 @@ func (p *assistantProc) commandLifecycle(id, state string) bool {
 		return true
 	}
 	return was
+}
+
+// turnStarted is the report of the turn Claude Code starts message id in (nodeproto.EventSessionTurn), made before
+// commandLifecycle makes the process busy, so no list shows that turn before the manager has the report.
+func (p *assistantProc) turnStarted(id string) runtimeextras.TurnReport {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var in assistantInput
+	if i := slices.IndexFunc(p.written, func(w assistantInput) bool { return w.id == id }); i >= 0 {
+		in = p.written[i]
+	}
+	return in.turn.Started(p.id, p.busy)
 }
 
 // queuedLocked is what waits, in order (p.mu held).
