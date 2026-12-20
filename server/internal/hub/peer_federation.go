@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/federation"
 	"github.com/nwverse/persona/server/internal/hub/machineremove"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Type aliases keep every root production and white-box call site compiling
@@ -183,6 +184,12 @@ func (p federationPort) NewPairCode(ctx context.Context, machine string) (any, e
 }
 func (p federationPort) MachineRemove(ctx context.Context, from string, params json.RawMessage) (any, error) {
 	return machineremove.Serve(ctx, removePort{p.Hub}, from, params)
+}
+func (p federationPort) MachineRevoke(ctx context.Context, from string, params json.RawMessage) (any, error) {
+	return machineremove.ServeRevoke(ctx, revokePort{p.Hub}, wireids.HubID(from), params)
+}
+func (p federationPort) MachineUnrevoke(ctx context.Context, from string, params json.RawMessage) (any, error) {
+	return machineremove.ServeUnrevoke(ctx, revokePort{p.Hub}, wireids.HubID(from), params)
 }
 
 func (p federationPort) DecodeJSONBody(w http.ResponseWriter, r *http.Request, v any, limit int64) error {

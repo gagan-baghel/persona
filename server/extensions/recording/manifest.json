@@ -14,7 +14,8 @@
       "darwin-amd64": "bin/recording-darwin-amd64",
       "darwin-arm64": "bin/recording-darwin-arm64"
     },
-    "rpc": "stdio"
+    "rpc": "stdio",
+    "http": true
   },
   "activation_events": ["on_startup"],
   "permissions": {

@@ -181,6 +181,12 @@ func IsReadOnlyManagerEpochMethod(method string) bool {
 	return readOnlyManagerEpochMethods[method]
 }
 
+// NeedsSwitchAdmission runs before aliases are rewritten. Only known reads and the
+// idle handshake may bypass admission, so new work methods default to guarded.
+func NeedsSwitchAdmission(method string) bool {
+	return method != nodeproto.MethodUpdateCheckIdle && !IsReadOnlyManagerEpochMethod(method)
+}
+
 // IsHeadlessReloadMethod reports whether method starts or warms a headless assistant turn
 // gated by resident reload handoff.
 func IsHeadlessReloadMethod(method string) bool {

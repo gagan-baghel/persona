@@ -2995,11 +2995,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // Ctrl/⌘+Enter in the box: the queue panel's Send now (QueuePanel.tsx), after the message is queued
   const sendQueueNow = useCallback(async () => {
     try {
-      await api(`${sessionPath(mid, sid)}/queue/send-now`, { method: "POST", json: {} });
+      const { sendQueuedNow } = await import("../../chat/queue-send-now");
+      await sendQueuedNow(mid, sid, session?.manager);
     } catch (e) {
       toast(t("chat-chatview.send_now_failed", { error: errorText(e) }), "error");
     }
-  }, [mid, sid]);
+  }, [mid, sid, session?.manager]);
   // Once the hub says the turn is over, four kinds of background work draw the last exchange finished (its work folded,
   // any run's card inside it) instead of keeping the turn's "Working…" clock going: first a workflow (#3434), then
   // background subagents (#5030), commands that only wait (#6045), and finally a real background command or Monitor

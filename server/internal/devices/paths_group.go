@@ -340,6 +340,9 @@ func (d *Devices) wakeOwnerOf(m *Machine) {
 	}
 }
 func (d *Devices) parkReason(m *Machine) string {
+	if d.isMachineRevoked(m) {
+		return "revoked"
+	}
 	if mesh := d.config().Mesh; mesh != nil && mesh.Member {
 		return "由中心 Persona 服务器「" + mesh.CenterName + "」连着"
 	}

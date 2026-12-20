@@ -1150,6 +1150,7 @@ func otherEngineNames(available any, refused string) []string {
 // screen the node could not read before typing (screen_unreadable, #17057); specific refusals that carry their own
 // recovery instructions (a cut dialog, a botmux probe failure) omit reason and keep their own words.
 var notDeliveredKeys = map[string]string{
+	"agy_eligibility":   "rpc-errors.agy_eligibility",
 	"terminal_refused":  "rpc-errors.not_delivered",
 	"terminal_finished": "rpc-errors.not_delivered_finished",
 	"screen_unreadable": "rpc-errors.not_delivered_screen_unreadable",

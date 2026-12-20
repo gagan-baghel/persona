@@ -108,6 +108,7 @@ type Msg struct {
 	Phase                string            `json:"phase,omitempty"`
 	Edge                 string            `json:"edge,omitempty"`          // status: the edge's own version (Version and Build are the serving slot's)
 	EdgeReplaced         bool              `json:"edge_replaced,omitempty"` // the file at the resident edge's startup path was replaced
+	NativeIdle           bool              `json:"native_idle,omitempty"`   // planned release checks native tasks as well as the session list
 	EdgeRefresh          bool              `json:"edge_refresh,omitempty"`
 	RecoveryGate         bool              `json:"recovery_gate,omitempty"`          // status: the resident Edge enforces the install journal
 	ClientCompatOverride bool              `json:"client_compat_override,omitempty"` // status: the resident Edge honors AllowClientIncompat on deploy switches
@@ -220,7 +221,7 @@ func Unhold(control string) (Msg, error) {
 
 // SwitchSlot activates the registered standby with the given name.
 func SwitchSlot(control, targetSlot string, within time.Duration, progress func(string)) (Msg, error) {
-	return command(control, Msg{T: MsgSwitch, TargetSlot: targetSlot, Kind: KindDeploy}, within, progress)
+	return command(control, Msg{T: MsgSwitch, TargetSlot: targetSlot, Kind: KindDeploy, Idle: true}, within, progress)
 }
 
 // Switch reports progress until completion or timeout. An admitted switch outlives its caller.
@@ -230,7 +231,7 @@ func Switch(control, binary, prev string, within time.Duration, progress func(ph
 
 // SwitchDeploy reports progress until completion or timeout, forwarding allowClientIncompat to Edge deploy admission.
 func SwitchDeploy(control, binary, prev string, allowClientIncompat bool, within time.Duration, progress func(phase string)) (Msg, error) {
-	return command(control, Msg{T: MsgSwitch, Binary: binary, Prev: prev, Kind: KindDeploy, AllowClientIncompat: allowClientIncompat}, within, progress)
+	return command(control, Msg{T: MsgSwitch, Binary: binary, Prev: prev, Kind: KindDeploy, Idle: true, AllowClientIncompat: allowClientIncompat}, within, progress)
 }
 
 func command(control string, m Msg, within time.Duration, progress func(string)) (Msg, error) {

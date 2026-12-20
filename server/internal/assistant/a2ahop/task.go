@@ -1,6 +1,7 @@
 package a2ahop
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -70,6 +71,20 @@ var (
 
 type workflowBudgetAdmitter interface {
 	AdmitA2ALaunchBudget(ctx context.Context, from Ref, taskID string) error
+}
+
+type stopLossAdmitter interface {
+	AdmitA2AStopLoss(ctx context.Context, from, to Ref, launcher, model string) error
+}
+
+func a2aLaunchEffective(launch *Launch) (string, string) {
+	if launch == nil {
+		return "", ""
+	}
+	if launch.Resolved != nil {
+		return cmp.Or(launch.Resolved.LegacyLauncher, launch.Launcher), cmp.Or(launch.Resolved.EffectiveModel(), launch.Model)
+	}
+	return launch.Launcher, launch.Model
 }
 
 type contentTaintPropagator interface {
@@ -569,6 +584,12 @@ func (s *Engine) A2AStart(ctx context.Context, st a2aStore, cfg assistantwire.A2
 		if err := s.checkDispatchCapacity(ctx, c.Ref, time.Now(), dispatchlimit.SurfaceA2A); err != nil {
 			return nil, err
 		}
+		if sl, ok := s.d.(stopLossAdmitter); ok {
+			effLauncher, effModel := a2aLaunchEffective(launch)
+			if err := sl.AdmitA2AStopLoss(ctx, c.Ref, to, effLauncher, effModel); err != nil {
+				return nil, err
+			}
+		}
 		taskID = randomHex(16)
 		if b, ok := s.d.(workflowBudgetAdmitter); ok {
 			if err := b.AdmitA2ALaunchBudget(ctx, c.Ref, taskID); err != nil {
@@ -605,6 +626,11 @@ func (s *Engine) A2AStart(ctx context.Context, st a2aStore, cfg assistantwire.A2
 		alertMins = int(d / time.Minute)
 	}
 	if taskID == "" {
+		if sl, ok := s.d.(stopLossAdmitter); ok {
+			if err := sl.AdmitA2AStopLoss(ctx, c.Ref, to, cmp.Or(targetSess.Launcher, targetSess.Agent), targetSess.Model); err != nil {
+				return nil, err
+			}
+		}
 		taskID = randomHex(16)
 	}
 	var ct *proto.ContentTaint

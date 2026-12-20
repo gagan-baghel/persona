@@ -88,7 +88,7 @@ object SpatialTranscriptActionsModel {
     private val MULTISPACE_REGEX = Regex("""\s+""")
     private val NEWLINE_REGEX = Regex("""[\r\n]+""")
     private val BACKTICK_RUN_REGEX = Regex("""`+""")
-    private val PERSONA_CONTEXT_BLOCK_REGEX = Regex("""<persona-context\b([^>]*)>([\s\S]*?)</persona-context>""")
+    private val PERSONA_CONTEXT_BLOCK_REGEX = Regex("""<(persona|jarvis)-context\b((?:[^>"']|"[^"]*"|'[^']*')*)(?<!/)>([\s\S]*?)</\1-context>""")
     private val TAG_ATTR_REGEX = Regex("""(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
     private val HTML_ENTITY_REGEX = Regex("""&(quot|apos|lt|gt|amp|#\d+|#[xX][0-9a-fA-F]+);""")
     private val LEGACY_COMPACTION_RECOVERY_TITLES = setOf(
@@ -427,7 +427,11 @@ object SpatialTranscriptActionsModel {
                     } else {
                         entity.substring(1).toIntOrNull(10)
                     }
-                    if (code != null && code in 1..0x10FFFF) String(Character.toChars(code)) else match.value
+                    if (code != null && code in 1..0x10FFFF && code !in 0xD800..0xDFFF) {
+                        String(Character.toChars(code))
+                    } else {
+                        match.value
+                    }
                 } else {
                     match.value
                 }
@@ -458,11 +462,11 @@ object SpatialTranscriptActionsModel {
             (title == null || title in LEGACY_COMPACTION_RECOVERY_TITLES)
     }
 
-    /** Strips canonical and legacy `<persona-context>` compaction-recovery blocks while preserving user quotes. */
+    /** Strips canonical and legacy `<persona-context>` / `<jarvis-context>` compaction-recovery blocks while preserving user quotes. */
     internal fun stripCompactionRecoveryContexts(raw: String): String {
-        if (!raw.contains("<persona-context")) return raw
+        if (!raw.contains("<persona-context") && !raw.contains("<jarvis-context")) return raw
         return PERSONA_CONTEXT_BLOCK_REGEX.replace(raw) { match ->
-            val attrs = parseTagAttrs(match.groupValues[1])
+            val attrs = parseTagAttrs(match.groupValues[2])
             if (isCompactionRecoveryContext(attrs)) "" else match.value
         }
     }

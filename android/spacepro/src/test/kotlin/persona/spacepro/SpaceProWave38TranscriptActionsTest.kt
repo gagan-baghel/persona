@@ -183,6 +183,9 @@ class SpaceProWave38TranscriptActionsTest {
         )
         assertEquals("10:01", SpatialTranscriptActionsModel.formatDisplayTimestamp("10:01", ZoneOffset.UTC))
         assertNull(SpatialTranscriptActionsModel.formatDisplayTimestamp("   ", ZoneOffset.UTC))
+        val systemDefaultFormatted = SpatialTranscriptActionsModel.formatDisplayTimestamp("2026-12-20T16:01:28Z")
+        assertNotNull(systemDefaultFormatted)
+        assertTrue(Regex("""^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$""").matches(systemDefaultFormatted!!))
     }
 
     @Test

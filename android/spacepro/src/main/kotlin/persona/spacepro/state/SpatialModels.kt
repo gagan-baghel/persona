@@ -1283,6 +1283,7 @@ data class SpatialUiState(
     val swarmBoard: SpatialSwarmBoardState = SpatialSwarmBoardState(),
     val machineTelemetry: SpatialMachineTelemetryState = SpatialMachineTelemetryState(),
     val serverSettings: SpatialServerSettingsState = SpatialServerSettingsState(),
+    val assistantThreads: SpatialAssistantThreadsState = SpatialAssistantThreadsState(),
     /**
      * Value-transparent cross-copy memo preserving derived session/machine/interaction projections
      * across high-frequency `copy(...)` mutations (`terminalSnapshots`, `drafts`, `voiceState`, notices).

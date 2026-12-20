@@ -756,6 +756,59 @@ private fun CockpitContent(
                                         onUpdateNotificationPrefs = { input, done, gen ->
                                             controller.updateServerNotificationPrefs(input = input, done = done, expectedHubGen = gen)
                                         },
+                                        assistantThreads = AssistantThreadsActions(
+                                            onRefresh = { includeArchived, gen ->
+                                                controller.refreshAssistantThreads(includeArchived = includeArchived, expectedHubGen = gen)
+                                            },
+                                            onOpenThread = { key, gen ->
+                                                controller.openAssistantThread(key, expectedHubGen = gen)
+                                            },
+                                            onRenameThread = { key, title, gen ->
+                                                controller.renameAssistantThread(key, title, expectedHubGen = gen)
+                                            },
+                                            onTogglePin = { key, gen ->
+                                                controller.togglePinAssistantThread(key, expectedHubGen = gen)
+                                            },
+                                            onArchiveThread = { key, gen ->
+                                                controller.archiveAssistantThread(key, expectedHubGen = gen)
+                                            },
+                                            onUnarchiveThread = { key, gen ->
+                                                controller.unarchiveAssistantThread(key, expectedHubGen = gen)
+                                            },
+                                            onCompactThread = { key, gen ->
+                                                controller.compactAssistantThread(key, expectedHubGen = gen)
+                                            },
+                                            onDeleteThread = { key, gen ->
+                                                controller.deleteAssistantThread(key, expectedHubGen = gen)
+                                            },
+                                            onStartNewMain = { carrySummary, gen ->
+                                                controller.startNewMainAssistantThread(carrySummary, expectedHubGen = gen)
+                                            },
+                                            onClearMain = { gen ->
+                                                controller.clearMainAssistantThread(expectedHubGen = gen)
+                                            },
+                                            onSetThreadGroup = { key, groupTag, gen ->
+                                                controller.setAssistantThreadGroup(key, groupTag, expectedHubGen = gen)
+                                            },
+                                            onCreateGroup = { name, color, gen ->
+                                                controller.createAssistantGroup(name, color, expectedHubGen = gen)
+                                            },
+                                            onRenameGroup = { fromTag, toName, gen ->
+                                                controller.renameAssistantGroup(fromTag, toName, expectedHubGen = gen)
+                                            },
+                                            onReorderGroup = { tag, delta, gen ->
+                                                controller.reorderAssistantGroup(tag, delta, expectedHubGen = gen)
+                                            },
+                                            onRecolorGroup = { tag, color, gen ->
+                                                controller.recolorAssistantGroup(tag, color, expectedHubGen = gen)
+                                            },
+                                            onDeleteGroup = { tag, gen ->
+                                                controller.deleteAssistantGroup(tag, expectedHubGen = gen)
+                                            },
+                                            onDismissFeedback = { gen ->
+                                                controller.dismissAssistantThreadsFeedback(expectedHubGen = gen)
+                                            },
+                                        ),
                                     )
                                 }
                                 SettingsPane(

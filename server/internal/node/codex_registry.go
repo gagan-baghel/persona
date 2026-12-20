@@ -739,7 +739,23 @@ func (n *Node) registerRollouts(home string, run *codexHomeRun) {
 		r.mu.Unlock()
 	}
 	canonical := canonicalCodexHome(home, n.home)
-	for _, f := range snap.rollouts {
+	// A rescan replaces the snapshot even when only the tail of one file
+	// changed. The registry holds paths, not activity or metadata. Avoid
+	// resolving the same directory policy for every unchanged mapping.
+	pending := snap.rollouts
+	if r := n.codices; r != nil {
+		pending = nil
+		r.mu.Lock()
+		for _, f := range snap.rollouts {
+			id := codexSourceID(canonical, f.id, r.config.LegacyHome)
+			src, found := r.threads[id]
+			if !found || src.home != canonical || src.thread != f.id || src.path != f.path {
+				pending = append(pending, f)
+			}
+		}
+		r.mu.Unlock()
+	}
+	for _, f := range pending {
 		n.registerCanonicalCodex(canonical, f.id, f.path)
 	}
 	if r := n.codices; r != nil {

@@ -246,6 +246,29 @@ class SpatialAppController(
         },
     )
 
+    private val assistantThreadsCoordinator = SpatialAssistantThreadsCoordinator(
+        hubStorageLock = runtime.hubStorageLock,
+        state = _state,
+        defaultScope = scope,
+        currentGenLocked = { runtime.lifecycleGen },
+        activeScopeLocked = { runtime.hubCoroutineScope },
+        activeLiveConnectionLocked = { runtime.activeLiveConnection },
+        activeTokenLocked = { runtime.activeToken },
+        activeHubUrlLocked = { runtime.activeHubUrl },
+        activeDemoHubLocked = { runtime.activeDemoHub },
+        demoSessionOverrides = runtime.demoSessionOverrides,
+        demoSyntheticItems = runtime.demoSyntheticItems,
+        onRefreshLiveSnapshot = { expectedGen ->
+            connectionCoordinator.requestLiveSnapshotRefresh(expectedGen) {}
+        },
+        demoNewMainTitleProvider = {
+            runtime.appContext?.let { appCtx ->
+                SpatialLocale.wrapContext(appCtx, _state.value.selectedLanguageTag)
+                    .getString(persona.spacepro.R.string.spacepro_assistant_threads_demo_new_main_title)
+            } ?: "New main chat"
+        },
+    )
+
     private val savedPromptsCoordinator = SpatialSavedPromptsCoordinator(
         hubStorageLock = runtime.hubStorageLock,
         state = _state,
@@ -818,6 +841,7 @@ class SpatialAppController(
         inboxCoordinator = inboxCoordinator,
         sessionGitWriteCoordinator = sessionGitWriteCoordinator,
         transcriptMutationsCoordinator = transcriptMutationsCoordinator,
+        assistantThreadsCoordinator = assistantThreadsCoordinator,
         savedPromptsCoordinator = savedPromptsCoordinator,
         starredMessagesCoordinator = starredMessagesCoordinator,
         agentLifecycleCoordinator = agentLifecycleCoordinator,
@@ -1695,6 +1719,68 @@ class SpatialAppController(
         done: persona.core.contracts.api.DoneNotification? = null,
         expectedHubGen: Long? = null,
     ) = serverSettingsCoordinator.updateNotificationPrefs(input, done, expectedHubGen)
+
+    // ---- Wave 40: Native Assistant Thread & Group Management ----
+
+    internal var assistantManagementOverrideForTest: persona.core.contracts.api.AssistantManagement?
+        get() = assistantThreadsCoordinator.assistantManagementOverride
+        set(value) { assistantThreadsCoordinator.assistantManagementOverride = value }
+
+    fun refreshAssistantThreads(includeArchived: Boolean = true, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.refresh(includeArchived = includeArchived, expectedHubGen = expectedHubGen)
+
+    fun openAssistantThread(sessionKey: SessionKey, expectedHubGen: Long? = null) {
+        synchronized(runtime.hubStorageLock) {
+            if (expectedHubGen != null && runtime.lifecycleGen != expectedHubGen) return
+        }
+        selectPrimaryDestination(PrimaryDestination.Assistant, expectedHubGen = expectedHubGen)
+        selectAssistantSession(sessionKey, expectedHubGen = expectedHubGen)
+    }
+
+    fun renameAssistantThread(sessionKey: SessionKey, newTitle: String, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.renameThread(sessionKey, newTitle, expectedHubGen)
+
+    fun togglePinAssistantThread(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.togglePinThread(sessionKey, expectedHubGen)
+
+    fun archiveAssistantThread(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.archiveThread(sessionKey, expectedHubGen)
+
+    fun unarchiveAssistantThread(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.unarchiveThread(sessionKey, expectedHubGen)
+
+    fun compactAssistantThread(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.compactThread(sessionKey, expectedHubGen)
+
+    fun deleteAssistantThread(sessionKey: SessionKey, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.deleteThread(sessionKey, expectedHubGen)
+
+    fun startNewMainAssistantThread(carrySummary: Boolean, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.startNewMainThread(carrySummary, expectedHubGen)
+
+    fun clearMainAssistantThread(expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.clearMainThread(expectedHubGen)
+
+    fun setAssistantThreadGroup(sessionKey: SessionKey, groupTag: String, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.setThreadGroup(sessionKey, groupTag, expectedHubGen)
+
+    fun createAssistantGroup(name: String, color: String? = null, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.createGroup(name, color, expectedHubGen)
+
+    fun renameAssistantGroup(fromTag: String, toName: String, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.renameGroup(fromTag, toName, expectedHubGen)
+
+    fun reorderAssistantGroup(tag: String, delta: Int, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.reorderGroup(tag, delta, expectedHubGen)
+
+    fun recolorAssistantGroup(tag: String, color: String, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.recolorGroup(tag, color, expectedHubGen)
+
+    fun deleteAssistantGroup(tag: String, expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.deleteGroup(tag, expectedHubGen)
+
+    fun dismissAssistantThreadsFeedback(expectedHubGen: Long? = null) =
+        assistantThreadsCoordinator.dismissFeedback(expectedHubGen)
 
     fun openQuickSwitcher() {
         var opened = false

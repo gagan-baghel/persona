@@ -344,6 +344,7 @@
   "cap_mcp_source_extension_id": "拡張・{id}",
   "cap_mcp_secrets_saved": "シークレット保存済み",
   "cap_mcp_extension_readonly_note": "拡張機能管理（常駐設定のみ変更可）",
+  "cap_mcp_manage_in_extension": "拡張機能の詳細で設定",
   "cap_mcp_toggle_aria": "MCP サーバー {name} の有効・無効を切り替え",
   "cap_mcp_edit": "編集",
   "cap_mcp_delete": "削除",

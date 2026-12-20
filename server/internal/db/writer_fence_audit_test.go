@@ -20,6 +20,8 @@ var fencedCoreTables = []string{
 	"inbox_items",
 	"logical_conversations",
 	"conversation_inputs",
+	"node_spool_dedupe",
+	"execution_pool_reservations",
 }
 
 var coreTableDMLRE = regexp.MustCompile(
@@ -397,13 +399,21 @@ func (d *DB) badLocalVarCompanionWrite(ctx context.Context) error {
 	_, err := d.pool.Exec(ctx, q, "1")
 	return err
 }
+func (d *DB) badSpoolDedupeWrite(ctx context.Context) error {
+	_, err := d.pool.Exec(ctx, "DELETE FROM node_spool_dedupe WHERE machine_id = $1", "m1")
+	return err
+}
+func (d *DB) badPoolReservationWrite(ctx context.Context) error {
+	_, err := d.pool.Exec(ctx, "DELETE FROM execution_pool_reservations WHERE reservation_id = $1", "r1")
+	return err
+}
 `
 	f, err := parser.ParseFile(fset, "planted.go", src, 0)
 	if err != nil {
 		t.Fatalf("parse planted source: %v", err)
 	}
 	violations := auditWriterFenceFiles(fset, map[string]*ast.File{"planted.go": f})
-	if len(violations) != 3 {
-		t.Fatalf("planted audit violations = %d, want 3: %+v", len(violations), violations)
+	if len(violations) != 5 {
+		t.Fatalf("planted audit violations = %d, want 5: %+v", len(violations), violations)
 	}
 }

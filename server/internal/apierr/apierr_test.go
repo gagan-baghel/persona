@@ -1144,3 +1144,14 @@ func TestNodeSendErrorMapping(t *testing.T) {
 		}
 	})
 }
+
+func TestAgyEligibilityRefusalLocalization(t *testing.T) {
+	for _, lang := range []i18n.Lang{i18n.En, i18n.Ja, i18n.Default} {
+		rec := httptest.NewRecorder()
+		err := &rpc.Error{Code: "not_delivered", Message: "refused before typing", Data: json.RawMessage(`{"reason":"agy_eligibility","delivered":"none","retryable":false}`)}
+		body := call(t, langWriter{rec, lang}, rec, err)
+		if body["error"] != i18n.T(lang, "rpc-errors.agy_eligibility") || body["delivered"] != "none" || body["retryable"] != false {
+			t.Errorf("%s: %d %v", lang, rec.Code, body)
+		}
+	}
+}

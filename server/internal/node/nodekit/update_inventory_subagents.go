@@ -1,4 +1,4 @@
-package node
+package nodekit
 
 import (
 	"context"
@@ -103,7 +103,7 @@ func observeUpdateSubagents(ctx context.Context, dir string) ([]proto.Subagent, 
 
 // Workflow runs have the same explicit completion metadata in nested
 // directories. No workflow or nested child may disappear behind a display cap.
-func observeUpdateSubagentTree(ctx context.Context, dir string) ([]proto.Subagent, error) {
+func ObserveUpdateSubagentTree(ctx context.Context, dir string) ([]proto.Subagent, error) {
 	if _, err := os.Lstat(dir); os.IsNotExist(err) {
 		return []proto.Subagent{}, nil
 	} else if err != nil {

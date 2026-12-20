@@ -211,3 +211,26 @@ func TestFallsBackToLegacyCallAndRetireCancel(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeIdleCapabilityAnnouncedAndOptional(t *testing.T) {
+	if !slices.Contains(Announced, NativeIdle) || slices.Contains(Required, NativeIdle) {
+		t.Fatal("nodes must advertise native idle without excluding older peers")
+	}
+}
+
+func TestStopLossSyncOptionalAndControlLane(t *testing.T) {
+	if StopLossSync != "stoploss_sync_v1" {
+		t.Fatalf("StopLossSync = %q, want stoploss_sync_v1", StopLossSync)
+	}
+	if !slices.Contains(Announced, StopLossSync) {
+		t.Fatalf("Announced lacks %q", StopLossSync)
+	}
+	if slices.Contains(Required, StopLossSync) {
+		t.Fatalf("%q must be optional, never in Required", StopLossSync)
+	}
+	for _, name := range []string{MethodStopLossSync, EventStopLossSync} {
+		if !slices.Contains(ControlLane, name) {
+			t.Fatalf("ControlLane lacks %q", name)
+		}
+	}
+}

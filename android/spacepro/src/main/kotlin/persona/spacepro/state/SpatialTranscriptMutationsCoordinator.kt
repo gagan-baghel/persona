@@ -83,9 +83,15 @@ internal class SpatialTranscriptMutationsCoordinator(
     fun dismissPendingEditedSend(sessionKey: SessionKey, expectedHubGen: Long? = null) {
         synchronized(hubStorageLock) {
             if (expectedHubGen != null && currentGenLocked() != expectedHubGen) return
+            if (state.value.transcriptMutationsBySession[sessionKey] == null) return
+            // Advance per-session sequence and cancel any in-flight retry so a late failure cannot
+            // resurrect the dismissed banner or leave `busy` stranded.
+            seqBySession[sessionKey] = (seqBySession[sessionKey] ?: 0L) + 1L
+            jobsBySession.remove(sessionKey)?.cancel()
             state.update { cur ->
                 val prev = cur.transcriptMutationsBySession[sessionKey] ?: return@update cur
                 val next = prev.copy(
+                    busy = false,
                     pendingEditedSend = null,
                     feedbackKind = if (prev.feedbackKind == SpatialTranscriptMutationNoticeKind.EditSendPendingRetry) null else prev.feedbackKind,
                 )
@@ -567,6 +573,7 @@ internal class SpatialTranscriptMutationsCoordinator(
                     ctx = ctx,
                     pending = pending.copy(errorKind = errKind, errorDetail = detail),
                 )
+                onRefreshSessionsAndItems(sessionKey, ctx.hubGen)
             }
         }
     }

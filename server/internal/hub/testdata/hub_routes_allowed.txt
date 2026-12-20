@@ -34,9 +34,11 @@ PUT /api/v1/admin/managers/{id}/owner # manager-to-owner sharing binding
 DELETE /api/v1/admin/managers/{id}/owner # manager-to-owner sharing unbind
 DELETE /api/v1/admin/shares/{share_id} # audited administrator share revocation and owner notification
 GET /api/v1/admin/machines
+GET /api/v1/admin/machines/revoked # compromised-node revocation blacklist (admin_machines.go)
 GET /api/v1/admin/managers
 GET /api/v1/admin/mesh
 GET /api/v1/admin/network
+GET /api/v1/admin/nodes/revoked # loopback CLI compromised-node revocation list (admin.go)
 GET /api/v1/admin/overview
 GET /api/v1/admin/peers
 GET /api/v1/admin/routes
@@ -161,7 +163,11 @@ POST /api/v1/admin/machines/ssh/test
 POST /api/v1/admin/machines/{id}/connector
 POST /api/v1/admin/machines/{id}/link-pair
 POST /api/v1/admin/machines/{id}/reconnect
+POST /api/v1/admin/machines/{id}/revoke # compromised-node one-click revocation (admin_machines.go)
+POST /api/v1/admin/machines/{id}/unrevoke # compromised-node unrevoke without resurrecting old credentials (admin_machines.go)
 POST /api/v1/admin/machines/{mid}/link-switch # admin relay to the computer's manager (link_switch.go)
+POST /api/v1/admin/nodes/{id}/revoke # loopback CLI compromised-node revocation (admin.go)
+POST /api/v1/admin/nodes/{id}/unrevoke # loopback CLI compromised-node unrevoke (admin.go)
 POST /api/v1/admin/password
 POST /api/v1/admin/peers
 POST /api/v1/admin/peers/code
@@ -197,6 +203,7 @@ POST /api/v1/machines/ssh # setup: the carrier probes before the hub registers t
 POST /api/v1/machines/ssh/test
 POST /api/v1/machines/{id}/confirm
 POST /api/v1/machines/{id}/reject
+POST /api/v1/machines/{id}/revoke # full-device compromised-node one-click revocation (machine_remove.go)
 POST /api/v1/machines/{mid}/doctor/fix
 POST /api/v1/machines/{mid}/files
 POST /api/v1/machines/{mid}/files/chmod

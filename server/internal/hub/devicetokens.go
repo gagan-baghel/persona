@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func init() {
@@ -447,6 +448,10 @@ func (h *Hub) tokenRoutes(api *http.ServeMux) {
 		switch kind {
 		case "link":
 			machine, role = req.Machine, roleLink
+			if h.isMachineRevoked(wireids.MachineID(machine), "") {
+				writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
+				return
+			}
 			if mc := h.knownEntry(machine); mc == nil || mc.Kind != kindLink { // hub.json's, or one its manager keeps (devices_relay.go)
 				writeErr(w, http.StatusBadRequest, fmt.Errorf("no machine %q of kind link", machine))
 				return
@@ -491,6 +496,10 @@ func (h *Hub) tokenRoutes(api *http.ServeMux) {
 			}
 		} else {
 			err = h.store.CreateDeviceToken(r.Context(), dt, hashToken(tok))
+		}
+		if errors.Is(err, db.ErrMachineRevoked) {
+			writeErrCode(w, http.StatusForbidden, "machine_revoked", err)
+			return
 		}
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)

@@ -108,6 +108,7 @@ internal class SpatialConnectionCoordinator(
     private val inboxCoordinator: SpatialInboxCoordinator? = null,
     private val sessionGitWriteCoordinator: SpatialSessionGitWriteCoordinator? = null,
     private val transcriptMutationsCoordinator: SpatialTranscriptMutationsCoordinator? = null,
+    private val assistantThreadsCoordinator: SpatialAssistantThreadsCoordinator? = null,
     private val savedPromptsCoordinator: SpatialSavedPromptsCoordinator,
     private val starredMessagesCoordinator: SpatialStarredMessagesCoordinator,
     private val agentLifecycleCoordinator: SpatialAgentLifecycleCoordinator,
@@ -516,8 +517,12 @@ internal class SpatialConnectionCoordinator(
             val machines = runCatching { demo.machines() }.getOrDefault(emptyList())
             val rawSessions = runCatching { demo.sessions() }.getOrDefault(emptyList())
             val demoNow = Instant.now()
+            val demoWorkGroupName = localizedContext.getString(R.string.spacepro_assistant_threads_demo_group_work)
+            val demoReadingGroupName = localizedContext.getString(R.string.spacepro_assistant_threads_demo_group_reading)
             val demoEnrichedOverrides = LinkedHashMap<SessionKey, Session>()
-            val sessions = rawSessions.map { s ->
+            var nonMainAssistantIdx = 0
+            val demoPinnedIds = mutableListOf<String>()
+            val baseSessions = rawSessions.map { s ->
                 val baseCaps = s.capabilities ?: persona.core.contracts.SessionCapabilities(
                     read = true,
                     send = true,
@@ -527,6 +532,16 @@ internal class SpatialConnectionCoordinator(
                     attach = true,
                 )
                 when {
+                    s.assistant && s.sessionId != mainId -> {
+                        val idx = nonMainAssistantIdx++
+                        val groupTag = if (idx == 0) demoWorkGroupName else demoReadingGroupName
+                        val existingTags = s.tags.orEmpty()
+                        val tagged = if (groupTag in existingTags) existingTags else existingTags + groupTag
+                        if (idx == 0) demoPinnedIds += s.sessionId
+                        val enriched = s.copy(tags = tagged)
+                        demoEnrichedOverrides[enriched.key] = enriched
+                        enriched
+                    }
                     !s.assistant && s.sessionId == "a1f3c2d4-0000-4000-8000-000000000002" -> {
                         val enriched = s.copy(
                             capabilities = baseCaps.copy(queueEdit = true, queueSendNow = true),
@@ -561,6 +576,75 @@ internal class SpatialConnectionCoordinator(
                     else -> s
                 }
             }
+            val demoAssistantMachineId = baseSessions.firstOrNull { it.assistant }?.machineId
+                ?: machines.firstOrNull()?.id
+                ?: "demo-mac"
+            val demoSyntheticSeedItems = LinkedHashMap<SessionKey, MutableList<Item>>()
+            val sessions = if (nonMainAssistantIdx == 0) {
+                val syntheticSecondary = Session(
+                    machineId = demoAssistantMachineId,
+                    sessionId = "demo-assistant-spatial-notes",
+                    title = localizedContext.getString(R.string.spacepro_assistant_threads_demo_secondary_title),
+                    status = "idle",
+                    state = "idle",
+                    assistant = true,
+                    agent = "claude",
+                    launcher = "claude",
+                    tags = listOf(demoWorkGroupName),
+                    updatedAt = demoNow.minusSeconds(1_800L).toString(),
+                    startedByPersona = true,
+                    rev = 1,
+                )
+                demoPinnedIds += syntheticSecondary.sessionId
+                demoEnrichedOverrides[syntheticSecondary.key] = syntheticSecondary
+                demoSyntheticSeedItems[syntheticSecondary.key] = mutableListOf(
+                    Item(
+                        id = "${syntheticSecondary.sessionId}-1#0",
+                        seq = 1,
+                        ts = demoNow.minusSeconds(1_800L).toString(),
+                        role = "assistant",
+                        kind = "text",
+                        text = localizedContext.getString(R.string.spacepro_assistant_threads_demo_secondary_body),
+                    ),
+                )
+                baseSessions + syntheticSecondary
+            } else {
+                baseSessions
+            }
+            val demoArchivedAssistant = Session(
+                machineId = demoAssistantMachineId,
+                sessionId = "demo-assistant-archived-1",
+                title = localizedContext.getString(R.string.spacepro_assistant_threads_demo_archived_title),
+                status = "idle",
+                state = "idle",
+                assistant = true,
+                archived = true,
+                archiveChangedAt = demoNow.minusSeconds(86_400L).toString(),
+                agent = "claude",
+                launcher = "claude",
+                tags = listOf(demoReadingGroupName),
+                updatedAt = demoNow.minusSeconds(86_400L).toString(),
+                startedByPersona = true,
+                rev = 1,
+            )
+            demoSyntheticSeedItems[demoArchivedAssistant.key] = mutableListOf(
+                Item(
+                    id = "${demoArchivedAssistant.sessionId}-1#0",
+                    seq = 1,
+                    ts = demoNow.minusSeconds(86_400L).toString(),
+                    role = "assistant",
+                    kind = "text",
+                    text = localizedContext.getString(R.string.spacepro_assistant_threads_demo_archived_body),
+                ),
+            )
+            val demoAssistantThreads = SpatialAssistantThreadsModel.seedDemoState(
+                hubGen = demoGen,
+                mainSessionId = mainId,
+                pinnedIds = demoPinnedIds,
+                workGroupName = demoWorkGroupName,
+                readingGroupName = demoReadingGroupName,
+                archivedSession = demoArchivedAssistant,
+            )
             val interactions = runCatching { demo.interactions() }.getOrDefault(emptyList())
             val rawDemoInbox = runCatching { SpatialParityCodecs.parseInboxItems(demo.inbox()) }.getOrDefault(emptyList())
             val demoInbox = enrichDemoInboxItems(rawDemoInbox, localizedContext, demoNow)
@@ -720,6 +804,8 @@ internal class SpatialConnectionCoordinator(
                 if (runtime.lifecycleGen != demoGen || runtime.activeDemoHub !== demo) return@launch
                 runtime.demoSessionOverrides.clear()
                 runtime.demoSessionOverrides.putAll(demoEnrichedOverrides)
+                runtime.demoSyntheticItems.clear()
+                runtime.demoSyntheticItems.putAll(demoSyntheticSeedItems)
                 val survivingKeys = sessions.mapTo(HashSet()) { it.key }
                 val pendingDemoDrafts = runtime.pendingRelocalizedDemoDrafts
                 val restoredDemoPreset = runtime.pendingRelocalizedDemoPreset
@@ -765,6 +851,7 @@ internal class SpatialConnectionCoordinator(
                         remoteScreenRouteEpoch = runtime.remoteScreenRouteEpoch,
                         swarmBoard = SpatialSwarmBoardState(hubGeneration = demoGen),
                         serverSettings = SpatialServerSettingsState(hubGeneration = demoGen),
+                        assistantThreads = demoAssistantThreads,
                         hubParity = HubParitySnapshot(
                             inboxItems = demoInbox,
                             todos = demoTodos,
@@ -870,6 +957,7 @@ internal class SpatialConnectionCoordinator(
                     swarmBoard = SpatialSwarmBoardState(hubGeneration = runtime.lifecycleGen),
                     machineTelemetry = SpatialMachineTelemetryState(hubGeneration = runtime.lifecycleGen),
                     serverSettings = SpatialServerSettingsState(hubGeneration = runtime.lifecycleGen),
+                assistantThreads = SpatialAssistantThreadsState(hubGeneration = runtime.lifecycleGen),
                 )
             }
             resources
@@ -1124,6 +1212,7 @@ internal class SpatialConnectionCoordinator(
                     swarmBoard = SpatialSwarmBoardState(hubGeneration = runtime.lifecycleGen),
                     machineTelemetry = SpatialMachineTelemetryState(hubGeneration = runtime.lifecycleGen),
                     serverSettings = SpatialServerSettingsState(hubGeneration = runtime.lifecycleGen),
+                assistantThreads = SpatialAssistantThreadsState(hubGeneration = runtime.lifecycleGen),
                 )
             }
             resources
@@ -1682,6 +1771,7 @@ internal class SpatialConnectionCoordinator(
         inboxCoordinator?.clearLocked()
         sessionGitWriteCoordinator?.clearLocked()
         transcriptMutationsCoordinator?.clearLocked()
+        assistantThreadsCoordinator?.clearLocked()
         savedPromptsCoordinator.clearLocked()
         starredMessagesCoordinator.clearLocked()
         agentLifecycleCoordinator.clearLocked()
@@ -1730,6 +1820,7 @@ internal class SpatialConnectionCoordinator(
                 customDeskPresets = emptyList(),
                 activeCustomDeskPresetId = null,
                 serverSettings = SpatialServerSettingsState(hubGeneration = runtime.lifecycleGen),
+                assistantThreads = SpatialAssistantThreadsState(hubGeneration = runtime.lifecycleGen),
                 inboxThreads = emptyMap(),
                 inboxDoneHistory = emptyList(),
                 inboxDoneHistoryLoading = false,
@@ -1899,7 +1990,9 @@ internal class SpaceProDemoTransport(
             if (demoSessionOverrides.isEmpty()) return@synchronized base
             val byKey = LinkedHashMap<SessionKey, Session>(base.size + demoSessionOverrides.size)
             for (row in base) byKey[row.key] = row
-            for ((key, row) in demoSessionOverrides) byKey[key] = row
+            for ((key, row) in demoSessionOverrides) {
+                if (row.archived || row.deleted) byKey.remove(key) else byKey[key] = row
+            }
             byKey.values.toList()
         }
     }

@@ -53,6 +53,8 @@ const Usage = `  personad hub [run]        run the hub (config ~/.persona/hub.js
   personad hub doctor       check the hub's configuration, network and certificates (read only)
   personad hub tls status [--json] | rotate --prepare [--cert <path> --key <path>] | --commit | --abort [--json]
                            inspect or smoothly rotate the hub's pinned TLS SPKI key pair (fp_next dual-key flow)
+  personad hub node revoke <machine-id> [--reason <text>] [--json] | unrevoke <machine-id> [--json] | revoked [--json]
+                           immediately revoke or unrevoke a compromised node (old credentials stay permanently revoked)
   personad hub trace [<id> | --recent] [--nodes] [--limit N] [--json]
                            inspect causal trace spans across the hub, connected managers, and optionally nodes (read only)
   personad hub admin …      the admin UI on this machine: access <scope>, reset-password, setup-code (docs/operations/admin.md)
@@ -195,6 +197,8 @@ func Hub(ctx context.Context, build update.Build, args []string) error {
 		return doctor(ctx, os.Stdout)
 	case "tls":
 		return TLS(ctx, rest, os.Stdout)
+	case "node":
+		return Node(ctx, rest, os.Stdout)
 	case "trace":
 		return Trace(ctx, rest, os.Stdout)
 	case "pair":

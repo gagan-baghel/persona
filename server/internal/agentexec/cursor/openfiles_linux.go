@@ -23,3 +23,8 @@ func agyOpenFiles(_ context.Context, pid int) ([]string, bool) {
 	}
 	return files, true
 }
+
+func cursorStoresQuiet(ctx context.Context, files []string) bool {
+	found := checkCursorACPExternalOpenBatch(files)
+	return ctx.Err() == nil && found != nil && len(found) == 0
+}

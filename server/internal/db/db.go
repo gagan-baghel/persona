@@ -66,6 +66,9 @@ type DB struct {
 	// writerLease, when set on a manager pool, fences all setting writes against the active epoch (writer_lease.go).
 	writerLease atomic.Pointer[ManagerWriterLease]
 	writerFence writerFenceState
+	// Throttled timestamps (unix nanos) for piggybacked bounded expiry cleanup on write paths.
+	spoolDedupePruneAt atomic.Int64
+	poolResPruneAt     atomic.Int64
 	// modelUsage batches concurrent finished calls into one upsert (model_usage_batcher.go).
 	modelUsageMu       sync.Mutex
 	modelUsagePending  []modelUsageQueueBatch

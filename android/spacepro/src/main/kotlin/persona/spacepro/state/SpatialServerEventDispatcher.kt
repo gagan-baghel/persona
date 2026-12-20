@@ -175,7 +175,9 @@ internal class SpatialServerEventDispatcher(
                         val byKey = LinkedHashMap<SessionKey, Session>(event.sessions.size + runtime.demoSessionOverrides.size)
                         for (row in event.sessions) byKey[row.key] = row
                         for ((key, row) in runtime.demoSessionOverrides) {
-                            if (key.machineId == event.machineId) byKey[key] = row
+                            if (key.machineId == event.machineId) {
+                                if (row.archived || row.deleted) byKey.remove(key) else byKey[key] = row
+                            }
                         }
                         byKey.values.toList()
                     } else {

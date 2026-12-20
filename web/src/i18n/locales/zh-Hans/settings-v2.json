@@ -344,6 +344,7 @@
   "cap_mcp_source_extension_id": "扩展 · {id}",
   "cap_mcp_secrets_saved": "密钥已保存",
   "cap_mcp_extension_readonly_note": "由扩展托管（仅支持调整常驻策略）",
+  "cap_mcp_manage_in_extension": "在扩展详情中配置",
   "cap_mcp_toggle_aria": "启用或停用 MCP 服务 {name}",
   "cap_mcp_edit": "编辑",
   "cap_mcp_delete": "删除",

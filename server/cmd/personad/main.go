@@ -254,8 +254,16 @@ func main() {
 				break
 			}
 			if len(os.Args) > 2 {
-				err = usageError(commandName() + " " + os.Args[1] + " takes no arguments")
-				break
+				// The read-only manifest probe is the one argument a built-in
+				// subcommand accepts. Present the runner with the same argv
+				// shape as the standalone binary (`<program> manifest`) so its
+				// probe is byte-identical to the standalone entry point.
+				if len(os.Args) == 3 && os.Args[2] == "manifest" {
+					os.Args = []string{os.Args[0], "manifest"}
+				} else {
+					err = usageError(commandName() + " " + os.Args[1] + " takes no arguments")
+					break
+				}
 			}
 			err = run(ctx, version)
 			break

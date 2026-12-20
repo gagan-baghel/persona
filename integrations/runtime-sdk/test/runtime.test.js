@@ -116,7 +116,7 @@ test('hello names the runtime and declares only the caps whose driver methods ex
   assert.equal(n.hello.name, 'Toy')
   assert.equal(n.hello.agent, 'claude')
   assert.deepEqual(n.hello.caps, { start: false, send: true, interrupt: false, rename: false, close: false, assistant: false,
-    queue_edit: false, queue_send_now: false })
+    queue_edit: false, queue_send_now: false, check_idle: true })
   assert.equal(n.hello.launcher, undefined, 'no launcher without start')
   await until('list', () => n.last('runtime.sessions'))
   await n.peer.call('session.send', { session_id: 's1', text: 'x' })
@@ -2765,4 +2765,30 @@ test('session.archive_guarded rejects without fallback and sendGuard fences sync
   await assert.rejects(sp, (err) => err?.code === 'cancelled')
   assert.equal(sendCalls, 0, 'invalidated sendGuard during syncProfile must cancel before driver.send')
   rt2.stop()
+})
+
+test('an idle probe reads the driver again and checks native activity even when the visible list is empty', async t => {
+  const n = await startFakeNode(t)
+  let rows = [{ session_id: 's', status: 'idle' }]
+  let busy = false
+  const rt = createRuntime(minimal({ listSessions: async () => rows, checkIdle: () => !busy }),
+    { runtime: 'toy', name: 'Toy', agent: 'claude', socketPath: n.path, retryMs: 20 })
+  t.after(() => rt.stop())
+  rt.start()
+  await n.ready
+  await until('list', () => n.last('runtime.sessions'))
+  const check = () => n.peer.call('runtime.check_idle', {})
+  assert.deepEqual(await check(), { idle: true })
+  for (const patch of [{ status: 'working' }, { status: 'unknown' }, { status: undefined }, { state: 'unknown' },
+    { pending_interactions: 1 }, { queued: ['queued'] }, { background: [{}] }, { subagents: [{ running: true }] }]) {
+    rows = [{ session_id: 's', status: 'idle', ...patch }]
+    assert.deepEqual(await check(), { idle: false })
+  }
+  rows = null
+  assert.deepEqual(await check(), { idle: false })
+  rows = []
+  busy = true
+  assert.deepEqual(await check(), { idle: false })
+  busy = false
+  assert.deepEqual(await check(), { idle: true })
 })

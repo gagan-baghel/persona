@@ -296,20 +296,6 @@ func TestAgyPartialWelcomeCanFinishAfterTheColorGrace(t *testing.T) {
 	}
 }
 
-func TestAgyColorPickerWithNativePreview(t *testing.T) {
-	text := "Welcome to Antigravity CLI\nChoose your color scheme:\n" +
-		"> terminal (current)     ╭───────────────╮\n" +
-		"  light                  │ > you: sample │\n" +
-		"  solarized dark         │ example       │\n" +
-		"  colorblind-friendly dark ╰─────────────╯\nKeyboard: ↑/↓ Navigate  enter Save  esc Cancel"
-	if !agyColorPicker(text) {
-		t.Fatal("the preview column hid the native theme selection")
-	}
-	if agyColorPicker(text+"\nAccept the terms?") || agyColorPicker(strings.Replace(text, "> terminal (current)", "> Sign in", 1)) {
-		t.Fatal("a non-color selection received Enter")
-	}
-}
-
 func TestAgyColorPickerThatChangesBeforeConfirmationReceivesNoKey(t *testing.T) {
 	n, f, _ := herdrNode(t)
 	f.setScreen("w1:p2", agyIdleScreen)
@@ -335,25 +321,6 @@ func TestAgySetupLeavesOwnerDecisionsUntouched(t *testing.T) {
 		err := n.agyTrustFolder(t.Context(), "w1:p2", nil, &agyWelcomeWatch{})
 		if err != errAgySetup || len(f.trace("pane.send_keys")) != 0 {
 			t.Fatalf("owner setup received keys or was accepted: %v, keys %v", err, f.trace("pane.send_keys"))
-		}
-	}
-}
-
-// agyTrustKeys picks "Yes, I trust this folder" wherever the cursor is, and answers no other dialog.
-func TestAgyTrustKeys(t *testing.T) {
-	moved := strings.Replace(strings.Replace(agyTrustScreen, "> Yes", "  Yes", 1), "  No, exit", "> No, exit", 1)
-	other := strings.Replace(agyTrustScreen, "Do you trust the contents of this project?", "Run this command?", 1)
-	for name, tc := range map[string]struct {
-		screen string
-		want   []string
-	}{
-		"cursor on yes":  {agyTrustScreen, []string{"enter"}},
-		"cursor on no":   {moved, []string{"up", "enter"}},
-		"another dialog": {other, nil},
-		"input box":      {agyIdleScreen, nil},
-	} {
-		if got := agyTrustKeys(tc.screen); !slices.Equal(got, tc.want) {
-			t.Errorf("%s: keys %v, want %v", name, got, tc.want)
 		}
 	}
 }
@@ -541,5 +508,32 @@ func TestAgySendReadsWorkingUntilHerdrShowsTheTurn(t *testing.T) {
 	}
 	if got := n.liveStatus(agyTestRow, a, time.Now()); got != proto.StatusWorking {
 		t.Errorf("right after the send: %q, want working", got)
+	}
+}
+
+func TestAgyEligibilityStopsFirstMessage(t *testing.T) {
+	const pane = "w1:p2"
+	const refusal = "⚠ Eligibility Check\n  ⎿  Eligibility check failed: private detail\n" + agyStatusLineScreen
+	x := newWorkFirstFixture(t, agyAgent, agentWithStatus(agyAgent, proto.StatusIdle))
+	x.f.setScreen(pane, refusal)
+	err := x.n.agyTrustFolder(t.Context(), pane, nil, &agyWelcomeWatch{})
+	if rpcCode(err) != notDelivered || strings.Contains(err.Error(), "private detail") {
+		t.Fatalf("want a safe refusal, got %v", err)
+	}
+	if err := x.n.workAgentFirst(t.Context(), pane, "example", agyAgent, agyFirstMessage); err != nil || x.submissions.Load() != 0 {
+		t.Fatalf("typed into a refused pane or lost its session: %v", err)
+	}
+	if p, ok := x.n.lostFirst.get("example"); !ok || p.why == "" || strings.Contains(p.why, "private detail") {
+		t.Fatalf("missing refusal for a registered pane: %q", p.why)
+	}
+	x.f.setScreen(pane, agyIdleScreen)
+	x.f.after(func(c herdrCall) {
+		if x.submissions.Load() > 0 {
+			x.f.setScreen(pane, "> "+agyFirstMessage+"\n"+refusal)
+		}
+	})
+	id := x.start(t, agyAgent)
+	if p, ok := x.n.lostFirst.get(id); x.submissions.Load() != 1 || !ok || p.why != lostAgyEligibility(t.Context()) {
+		t.Fatalf("submissions = %d, lost = %t, reason = %q", x.submissions.Load(), ok, p.why)
 	}
 }

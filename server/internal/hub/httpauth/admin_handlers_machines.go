@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // The machines page lists the computers and their paths, including those reached through member hubs. Bodies are the
@@ -124,6 +125,10 @@ func (a *Admin) HandleCreateMachine(w http.ResponseWriter, r *http.Request) {
 	mc := MachineConfigView{ID: strings.TrimSpace(in.ID), Name: strings.TrimSpace(in.Name), Kind: in.Kind, Icon: in.Icon}
 	if mc.Kind != KindSSH && !AdminMachineID.MatchString(mc.ID) {
 		writeErrCode(w, http.StatusBadRequest, "invalid_id", i18n.Err("hub-admin_machines.invalid_id"))
+		return
+	}
+	if mc.ID != "" && d.IsMachineRevoked != nil && d.IsMachineRevoked(wireids.MachineID(mc.ID), "") {
+		writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
 		return
 	}
 	switch mc.Kind {
@@ -248,6 +253,10 @@ func (a *Admin) HandleMachineConnector(w http.ResponseWriter, r *http.Request) {
 	if !ReadAdminJSON(w, r, &in) {
 		return
 	}
+	if d.IsMachineRevoked != nil && d.IsMachineRevoked(wireids.MachineID(id), "") {
+		writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
+		return
+	}
 	mc := d.KnownEntry(id)
 	if mc == nil || mc.Kind != KindService {
 		writeErrCode(w, http.StatusBadRequest, "not_service", errors.New("only a computer of kind service pairs a connector"))
@@ -287,12 +296,17 @@ func (a *Admin) HandleMachineConnector(w http.ResponseWriter, r *http.Request) {
 
 // HandleMachineReconnect is POST /api/v1/admin/machines/{id}/reconnect.
 func (a *Admin) HandleMachineReconnect(w http.ResponseWriter, r *http.Request) {
-	m := a.d.Machines.LocalMachine(r.PathValue("id"))
+	id := r.PathValue("id")
+	if a.d.Machines.IsMachineRevoked != nil && a.d.Machines.IsMachineRevoked(wireids.MachineID(id), "") {
+		writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
+		return
+	}
+	m := a.d.Machines.LocalMachine(id)
 	if m == nil {
 		writeErrCode(w, http.StatusConflict, "not_active", errors.New("this machine connects after the hub restarts"))
 		return
 	}
-	a.d.Machines.Reconnect(r.PathValue("id"))
+	a.d.Machines.Reconnect(id)
 	writeJSON(w, map[string]any{"ok": true})
 }
 
@@ -300,6 +314,10 @@ func (a *Admin) HandleMachineReconnect(w http.ResponseWriter, r *http.Request) {
 func (a *Admin) HandleMachineLinkPair(w http.ResponseWriter, r *http.Request) {
 	d := a.d.Machines
 	id := r.PathValue("id")
+	if d.IsMachineRevoked != nil && d.IsMachineRevoked(wireids.MachineID(id), "") {
+		writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
+		return
+	}
 	mc := d.KnownEntry(id)
 	if mc == nil {
 		writeErrCode(w, http.StatusConflict, "not_active", errors.New("restart the hub first: it reads new machines when it starts"))

@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // Node streams through a member (docs/server/mesh.md "Paths via members"): the center's manager reaches a computer a member has in
@@ -87,6 +88,10 @@ func (h *Hub) serveNodeOpen(w http.ResponseWriter, r *http.Request, from, mid st
 		writeErr(w, http.StatusForbidden, i18n.Err("hub-peer_node.center_only"))
 		return
 	}
+	if h.isMachineRevoked(wireids.MachineID(mid), "") {
+		writeErrCode(w, http.StatusForbidden, "machine_revoked", errors.New("machine is revoked"))
+		return
+	}
 	if h.knownEntry(mid) == nil {
 		writeErr(w, http.StatusNotFound, i18n.Err("hub-peer_node.no_machine", i18n.Args{"id": strconv.Quote(mid)}))
 		return
@@ -148,21 +153,5 @@ type nodePipe = federation.NodePipe
 
 // joinNode copies between the center's stream and the node until either ends.
 func joinNode(conn net.Conn, buf *bufio.ReadWriter, pipe *nodePipe) {
-	done := make(chan struct{}, 2)
-	go func() {
-		var src io.Reader = conn
-		if buf != nil && buf.Reader.Buffered() > 0 {
-			src = io.MultiReader(io.LimitReader(buf.Reader, int64(buf.Reader.Buffered())), conn)
-		}
-		_, _ = io.Copy(pipe.W, src)
-		done <- struct{}{}
-	}()
-	go func() {
-		_, _ = io.Copy(conn, pipe.R)
-		done <- struct{}{}
-	}()
-	<-done
-	pipe.Close()
-	conn.Close()
-	<-done
+	federation.JoinNode(conn, buf, pipe)
 }

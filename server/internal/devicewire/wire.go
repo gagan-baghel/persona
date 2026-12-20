@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/linkwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // LegacyTaskExecution is an internal assistant.send hint for unconfigured scheduled turns.
@@ -323,6 +324,10 @@ type Config struct {
 	// LinkSwitch: this hub answers devices.link_switch.* (link_switch.go) and takes Persona Link now (its TLS port or
 	// an https public_url); an older hub, or one no Persona Link can reach, leaves it out and no switch is offered.
 	LinkSwitch bool `json:"link_switch,omitempty"`
+	// RevokedMachines and RevokedNodeUIDs carry the hub's persistent compromised-node revocation blacklist so
+	// managers enforce immediate blocking across restarts, re-handovers, and alternate paths.
+	RevokedMachines []wireids.MachineID `json:"revoked_machines,omitempty"`
+	RevokedNodeUIDs []NodeUID           `json:"revoked_node_uids,omitempty"`
 }
 
 // LinkEndpoint is one address Persona Link may use (internal/link.Endpoint).

@@ -20,7 +20,7 @@ func (p *peer) MeshRelay(ctx context.Context, from *Link, req RelayReq) (any, er
 	return p.meshRelay(ctx, from, req)
 }
 func (p *peer) MeshLocalCall(ctx context.Context, from, method string, params []byte) (any, error) {
-	return p.meshLocalCall(ctx, from, method, params)
+	return p.meshLocalCall(ctx, from, from, method, params)
 }
 func (p *peer) RecordOf(id string) *Record { return p.recordOf(id) }
 func (p *peer) SendRevocations(to []string) {

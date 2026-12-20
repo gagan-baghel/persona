@@ -2995,9 +2995,9 @@ func (n *Node) notifyList(list []proto.Session, incomplete bool) {
 		return
 	}
 	list = n.visibleSessions(list)
-	n.rememberSessionProbeList(list)
 	key := nodekit.ListKeyWithCompleteness(list, 0, incomplete)
 	n.mu.Lock()
+	n.rememberSessionProbeListLocked(list, incomplete)
 	n.lastList = key
 	n.revsChanged(list)
 	n.mu.Unlock()

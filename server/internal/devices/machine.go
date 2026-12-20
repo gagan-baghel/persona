@@ -260,6 +260,7 @@ type Machine struct {
 	routeRev  uint64 // the serving connection's route generation, for late probes and callbacks
 	uid       string
 	next      *nodeConn
+	liveConns map[*nodeConn]struct{}
 	parked    string
 	svc       serviceState
 	// attWake wakes a service machine's sender of the "Needs you" summary (attentionLoop); one wake waits at most.
@@ -1312,7 +1313,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 	if m.onNetStreamEvent(event, params) {
 		return // tunnel stream events (net-*) stay in the manager bridge (net_bridge.go)
 	}
-	if event == "hook.event" && m.spooled.repeat(params) {
+	if event == "hook.event" && m.repeatHookEvent(params) {
 		return // replayed twice by a resident node (spooldedupe.go)
 	}
 	var patchedList []proto.Session
@@ -1367,7 +1368,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 				m.listBase.take(list, raws, patched)
 			}
 			if m.setSessionsEvent(list, !incomplete) {
-				if raw, err := json.Marshal(map[string]any{"sessions": list}); err == nil {
+				if raw, err := json.Marshal(sessionEventPayload(list, !incomplete)); err == nil {
 					params = raw
 				}
 			}
@@ -1559,7 +1560,11 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 				return nil, err
 			}
 		}
-		answer := map[string]any{"sessions": out}
+		slSnap, slErr := m.d.stopLossSnapshotForMachine(bgCtx, m.cfg.ID)
+		if slErr != nil {
+			return nil, slErr
+		}
+		answer := map[string]any{"sessions": out, "stop_loss": slSnap}
 		var request struct {
 			AgyIdleQuotas bool `json:"agy_idle_quotas"`
 		}
@@ -1577,6 +1582,7 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 			}
 			answer["older_persona_starts"] = ids
 		}
+		m.hydrateSpoolDedupe(bgCtx) // hydrate before state.load unblocks node replaySpool
 		return answer, nil
 	case "usage.features": // what this manager keeps of the usage a node meters (usage_projects.go)
 		// temp_dirs: a temporary folder by its path, resolved like any directory (#16827), not only as :temp.
@@ -1604,25 +1610,7 @@ func (m *Machine) onRequest(ctx context.Context, method string, params json.RawM
 	}
 	if method == "notify" {
 		if id := spoolID(params); id != "" { // replayed by a resident node (spooldedupe.go)
-			dup, busy := m.spooled.begin(id)
-			switch {
-			case dup:
-				return map[string]any{"sent": true, "duplicate": true}, nil
-			case busy: // the last try is still with the hub: this one is not sent, nor taken for sent
-				return nil, &rpc.Error{Code: nodeproto.ErrSpoolBusy, Message: "this notification is still being sent"}
-			}
-			out, err := m.passOn(ctx, method, params)
-			// Remembered once the hub took it, and also once it went out to the hub and the link dropped before the
-			// answer (rpc.ErrDropped): the hub may have pushed it, and it does not tell a repeat itself, so a try
-			// again would push it twice (at most once). Anything else failed is tried again.
-			dropped := errors.Is(err, rpc.ErrDropped)
-			m.spooled.end(id, err == nil || dropped)
-			if err != nil && !dropped && ctx.Err() == nil && (!m.d.busUp() || errors.Is(err, rpc.ErrClosed)) {
-				// It never reached the hub: this manager has no connection to it now. The node keeps it, counting no
-				// try.
-				return nil, &rpc.Error{Code: nodeproto.ErrHubAway, Message: "the manager cannot reach the hub now"}
-			}
-			return out, err
+			return m.handleSpooledNotify(ctx, id, method, params)
 		}
 	}
 	if method == "interaction.create" {

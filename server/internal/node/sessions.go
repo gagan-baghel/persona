@@ -67,7 +67,7 @@ func (n *Node) sessionList(ctx context.Context, refreshAgents bool) []proto.Sess
 func (n *Node) sessionListWithCompleteness(ctx context.Context, refreshAgents bool) ([]proto.Session, bool) {
 	pass := newCodexListPass()
 	list := n.sessionListIn(ctx, refreshAgents, pass)
-	return list, n.sessionListIncomplete(pass, true)
+	return list, n.sessionListIncomplete(pass, true) || ctx.Err() != nil
 }
 
 func (n *Node) sessionListIncomplete(pass *codexListPass, recordLog bool) bool {
@@ -1245,7 +1245,6 @@ func (n *Node) publishChecked(list []proto.Session, incomplete, checkGen bool, g
 		return nil
 	}
 	list = n.visibleSessions(list)
-	n.rememberSessionProbeList(list)
 	n.mu.Lock()
 	size := len(n.lastList)
 	n.mu.Unlock()
@@ -1255,6 +1254,7 @@ func (n *Node) publishChecked(list []proto.Session, incomplete, checkGen bool, g
 		n.mu.Unlock()
 		return nil
 	}
+	n.rememberSessionProbeListLocked(list, incomplete)
 	changed := key != n.lastList
 	n.lastList = key
 	revs := n.revsChanged(list)
@@ -1273,11 +1273,20 @@ func (n *Node) publishChecked(list []proto.Session, incomplete, checkGen bool, g
 // rememberSessionProbeList retains the node-built visible inventory for the
 // non-blocking sessions.exists probe. Rows and their referenced data are treated
 // as immutable after listing, as they are for the manager's own list copies.
-func (n *Node) rememberSessionProbeList(list []proto.Session) {
+// An incomplete result invalidates the previous answer immediately. Keeping its
+// timestamp would still allow a false negative for a newly started session.
+func (n *Node) rememberSessionProbeListLocked(list []proto.Session, incomplete bool) {
+	if incomplete {
+		n.sessionProbeList, n.sessionProbeAt = nil, time.Time{}
+		return
+	}
+	n.sessionProbeList, n.sessionProbeAt = list, time.Now()
+}
+
+func (n *Node) rememberSessionProbeList(list []proto.Session, incomplete bool) {
 	n.mu.Lock()
-	n.sessionProbeList = list
-	n.sessionProbeAt = time.Now()
-	n.mu.Unlock()
+	defer n.mu.Unlock()
+	n.rememberSessionProbeListLocked(list, incomplete)
 }
 
 var (

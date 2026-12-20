@@ -34,6 +34,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/stoploss"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 	"github.com/nwverse/persona/server/internal/workflowbudget"
 )
@@ -1735,7 +1736,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	var lost startLinkLost
 	var quota *gatewayQuotaWaitError
 	var wsWait *workspaceBusyQueueError
-	if err != nil && !errors.As(err, &quota) && !errors.As(err, &wsWait) && !errors.As(err, &blocked) && !workflowbudget.IsPaused(err) {
+	if err != nil && !errors.As(err, &quota) && !errors.As(err, &wsWait) && !errors.As(err, &blocked) && !workflowbudget.IsPaused(err) && !taskapp.StopLossDrained(err) {
 		s.humanSent.planGrants.Drop(t.planID, t.planIndex, t.TodoID)
 	}
 	if !t.reconnectReplay && !t.startWithoutReplay() && errors.As(err, &lost) && lost.back {
@@ -1748,7 +1749,7 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		ctx = rctx
 		mid, sid, err = s.startTaskAgent(ctx, &t, retry)
 	} else if !t.reconnectReplay && t.startAttempt == nil && !t.startWithoutReplay() && err != nil && ctx.Err() == nil && !models.StartStalled(err) &&
-		!errors.As(err, &quota) && !errors.As(err, &wsWait) && !errors.As(err, &blocked) && !workflowbudget.IsPaused(err) {
+		!errors.As(err, &quota) && !errors.As(err, &wsWait) && !errors.As(err, &blocked) && !workflowbudget.IsPaused(err) && !stoploss.IsBlocked(err) {
 		// The machine's link dropped (a node restarting, a tunnel blinking): try once more after a moment. Any other
 		// launcher failure may move a flexible task, after verifying its directory on the destination.
 		// An unknown result (the wait ran out or the link dropped while the answer was out) already went through
@@ -2010,7 +2011,9 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 	ctx, cancel = context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
 	defer cancel()
 	code, args := models.CodedStartRefusal(err)
-	if code == "" {
+	if slCode, slArgs, ok := taskapp.StopLossErrorCodeArgs(err); ok {
+		code, args = slCode, slArgs
+	} else if code == "" {
 		code, args = startfailure.FromWords(err.Error()) // a missing directory, Claude Code's sign-in screen (#24265)
 	}
 	reason := startfailure.FormatReason(s.startFailureText(ctx, t.Machine, s.models().StartLauncher(ctx, t.Launcher), err), code != "", err)
@@ -2025,14 +2028,16 @@ func (s *Service) runPlanTaskStart(planID, conversation string, i int, t PlanTas
 		}
 		args["launcher"] = s.models().StartLauncher(ctx, t.Launcher)
 	}
-	if !t.usesPreparedWorkspace() && t.RequestGate == "" && s.beginRemedy(ctx, planID, i, t, err, code, args, reason) {
+	if !t.usesPreparedWorkspace() && t.RequestGate == "" && !stoploss.IsBlocked(err) && s.beginRemedy(ctx, planID, i, t, err, code, args, reason) {
 		return
 	}
-	if superseded, ferr := s.failStartAttempt(ctx, planID, i, t, reason); superseded {
-		return
-	} else if ferr != nil {
-		s.logf("task %s: fail: %v", t.TodoID, ferr)
-		return
+	if !taskapp.StopLossDrained(err) {
+		if superseded, ferr := s.failStartAttempt(ctx, planID, i, t, reason); superseded {
+			return
+		} else if ferr != nil {
+			s.logf("task %s: fail: %v", t.TodoID, ferr)
+			return
+		}
 	}
 	if t.reconnectReplay {
 		s.clearSettlementQueue(ctx, planID, i, t)
@@ -2914,7 +2919,7 @@ func failedStart(err error) bool {
 	var quota *gatewayQuotaWaitError
 	var wsWait *workspaceBusyQueueError
 	return err != nil && !errors.As(err, &quota) && !errors.As(err, &wsWait) && !isAdmissionDenied(err) &&
-		!errors.Is(err, errGatewayTaskHandled) && !workflowbudget.IsPaused(err)
+		!errors.Is(err, errGatewayTaskHandled) && !workflowbudget.IsPaused(err) && !stoploss.IsBlocked(err)
 }
 
 // A plan may reach its first terminal after one or more personal Agent turns.

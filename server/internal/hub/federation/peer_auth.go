@@ -29,7 +29,7 @@ func (h *peer) meshCall(ctx context.Context, to, method string, params any, out 
 	}
 	self := h.hubID()
 	if to == self {
-		res, err := h.meshLocalCall(ctx, self, method, raw)
+		res, err := h.meshLocalCall(ctx, self, self, method, raw)
 		if err != nil || out == nil {
 			return err
 		}
@@ -66,8 +66,24 @@ func (h *peer) meshRelay(ctx context.Context, from *peerLink, req meshRelayReq) 
 	if req.TTL < 1 || req.TTL > meshTTL {
 		return nil, errors.New("mesh: invalid hop budget")
 	}
+	directFrom := ""
+	if from != nil {
+		directFrom = from.HubID
+	}
+	checkCaller := func() error {
+		if req.From == "" || req.From == h.hubID() {
+			return errors.New("mesh: invalid caller")
+		}
+		if req.TTL == meshTTL && (directFrom == "" || req.From != directFrom) {
+			return errors.New("mesh: caller does not match authenticated peer link")
+		}
+		return nil
+	}
 	if req.To == h.hubID() {
-		return h.meshLocalCall(ctx, req.From, req.Method, req.Params)
+		if err := checkCaller(); err != nil {
+			return nil, err
+		}
+		return h.meshLocalCall(ctx, req.From, directFrom, req.Method, req.Params)
 	}
 	if req.TTL <= 1 {
 		return nil, errors.New("mesh: too many hops")
@@ -76,12 +92,16 @@ func (h *peer) meshRelay(ctx context.Context, from *peerLink, req meshRelayReq) 
 	if l == nil || from != nil && l.HubID == from.HubID {
 		return nil, errHubUnreachable
 	}
+	if err := checkCaller(); err != nil {
+		return nil, err
+	}
 	req.TTL--
 	return buswire.Call(ctx, l.RPC, peerRelayMethod, req)
 }
 
-// meshLocalCall is what another hub may ask this one.
-func (h *peer) meshLocalCall(ctx context.Context, from, method string, params json.RawMessage) (any, error) {
+// meshLocalCall is what another hub may ask this one. directFrom is the authenticated peer link hub ID
+// that delivered the call directly (empty when unknown), preventing multi-hop req.From forgery on privileged calls.
+func (h *peer) meshLocalCall(ctx context.Context, from, directFrom, method string, params json.RawMessage) (any, error) {
 	switch method {
 	case "pair.code", "creds.import":
 		if !h.isCenter() {
@@ -96,6 +116,16 @@ func (h *peer) meshLocalCall(ctx context.Context, from, method string, params js
 	case "creds.revoked":
 	case machineremove.Method:
 		return h.MachineRemove(ctx, from, params)
+	case machineremove.RevokeMethod:
+		if directFrom == "" || directFrom != from {
+			return nil, errors.New("only a direct authenticated center link may revoke computers")
+		}
+		return h.MachineRevoke(ctx, directFrom, params)
+	case machineremove.UnrevokeMethod:
+		if directFrom == "" || directFrom != from {
+			return nil, errors.New("only a direct authenticated center link may unrevoke computers")
+		}
+		return h.MachineUnrevoke(ctx, directFrom, params)
 	case meshMethodArtifactsBus:
 		return h.MeshHandleArtifactsBus(ctx, from, params)
 	case meshMethodArtifactsCardRaise:

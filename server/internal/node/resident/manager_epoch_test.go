@@ -388,3 +388,18 @@ func TestManagerEpochFenceExcludesManagerHandoverHook8(t *testing.T) {
 		t.Fatalf("fresh manager.handover err = %v, want nil", err)
 	}
 }
+
+func TestSwitchAdmissionCoversResumesAliasesAndNewWrites(t *testing.T) {
+	for _, method := range []string{"assistant.turn_resume", "assistant.compact", "session.a2a.wake", "codex.answer",
+		"session.source_send", "codex.owner_answer", "assistant.segment.input", "assistant.segment.restore",
+		"session.switch", "start.keys", "session.start", "session.send", "future.resume"} {
+		if !NeedsSwitchAdmission(method) {
+			t.Errorf("unguarded %s", method)
+		}
+	}
+	for _, method := range []string{"node.update.check_idle", "node.info", "ping", "sessions.list", "session.items"} {
+		if NeedsSwitchAdmission(method) {
+			t.Errorf("blocked inspection %s", method)
+		}
+	}
+}

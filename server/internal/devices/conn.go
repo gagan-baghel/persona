@@ -56,6 +56,7 @@ type nodeConn struct {
 	cancel        context.CancelFunc
 	connEpoch     uint64
 	restarting    atomic.Bool
+	revoked       atomic.Bool
 	resumeExpired atomic.Bool
 }
 
@@ -213,8 +214,9 @@ func (m *Machine) run(ctx context.Context) {
 			m.noteFrameFailure(err)
 		}
 		// Peer.Close preserves the first cause: a later reconnect cannot hide a real failure.
-		m.d.pathEndedWithResume(connPath, true, err, routeLasted, planned || conn.restarting.Load() || errors.Is(conn.peer.Err(), errReconnect), conn.resumeExpired.Load())
+		m.d.pathEndedWithResume(connPath, true, err, routeLasted, planned || conn.restarting.Load() || conn.revoked.Load() || errors.Is(conn.peer.Err(), errReconnect), conn.resumeExpired.Load())
 		conn.close()
+		m.untrackConn(conn)
 		m.eventRetire.Lock()
 		m.detach(err, planned)
 		m.eventRetire.Unlock()
@@ -227,6 +229,7 @@ func (m *Machine) run(ctx context.Context) {
 	for _, c := range [2]*nodeConn{conn, m.takeNext()} {
 		if c != nil {
 			c.close()
+			m.untrackConn(c)
 		}
 	}
 }
@@ -282,7 +285,7 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 	peer := rpc.New("h", l.w)
 	peer.ReadLimit = nodeproto.RPCReadLimit
 	peer.Limits = rpc.Limits{FrameBytes: nodeproto.RPCReadLimit, ConcurrentRequests: 128, PendingCalls: 256, ControlReserve: 16,
-		Mode: rpc.LimitsModeFromEnv(), ControlMethods: []string{"node.info", "engine.use", proto.MethodDebugTraceQuery}, OnLimit: rpc.LogLimit("node:"+m.cfg.ID, m.d.logf)}
+		Mode: rpc.LimitsModeFromEnv(), ControlMethods: []string{"node.info", "engine.use", proto.MethodDebugTraceQuery, nodeproto.MethodStopLossSync}, OnLimit: rpc.LogLimit("node:"+m.cfg.ID, m.d.logf)}
 	peer.EnableLanes(nodeproto.ControlLane, nodeproto.BulkLane)
 	peer.Cancels = map[string]bool{proto.MethodModelHTTP: true, proto.MethodModelRun: true, proto.MethodRoutineCheck: true,
 		"file.copy": true, "file.zip": true, nodeproto.StopIfIdle: true, nodeproto.RetireGuarded: true, nodeproto.SessionClose: true, nodeproto.SessionArchiveGuarded: true, "usage.windows.refresh": true}
@@ -291,6 +294,16 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 	}
 	c := &nodeConn{path: p, via: via, ctx: cctx, peer: peer, served: make(chan error, 1), cancel: cancel, connEpoch: m.connEpoch.Add(1)}
 	c.pipeNow.Store(l)
+	m.trackConn(c)
+	// Register-then-check barrier: prevents TOCTOU zombie nodeConn if RevokeMachine raced with openPipe.
+	if m.d.isMachineRevoked(m) {
+		c.revoked.Store(true)
+		peer.Close(errMachineRevoked)
+		cancel()
+		go l.close()
+		m.untrackConn(c)
+		return nil, errMachineRevoked
+	}
 	peer.OnClose = func(err error, inflight []string) { _, v := c.route(); m.logCutOff(v, err, inflight) }
 	peer.OnLost = func(err error) { m.resumeConn(c, err) }
 	peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
@@ -351,7 +364,7 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 		}
 		replay := m.d.takeReplay(ictx, m.cfg.ID)
 		c.info, err = buswire.Call(ictx, peer, devicewire.NodeInfoMethod, nodeproto.NodeInfoQuery{
-			ManagerFeatures:  []string{nodeproto.SourcePermissions, nodeproto.ToolVisibility, nodeproto.NetTunnel, nodeproto.SessionRouteLeases, nodeproto.SessionRouteFencing, nodeproto.SessionListPatch, assistantwire.NodeGoalWait, assistantwire.ManagerFeatureGoalSync},
+			ManagerFeatures:  []string{nodeproto.SourcePermissions, nodeproto.ToolVisibility, nodeproto.NetTunnel, nodeproto.SessionRouteLeases, nodeproto.SessionRouteFencing, nodeproto.SessionListPatch, nodeproto.StopLossSync, assistantwire.NodeGoalWait, assistantwire.ManagerFeatureGoalSync},
 			RouteEpochPrefix: m.d.routeEpochs.prefixID(),
 			Replay:           replay,
 			ManagerEpoch:     mgrEpoch,
@@ -359,6 +372,14 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 		})
 		if err != nil {
 			m.d.putBackReplay(m.cfg.ID, replay) // the node may never have seen it: the next connection asks again
+		} else if m.d.isMachineRevoked(m) || m.d.isRevoked(wireids.MachineID(m.cfg.ID), devicewire.NodeUID(c.info.MachineUID)) {
+			c.revoked.Store(true)
+			m.learnRevokedUID(c.info.MachineUID)
+			m.forceRevokeDisconnect()
+			if c.info.MachineUID != "" && !m.d.isRevoked(wireids.MachineID(m.cfg.ID), "") {
+				go m.d.reportRevokedAlias(wireids.MachineID(m.cfg.ID), devicewire.NodeUID(c.info.MachineUID))
+			}
+			err = errMachineRevoked
 		}
 	}
 	m.mu.Lock()
@@ -392,6 +413,7 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 		return c, nil
 	}
 	c.close()
+	m.untrackConn(c)
 	if via == "tailcat" {
 		p.src.tailcatReset()
 	}
@@ -430,6 +452,7 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 	}
 	defer finishResync()
 	m.loadRoutePins(ctx)
+	m.hydrateSpoolDedupe(ctx)
 	epoch := c.connEpoch
 	if epoch == 0 {
 		epoch = m.connEpoch.Add(1)
@@ -766,6 +789,7 @@ func (m *Machine) watchPaths(ctx, runCtx context.Context, c *nodeConn) {
 		next.cancel = func() { inner(); cancel() }
 		if !m.installPathSwitch(ctx, c, rev, membership, next) {
 			next.close()
+			m.untrackConn(next)
 			if ctx.Err() != nil {
 				return
 			}
@@ -822,6 +846,7 @@ func (m *Machine) detach(err error, planned bool) {
 	// cannot leave the previous connection's hidden counts on the chip.
 	m.clearPersonaFilterCounts()
 	stopping := m.d.stopping.Load()
+	revoked := m.d.isMachineRevoked(m)
 	quiet := stopping || m.stopped()
 	m.mu.Lock()
 	peer := m.peer
@@ -835,7 +860,7 @@ func (m *Machine) detach(err error, planned bool) {
 		}
 		return
 	}
-	warm := !planned && m.online && m.reconnectGrace > 0 && m.cfg.Kind != kindLink
+	warm := !planned && m.online && m.reconnectGrace > 0 && m.cfg.Kind != kindLink && !revoked
 	var ch chan struct{}
 	if !planned {
 		m.online = false

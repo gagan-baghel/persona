@@ -368,6 +368,10 @@ internal fun SpatialSessionFilesPane(
                                     transcriptExportCopied = true
                                     transcriptExportNonce++
                                 }
+                            } catch (ce: kotlinx.coroutines.CancellationException) {
+                                throw ce
+                            } catch (_: Throwable) {
+                                // Best-effort clipboard export: never crash the pane coroutine scope on malformed content.
                             } finally {
                                 if (latestSessionKey == capturedSessionKey && latestHubGen == capturedHubGen) {
                                     transcriptExportBusy = false

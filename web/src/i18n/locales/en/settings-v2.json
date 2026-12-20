@@ -344,6 +344,7 @@
   "cap_mcp_source_extension_id": "Extension · {id}",
   "cap_mcp_secrets_saved": "Secrets saved",
   "cap_mcp_extension_readonly_note": "Managed by extension (pinning only)",
+  "cap_mcp_manage_in_extension": "Manage in extension",
   "cap_mcp_toggle_aria": "Enable or disable MCP server {name}",
   "cap_mcp_edit": "Edit",
   "cap_mcp_delete": "Delete",

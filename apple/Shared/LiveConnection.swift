@@ -933,6 +933,11 @@ final class LiveConnection {
         }
     }
 
+    /// A drop is over: the socket that went while connected said hello again (the app's telemetry, `SDKLink`), with the
+    /// drop and the attempts it took. A socket the app closed itself (the app went to the background, signed out) ends
+    /// its drop without it.
+    static var dropEnded: ((LinkDrop, Int) -> Void)?
+
     /// The hub `route` picked for the next attempt.
     @ObservationIgnored var onRoute: ((ServerConfig) -> Void)?
     /// What an attempt came to at the address it went to (#11390): `answers` once it connects, and when it fails before
@@ -1158,7 +1163,10 @@ final class LiveConnection {
             return
         }
         let first = state != .connected
-        if first { endDrop() }
+        if first {
+            if let ended = drop, config?.isDemo != true { Self.dropEnded?(ended, max(1, tries + fastTries)) }
+            endDrop()
+        }
         if meta.type != "extension_ui_stream" { note(meta) } // private sessions have no broadcast cursor
         if case .hello(let hello)? = event {
             heard(hello)

@@ -1137,6 +1137,14 @@ func (p *Peer) setSuspended(suspended bool) {
 	p.mu.Unlock()
 }
 
+// Quiescent checks for an open peer with no calls in either direction. A runtime serving
+// a package request has no session list, but is still using the connection.
+func (p *Peer) Quiescent() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return !p.isClosed() && !p.suspended && p.runningData == 0 && p.runningControl == 0 && len(p.pending) == 0
+}
+
 // Pending is how many of this peer's own calls still wait for their reply.
 func (p *Peer) Pending() int {
 	p.mu.Lock()

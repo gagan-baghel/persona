@@ -406,6 +406,9 @@ func runHub(ctx context.Context, b update.Build, cfg *Config, budget *shutdownBu
 	}()
 	h.store = database
 	h.loadDRStartup(ctx) // fail-closed DR quarantine & instance ID before writers, phone queue, pushes, mesh, or assistant start
+	if err := h.loadMachineRevocations(ctx); err != nil {
+		return fmt.Errorf("load machine revocations: %w", err)
+	}
 	if err := h.validateDevicesOwner(ctx); err != nil {
 		return err
 	}

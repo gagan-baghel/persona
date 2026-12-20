@@ -86,6 +86,7 @@ func fakeSlot(name string) int {
 	}
 	var busy atomic.Bool
 	s.SetIdle(func() bool { return !busy.Load() })
+	s.SetReleaseCheck(func() bool { return true })
 	var websockets sync.WaitGroup
 	srv := &http.Server{ConnContext: func(ctx context.Context, c net.Conn) context.Context {
 		return context.WithValue(ctx, localKey{}, c.LocalAddr().String())
@@ -122,7 +123,9 @@ func fakeSlot(name string) int {
 			q := r.URL.Query()
 			expect, _ := strconv.ParseInt(q.Get("expect"), 10, 64)
 			var err error
-			if q.Get("idle") == "1" {
+			if q.Get("controlled") == "1" {
+				err = s.SwitchControlled(context.Background(), q.Get("to"), expect, true)
+			} else if q.Get("idle") == "1" {
 				err = s.SwitchIfIdle(context.Background(), q.Get("to"), "", q.Get("kind"), expect)
 			} else {
 				err = s.Switch(context.Background(), q.Get("to"), "", q.Get("kind"), expect)

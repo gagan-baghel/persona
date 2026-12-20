@@ -50,6 +50,7 @@ import (
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/spendcap"
+	"github.com/nwverse/persona/server/internal/stoploss"
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -395,6 +396,12 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		OnSessionUsage: func(ctx context.Context, machine wireids.MachineID, session wireids.SessionID, _ string, byModel map[string]proto.UsageCounts, incremental bool) {
 			budgetRuntime(svc).RecordSessionUsage(ctx, machine, session, byModel, incremental)
 		},
+		StopLossSnapshot: func(ctx context.Context) (proto.StopLossSnapshot, error) {
+			return stopLossCtrl(svc).Hydrate(ctx)
+		},
+		StopLossCheck: func(ctx context.Context, target stoploss.Target) stoploss.Decision {
+			return evalStopLossTarget(svc, ctx, target)
+		},
 		Logf:         log.New(stderr, "devices: ", log.LstdFlags).Printf,
 		ProjectState: func(st devicewire.States) devicewire.States { return svc.logicalHistory().LogicalProjectStates(st) },
 		Answer: func(ctx context.Context, machine, method string, params json.RawMessage) (any, bool, error) {
@@ -472,6 +479,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		HealthCatalogDir: filepath.Join(home, "health-assets", "catalog")})
 	// Bind document delivery before exposing the service to requests or reconnects.
 	svc.initSpaceDocs(ctx)
+	_ = stopLossCtrl(svc)
 	// The assistant's pages (Dashboards, #15017) are the built-in manager's: the hub relays the extensions' routes to
 	// the default manager, and no other has pages (views/pages_ui.go).
 	var pages extmgr.Pages

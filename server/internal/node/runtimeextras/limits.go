@@ -12,7 +12,7 @@ import (
 const MethodRuntimeHello = "runtime.hello"
 
 var (
-	nodeControlMethods    = []string{"node.info", "engine.use", nodeproto.MethodDebugTraceQuery}
+	nodeControlMethods    = []string{"node.info", "engine.use", nodeproto.MethodDebugTraceQuery, nodeproto.MethodStopLossSync}
 	runtimeControlMethods = []string{"runtime.ping", MethodRuntimeHello, "ping"}
 )
 
