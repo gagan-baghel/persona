@@ -94,6 +94,11 @@ func TestPersonadJSONRPCBypassBlocksRawProtocolExecution(t *testing.T) {
 		{"perl multiple -e flags", `perl -e 'my $x = 1;' -e 'system("personad mcp")'`},
 		{"ruby attached -e", `ruby -e'system("personad mcp")'`},
 		{"ruby -r lib before -e", `ruby -r pathname -e 'system("personad mcp")'`},
+		{"ruby bare -F before -e", `ruby -F -e 'system("personad mcp")'`},
+		{"ruby bundled -nF before -e", `ruby -nF -e 'system("personad mcp")'`},
+		{"ruby attached -F with e before -e", `ruby -F.e -e 'system("personad mcp")'`},
+		{"ruby -i backup extension ending in e before -e", `ruby -i.save -e 'system("personad mcp")'`},
+		{"ruby bundled -pi backup extension ending in e before -e", `ruby -pi.save -e 'system("personad mcp")'`},
 		{"node --eval=", `node --eval='require("child_process").execSync("personad mcp")'`},
 		{"node -pe", `node -pe 'require("child_process").execSync("personad mcp")'`},
 		{"node -r fs before -e", `node -r fs -e 'require("child_process").execSync("personad mcp")'`},
@@ -160,6 +165,8 @@ func TestPersonadJSONRPCBypassAllowsSupportedAndTextCommands(t *testing.T) {
 		{"python module mode ignores -c after -m", `python3 -m mytool -c 'subprocess.run(["personad","mcp"])'`},
 		{"perl -M module name containing E", `perl -MEncode script.pl`},
 		{"ruby -r library name containing e", `ruby -rpathname script.rb`},
+		{"ruby -i backup extension ending in e without -e", `ruby -i.save 'system("personad mcp")'`},
+		{"ruby -F attached pattern ending in e without -e", `ruby -F.e 'system("personad mcp")'`},
 		{"exec -a with supported subcommand", `exec -a custom personad status`},
 	}
 	for _, tc := range cases {

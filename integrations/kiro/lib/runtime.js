@@ -556,6 +556,7 @@ export function createKiroRuntime({
           log('Kiro could not restore the selected model')
         }
         if (stopped) throw new Error('Kiro runtime has stopped')
+        if (!acp.writable || s.acp !== acp) throw new Error('Kiro ACP disconnected')
         s.effort = effectiveEffort(s.model, s.effort)
         return acp
       } catch (error) {
@@ -805,6 +806,7 @@ export function createKiroRuntime({
         if (await applyModel(s, acp, wanted)) s.wantedModel = wanted
         else log('Kiro does not offer the requested model; using its default')
       }
+      if (stopped || !acp.writable || s.acp !== acp) throw new Error('Kiro ACP disconnected during startup')
       // A model that cannot switch leaves the session on Kiro's default, whose
       // efforts may differ from the requested model's.
       if (s.effort && !effortsFor(s.wantedModel || s.model)?.includes(s.effort)) s.effort = ''
@@ -824,9 +826,12 @@ export function createKiroRuntime({
       return { session: row(s) }
     } catch (error) {
       keepWorker(s)
-      if (sessions.get(s.id) === s) sessions.delete(s.id)
+      const hadSession = sessions.get(s.id) === s
+      const wasPublished = hadSession && !s.starting
+      if (hadSession) sessions.delete(s.id)
       if (nativeSessions.get(s.raw) === s) nativeSessions.delete(s.raw)
       if (s.assistant && s.id) rt.assistantPid(s.id, 0)
+      if (wasPublished && !stopped) rt.sessionsChanged()
       await acp.stop()
       throw error
     }

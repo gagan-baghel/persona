@@ -165,7 +165,13 @@ export function createHermesRuntime({
             if (!s.turn) {
               s.title = info.title || s.title
               const updated = timestamp(info.updatedAt)
-              if (updated && (!s.updated || updated > s.updated)) s.updated = updated
+              if (updated && (!s.updated || updated > s.updated)) {
+                if (s.content && !s.starting) {
+                  s.stale = true
+                  s.rev++
+                }
+                s.updated = updated
+              }
               scheduleIdle(s)
             }
           }
@@ -218,7 +224,7 @@ export function createHermesRuntime({
 
   function loaded(s) {
     if (s.loading) return s.loading
-    if (s.acp?.writable) return Promise.resolve(s.acp)
+    if (s.acp?.writable && !s.stale) return Promise.resolve(s.acp)
     keepWorker(s)
     if (s.acp) discardWorker(s, s.acp)
     s.loading = (async () => {
@@ -226,6 +232,7 @@ export function createHermesRuntime({
       if (!s.persisted) await scan()
       if (stopped) throw new Error('Hermes runtime has stopped')
       if (!s.persisted) throw new RpcError('Hermes has no saved transcript for this session', 'not_found')
+      const loadedUpdated = s.updated
       const acp = worker(s.cwd, s)
       s.acp = acp
       s.replay = transcript()
@@ -246,6 +253,7 @@ export function createHermesRuntime({
           s.content = next
           publish(s, 0)
         }
+        s.stale = s.updated !== loadedUpdated
         return acp
       } catch (error) {
         discardWorker(s, acp)
@@ -261,8 +269,10 @@ export function createHermesRuntime({
   }
 
   async function content(s) {
-    if (s.loading) await s.loading
-    if (!s.content) await loaded(s)
+    while (s.loading || !s.content || s.stale) {
+      if (s.loading) await s.loading
+      else await loaded(s)
+    }
     return s.content.items
   }
 
@@ -461,7 +471,9 @@ export function createHermesRuntime({
       settle()
     }
     try {
-      turn.acp = await Promise.race([loaded(s), interrupted])
+      do {
+        turn.acp = await Promise.race([loaded(s), interrupted])
+      } while (s.stale && !signal.aborted && !stopped)
       if (signal.aborted || !turn.acp.writable || stopped) throw notDelivered()
       // Loading may have restored the ID from a previously failed turn.
       if (seen(s, key)) return release()

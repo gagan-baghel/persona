@@ -150,6 +150,21 @@ func TestProcessDeath(t *testing.T) {
 	}
 }
 
+func TestUnrecognizedStateBlocksRelease(t *testing.T) {
+	s, _ := setup(t)
+	if err := s.with(nil, func(b *Box, save func() error) error {
+		b.Rows[0].State = "future"
+		return save()
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tx := &fake{}
+	state, err := Open(s.dir).Act("m", "release-once", tx)
+	if !errors.Is(err, ErrBlocked) || state != "future" || tx.calls.Load() != 0 {
+		t.Fatalf("state = %q, err = %v, submissions = %d", state, err, tx.calls.Load())
+	}
+}
+
 func TestFocusLabCapacity(t *testing.T) {
 	s := Open(t.TempDir())
 	target := Target{"session", t.TempDir(), "thread"}

@@ -16,11 +16,11 @@ import (
 )
 
 const (
-	Held      = "held"
-	Unknown   = "unknown"
-	Queued    = "queued"
-	Consumed  = "consumed"
-	Cancelled = "cancelled"
+	Held      = outboxwire.Held
+	Unknown   = outboxwire.Unknown
+	Queued    = outboxwire.Queued
+	Consumed  = outboxwire.Consumed
+	Cancelled = outboxwire.Cancelled
 )
 
 type MessageID = outboxwire.MessageID
@@ -185,7 +185,7 @@ func (s Store) hold(t Target, id, text string, expected *Box) (state string, err
 				if m.Digest != sha256.Sum256([]byte(text)) {
 					return ErrConflict
 				}
-				state = m.State
+				state = string(m.State)
 				return nil
 			}
 		}
@@ -239,8 +239,8 @@ func (s Store) act(id, action string, tx Transport, expected *Box) (state string
 				}
 				continue
 			}
-			state = m.State
-			set := func(next string) error {
+			state = string(m.State)
+			set := func(next outboxwire.State) error {
 				m.State = next
 				if next == Consumed || next == Cancelled {
 					m.Text = ""
@@ -248,7 +248,7 @@ func (s Store) act(id, action string, tx Transport, expected *Box) (state string
 				if e := save(); e != nil {
 					return e
 				}
-				state = next
+				state = string(next)
 				return nil
 			}
 			if action == "cancel" && state == Held {
@@ -274,7 +274,7 @@ func (s Store) act(id, action string, tx Transport, expected *Box) (state string
 				return e
 			}
 			if found == Consumed || found == Queued {
-				return set(found)
+				return set(outboxwire.State(found))
 			}
 			if found != "" {
 				return ErrConflict

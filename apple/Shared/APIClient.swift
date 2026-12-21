@@ -3138,7 +3138,7 @@ nonisolated struct APIClient: Sendable {
     func deleteTask(_ id: String) async throws { try await delete("/api/v1/assistant/tasks/\(id)") }
 
     /// Hot-swaps the active role of a running role-orchestration pipeline (`POST /api/v1/tasks/{id}/pipeline/hot-swap`,
-    /// falling back to the legacy `/todos/{id}/pipeline/hot-swap` twin on a router 404).
+    /// falling back to the legacy `/todos/{id}/pipeline/hot-swap` twin only via `TaskRouteFallback.twinWrite`).
     func hotSwapRolePipeline(todoID: String, manager: String?, role: String, reason: String? = nil) async throws {
         struct Body: Encodable {
             let role: String
@@ -3147,10 +3147,10 @@ nonisolated struct APIClient: Sendable {
         let encoded = todoID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? todoID
         let extra = manager.flatMap { $0.isEmpty ? nil : [Self.managerHeader: $0] } ?? [:]
         let payload = Body(role: role, reason: reason)
-        do {
-            _ = try await request("POST", "/api/v1/tasks/\(encoded)/pipeline/hot-swap", body: payload, extraHeaders: extra)
-        } catch let error as APIError where error.status == 404 {
-            _ = try await request("POST", "/api/v1/todos/\(encoded)/pipeline/hot-swap", body: payload, extraHeaders: extra)
+        _ = try await TaskRouteFallback.twinWrite(canonical: taskWriteRoutes) {
+            try await self.request("POST", "/api/v1/tasks/\(encoded)/pipeline/hot-swap", body: payload, extraHeaders: extra)
+        } legacy: {
+            try await self.request("POST", "/api/v1/todos/\(encoded)/pipeline/hot-swap", body: payload, extraHeaders: extra)
         }
     }
     /// Stops one kind (a trust key) from starting without asking in task `id`'s runs (#8045); returns the task as the hub

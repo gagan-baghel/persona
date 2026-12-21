@@ -232,3 +232,43 @@ test('registerPersonaProviders skips non-array models, null skipped entries, and
   assert.ok(logs.some((m) => m.includes('persona-throws') && m.includes('provider rejected')))
   assert.ok(logs.some((m) => m.includes('gw not offered: out of scope')))
 })
+
+test('applyPersonaDefault honors session workspace .pi/settings.json and applies default effort when model already matches', async (t) => {
+  // 1. Session workspace .pi/settings.json wins even when load-time userPiConfig checked another cwd (pi-web).
+  const projectDir = mkdtempSync(join(tmpdir(), 'pp-proj-'))
+  t.after(() => rmSync(projectDir, { recursive: true, force: true }))
+  mkdirSync(join(projectDir, '.pi'))
+  writeFileSync(join(projectDir, '.pi', 'settings.json'), JSON.stringify({ defaultModel: 'project-model' }))
+  const a = answer()
+  const reg = ['persona-gw', 'persona-cx']
+  const projSession = fakePi()
+  registerPersonaProviders(projSession.pi, a, noUser)
+  projSession.ctx.sessionManager.getCwd = () => projectDir
+  assert.equal(
+    await applyPersonaDefault(projSession.pi, projSession.ctx, a, reg, { user: noUser, argv: ['node', 'pi'] }),
+    false,
+    'project .pi/settings.json in session cwd must prevent overriding the default model',
+  )
+  assert.equal(projSession.pi.model, undefined)
+
+  // 2. When pi already auto-selected Persona's default model at another thinking level, def.effort is still applied.
+  const sameModel = fakePi({ current: { provider: 'persona-gw', id: 'claude-x' } })
+  sameModel.ctx.thinkingLevel = 'medium'
+  registerPersonaProviders(sameModel.pi, a, noUser)
+  assert.equal(
+    await applyPersonaDefault(sameModel.pi, sameModel.ctx, a, reg, { user: noUser, argv: ['node', 'pi'] }),
+    true,
+    'default effort must still be applied when current model already matches default',
+  )
+  assert.equal(sameModel.pi.model, undefined, 'should not re-call setModel when model already matches')
+  assert.equal(sameModel.pi.thinking, 'high')
+
+  // When both model and thinking level already match, applyPersonaDefault is a no-op.
+  sameModel.ctx.thinkingLevel = 'high'
+  sameModel.pi.thinking = undefined
+  assert.equal(
+    await applyPersonaDefault(sameModel.pi, sameModel.ctx, a, reg, { user: noUser, argv: ['node', 'pi'] }),
+    false,
+  )
+  assert.equal(sameModel.pi.thinking, undefined)
+})

@@ -37,12 +37,17 @@ type interactionCreateParams struct {
 
 // wireResolution mirrors the decision fields of server/internal/proto.Resolution.
 type wireResolution struct {
-	Allow   *bool  `json:"allow,omitempty"`
-	Approve *bool  `json:"approve,omitempty"`
-	Cancel  bool   `json:"cancel,omitempty"`
-	Dismiss bool   `json:"dismiss,omitempty"`
-	Action  string `json:"action,omitempty"`
-	Message string `json:"message,omitempty"`
+	Allow          *bool           `json:"allow,omitempty"`
+	Approve        *bool           `json:"approve,omitempty"`
+	Always         bool            `json:"always,omitempty"`
+	AlwaysAllow    json.RawMessage `json:"always_allow,omitempty"`
+	Cancel         bool            `json:"cancel,omitempty"`
+	Dismiss        bool            `json:"dismiss,omitempty"`
+	Action         string          `json:"action,omitempty"`
+	Message        string          `json:"message,omitempty"`
+	Feedback       string          `json:"feedback,omitempty"`
+	ReceiptMessage string          `json:"receipt_message,omitempty"`
+	Reason         string          `json:"reason,omitempty"`
 }
 
 // UseNodeApproval installs the socket-mediated approver that forwards every
@@ -86,26 +91,51 @@ func (d *Driver) nodeApprover(ctx context.Context, threadID string, req *appserv
 // with its cancel decision. A dismiss/empty outcome is a decline (the owner
 // handed it back / expired); nothing here defaults to allow.
 func mapResolution(res wireResolution) (ApprovalDecision, string, error) {
+	reason := resolutionReason(res)
 	switch {
 	case res.Cancel:
-		return DecisionCancel, res.Message, nil
+		return DecisionCancel, reason, nil
 	case res.Dismiss:
-		return DecisionDecline, res.Message, nil
+		return DecisionDecline, reason, nil
 	case res.Allow != nil:
 		if *res.Allow {
-			return DecisionAccept, res.Message, nil
+			if res.Always || hasAlwaysAllow(res.AlwaysAllow) {
+				return DecisionAcceptSession, reason, nil
+			}
+			return DecisionAccept, reason, nil
 		}
-		return DecisionDecline, res.Message, nil
+		return DecisionDecline, reason, nil
 	case res.Approve != nil:
 		if *res.Approve {
-			return DecisionAccept, res.Message, nil
+			if res.Always || hasAlwaysAllow(res.AlwaysAllow) {
+				return DecisionAcceptSession, reason, nil
+			}
+			return DecisionAccept, reason, nil
 		}
-		return DecisionDecline, res.Message, nil
+		return DecisionDecline, reason, nil
 	case strings.EqualFold(strings.TrimSpace(res.Action), "cancel"):
-		return DecisionCancel, res.Message, nil
+		return DecisionCancel, reason, nil
 	default:
 		// No decision field: fail closed rather than guessing.
-		return DecisionDecline, res.Message, fmt.Errorf("interaction returned no decision")
+		return DecisionDecline, reason, fmt.Errorf("interaction returned no decision")
+	}
+}
+
+func resolutionReason(res wireResolution) string {
+	for _, s := range []string{res.Message, res.Feedback, res.ReceiptMessage, res.Reason} {
+		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func hasAlwaysAllow(raw json.RawMessage) bool {
+	switch strings.TrimSpace(string(raw)) {
+	case "", "null", "false", `""`, "{}":
+		return false
+	default:
+		return true
 	}
 }
 

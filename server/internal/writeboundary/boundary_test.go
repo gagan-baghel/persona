@@ -1428,3 +1428,62 @@ func TestCheckCommandSedTrailingFlagsAfterPositional(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckCommandFileCompileRgHostnameBinAndGHFlags(t *testing.T) {
+	f := setup(t)
+	b := f.boundary(ModeEnforce)
+
+	for _, cmd := range []string{
+		"file README.md",
+		"file -b --mime-type README.md",
+		"file -iL README.md",
+		"file -b -- -C",
+		"file --brief -- --compile",
+		"file -m /dev/null README.md",
+		"file -mC README.md",
+		"rg -- --hostname-bin README.md",
+		"rg -e --hostname-bin README.md",
+		"rg --line-number -- --hostname-bin=sh README.md",
+		"gh pr view 123",
+		"gh pr list --json number",
+		"gh run list -w ci.yml",
+		"gh auth status",
+		"gh status -o nwverse",
+		"gh pr --help",
+	} {
+		t.Run("allow/"+cmd, func(t *testing.T) {
+			if got := b.CheckCommand(f.repo, cmd); got.Action() != Pass {
+				t.Errorf("%q should pass, got %+v", cmd, got)
+			}
+		})
+	}
+
+	for _, cmd := range []string{
+		"file -C",
+		"file -C -m custom.magic",
+		"file -bC README.md",
+		"file --compile",
+		"file --comp",
+		"file -m -- -C",
+		"file -M -- -C",
+		`file "$FLAG" README.md`,
+		"rg --hostname-bin /bin/sh --hyperlink-format='file://{host}{path}' pat README.md",
+		"rg --hostname-bin=/bin/sh pat README.md",
+		"rg -g -- --hostname-bin=/bin/sh pat README.md",
+		"gh auth status --show-token",
+		"gh auth status -t",
+		"gh pr view -cw 123",
+		"gh issue view -cw 123",
+		"gh pr checks --watch",
+		"gh run view 123 --watch",
+		"gh release view v1.0 --output out.txt",
+		"gh release view v1.0 -o out.txt",
+		"gh status --unknown",
+	} {
+		t.Run("refuse/"+cmd, func(t *testing.T) {
+			if got := b.CheckCommand(f.repo, cmd); got.Action() != Deny {
+				t.Errorf("%q should be denied, got %+v", cmd, got)
+			}
+		})
+	}
+}

@@ -68,6 +68,8 @@ export function restoreFailures(state, failures) {
   if (!failures.length) return state
   const users = state.items.flatMap((item, index) => isUserText(item) ? [index] : [])
   const restored = transcript()
+  restored.fallbackTs = state.fallbackTs
+  restored.stripContext = state.stripContext
   const copy = ({ id, seq, ...item }) => addItem(restored, item)
   let copied = 0
   for (const failure of failures) {
@@ -94,6 +96,7 @@ export function restoreFailures(state, failures) {
     copied = end
   }
   state.items.slice(copied).forEach(copy)
+  restored.fallbackTs = undefined
   return restored
 }
 
@@ -127,9 +130,14 @@ export function insertCreditNotices(state, turns) {
   })
   if (notices.size === 0) return true
   const restored = transcript()
+  restored.fallbackTs = state.fallbackTs
+  restored.stripContext = state.stripContext
   for (let index = 0; index <= state.items.length; index++) {
     const text = notices.get(index)
-    if (text) addItem(restored, { role: 'system', kind: 'notice', text })
+    if (text) {
+      const ts = state.items[index - 1]?.ts
+      addItem(restored, { role: 'system', kind: 'notice', text, ...(ts ? { ts } : {}) })
+    }
     if (index === state.items.length) break
     const { id, seq, ...item } = state.items[index]
     addItem(restored, item)
@@ -140,6 +148,9 @@ export function insertCreditNotices(state, turns) {
 }
 
 export function reconcileReplay(previous, next) {
+  // Replay ends once reconciled into live session content; clear fallbackTs so
+  // subsequent live prompts and replies stamp the current observation time.
+  if (next) next.fallbackTs = undefined
   if (!previous) return next
   const oldInputs = previous.items.filter(isUserText)
   const newInputs = next.items.filter(isUserText)

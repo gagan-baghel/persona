@@ -982,7 +982,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
         <Suspense fallback={null}>
           <LazyDecisionDock turnAsks={turnAsks} taskDecisions={taskDecisions} focusDecision={focusDecision} clearTray={clearTray} decisionId={decisionId}
             turnItems={turnItems} conversation={conversation} openDecisionSource={openDecisionSource} inCall={false}
-            sourceOpen={sourceOpen} trayOpen={anyPanelOpen} capsule={DOCK_CAPSULE} revealRef={revealDecision} ownEntry={ownDecisionEntry}
+            sourceOpen={sourceOpen} trayOpen={Boolean(activeTray)} capsule={DOCK_CAPSULE} revealRef={revealDecision} ownEntry={ownDecisionEntry}
             entrySlot={entrySlot} onShownChange={setPagerShown} decisionScroll={decisionScroll} />
         </Suspense>
       )}

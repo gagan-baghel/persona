@@ -97,6 +97,7 @@
   "speech_meetings_confirm": "将新会议的录音发送给此服务转写？可能产生费用。",
   "scope_machines_pair": "配对新电脑（仍需你确认后生效）",
   "scope_launchers_read": "查看启动器选择器里的模型供应商（只给名称和模型；不含密钥、网关地址、代理或机器细节）",
+  "scope_models_catalog_read": "查看脱敏的模型绑定和目录（只有模型 ID 和能力信息；不含密钥、地址或机器细节）",
   "scope_machines_exec": "在你的电脑上执行命令（每次都需要你确认）",
   "scope_browser_run": "在已配对电脑的浏览器隔离空间里执行脚本",
   "scope_notify": "给你的设备发通知",

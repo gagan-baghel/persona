@@ -214,6 +214,7 @@ const (
 // models_launchers_routes.go there).
 var modelRoutes = []string{
 	"GET /api/v1/model-config",
+	"GET /api/v1/model-config/catalog",
 	RouteModelOverrideReset,
 	RouteModelOverrideRestore,
 	RouteModelSwitchAll,

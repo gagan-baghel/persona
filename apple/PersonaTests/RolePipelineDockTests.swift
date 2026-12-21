@@ -129,6 +129,34 @@ struct RolePipelineDockTests {
         #expect(RolePipelineDockLogic.capsuleLabel(items: [sorted[2]]).contains("@") == false)
     }
 
+    @Test func hotSwapEligibilityAndRoleLabelMatchServerRules() {
+        let singleStage: [RolePipelineSummaryStage] = [
+            .init(id: .init("s1"), kind: .implement, role: .init("@coder"), current: true),
+        ]
+        let parallelStage: [RolePipelineSummaryStage] = [
+            .init(
+                id: .init("s1"),
+                kind: .verify,
+                role: .init("@verifier"),
+                current: true,
+                verifySeats: [.init(role: .init("@sec"), state: .running)]
+            ),
+        ]
+        #expect(RolePipelineDockLogic.canHotSwap(Self.makeSummary(state: .running, current: 0, stages: singleStage)))
+        #expect(RolePipelineDockLogic.canHotSwap(Self.makeSummary(state: .rework, current: 0, stages: singleStage)))
+        #expect(RolePipelineDockLogic.canHotSwap(Self.makeSummary(state: .ready, current: 0, stages: singleStage)))
+        #expect(!RolePipelineDockLogic.canHotSwap(Self.makeSummary(state: .needsUser, current: 0, stages: singleStage)))
+        #expect(!RolePipelineDockLogic.canHotSwap(Self.makeSummary(state: .pendingReview, current: 0, stages: singleStage)))
+        #expect(!RolePipelineDockLogic.canHotSwap(Self.makeSummary(state: .completed, current: 0, stages: singleStage)))
+        #expect(!RolePipelineDockLogic.canHotSwap(Self.makeSummary(state: .running, current: 0, stages: parallelStage)))
+
+        #expect(RolePipelineDockLogic.roleLabel("review") == "@review")
+        #expect(RolePipelineDockLogic.roleLabel("@review") == "@review")
+        #expect(RolePipelineDockLogic.stoppedState(pipelineState: .running, taskStatus: .usageLimit) == .usageLimit)
+        #expect(RolePipelineDockLogic.stoppedState(pipelineState: .ready, taskStatus: .failed) == .failed)
+        #expect(RolePipelineDockLogic.stoppedState(pipelineState: .pendingReview, taskStatus: .interrupted) == nil)
+    }
+
     @Test func renderDemoScreenshotsWhenRequested() throws {
         guard let dir = ProcessInfo.processInfo.environment["PERSONA_DEMO_SHOTS_DIR"], !dir.isEmpty else { return }
         let outDir = URL(fileURLWithPath: dir, isDirectory: true)

@@ -224,6 +224,10 @@ async function serveDownload(request, env, name, version) {
   object.writeHttpMetadata(headers);
   if (!headers.has("content-type")) headers.set("content-type", name.endsWith(".json") ? "application/json" : "application/gzip");
   headers.set("etag", object.httpEtag);
+  const uploaded = uploadedMillis(object);
+  if (!headers.has("last-modified") && !Number.isNaN(uploaded)) {
+    headers.set("last-modified", new Date(uploaded).toUTCString());
+  }
   headers.set("accept-ranges", "bytes");
   headers.set("cache-control", "public, max-age=0, must-revalidate");
   if (request.method === "HEAD") {

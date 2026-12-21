@@ -528,3 +528,96 @@ test('stop() while an update starts the next version does not double-stop the pr
   assert.deepEqual(host.stops, ['v1', 'v2'], 'old and next versions must each be stopped once')
   await until('every runtime disconnected', () => n.peers.size === 0)
 })
+
+test('transient fetchPackage failure does not permanently blacklist a valid package hash', async (t) => {
+  const { n, host, loader } = await setup(t)
+  const v2 = packageOf('v2')
+  n.offerUpdates = false
+  n.offer = v2
+  await loader.start()
+  await n.ready
+
+  let packageRequests = 0
+  const origOnRequest = n.peer.onRequest
+  n.peer.onRequest = async (method, params, signal) => {
+    if (method === 'runtime.package' && ++packageRequests === 1) {
+      throw new Error('node restarting')
+    }
+    return origOnRequest(method, params, signal)
+  }
+
+  await loader.offer(v2)
+  assert.equal(packageRequests, 1)
+  assert.equal(loader.running.shipped, true)
+  assert.deepEqual(host.starts, ['v1'])
+
+  // A subsequent offer after the transient failure must fetch and switch to v2.
+  await loader.offer(v2)
+  await until('switch to v2 after transient fetchPackage error', () => n.hello?.version === 'v2', 5000)
+  assert.equal(loader.running.hash, v2.hash)
+  assert.deepEqual(host.starts, ['v1', 'v2'])
+})
+
+test('stop() while fetchPackage is in flight does not blacklist the offered version after restart', async (t) => {
+  const { n, loader } = await setup(t)
+  const v2 = packageOf('v2')
+  n.offerUpdates = false
+  n.offer = v2
+  await loader.start()
+  await n.ready
+
+  let fetchEntered = false
+  let releaseFetch
+  const fetchGate = new Promise((resolve) => { releaseFetch = resolve })
+  const origOnRequest = n.peer.onRequest
+  n.peer.onRequest = async (method, params, signal) => {
+    if (method === 'runtime.package' && !fetchEntered) {
+      fetchEntered = true
+      await fetchGate
+      throw new Error('connection closed')
+    }
+    return origOnRequest(method, params, signal)
+  }
+
+  try {
+    void loader.offer(v2)
+    await until('fetchPackage entered', () => fetchEntered, 5000)
+    const stopping = loader.stop()
+    releaseFetch()
+    await stopping
+  } finally {
+    releaseFetch()
+  }
+
+  const hellos = n.hellos
+  await loader.start()
+  await until('v1 reconnected after restart', () => n.hellos > hellos, 5000)
+  await loader.offer(v2)
+  await until('switch to v2 after stop during fetchPackage', () => n.hello?.version === 'v2', 5000)
+  assert.equal(loader.running.hash, v2.hash)
+})
+
+test('a newer update offer arriving while an earlier update waits on busy() is drained afterward', async (t) => {
+  const { n, host, loader, logs } = await setup(t)
+  let busy = true
+  host.busy = () => busy
+  const v2 = packageOf('v2')
+  const v3 = packageOf('v3')
+  n.offerUpdates = false
+  n.offer = v2
+  await loader.start()
+  await n.ready
+
+  void loader.offer(v2)
+  await until('v2 waiting on busy card', () => n.packageCalls.length === 1 &&
+    logs.some((l) => /once no card waits on the phone/.test(l)), 5000)
+
+  // While v2 waits for busy() to clear, the node upgrades again and offers v3.
+  n.offer = v3
+  void loader.offer(v3)
+
+  busy = false
+  await until('drained pending offer to v3', () => n.hello?.version === 'v3', 5000)
+  assert.equal(loader.running.hash, v3.hash)
+  assert.deepEqual(host.starts, ['v1', 'v3'])
+})

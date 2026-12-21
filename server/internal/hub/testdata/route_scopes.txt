@@ -608,10 +608,11 @@ appointments.read    GET /api/v1/meetings/upcoming
 -                    GET /api/v1/messaging/{source}/conversations/{id}/senders
 -                    GET /api/v1/metrics
 -                    GET /api/v1/model-config
+models.catalog.read  GET /api/v1/model-config/catalog
 -                    GET /api/v1/model-config/conversation-picks
 -                    GET /api/v1/model-config/direction-pins
 -                    GET /api/v1/model-config/health
--                    GET /api/v1/model-config/providers/{id}/models
+models.catalog.read  GET /api/v1/model-config/providers/{id}/models
 -                    GET /api/v1/model-config/purposes/{id}
 -                    GET /api/v1/model-config/switch-sources
 -                    GET /api/v1/model-config/terminal-cooldown

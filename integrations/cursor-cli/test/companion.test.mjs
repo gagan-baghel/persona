@@ -229,3 +229,37 @@ test('poll emits a replacement sync when watch initial read fails and a later po
   assert.equal(batch.from_seq, undefined)
   assert.equal(batch.history, initial.history)
 })
+
+test('poll keeps a watched session subscribed across transient transcript replacement', { timeout: 10000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'persona-cursor-watchreplace-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const chat = join(root, 'chats', 'workspace', id)
+  const transcripts = join(root, 'projects', 'workspace', 'agent-transcripts')
+  await mkdir(chat, { recursive: true })
+  await mkdir(transcripts, { recursive: true })
+  await writeFile(join(chat, 'store.db'), '')
+  await writeFile(join(chat, 'meta.json'), JSON.stringify({ cwd: root, hasConversation: true }))
+  const transcript = join(transcripts, id + '.jsonl')
+  await writeFile(transcript, line('user', 'before replace'))
+
+  const node = await startFakeNode(t)
+  const runtime = createCursorRuntime({ root, socketPath: node.path, pollMs: 25 })
+  t.after(() => runtime.stop())
+  await runtime.start()
+  await node.ready
+
+  const [row] = await until('session inventory', () => node.last('runtime.sessions')?.sessions)
+  const initial = await node.peer.call('session.items', { session_id: row.session_id })
+  await node.peer.call('session.watch', { session_id: row.session_id, since_seq: initial.to_seq, history: initial.history })
+
+  // Remove the transcript briefly to simulate an unlink-before-recreate rewrite or path move.
+  await rm(transcript)
+  await until('transient disappearance observed by poll', () => node.last('runtime.sessions')?.sessions?.length === 0, 2000)
+
+  // Recreate the transcript with a new turn: the existing watch must resume delivering updates.
+  await writeFile(transcript, line('user', 'before replace') + line('assistant', 'after replace'))
+
+  const batch = await until('post-replacement watch update', () => node.last('session.items'), 1500)
+  assert.equal(batch.session_id, row.session_id)
+  assert.equal(batch.to_seq, 2)
+})

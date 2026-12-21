@@ -27,6 +27,12 @@ nonisolated enum RolePipelineDockLogic {
         state != .completed && state != .cancelled
     }
 
+    /// Matches server/internal/assistant/rolepipeline/rules.go:367-380.
+    static func canHotSwap(_ summary: RolePipelineSummary) -> Bool {
+        guard summary.state == .running || summary.state == .rework || summary.state == .ready else { return false }
+        return (currentStage(summary)?.verifySeats ?? []).isEmpty
+    }
+
     /// Detects when the current stage's Agent stopped without advancing the pipeline document.
     static func stoppedState(pipelineState: RolePipelineState, taskStatus: AssistantEntries.Status?) -> RolePipelineStop? {
         guard pipelineState == .ready || pipelineState == .running || pipelineState == .rework else { return nil }
@@ -496,7 +502,7 @@ struct MainPipelineDockCard: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("pipeline-dock.details")
-                if RolePipelineDockLogic.isActiveState(summary.state) {
+                if RolePipelineDockLogic.canHotSwap(summary) {
                     swapMenu(for: item, currentRole: currentStage?.role.rawValue ?? "")
                 }
                 Spacer(minLength: Theme.Space.flush)
@@ -566,6 +572,7 @@ struct MainPipelineDockCard: View {
     }
 
     private func swapMenu(for item: RolePipelineDockItem, currentRole: String) -> some View {
+        let currentHandle = RolePipelineDockLogic.roleLabel(currentRole)
         let roles = (AppModel.shared.modelRoles.catalog?.roles ?? [:])
             .filter { $0.key != ModelRole.supervise }
             .sorted { $0.key < $1.key }
@@ -576,18 +583,20 @@ struct MainPipelineDockCard: View {
                 }
             } else {
                 ForEach(roles, id: \.key) { id, role in
-                    let label = role.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "@\(id)" : "@\(role.displayName)"
+                    let handle = RolePipelineDockLogic.roleLabel(id)
+                    let display = role.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let label = display.isEmpty ? handle : RolePipelineDockLogic.roleLabel(display)
                     Button {
                         Task {
                             swapping = true
                             swapError = nil
-                            await onSwapRole(item.todo, id)
+                            await onSwapRole(item.todo, handle)
                             swapping = false
                         }
                     } label: {
                         Text(label)
                     }
-                    .disabled(id == currentRole || swapping)
+                    .disabled(handle.caseInsensitiveCompare(currentHandle) == .orderedSame || swapping)
                 }
             }
         } label: {

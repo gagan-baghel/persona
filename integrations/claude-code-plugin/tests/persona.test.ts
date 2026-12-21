@@ -673,6 +673,33 @@ describe('persona plugin', () => {
     })
   })
 
+  test('preserves model and effort override across a transient session.id outage in turn.step', async ($, on) => {
+    const w = world(on, [
+      { status: 200, body: { messages: [], settings: { id: 's-keep', model: 'gateway-opus-5-5', effort: 'high' }, retry_ms: 60_000 } },
+    ])
+    await $.session.start(start)
+    await w.clock.settle()
+
+    // Both turn.start and step 0 observe a transient session.id failure: override must not be wiped.
+    w.setFailSessionId(true)
+    await $.turn.start({ text: 'task', turnId: 't-outage' })
+    const gen0 = $.turn.step({ turnId: 't-outage', index: 0, model: 'claude-sonnet-5-5', effort: 'low', messageCount: 1 })
+    while (!(await gen0.next()).done) { /* drain step 0 */ }
+
+    // Once session.id recovers on the next step, the user's override still applies.
+    w.setFailSessionId(false)
+    const gen1 = $.turn.step({ turnId: 't-outage', index: 1, model: 'claude-sonnet-5-5', effort: 'low', messageCount: 2 })
+    while (!(await gen1.next()).done) { /* drain step 1 */ }
+    expect(w.steps.at(-1)).toEqual({ model: 'gateway-opus-5-5', effort: 'high' })
+
+    // A genuine switch to a different session ID still clears the old session's override.
+    w.setSessionId('other-session')
+    await $.turn.start({ text: 'new chat', turnId: 't-other' })
+    const genOther = $.turn.step({ turnId: 't-other', index: 0, model: 'claude-sonnet-5-5', effort: 'low', messageCount: 1 })
+    while (!(await genOther.next()).done) { /* drain other session step */ }
+    expect(w.steps.at(-1)).toEqual({ model: 'claude-sonnet-5-5', effort: 'low' })
+  })
+
   test('polls with the effective main-loop effort only for the session that ran the step', async ($, on) => {
     const reply = { status: 200, body: { messages: [], retry_ms: 100 } }
     const w = world(on, Array(10).fill(reply))
@@ -1493,6 +1520,84 @@ describe('persona plugin', () => {
     } finally {
       releasePerm1?.({ status: 200, body: { action: 'passthrough' } })
       releasePerm2?.({ status: 200, body: { action: 'passthrough' } })
+      await w.clock.settle()
+    }
+  })
+
+  test('does not stall the poll loop with backoff when a superseded long poll fails or is refused after wakePoll', async ($, on) => {
+    const held: { waitMs: number; resolve: (ans: Answer) => void }[] = []
+    const pollCalls: { waitMs: number; classicPassedOver: unknown }[] = []
+    let longPollCount = 0
+    const w = world(
+      on,
+      [],
+      { HOME: '/home/me' },
+      {
+        stepToolUses: [{ tool_use_id: 'toolu_wake', tool: 'Bash', input: { command: 'echo hi' } }],
+        onPoll: async e => {
+          const rawBody = typeof e.init?.body === 'string' ? e.init.body : '{}'
+          const body = JSON.parse(rawBody) as Record<string, unknown>
+          const waitMs = Number(body.wait_ms ?? 0)
+          pollCalls.push({ waitMs, classicPassedOver: body.classic_passed_over })
+          if (waitMs === 1) {
+            return { status: 200, body: { messages: [], permissions: body.classic_passed_over !== true } }
+          }
+          longPollCount++
+          if (longPollCount <= 2) {
+            return new Promise<Answer>(resolve => {
+              held.push({ waitMs, resolve })
+            })
+          }
+          if (longPollCount === 3) {
+            return {
+              status: 200,
+              body: {
+                messages: [{ id: 'm-fast', text: 'immediate after wake', deadline_ms: 99_000 }],
+                permissions: true,
+                retry_ms: 60_000,
+              },
+            }
+          }
+          return { status: 200, body: { messages: [], retry_ms: 60_000 } }
+        },
+      },
+    )
+    const sessionEnd = ($.session as unknown as { end?: (e: Record<string, unknown>) => Promise<unknown> }).end
+    try {
+      await $.session.start(start)
+      await w.clock.settle()
+      expect(longPollCount).toBe(1)
+
+      // Trigger classicHooks.passedOver so wakePoll() issues a fresh wait_ms:1 poll while long poll #1 is still in flight.
+      for (const turnId of ['t-miss-1', 't-miss-2']) {
+        await $.turn.start({ text: 'run', turnId } as never)
+        const step = $.turn.step({ turnId, index: 0, model: 'claude-sonnet-5-5', messageCount: 1 })
+        while (!(await step.next()).done) { /* drain */ }
+        await $.turn.complete({ turnId, answer: 'done' } as never)
+      }
+      await w.clock.settle()
+      expect(pollCalls.filter(c => c.waitMs === 1)).toHaveLength(1)
+
+      // Superseded long poll #1 resolves with 403 refused (300 s retry_ms): must NOT stall the main loop.
+      held.shift()?.resolve({ status: 403, body: { error: 'stale', retry_ms: 300_000 } })
+      await w.clock.settle()
+      expect(longPollCount).toBe(2)
+
+      // Restore classic hooks so wakePoll() issues another wait_ms:1 poll while long poll #2 is in flight.
+      await $.tool.call({ tool: 'Bash', tool_use_id: 'toolu_restore', command: 'echo ok' } as never)
+      await w.clock.settle()
+      expect(pollCalls.filter(c => c.waitMs === 1)).toHaveLength(2)
+
+      // Superseded long poll #2 fails with a transport error: must NOT trigger backoff sleep; long poll #3 runs immediately.
+      held.shift()?.resolve({ fail: true })
+      await w.clock.settle()
+      expect(longPollCount).toBe(3)
+      expect(w.submitted).toEqual([
+        { text: 'immediate after wake', origin: { kind: 'plugin', name: 'persona', asUser: true } },
+      ])
+    } finally {
+      await sessionEnd?.call($.session, { reason: 'other', sessionId: SESSION, resume: { id: SESSION } })
+      while (held.length > 0) held.shift()?.resolve({ status: 200, body: { messages: [] } })
       await w.clock.settle()
     }
   })
