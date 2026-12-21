@@ -18,7 +18,6 @@ import (
 const organizationSnapshotRoute = assistantwire.OrganizationSnapshotPath
 
 type orgAvailability = organization.Availability
-type orgField[T any] = organization.Field[T]
 type orgNode = organization.Node
 type orgOpenTodo = organization.OpenTodo
 type orgSnapshot = organization.Snapshot
@@ -33,8 +32,6 @@ const (
 
 var (
 	orgObserved = organization.Observed
-	orgTime     = organization.Time
-	orgString   = organization.String
 )
 
 // Compatibility wrappers for the package-private helpers used by snapshot tests.
