@@ -951,13 +951,14 @@ func (n *Node) decorateIn(s *proto.Session, pass *codexListPass) {
 		classifyTaskTurnFailure(s)
 	}
 	ps := s.PendingSwitchValue()
-	if hasState {
+	flight := s.Starting && ps != nil // a switch under way (switch_share.go listed): its own, as old as it is, until it ends
+	if hasState && !flight {
 		ps = st.PendingSwitch
 	}
 	if ps == nil {
-		ps = n.unrecordedSwitch(s.SessionID)
+		ps = cmp.Or(n.unrecordedSwitch(s.SessionID), n.switches().lateOf(s.SessionID))
 	}
-	if ps != nil && time.Since(ps.At) > switchMaxAge {
+	if ps != nil && !flight && !n.switches().busy(s.SessionID) && time.Since(ps.At) > switchMaxAge {
 		ps = nil // dropped by the next message that would carry it out: not shown as waiting meanwhile
 	}
 	var model *proto.QueuedModel

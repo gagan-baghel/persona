@@ -83,11 +83,11 @@ var hubStartWrappers = map[string]string{
 }
 
 // nodeStartMethods are the node's methods that make a session, as the hub names them (its own routes call the node):
-// a start, a branch or side chat (or its promotion), a cleared session, an agent run in a terminal pane, and a launcher
-// switch (session.modes: the message that carries it out starts the other engine's session). session_ids_test.go
-// holds every one the hub sends to asking the manager first.
+// a start, a branch or side chat (or its promotion), a cleared session, an agent run in a terminal pane, a launcher
+// switch's pick (session.modes) and the message that carries it out (session.send with apply_switch, which starts the
+// other engine's session). session_ids_test.go holds every one the hub sends to asking the manager first.
 var nodeStartMethods = []string{`"session.start"`, `"session.start.work"`, `"session.fork"`, `"session.side_promote"`, `"session.clear"`,
-	`"panes.agent"`, `"session.modes"`}
+	`"panes.agent"`, `"session.modes"`, `"apply_switch"`}
 
 // startOptOuts are the start paths that stay unsupervised on purpose, with why. Each is the user's own conversation or
 // Agent, the supervisor itself, or work some other part of the hub already follows.
@@ -127,6 +127,7 @@ var startOptOuts = map[string]string{
 	"forkSession":        "the owner's branch or side chat of a session in the app, or its promotion: their own, carrying one the manager says may be carried (forks)",
 	"clearSession":       "the owner's Clear of their own Agent in the app: a fresh session in its place, carrying none of its conversation, once the manager says it may (forks)",
 	"sessionModes":       "the owner's launcher switch of their own Agent in the app: its conversation goes on, in the other engine's session once a message carries it out",
+	"sendMessageOnce":    "the owner's message carrying out the launcher switch they picked for their own Agent: its conversation goes on, in the other engine's session",
 }
 
 // supervisionCalls make or keep a ledger.

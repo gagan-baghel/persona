@@ -21,7 +21,8 @@ import (
 // says may not be carried into a new one (a private-DM visitor's, #33523), nor while no manager can be asked; an older
 // one is not asked. One it lets start (a branch, a side chat; also a cleared session, an agent run in a pane) is named
 // to it then (start), and reported to it under that name once the node answers (start_ended: the session made, if
-// any). A launcher switch, whose session a later message makes, is only asked of.
+// any). A launcher switch's pick is only asked of; the message carrying it out (apply_switch) makes the other engine's
+// session, so it is named too, and reported only when refused (its answer names no session: under way meanwhile).
 func TestForkSideNeedsANodeThatTakesSides(t *testing.T) {
 	newNode := proto.NodeInfo{Version: "t", Protocol: nodeproto.Version, Capabilities: []string{nodeproto.SessionSide, nodeproto.LauncherSwitch}}
 	oldNode := proto.NodeInfo{Version: "t", Protocol: nodeproto.Version, Capabilities: []string{nodeproto.Sessions}}
@@ -47,6 +48,10 @@ func TestForkSideNeedsANodeThatTakesSides(t *testing.T) {
 		{"launcher switch", `{"launcher":"codex","from":"claude"}`, "", "yes", newNode, 1, "sessions/box/s1/modes", "session.modes"},
 		{"launcher switch, a visitor's session", `{"launcher":"codex"}`, "visitor_session", "no", newNode, 0, "sessions/box/s1/modes", "session.modes"},
 		{"agent in a pane", `{"pane":"p1","launcher":"claude"}`, "", "yes", newNode, 1, "machines/box/panes/agent", "panes.agent"},
+		{"message carrying a switch", `{"text":"go","apply_switch":true}`, "", "yes", newNode, 1, "sessions/box/s1/messages", "session.send"},
+		{"message carrying a switch, refused", `{"text":"busy","apply_switch":true}`, "conversation_busy", "yes", newNode, 1, "sessions/box/s1/messages", "session.send"},
+		{"message carrying a switch, a visitor's session", `{"text":"go","apply_switch":true}`, "visitor_session", "no", newNode, 0, "sessions/box/s1/messages", "session.send"},
+		{"message carrying a switch, no manager", `{"text":"go","apply_switch":true}`, "visitor_session", "", newNode, 0, "sessions/box/s1/messages", "session.send"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h, method, ended := newTestHub(t), cmp.Or(c.method, "session.fork"), make(chan json.RawMessage, 1)
@@ -61,7 +66,8 @@ func TestForkSideNeedsANodeThatTakesSides(t *testing.T) {
 				return p
 			}
 			pipeNodeRPC(t, h, "box", func(_ context.Context, m string, raw json.RawMessage) (any, error) {
-				busy := record(&got, raw, m == method)["at_item_id"] == "busy"
+				p := record(&got, raw, m == method)
+				busy := p["at_item_id"] == "busy" || p["text"] == "busy"
 				return map[string]any{"session_id": "side-1"}, map[bool]error{true: &rpc.Error{Code: "conversation_busy"}}[busy]
 			})
 			if forks := (assistantwire.AgentForksResult{Forks: c.manager == "yes"}); c.manager != "" {
@@ -95,7 +101,7 @@ func TestForkSideNeedsANodeThatTakesSides(t *testing.T) {
 				asked[0]["session_id"] != sid || (asked[0]["start"] != nil) != starting) {
 				t.Fatalf("the manager was asked %v", asked)
 			}
-			if c.manager != "yes" || c.calls != 1 || !starting {
+			if c.manager != "yes" || c.calls != 1 || !starting || method == "session.send" && c.code == "" {
 				return
 			}
 			raw := receiveWithin(t, ended, time.Minute, "start_ended")

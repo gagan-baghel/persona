@@ -41,6 +41,9 @@ type switchShare struct {
 	pending      map[string]proto.PendingSwitch
 	queuedModels map[string]*queuedModel // model picks of sessions without a state record
 	modelRetries map[string]queuedModelRetry
+	// late: the switches to Codex whose thread is looked for still (watchLateCodex), by the session switched away from:
+	// listed as waiting meanwhile (decorateIn), as that thread may yet take the conversation under an id of its own.
+	late map[string]proto.PendingSwitch
 	// marked: the sessions a message has taken a switch up for, from before its checks until it ends (how many).
 	marked map[string]int
 	// flights: the switches past their checks, from just before the quit until they end: the row listed meanwhile, and
@@ -87,6 +90,31 @@ func (s *switchShare) pendingOf(id string) *proto.PendingSwitch {
 		return &ps
 	}
 	return nil
+}
+
+// lateOf is session id's switch whose thread is looked for still (late), nil when none.
+func (s *switchShare) lateOf(id string) *proto.PendingSwitch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ps, ok := s.late[id]; ok {
+		return &ps
+	}
+	return nil
+}
+
+// looking keeps ps as session id's switch looked for late until done is called.
+func (s *switchShare) looking(id string, ps proto.PendingSwitch) (done func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.late == nil {
+		s.late = map[string]proto.PendingSwitch{}
+	}
+	s.late[id] = ps
+	return func() {
+		s.mu.Lock()
+		delete(s.late, id)
+		s.mu.Unlock()
+	}
 }
 
 // setPending keeps ps as session id's switch here (nil: none).

@@ -555,6 +555,21 @@ func TestSwitchShareKeepsTheRecordOfTheSessionAnEngineSwitchStarts(t *testing.T)
 	}
 }
 
+// A switch under way is listed as one until it ends, however long before its message it was picked: its row and the
+// session's own still show it once switchMaxAge passes while the other engine starts (#33523).
+func TestASwitchUnderWayIsListedPastItsAge(t *testing.T) {
+	n, _ := testNode(t)
+	ps := proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now().Add(-switchMaxAge - time.Second)}
+	n.putPendingSwitch(sidA, &ps)
+	n.switches().begin(sidA, proto.Session{SessionID: sidA, Starting: true, SessionPending: &proto.SessionPending{PendingSwitch: &ps}})
+	defer n.switches().end(sidA)
+	for _, s := range append(n.switches().listed(map[string]bool{}), proto.Session{SessionID: sidA}) {
+		if n.decorate(&s); s.PendingSwitchValue() == nil {
+			t.Errorf("a switch under way past switchMaxAge is not listed: %+v", s)
+		}
+	}
+}
+
 // The model a launcher names for itself goes into the handoff block for the apps to show: the list's placeholder for a
 // launcher that names none is not a model, so the block names none then.
 func TestLauncherDefaultModelSkipsThePlaceholder(t *testing.T) {
@@ -648,6 +663,10 @@ func TestEngineSwitchStopsWhenTheStartMayHaveTheMessage(t *testing.T) {
 	if st, _ := n.state.get(sidA); bound == sidA || st.Pane == "w1:p1" || !guarded {
 		t.Fatalf("the pane is still the old session's (bound %q, record %q) or open to a guess (%v)", bound, st.Pane, guarded)
 	}
+	row := proto.Session{SessionID: sidA} // listed as switching while the thread is looked for: it may yet make a session (#33523)
+	if n.decorate(&row); row.PendingSwitchValue() == nil {
+		t.Error("the switch whose thread is looked for late is not listed")
+	}
 	// The thread comes up after all.
 	got := files()
 	if len(got) != 1 {
@@ -662,6 +681,7 @@ func TestEngineSwitchStopsWhenTheStartMayHaveTheMessage(t *testing.T) {
 	if st, _ := n.state.get(sidA); st.EngineHistory != nil {
 		t.Errorf("the old session still carries the history: %+v", st)
 	}
+	waitWithin(t, 15*time.Second, "the late look to end", func() bool { return n.switches().lateOf(sidA) == nil })
 }
 
 // The same for a claude the switch's first prompt was typed to without herdr saying it went (another error than one of

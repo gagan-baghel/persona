@@ -358,7 +358,7 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 }
 
 // Carries is KeepAnswer's look at a computer's sessions as the hub lists them now (rows; read: whether they could be
-// read) for a session id a start was answered under: whether its row carries on a conversation under other ids (the
+// read whole, as its node sent them since it last connected) for a session id a start was answered under: whether its row carries on a conversation under other ids (the
 // session an engine switch moves one to, EngineHistory; Aliases), so it is no session a start made, and why that
 // cannot be told: the list cannot be read, or a switch to another engine waits there or is under way (the message
 // that carries it out makes a session under an id its node picks, which a start's answer could not be told from).

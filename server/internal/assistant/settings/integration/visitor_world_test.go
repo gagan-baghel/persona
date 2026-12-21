@@ -60,6 +60,7 @@ func newVisitorHub(at time.Time) *visitorHub {
 		assistant.Device{ID: "server", Name: "server", Home: "/home/u", Online: true, Reachable: true, ClaudeVersion: "2.1.0"},
 		assistant.Device{ID: "box", Name: "box", Home: "/home/u", Online: true, Reachable: true, ClaudeVersion: "2.1.0"}),
 		at: at, apps: map[[2]string]func(json.RawMessage) (any, error){}}
+	h.whole = map[string]bool{"server": true, "box": true} // their nodes sent their lists whole since they connected
 	h.list("server", proto.Session{SessionID: "agent-1", MachineID: "server", Title: "Agent", Agent: "claude", Cwd: "/home/u/work", Status: proto.StatusIdle})
 	h.list("box")
 	for _, a := range platformtest.VisitorApps() {

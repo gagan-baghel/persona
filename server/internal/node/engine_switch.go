@@ -567,6 +567,7 @@ func (n *Node) watchLateCodex(c *engineCarry, prompt string) {
 	}
 	n.codexStarting[pane] = true
 	n.mu.Unlock()
+	looked := n.switches().looking(c.id, c.ps) // the switch is dropped (applyEngineSwitch), yet a thread may still come
 	n.state.update(c.id, func(v *sessionState) bool {
 		if v.Pane != pane {
 			return false
@@ -581,6 +582,7 @@ func (n *Node) watchLateCodex(c *engineCarry, prompt string) {
 			n.mu.Lock()
 			delete(n.codexStarting, pane)
 			n.mu.Unlock()
+			looked()
 			n.notifySessions()
 		}()
 		ctx, cancel := context.WithTimeout(context.Background(), lateCodexWait)

@@ -57,15 +57,17 @@ func (s *Service) knownTodoSessionIDs(ctx context.Context, machine string) (map[
 }
 
 // knownBefore is what the hub knows of machine's sessions before a visitor's start is sent there (larkxdm KeepAnswer). An
-// error: its list or the to-dos cannot be read, so it is not sent; an id's: it is untold of (origins or custody unread).
+// error: its list (whole, as its node sent it on this connection) or the to-dos cannot be read, so it is not sent; an
+// id's: it is untold of (origins or custody unread, a list not whole, a switch to another engine listed then or now).
 func (s *Service) knownBefore(ctx context.Context, machine string) (func(id string) (bool, error), error) {
 	m, at, cfg := s.canonical(machine), time.Now(), s.settings(ctx)
-	listed, read := s.nodeSessions(m, nil, false)
+	listed, read, whole := nodeSessionsSnapshot(s, m, nil, false) // not whole yet since a restart or reconnect: unread
 	todos, todosRead := s.knownTodoSessionIDs(ctx, m)
 	origins, noted := s.conversationOrigins()
-	if !read || !todosRead {
-		return nil, fmt.Errorf("its list %v, the to-dos %v", read, todosRead)
+	if !read || !whole || !todosRead {
+		return nil, fmt.Errorf("its list %v, the to-dos %v", read && whole, todosRead)
 	}
+	_, switching := larkxComponent(s).Carries(listed, true)("") // one listed now may make its session after the list shows none
 	known, unnoted := map[string]bool{cfg.Main: true, cfg.BackgroundSupervisor: true}, map[bool]error{false: fmt.Errorf("the origins could not be read before it was sent")}[noted]
 	for _, c := range listed {
 		known[c.SessionID] = true
@@ -77,8 +79,9 @@ func (s *Service) knownBefore(ctx context.Context, machine string) (func(id stri
 			r, e := st.Custody(ctx, m, id)
 			before, err = r != nil && r.UpdatedAt.Before(at), cmp.Or(e, err)
 		}
-		carried, untold := larkxComponent(s).Carries(s.nodeSessions(m, nil, false))(id) // as listed now
-		return id == "" || known[id] || todos[id] || n || s.isRoom(id) || before || carried, cmp.Or(err, untold)
+		rows, read, whole := nodeSessionsSnapshot(s, m, nil, false) // as listed now
+		carried, untold := larkxComponent(s).Carries(rows, read && whole)(id)
+		return id == "" || known[id] || todos[id] || n || s.isRoom(id) || before || carried, cmp.Or(err, untold, switching)
 	}, nil
 }
 

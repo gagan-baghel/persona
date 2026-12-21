@@ -21,8 +21,8 @@ import (
 
 // hubSessionGuards are how the hub asks the manager before it sends a node method making a session
 // (nodeStartMethods): agents.start_params for an app's start (agentStartParams), agents.forks for one carrying a
-// session's conversation or none (forks; carry asks it and reports the start's end).
-var hubSessionGuards = []string{"agentStartParams", "forks", "carry"}
+// session's conversation or none (forks; carrying asks it and reports the start's end, carry around a node call).
+var hubSessionGuards = []string{"agentStartParams", "forks", "carry", "carrying"}
 
 // hubSessionTables are the hub's tables naming such a method (a route's node method), with the function that sends
 // their methods, which must ask the manager as the hub's other senders do.
@@ -30,8 +30,8 @@ var hubSessionTables = map[string]string{"nodeActions": "nodeAction"}
 
 // TestHubAsksTheManagerBeforeAnyNewSession: a function of the hub that sends a node method making a session asks the
 // manager first (hubSessionGuards); a table naming one is sent by such a function. A new route sending session.start,
-// session.fork, session.clear, session.modes (a launcher switch) or panes.agent without asking fails here, as does a
-// table no function is said to send.
+// session.fork, session.clear, session.modes (a launcher switch's pick), panes.agent or a message with apply_switch
+// (which carries the switch out) without asking fails here, as does a table no function is said to send.
 func TestHubAsksTheManagerBeforeAnyNewSession(t *testing.T) {
 	funcs := parsePackageFuncs(t, filepath.Join("..", "hub"))
 	sends, tables := hubSessionSends(t, filepath.Join("..", "hub"))
@@ -186,9 +186,11 @@ var nodeIDMints = map[string]string{
 		"start's end), assistant.aside when the manager gave no id (the manager's own: KeepStart)",
 	"Node.forkRuntime":           "a branch of a runtime's Claude conversation: session.fork (carry)",
 	"Node.restartClearedSession": "a cleared session's fresh Claude Code session: session.clear (the hub: carry)",
-	"Node.startEngine": "the other engine's session a switch to it starts: the message carrying out a switch that waits (session.send); the " +
-		"manager takes every switch waiting or under way on that computer for a start under way (Carries), the session it makes names the one " +
-		"it came from (EngineHistory, which VisitorOf walks), and the pick is asked of first (session.modes: forks)",
+	"Node.startEngine": "the other engine's session a switch to it starts: the message carrying out a switch that waits (session.send " +
+		"with apply_switch: the hub's carrying, an owner's start under way until it is refused or for ownerStartingFor; the manager's " +
+		"agent_switch sends switch_now, which the node refuses for the other engine). The session it makes names the one it came from " +
+		"(EngineHistory, which VisitorOf walks), the pick is asked of first (session.modes: forks), and a switch listed as waiting, under " +
+		"way or looked for late (watchLateCodex) on that computer, before a visitor's start or at its answer, is a start under way (Carries)",
 	"Node.assistantSend": "a new assistant conversation's session when the manager gave no id: assistant.send of a new conversation " +
 		"(KeepStart), which assistant.channel_start and assistant.segment.prepare run (a segment: Starting)",
 	"codexConn.start":         "an assistant conversation's Codex thread: assistant.send of a new conversation (KeepStart), a segment's (Starting)",
