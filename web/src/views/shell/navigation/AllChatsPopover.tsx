@@ -120,19 +120,14 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, task
     return out;
   }, [chats, query, originFilters, filter, effectiveBackground, resolvedTaskChats, assistant, orthogonal, directionsOnly, leaderIds, leaderSet]);
   const flat = useMemo(() => groups.flatMap((g) => g.items), [groups]);
-  // a row's link opens its chat and closes the panel (a ⌘ / Ctrl / Shift click is the browser's); the pointer on a row
-  // selects it, found by its key. Both stay the same between renders, so moving the selection redraws two rows.
+  // a row's link opens its chat and closes the panel (a ⌘ / Ctrl / Shift click is the browser's). The same function
+  // between renders, so moving the selection redraws no row (SessionRow is memoized by its props).
   const goRow = useCallback<GoFn>((to) => (e) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault();
     navigate(to);
     onClose();
   }, [onClose]);
-  const indexOfKey = useMemo(() => new Map(flat.map((s, i) => [`j:${s.session_id}`, i])), [flat]);
-  const hoverRow = useCallback((k: string) => {
-    const i = indexOfKey.get(k);
-    if (i !== undefined) setAt(i);
-  }, [indexOfKey]);
 
   useLayoutEffect(() => {
     if (!open || !anchor) return;
@@ -264,31 +259,39 @@ export function AllChatsPopover({ open, onClose, anchor, chats, background, task
             <div className="px-2 pt-2 pb-1 text-label font-semibold text-ink-3">{g.title}</div>
             {g.items.map((s) => {
               index++;
+              const i = index;
               const id = s.session_id;
+              const current = activeKey === `j:${id}`;
               const hint = counts ? directionHint(counts.get(id), t) || undefined : undefined;
+              // the list box's option around the sidebar's row: lit while the keys or the pointer are on it
               return (
-                <SessionRow
+                <div
                   key={id}
-                  s={s}
-                  k={`j:${id}`}
-                  reg={NO_REG}
-                  hover={NO_HOVER}
-                  active={activeKey === `j:${id}`}
-                  to={routeOf(s)}
-                  go={goRow}
-                  label={conversationTitle(s)}
-                  showState={false}
-                  isDirection={orthogonal && leaderSet.has(id)}
-                  hint={hint}
-                  hintFull
-                  keepTrailing={Boolean(hint)}
-                  workingMark={counts?.get(id)?.running}
-                  noNativeDrag
-                  background={effectiveBackground}
-                  taskChats={resolvedTaskChats}
-                  optionSelected={index === at}
-                  onOptionHover={hoverRow}
-                />
+                  role="option"
+                  aria-selected={i === at}
+                  onMouseMove={() => setAt(i)}
+                  className={cx("rounded-row", i === at && !current && "bg-hover")}
+                >
+                  <SessionRow
+                    s={s}
+                    k={`j:${id}`}
+                    reg={NO_REG}
+                    hover={NO_HOVER}
+                    active={current}
+                    to={routeOf(s)}
+                    go={goRow}
+                    label={conversationTitle(s)}
+                    showState={false}
+                    isDirection={orthogonal && leaderSet.has(id)}
+                    hint={hint}
+                    hintFull
+                    keepTrailing={Boolean(hint)}
+                    workingMark={counts?.get(id)?.running}
+                    noNativeDrag
+                    background={effectiveBackground}
+                    taskChats={resolvedTaskChats}
+                  />
+                </div>
               );
             })}
           </div>

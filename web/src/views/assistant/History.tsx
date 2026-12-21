@@ -28,7 +28,9 @@ const LazyDirectionAssignmentDialog = lazyDialog(() => import("../DirectionAssig
 import { GroupCount } from "../SidebarSection";
 import { Button, Collapse, copyText, cx, Dialog, IconButton, Loading, Menu, StatePill, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { InfoTip } from "../../ui/InfoTip";
-import { DraftLineOr } from "../../ui/RowLine";
+import { useLeftDraft } from "../../lib/drafts";
+import { draftLine } from "../../lib/row-line";
+import { SecondLine } from "../shell/navigation/SidebarRows";
 import { Icon } from "../../ui/icons";
 import { arrange, conversationTitle, filterConversations, hasTopicsNeedsAction, inUseTags, mergeConversations, normalizeTags, splitTitle, withTag, withTopicsNeedsAction, TAG_MAX_LENGTH, TAGS_MAX, type Conversation } from "./conversations";
 import { Empty, inputClass, SectionTitle } from "./parts";
@@ -552,6 +554,8 @@ function ConvRow({ s, main, now, said, fit, order, taskChats, onRename, onArchiv
   const st = activityOf(s);
   const flagged = st === "needs_you" || st === "working" || st === "unread";
   const last = plainMarkdown(s.last_text);
+  // words left unsent in its box take its last message's place, as on its sidebar row (#38161)
+  const draft = draftLine(useLeftDraft(`${s.machine_id}/${s.session_id}`));
   // opened by the hub itself (#3758, #5195): what opened it, in the channel's place, as on its sidebar row; decided as the
   // filters decide it, the background supervisor with the scheduled tasks' whatever its row says (#5082), and on an older
   // hub without `origin` falling back to the scheduled tasks' conversation list (#25038)
@@ -666,9 +670,10 @@ function ConvRow({ s, main, now, said, fit, order, taskChats, onRename, onArchiv
             <span className={ROW_LINE} data-said>
               {markParts(said.snippet, said.ranges, fit).map(([words, match], k) => (match ? <mark key={k} className="rounded-[3px] bg-accent-tint text-ink">{words}</mark> : <span key={k}>{words}</span>))}
             </span>
+          ) : draft ? (
+            <SecondLine line={draft} draft className={ROW_LINE} />
           ) : (
-            // words left unsent in its box take its last message's place, as on its sidebar row (#38161)
-            <DraftLineOr s={s} className={ROW_LINE}>{last && <span className={ROW_LINE}>{last}</span>}</DraftLineOr>
+            last && <span className={ROW_LINE}>{last}</span>
           )}
           {(topicsNeedsAction > 0 || (s.tags && s.tags.length > 0)) && (
             <span className="mt-1 flex flex-wrap items-center gap-1">

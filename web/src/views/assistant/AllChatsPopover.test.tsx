@@ -169,7 +169,7 @@ describe("All Persona chats beside the sidebar", () => {
     expect(location.pathname).toMatch(/\/persona\/c$/);
     expect(onClose).toHaveBeenCalled();
     onClose.mockClear();
-    act(() => options()[0].click());
+    act(() => options()[0].querySelector("a")!.click());
     expect(location.pathname).toMatch(/\/persona\/a$/);
     expect(onClose).toHaveBeenCalled();
   });
