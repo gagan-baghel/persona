@@ -17,13 +17,12 @@ import (
 // and playout, the network to the app and human perception; it includes the upstream service, the hub and the
 // extension's own scheduling.
 
-// latencyMetric is one of the intervals measured.
-type latencyMetric int
+// The intervals measured, as indexes of the per-metric arrays below.
 
 const (
 	// pauseToAudio: the last voiced microphone frame heard while no model speech played, to the first reply audio
 	// frame queued for the app after it.
-	pauseToAudio latencyMetric = iota
+	pauseToAudio = iota
 	// bargeToClear: the first voiced microphone frame of a stretch heard over the model's playing speech, to the
 	// clear frame queued for the app (whoever decided it: the energy rule, the service's own interruption or the
 	// app's interrupt frame).
@@ -99,7 +98,7 @@ type callTimes struct {
 	usefulFrom time.Time // the pause the last first-useful sample was measured from
 }
 
-func (t *callTimes) add(m latencyMetric, d time.Duration) {
+func (t *callTimes) add(m int, d time.Duration) {
 	if d < 0 {
 		return
 	}
