@@ -98,7 +98,11 @@ func TestRuntimePackagesStripCleanly(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				out, ok := stripJSComments(data, false)
+				rel, err := filepath.Rel(root, m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out, ok := stripJSComments(data, compactJS(filepath.ToSlash(rel)))
 				if !ok {
 					t.Errorf("%s (%s): its comments could not be stripped safely, so it would be packed with them; see jscomments.go", m, name)
 				}
@@ -118,13 +122,14 @@ func TestPackedRuntimeIndentation(t *testing.T) {
 	want := "#!/usr/bin/env node\n/*! keep */\nconst value = `a\n  b`\nread(value)\n"
 	for _, rel := range []string{
 		"antigravity/lib/runtime.js", "antigravity/lib/map.js", "antigravity/mcp-proxy.mjs",
+		"opencode/lib/companion.js", "paseo/lib/bridge.js", "pi/lib/pi.js", "kiro/lib/runtime.js",
 		"runtime-sdk/lib/runtime.js", "runtime-sdk/lib/shell-gates.js", "runtime-sdk/lib/package.js", "runtime-sdk/lib/queue-journal.js",
 	} {
 		if got := packedJS(rel, src); string(got) != want {
 			t.Fatalf("packed %s = %q, want %q", rel, got, want)
 		}
 	}
-	for _, rel := range []string{"antigravity/lib/other.js", "antigravity/other.mjs", "runtime-sdk/lib/other.js", "other/lib/runtime.js"} {
+	for _, rel := range []string{"antigravity/lib/other.js", "antigravity/other.mjs", "runtime-sdk/lib/other.js", "other/lib/runtime.js", "pi/index.js", "opencode/companion.mjs", "kiro/lib/not-js.mjs"} {
 		if got := packedJS(rel, src); !bytes.Contains(got, []byte("\n  const value")) {
 			t.Fatalf("another script %s lost its indentation: %q", rel, got)
 		}

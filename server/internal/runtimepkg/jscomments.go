@@ -16,18 +16,25 @@ func packedJS(rel string, data []byte) []byte {
 	if ext := path.Ext(rel); ext != ".js" && ext != ".mjs" {
 		return data
 	}
-	// Keep the indentation pass local to the large bridge, proxy and SDK scripts.
-	// Preserve line numbers, literal contents and the parser equivalence check.
-	compact := false
-	switch rel {
-	case "antigravity/lib/runtime.js", "antigravity/lib/map.js", "antigravity/mcp-proxy.mjs",
-		"runtime-sdk/lib/runtime.js", "runtime-sdk/lib/shell-gates.js", "runtime-sdk/lib/package.js", "runtime-sdk/lib/queue-journal.js":
-		compact = true
-	}
-	if out, ok := stripJSComments(data, compact); ok {
+	if out, ok := stripJSComments(data, compactJS(rel)); ok {
 		return out
 	}
 	return data
+}
+
+// compactJS keeps line numbers, literals and the syntax check intact.
+// Apply the spacing pass only to bridge libraries and selected runtime scripts.
+func compactJS(rel string) bool {
+	switch path.Dir(rel) {
+	case "opencode/lib", "paseo/lib", "kiro/lib", "pi/lib":
+		return path.Ext(rel) == ".js"
+	}
+	switch rel {
+	case "antigravity/lib/runtime.js", "antigravity/lib/map.js", "antigravity/mcp-proxy.mjs",
+		"runtime-sdk/lib/runtime.js", "runtime-sdk/lib/shell-gates.js", "runtime-sdk/lib/package.js", "runtime-sdk/lib/queue-journal.js":
+		return true
+	}
+	return false
 }
 
 // stripJSComments returns src without its `//` and `/* */` comments. Every line break stays, so a stack trace's line

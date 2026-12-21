@@ -1409,7 +1409,9 @@ test('ensureAssistantMcp releases routes on registration error, coalesces concur
 })
 
 test('OpenCode 2.x job table surfaces background shell jobs, filters old/non-shell rows, handles DBs without job, and refreshes on events', async (t) => {
-  const baseNow = Date.parse('2026-12-14T12:00:00.000Z')
+  // The SDK applies the list window against wall time. Keep the injected
+  // job clock and all relative ages anchored to the same window.
+  const baseNow = Date.now()
   const h = 60 * 60 * 1000
   let clock = baseNow
   const d = fakeDb()
@@ -1620,7 +1622,7 @@ test('OpenCode 2.x job table surfaces background shell jobs, filters old/non-she
 })
 
 test('opencode plugin reconciles pre-restart zombies, dead sibling PIDs, exited pty pipes, and delivered notices while preserving live long-running and handoff shells', async (t) => {
-  const baseNow = Date.parse('2026-12-16T12:00:00.000Z')
+  const baseNow = Date.now()
   const h = 60 * 60 * 1000
   const clock = baseNow
   const d = fakeDb()
