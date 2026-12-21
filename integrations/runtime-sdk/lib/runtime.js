@@ -270,7 +270,7 @@ async function ask(interaction,{signal,timeoutSeconds}={}){const sessionId=inter
 async function request(source, method, params, signal) {
   if (method === "runtime.check_idle") {
     const rev = bindingRevision
-    const rows = await driver.listSessions({ forIdle: true })
+    const rows = await driver.listSessions({ forIdle: true, signal })
     const all = (xs, ok) => xs === undefined || (Array.isArray(xs) && xs.every(ok))
     const ended = w => !w?.running && !w?.agents_running && ['completed', 'failed', 'killed'].includes(w?.status) &&
       all(w.phase_stats, p => p?.running === 0) &&
