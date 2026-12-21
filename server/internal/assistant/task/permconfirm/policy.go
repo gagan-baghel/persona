@@ -289,7 +289,21 @@ func EvaluateResolvedPermission(
 	taskPermissionFn func() string,
 	agentManagedFn func() bool,
 ) {
-	if readonly || taskReadonly || r.Capability == "readonly" || r.LegacyMode == proto.ModePlan || dispatchcap.IsPlanCapability(taskCap) {
+	readonlyIntent := readonly || taskReadonly || r.Capability == "readonly" || r.LegacyMode == proto.ModePlan || dispatchcap.IsPlanCapability(taskCap)
+	if fit.Agent == "" || fit.Snapshot == "" {
+		// Nothing proves what agent the launcher runs, so no mode can be verified. The row stays unverified and names
+		// the mode the task explicitly asks for (its own, its workspace's or its role's), the one the owner may confirm
+		// (OwnerConfirmable), not a default guessed from the unproven agent; a read-only task's stays as it was.
+		if agentManagedFn() {
+			MarkAgentManaged(p)
+			return
+		}
+		if p.Reason = "unverified"; !readonlyIntent {
+			p.Requested = cmp.Or(taskPerm, dispatchcap.TaskWorkspaceMode(taskCap, r, callerPerm, false), r.ConfiguredLegacyMode())
+		}
+		return
+	}
+	if readonlyIntent {
 		p.Effective, p.Source = proto.ModePlan, "explicit"
 		if requested != "" && requested != proto.ModePlan {
 			p.Reason = "readonly"

@@ -59,6 +59,31 @@ func TestOwnerConfirmsAnUnverifiedRowOnTheReview(t *testing.T) {
 	}
 }
 
+// A resolved target whose launcher's agent nothing proves previews as unverified at the mode the task asks for, so
+// the owner may confirm it without editing the task first; a read-only task's row is not offered, and a task with no
+// permission intent stays on the agent's own default.
+func TestUnprovenAgentRowNamesTheTasksMode(t *testing.T) {
+	r := assistantwire.ResolvedLaunchWire{LegacyLauncher: "cc-wrap", Preset: "dev", LegacyMode: proto.ModeBypass}
+	wrapper := models.StartAgent{Agent: "claude", Source: "zshrc"} // no Snapshot: what the launcher runs is unproven
+	preview := func(readonly bool, taskPerm string, managed bool) assistantwire.TaskPermissionPreview {
+		p := assistantwire.TaskPermissionPreview{Source: "device", Reason: "unverified", AllowedModes: []string{}, Workspace: "/Users/me"}
+		permconfirm.FillTarget(&p, "mac", proto.EngineHerdr, r, wrapper)
+		permconfirm.EvaluateResolvedPermission(&p, "mac", proto.EngineHerdr, r, wrapper, readonly, false, taskPerm, "", "", "", "", "", nil,
+			func() string { return proto.ModeDefault }, func() bool { return managed })
+		return p
+	}
+	if p := preview(false, proto.ModeBypass, false); p.Reason != "unverified" || p.Requested != proto.ModeBypass || p.Effective != "" ||
+		len(p.AllowedModes) != 0 || !permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("the unproven wrapper's row = %+v, want unverified at %s and confirmable", p, proto.ModeBypass)
+	}
+	if p := preview(true, proto.ModePlan, false); p.Reason != "unverified" || permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("a read-only task's row = %+v, want unverified and not confirmable", p)
+	}
+	if p := preview(false, "", true); p.Reason != "" || p.Source != "native" || permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("a task with no permission intent = %+v, want the agent's own default", p)
+	}
+}
+
 func TestHandleStartMarksTheRowsTheOwnerConfirmed(t *testing.T) {
 	body, _ := json.Marshal(map[string]any{"permissions": []assistantwire.TaskPermissionPreview{unverifiedRow()}, "confirm_unverified": []int{0}})
 	w := httptest.NewRecorder()
