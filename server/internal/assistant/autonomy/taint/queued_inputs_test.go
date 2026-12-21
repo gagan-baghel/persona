@@ -157,3 +157,41 @@ func TestWordsSentAgainAreAnsweredInTheOrderTheyWent(t *testing.T) {
 		})
 	}
 }
+
+// The owner's words with no third-party content end the marks of the running turn, but not a message's that may not
+// have run: one still in the line, or one a turn's start took while the list shows an input queued, which that turn's
+// end gives back to the line for the message's own turn. want: the conversation is tainted right after the owner
+// spoke, and in the turn after.
+func TestTheOwnersWordsKeepTheMarkOfAMessageThatMayNotHaveRun(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		queue int  // the input the list shows queued while the turn that took the mark runs
+		taken bool // the owner speaks after a turn's start took the mark, not while it waits in the line
+		want  [2]bool
+	}{
+		{"waiting_in_the_line", 1, false, [2]bool{true, true}},
+		{"taken_while_the_list_shows_an_input_queued", 1, true, [2]bool{true, true}},
+		{"taken_by_the_turn_that_runs_it", 0, true, [2]bool{false, false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+			tr := taint.New(func() time.Time { return now })
+			tr.NoteExternalDataTurnListed("srv", "s1", true)
+			tr.NoteSendTurn("srv", "s1", "q-1", prompts.RenderUntrustedQuotedContent("untrusted"), false, now)
+			tr.NoteExternalDataQueue("srv", "s1", proto.StatusWorking, 1)
+			if tc.taken {
+				tr.ClearExternalDataTurnOnTurnEnded("srv", "s1")
+				tr.NoteExternalDataTurnListed("srv", "s1", true)
+				tr.NoteExternalDataQueue("srv", "s1", proto.StatusWorking, tc.queue)
+			}
+			tr.ClearExternalDataTurnForHumanSend("srv", "s1", "owner-1", "Please go on.", now)
+			var got [2]bool
+			got[0] = tr.HasExternalDataTurn("srv", "s1", now)
+			tr.ClearExternalDataTurnOnTurnEnded("srv", "s1")
+			tr.NoteExternalDataTurnListed("srv", "s1", true)
+			if got[1] = tr.HasExternalDataTurn("srv", "s1", now); got != tc.want {
+				t.Fatalf("tainted right after the owner spoke, and in the turn after: %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

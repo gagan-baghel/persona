@@ -751,9 +751,13 @@ func (e *Tracker) ownerSpokeLocked(machine, session, keep string) {
 // in extDataLines that have not yet started, and preserving keep if non-empty).
 func (e *Tracker) clearAllExternalMarksLocked(machine, session, keep string) {
 	ends := func(m externalDataMark) bool { return keep == "" || m.id != keep }
+	now := e.nowUTC()
 	for _, marks := range []map[externalDataKey]externalDataMark{e.extDataShares, e.extDataTaken, e.extDataTurns} {
 		forTurnKeys(marks, machine, session, func(k externalDataKey, m externalDataMark) {
-			if ends(m) {
+			// A third-party message's mark a turn's start took that the turn's end gives back (the queue may still
+			// hold the message, or no report said the turn runs it) is a message that may not have run: it stays.
+			mayNotHaveRun := m.taken > 0 && m.reason != reasonShareVia && (e.queueHoldsLocked(k, now) || m.id != "" && !m.given && e.reportsLocked(k, now))
+			if ends(m) && !mayNotHaveRun {
 				delete(marks, k)
 			}
 		})
@@ -761,9 +765,9 @@ func (e *Tracker) clearAllExternalMarksLocked(machine, session, keep string) {
 	if line := e.extDataLines[session]; len(line) > 0 {
 		e.setLineLocked(session, slices.DeleteFunc(line, func(m externalDataMark) bool {
 			return m.on(machine) && m.reason == reasonShareVia && ends(m)
-		}), e.nowUTC())
+		}), now)
 	}
-	e.nodeTaintsLocked(machine, session, e.nowUTC(), ends) // the marks of the turns the node reports running (node_turns.go)
+	e.nodeTaintsLocked(machine, session, now, ends) // the marks of the turns the node reports running (node_turns.go)
 }
 
 func (e *Tracker) ClearExternalDataTurnForHumanSend(machine, session, clientMsgID, text string, now time.Time) {
