@@ -516,9 +516,9 @@ func prepareGate(ctx context.Context, rules []Rule, autoConfirm []AutoConfirmPol
 			return plan
 		}
 		if batch != nil {
-			// Describe failed or guarded auto-confirm let the call through without a card: close the pending batch
-			// without opening a user-approved batch grant.
-			pol.batches.settle(batch.key, batch.grant, false, "", batchNow())
+			// Describe failed or guarded auto-confirm let the call through without a card: release the pending batch
+			// without marking it user-declined so waiting sibling calls can re-evaluate their own requests.
+			pol.batches.release(batch.key, batch.grant)
 		}
 		return plan
 	}

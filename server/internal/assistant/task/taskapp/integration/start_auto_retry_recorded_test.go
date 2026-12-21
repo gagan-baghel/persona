@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
@@ -1347,10 +1348,18 @@ func TestAutoRetryLauncherScopePrecheckNotSentDoesNotIncrementRetryCount(t *test
 		// Restrict launcher scope right after ensureStartAttempt saves the retry's new key
 		// (immediately before callNode -> s.call), so s.call rejects at LauncherScopeErr before callDevice.
 		if strings.Contains(string(tasks), `"start_attempt"`) && scopeRestricted.CompareAndSwap(false, true) {
-			if err := svc.Models().PutSetting(context.Background(), models.LaunchersManagedKey, []models.StoredLauncher{
+			if err := store.PutSetting(context.Background(), models.LaunchersManagedKey, []models.StoredLauncher{
 				{ManagedLauncher: proto.ManagedLauncher{Name: "first"}, Share: models.ShareNone},
 			}); err != nil {
 				t.Errorf("PutSetting managed launchers: %v", err)
+			}
+			// Invalidate the managed-launcher cache through the existing model-config write path.
+			req := httptest.NewRequest(http.MethodPut, "/api/v1/model-config/purposes/agent.new", strings.NewReader(`{"revision":0}`))
+			req.Header.Set(w.RoleHeader, "full")
+			rec := httptest.NewRecorder()
+			svc.ServeHTTP(rec, req)
+			if rec.Code == http.StatusInternalServerError {
+				t.Errorf("PUT model-config = %d %s", rec.Code, rec.Body.String())
 			}
 		}
 	}

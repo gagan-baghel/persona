@@ -298,7 +298,11 @@ type Manager struct {
 	transcriptionBridge *transcriptionBridge
 	// audioBridge is the Wave C2b in-place PCM range stream seam; nil until StartAudioBridge. Same per-run grant
 	// pattern, backed by the Core kb audio-range primitives.
-	audioBridge      *audioBridge
+	audioBridge *audioBridge
+	// sessionBridge is the Wave C4a-1 meeting-session command/query seam; nil
+	// until StartSessionBridge. It binds the extension to the one resident
+	// meetingsessionapp.Service through its PortAdapter.
+	sessionBridge    *sessionBridge
 	legacyCalls      legacyCalls
 	lastLeaseRenewAt atomic.Int64 // unix nanos of last extensionLeaseLoop round (#18578)
 	uiPages          pageSessions

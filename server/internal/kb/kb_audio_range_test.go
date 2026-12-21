@@ -1027,6 +1027,65 @@ func TestAudioRangeMarkFinalPreservesDayAudioSeal(t *testing.T) {
 	}
 }
 
+// TestAudioRangeLateChunkReopensDayAudioSeal covers the residual P2: after a
+// day recording is sealed, a late appended chunk changes the held coverage and
+// must clear upload_complete/sealed_at so AudioStaging reopens and sealing can
+// report changed=true again.
+func TestAudioRangeLateChunkReopensDayAudioSeal(t *testing.T) {
+	st := newAudioRangeTestStore(t)
+	id := audioRangeTestID
+	if _, err := st.AudioPutRange(id, 0, audioPCM(0, 40)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	marker := filepath.Join(st.dayAudioDir(recordingwire.ID(id)), recordingwire.DayAudioDeadlineFile)
+	if err := os.WriteFile(marker, []byte(now.Add(time.Hour).Format(time.RFC3339Nano)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, changed, err := st.sealDayAudioState(recordingwire.ID(id), now); err != nil || !changed {
+		t.Fatalf("first seal changed=%v err=%v", changed, err)
+	}
+
+	if _, err := st.AudioAppend(id, 40, audioPCM(40, 10)); err != nil {
+		t.Fatalf("late append: %v", err)
+	}
+	if _, err := st.AudioSync(id); err != nil {
+		t.Fatalf("sync late chunk: %v", err)
+	}
+	indexPath := st.audioRangePath(id, audioRangeIndexFile)
+	raw, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fields["upload_complete"]; ok {
+		t.Fatalf("upload_complete survived late coverage: %s", raw)
+	}
+	if _, ok := fields["sealed_at"]; ok {
+		t.Fatalf("sealed_at survived late coverage: %s", raw)
+	}
+	staging, err := st.readDayAudioState(recordingwire.ID(id), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staging.UploadComplete || !staging.SealedAt.IsZero() {
+		t.Fatalf("AudioStaging did not reopen: %+v", staging)
+	}
+
+	resealAt := now.Add(time.Minute)
+	_, resealed, changed, err := st.sealDayAudioState(recordingwire.ID(id), resealAt)
+	if err != nil || !changed || !resealed.UploadComplete || !resealed.SealedAt.Equal(resealAt) {
+		t.Fatalf("reseal = %+v changed=%v err=%v", resealed, changed, err)
+	}
+	_, again, changed, err := st.sealDayAudioState(recordingwire.ID(id), resealAt)
+	if err != nil || changed || !again.SealedAt.Equal(resealAt) {
+		t.Fatalf("idempotent reseal = %+v changed=%v err=%v", again, changed, err)
+	}
+}
+
 // TestAudioRangeReadOnlySyncDoesNotRewriteFinalIndex covers P2: a read-only
 // sync never creates a temporary file, replaces index.json or fsyncs a directory,
 // even when the in-memory dirty flag is set.

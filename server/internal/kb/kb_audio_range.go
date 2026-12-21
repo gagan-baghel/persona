@@ -594,9 +594,27 @@ func (r *audioRangeRec) syncPendingLocked(s *Store, id string) error {
 	return nil
 }
 
+// audioRangeCoverageChanged reports whether the held chunks differ from the
+// chunks already recorded in index.json. The comparison is semantic (same
+// from/samples pairs), so a final-mark-only rewrite keeps the day-audio seal.
+// An unreadable chunks value cannot prove coverage unchanged and reopens it.
+func audioRangeCoverageChanged(fields map[string]json.RawMessage, chunks []audioChunk) bool {
+	raw, ok := fields["chunks"]
+	if !ok {
+		return len(chunks) > 0
+	}
+	var previous []audioChunk
+	if err := json.Unmarshal(raw, &previous); err != nil {
+		return true
+	}
+	return !slices.Equal(previous, chunks)
+}
+
 // writeIndexLocked atomically writes index.json with the current chunks and
-// final mark and syncs its directory. Fields owned by other audio workflows,
-// such as a day recording's upload_complete and sealed_at, are preserved.
+// final mark and syncs its directory. Fields owned by other audio workflows
+// are preserved unless this write changes the held coverage: a day recording's
+// upload_complete/sealed_at describe the sealed snapshot, so a late chunk must
+// reopen it. A final-mark-only update leaves those fields untouched.
 func (r *audioRangeRec) writeIndexLocked(s *Store, id string) error {
 	fields := map[string]json.RawMessage{}
 	if raw, err := os.ReadFile(s.audioRangePath(id, audioRangeIndexFile)); err == nil {
@@ -605,6 +623,7 @@ func (r *audioRangeRec) writeIndexLocked(s *Store, id string) error {
 			fields = existing
 		}
 	}
+	coverageChanged := audioRangeCoverageChanged(fields, r.chunks)
 	raw, err := json.Marshal(audioRangeIndex{
 		Rate:   recordingwire.AudioRate,
 		Spans:  audioHeldSeconds(r.chunks),
@@ -623,6 +642,10 @@ func (r *audioRangeRec) writeIndexLocked(s *Store, id string) error {
 	}
 	if !r.final.Load() {
 		delete(fields, "final")
+	}
+	if coverageChanged {
+		delete(fields, "upload_complete")
+		delete(fields, "sealed_at")
 	}
 	raw, err = json.MarshalIndent(fields, "", "  ")
 	if err != nil {

@@ -15,9 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/workflowbudget"
 )
 
-// Models is the assistant's models component, including its setting-write notification (PutSetting).
-func (s *Service) Models() *models.Component { return s.models() }
-
 // New sets up models. A Service built as a literal in tests gets the same empty component on first use (#23574).
 func (s *Service) models() *models.Component {
 	if c := s.modelsComponent.Load(); c != nil {

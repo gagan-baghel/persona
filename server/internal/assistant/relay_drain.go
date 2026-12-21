@@ -256,7 +256,7 @@ func (b *relayBook) ownerRoundsSeenLocked(list []proto.Session, now time.Time) {
 			turn.working = true
 			turn.workingSinceInput = true
 		case status == proto.StatusDone || status == proto.StatusIdle || status == proto.StatusInterrupted || status == proto.StatusOffline:
-			if turn.working || now.Sub(turn.at) > limits.start {
+			if turn.working || now.Sub(turn.at) > limits.start || supervisequeue.IdleParkedRuntimeQueue(*c) {
 				delete(b.ownerTurns, id)
 				continue
 			}
@@ -502,6 +502,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 		id          string
 		background  bool // the list used for this try showed background work
 		placeholder bool // the receiver's active physical segment was not yet in the node's session list
+		parkedQueue bool // the idle receiver still holds a parked non-relayed runtime queue
 	}
 	var due []dueRelay
 	var pending []string
@@ -565,10 +566,29 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			delete(b.msgBackoff, id)
 			waiting = false
 		}
+		parkedQueue := supervisequeue.IdleParkedRuntimeQueue(c)
+		if !parkedQueue {
+			for j := range b.st.Queue[id] {
+				supervisequeue.RecheckExpiredReceipt((*relayMessage)(&b.st.Queue[id][j]), now, relayDeliveryQueuedMaxWait)
+			}
+		}
 		i, wait := b.pickLocked(id, leads[id], now, cfg.UrgentRelay)
 		if i < 0 {
 			held[id] = wait
 			continue
+		}
+		if parkedQueue {
+			q := b.st.Queue[id]
+			altIdx, altWait := supervisequeue.SelectForParkedRuntimeQueue(len(q), i, now, func(j int) (bool, bool, time.Time) {
+				return q[j].Withdrawn, q[j].DeliveryQueued, q[j].LookAfter
+			})
+			if altIdx < 0 {
+				if altWait > 0 {
+					held[id] = altWait
+				}
+				continue
+			}
+			i = altIdx
 		}
 		if msg := b.st.Queue[id][i]; supervisequeue.HoldForSessionInto(held, id, &c, msg.Tool == superviseTool, msg.Continuation, now) {
 			continue
@@ -586,13 +606,16 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			}
 		}
 		b.frontLocked(id, i)
+		if b.draining == nil {
+			b.draining = map[string]bool{}
+		}
 		b.draining[id] = true
 		if b.drainActive == nil {
 			b.drainActive = map[string]int{}
 		}
 		b.drainActive[id]++
 		b.drainTurns.Begin(id)
-		due = append(due, dueRelay{id: id, background: background, placeholder: placeholder})
+		due = append(due, dueRelay{id: id, background: background, placeholder: placeholder, parkedQueue: parkedQueue})
 	}
 	for range due {
 		b.startInflight()
@@ -605,7 +628,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 		s.drainAfter(machine, id, wait)
 	}
 	for _, next := range due {
-		go func(id string, background, placeholder bool) {
+		go func(id string, background, placeholder, parkedQueue bool) {
 			defer b.endInflight()
 			defer func() {
 				b.mu.Lock()
@@ -730,6 +753,11 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 				if wait, hold, tracked := s.maybeCompactMainBeforeRelay(ctx, machine, id, msg, true); hold {
 					keep, retry, compactDeferred, compactTracked = true, wait, true, tracked
 				}
+			}
+			if !stale && !keep && !landed && (parkedQueue || s.targetIdleParkedRuntimeQueue(machine, id)) {
+				// Target still has a parked non-relayed runtime queue while idle: keep the head queued
+				// without re-sending into the parked queue until the session's queue moves or clears.
+				keep = true
 			}
 			if !stale && !keep && !landed {
 				msg, retry, err = s.tryQueuedApprovalRelay(ctx, machine, id, &original)
@@ -890,6 +918,9 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 			offlineHandled, offlineLog := false, ""
 			if err != nil && !keep && !leaves && failure != relayFailedInDoubt {
 				now := b.clock()
+				if b.failedAt == nil {
+					b.failedAt = map[string]time.Time{}
+				}
 				b.failedAt[id] = now
 				b.recordMsgFailedLocked(id, msg, now)
 				if supervisequeue.UsesSetupBackoff(failure, err) {
@@ -918,6 +949,9 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 				}
 				if roleChangeBusy(err) {
 					// If this try's own list already showed background work, the next all-idle list is its completion
+					if b.roleChange == nil {
+						b.roleChange = map[string]bool{}
+					}
 					b.roleChange[id] = background
 				}
 			}
@@ -1009,7 +1043,7 @@ func (s *Service) drainRelays(machine string, list []proto.Session) {
 					s.logf("%s", line)
 				}
 			}
-		}(next.id, next.background, next.placeholder)
+		}(next.id, next.background, next.placeholder, next.parkedQueue)
 	}
 }
 

@@ -301,10 +301,6 @@ func (s *Service) runDayRecap(ctx context.Context, did kbdoc.DomainID) (*dayReca
 		version = oldDoc.Version + 1
 	}
 	generatedAt := s.clock().UTC()
-	doc := toRecapDoc(rc, markdown, version, m.Revision, generatedAt, lang, final)
-	if oldDoc != nil {
-		keepRecapTodos(rc, m)
-	}
 
 	// summary.md: the recap summary owns it unless the user locked the field.
 	lockedSummary := containsString(m.Tagging.LockedFields, "summary")
@@ -316,6 +312,7 @@ func (s *Service) runDayRecap(ctx context.Context, did kbdoc.DomainID) (*dayReca
 		deleteSummary = []kbdoc.DocKind{kbdoc.DocSummary}
 	}
 
+	var doc *recapDoc
 	_, err = s.commit(ctx, "", func(attempt int) (kbdoc.Commit, error) {
 		cur, curRev, exists, rerr := s.loadMeta(ctx, did)
 		if rerr != nil {
@@ -325,12 +322,15 @@ func (s *Service) runDayRecap(ctx context.Context, did kbdoc.DomainID) (*dayReca
 			return kbdoc.Commit{}, ErrNotFound
 		}
 		nextVersion := max(version, cur.RecapVersion+1)
-		doc.Version = nextVersion
-		doc.Revision = cur.Revision
-		docRaw, err := encodeDoc(doc)
+		rcCopy := *rc
+		rcCopy.Actions = append([]recapalgo.Action(nil), rc.Actions...)
+		keepRecapTodos(&rcCopy, cur)
+		attemptDoc := toRecapDoc(&rcCopy, markdown, nextVersion, cur.Revision, generatedAt, lang, final)
+		docRaw, err := encodeDoc(attemptDoc)
 		if err != nil {
 			return kbdoc.Commit{}, err
 		}
+		doc = attemptDoc
 		cur.RecapVersion = nextVersion
 		cur.RecapRev = cur.Revision
 		cur.RecapText = m.TextRev

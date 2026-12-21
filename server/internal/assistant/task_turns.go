@@ -150,8 +150,9 @@ type turnSignal struct {
 	Handoff   bool       `json:"handoff,omitempty"`
 	Told      *time.Time `json:"told,omitempty"`
 	// JudgeDown: superviseSignal.JudgeDown, so a replay after a restart is batched as the first telling was.
-	JudgeDown bool `json:"judge_down,omitempty"`
-	Unlinked  bool `json:"agy_unlinked,omitempty"`
+	JudgeDown  bool `json:"judge_down,omitempty"`
+	Unfinished bool `json:"unfinished,omitempty"` // ordinary not_done judgment, never a decision or delivery failure
+	Unlinked   bool `json:"agy_unlinked,omitempty"`
 }
 
 func (sig *turnSignal) matches(g superviseSignal) bool {
@@ -179,7 +180,7 @@ func (s *Service) replayTurnSignal(todo string, expected taskTurn) {
 	// Keep the ledger lock until queued, so an obsolete replay cannot replace a newer pending signal.
 	// The digest releases its mutex before consulting or marking the turn ledger.
 	g := superviseSignal{Todo: todo, Kind: sig.Kind, Key: sig.Key, Machine: sig.Machine, Recipient: sig.Recipient, Detail: sig.Detail, Handoff: sig.Handoff,
-		JudgeDown: sig.JudgeDown}
+		JudgeDown: sig.JudgeDown, Unfinished: sig.Unfinished}
 	if d := current.deferredAction(); d != nil && d.ResultID != "" && sig.Kind == sigReview && sig.Key == taskapp.ResultSignalKey(d) {
 		if d.Outcome != "" {
 			return
@@ -844,7 +845,7 @@ func (s *Service) turnSignalled(g superviseSignal) (told bool) {
 	}
 	if !sameHandover && (!match || sig.Handoff != g.Handoff || sig.Unlinked != (len(g.Unlinked) > 0)) {
 		e.Signal = &turnSignal{Kind: g.Kind, Key: g.Key, Machine: g.Machine, Recipient: g.Recipient, Detail: g.Detail, Handoff: g.Handoff,
-			JudgeDown: g.JudgeDown, Unlinked: len(g.Unlinked) > 0}
+			JudgeDown: g.JudgeDown, Unfinished: g.Unfinished, Unlinked: len(g.Unlinked) > 0}
 		b.doc.Turns[g.Todo] = e
 		s.saveTurnsLocked(ctx)
 	}

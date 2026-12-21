@@ -73,6 +73,7 @@ import persona.core.contracts.api.TaskRepositorySet
 import persona.core.contracts.api.TodoAnswerDeliveryRecord
 import persona.core.contracts.api.TodoAnswerDeliveryStatus
 import persona.core.contracts.api.TodoHistoryCursor
+import persona.core.contracts.api.TodoReportContent
 import persona.core.contracts.api.TodoSendReceiptSource
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.contracts.api.TasksApi
@@ -719,6 +720,9 @@ class TasksStore(
 
     override suspend fun todoImageBytes(todoId: String, imageId: String, manager: String?): ByteArray =
         api.todoImageBytes(todoId, imageId, manager)
+
+    suspend fun todoReport(todoId: String, reportId: String, manager: String?): TodoReportContent =
+        api.todoReport(todoId, reportId, manager)
 
     override suspend fun causalTrace(todoId: String, manager: String?): TodoCausalTraceResponse? = try {
         api.todoCausalTrace(todoId, manager)
