@@ -30,10 +30,6 @@ import (
 
 const modulesKey = db.ModulesSettingKey
 
-// modulesFeature marks a manager that publishes module.<id> feature flags. It is present even with every module off or
-// built out, so clients can distinguish that case from an older manager whose hello has no module flags.
-const modulesFeature = "modules"
-
 // ModuleSwitch is the value of the modules settings row.
 type ModuleSwitch = settings.ModuleSwitch
 

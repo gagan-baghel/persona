@@ -558,9 +558,7 @@ func (s *Service) ProfileChanged(ctx context.Context) {
 const (
 	snapshotAgentOutside  = livesnapshot.AgentOutside
 	snapshotAgentNeedsYou = livesnapshot.AgentNeedsYou
-	snapshotAgentWorking  = livesnapshot.AgentWorking
 	snapshotAgentAwaiting = livesnapshot.AgentAwaiting
-	snapshotAgentWaiting  = livesnapshot.AgentWaiting
 	snapshotAgentDone     = livesnapshot.AgentDone
 	snapshotAgentUnread   = livesnapshot.AgentUnread
 )
