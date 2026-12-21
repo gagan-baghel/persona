@@ -557,11 +557,10 @@ func TestSwitchShareKeepsTheRecordOfTheSessionAnEngineSwitchStarts(t *testing.T)
 }
 
 // A switch under way is listed as one until it ends, however long before its message it was picked: its row and the
-// session's own still show it once switchMaxAge passes while the other engine starts, or while the thread of a Codex it
-// started is looked for late (watchLateCodex), its own row then when nothing else lists the session (its pane is no
-// longer the session's), and a launcher of the same engine picked for the session meanwhile, or a look of it that ended
-// since, does not hide it. The thread's record and the stretch's own, naming it as an Antigravity pane's conversation,
-// are a switch's, kept for the next connection's Node (#33523).
+// session's own still show it past switchMaxAge while the other engine starts, or while the thread of a Codex it started
+// is looked for late (watchLateCodex; a row of its own when nothing else lists the session), and neither a launcher of
+// the same engine picked since nor a later look that ended hides it. The thread's record and the stretch's own (an
+// Antigravity pane's conversation, as carryOutEngine names it) are kept for the next connection's Node (#33523).
 func TestASwitchUnderWayIsListedPastItsAge(t *testing.T) {
 	ps := proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now().Add(-switchMaxAge - time.Second)}
 	for _, late := range []bool{false, true} {
@@ -571,11 +570,9 @@ func TestASwitchUnderWayIsListedPastItsAge(t *testing.T) {
 			defer n.switches().looking(row, leg)()
 			n.switches().looking(row, sidA)()
 			n.state.put(sidA, sessionState{Launcher: "claude", PendingSwitch: &proto.PendingSwitch{Launcher: "claude-b", At: time.Now()}})
-		} else {
-			n.putPendingSwitch(sidA, &ps)
-			n.switches().begin(sidA, row)
-			n.switches().carrying(sidA, leg) // as carryOutEngine does, before the new session's record is written
+		} else if n.putPendingSwitch(sidA, &ps); n.switches().begin(sidA, row) {
 			defer n.switches().end(sidA)
+			n.switches().carrying(sidA, leg)
 		}
 		listed := slices.DeleteFunc(n.sessionList(t.Context(), false), func(s proto.Session) bool { return s.SessionID != sidA })
 		for _, s := range append(listed, proto.Session{SessionID: sidA}) {

@@ -18,8 +18,6 @@ import (
 const nativeProjectSchema = `CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER);
 CREATE TABLE project_roots (project_id TEXT NOT NULL, position INTEGER NOT NULL, path TEXT NOT NULL);`
 
-const nativeProjectThreadSchema = `CREATE TABLE threads (id TEXT PRIMARY KEY, project_id TEXT, archived INTEGER NOT NULL DEFAULT 0);`
-
 func projectState(t *testing.T, home string, state any) string {
 	t.Helper()
 	b, err := json.Marshal(state)

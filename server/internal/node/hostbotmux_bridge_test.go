@@ -30,12 +30,11 @@ const (
 	bmxApp = "cli_test_app"
 )
 
-// sidD..sidG are shared with the herdr/hostorca/retire/panes fixtures; they used to live in the moved botmux test file.
+// sidD..sidF are shared with the herdr/hostorca/retire/panes fixtures; they used to live in the moved botmux test file.
 const (
 	sidD = "0d000000-0000-4000-8000-00000000000d"
 	sidE = "0d000000-0000-4000-8000-00000000000e"
 	sidF = "0d000000-0000-4000-8000-00000000000f"
-	sidG = "0d000000-0000-4000-8000-000000000010"
 )
 
 const bmxOwner proto.BotmuxOwnerUnionID = "on_testowner0000000000000000000000"
