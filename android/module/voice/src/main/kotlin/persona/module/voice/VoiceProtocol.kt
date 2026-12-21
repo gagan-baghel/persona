@@ -2,6 +2,7 @@ package persona.module.voice
 
 import persona.core.contracts.JsonCodec
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -37,7 +38,8 @@ internal sealed interface VoiceEvent {
     data class Avatar(val status: VoiceAvatarStatus) : VoiceEvent
 
     /** Explicit model reply boundary (`start` or `end`) on protocol 2 calls (docs/assistant/voice.md §3.3). */
-    data class Reply(val started: Boolean) : VoiceEvent
+    /** A reply begins or ends; [id] with the `playout` feature (#33179): the reply the app's [playoutFrame] names. */
+    data class Reply(val started: Boolean, val id: Int? = null) : VoiceEvent
 
     /** Something went wrong; after a [fatal] one the extension closes the socket. */
     data class Error(val message: String?, val fatal: Boolean) : VoiceEvent
@@ -63,10 +65,13 @@ internal sealed interface VoiceEvent {
                 )
                 "clear" -> Clear(gen("gen"))
                 "avatar" -> VoiceAvatarStatus.parse(frame)?.let(::Avatar)
-                "reply" -> when (string("state")) {
-                    "start" -> Reply(started = true)
-                    "end" -> Reply(started = false)
-                    else -> null
+                "reply" -> {
+                    val id = (frame["id"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull?.takeIf { it > 0 }
+                    when (string("state")) {
+                        "start" -> Reply(started = true, id = id)
+                        "end" -> Reply(started = false, id = id)
+                        else -> null
+                    }
                 }
                 "transcript" -> Transcript(
                     id = string("id") ?: return null,
@@ -144,6 +149,56 @@ internal fun avatarViewFrame(on: Boolean): String = buildJsonObject {
 
 /** Stops the answer being said, the same as talking over it. */
 internal const val InterruptFrame = """{"type":"interrupt"}"""
+
+/** `reply` frames carry an id and the app reports what it played of each reply (#33179, docs/assistant/voice.md 3.2). */
+internal const val PlayoutFeature = "playout"
+
+/** What the speaker played of reply [replyId], in milliseconds (`playout`). */
+internal fun playoutFrame(replyId: Int, playedMs: Long): String = buildJsonObject {
+    put("type", "playout")
+    put("reply_id", replyId)
+    put("played_ms", playedMs)
+}.toString()
+
+/**
+ * What the speaker has actually played of the reply arriving now (`playout`, #33179): the audio received since its
+ * `reply{start, id}` less what is still queued or in the player ([VoiceAudio.pending]). What is left of the reply before
+ * it plays first, so it counts as none of this one's. A report goes only when the position moved (or when forced: before
+ * an interrupt or a clear), never for a reply without an id, nor after [reset].
+ */
+internal class VoicePlayoutReport {
+    private var replyId: Int? = null
+    private var receivedSeconds = 0.0
+    private var lastMs: Long? = null
+
+    val active: Boolean get() = replyId != null
+
+    /** A `reply{start}` with [id] (null: an extension without `playout`, or a call with the avatar: nothing reported). */
+    fun begin(id: Int?) {
+        reset()
+        replyId = id
+    }
+
+    /** [seconds] of the reply's voice went to the player. */
+    fun add(seconds: Double) {
+        if (replyId != null && seconds > 0) receivedSeconds += seconds
+    }
+
+    /** The frame to send now with [pendingSeconds] still to be heard; null without a reply or when nothing moved. */
+    fun report(pendingSeconds: Double, force: Boolean = false): String? {
+        val id = replyId ?: return null
+        val played = ((receivedSeconds - pendingSeconds.coerceAtLeast(0.0)) * 1000).roundToLong().coerceAtLeast(0L)
+        if (!force && played == lastMs) return null
+        lastMs = played
+        return playoutFrame(id, played)
+    }
+
+    fun reset() {
+        replyId = null
+        receivedSeconds = 0.0
+        lastMs = null
+    }
+}
 
 /**
  * The tools the extension has open, in the order they started. Several can run at once (a quick lookup while something

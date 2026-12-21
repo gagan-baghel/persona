@@ -129,6 +129,13 @@ struct VoiceWireTests {
         #expect(VoiceFrame.parse(#"{"type":"reply","state":"paused"}"#) == .reply(.other("paused")))
         #expect(VoiceFrame.parse(#"{"type":"reply"}"#) == .reply(.other("")))
         #expect(VoiceFrame.parse(#"{"type":"reply","state":7}"#) == .reply(.other("")), "an odd field falls back, never fails")
+        // playout (#33179): the reply's id, a positive whole number or none
+        #expect(VoiceFrame.parse(#"{"type":"reply","state":"start","id":7}"#) == .reply(.start, id: 7))
+        #expect(VoiceFrame.parse(#"{"type":"reply","state":"end","id":7}"#) == .reply(.end, id: 7))
+        #expect(VoiceFrame.parse(#"{"type":"reply","state":"start","id":0}"#) == .reply(.start))
+        #expect(VoiceFrame.parse(#"{"type":"reply","state":"start","id":1.5}"#) == .reply(.start))
+        #expect(VoiceFrame.parse(#"{"type":"reply","state":"start","id":"7"}"#) == .reply(.start))
+        #expect(VoiceMessage.playout(replyID: 3, playedMs: 2140) == #"{"played_ms":2140,"reply_id":3,"type":"playout"}"#)
     }
 
     @Test func unknownFramesAndGarbage() {

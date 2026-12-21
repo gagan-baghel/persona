@@ -106,6 +106,39 @@ class VoiceSessionTest {
         assertEquals("""{"type":"interrupt"}""", extensions.socket.texts.last())
     }
 
+    /** With `playout` (#33179) the extension hears what was played of the reply just before it is cut off, by the user or by it. */
+    @Test fun whatWasHeardIsReportedBeforeAnInterruptOrAClear() {
+        session.start()
+        extensions.extension.onOpen()
+        extensions.extension.onText("""{"type":"ready","input_rate":16000,"output_rate":24000,"features":["reply","playout"]}""")
+        extensions.extension.onText("""{"type":"reply","state":"start","id":3}""")
+        extensions.extension.onBinary(ByteArray(48_000)) // a second at 24 kHz
+        audio.pendingSeconds = 0.75
+        session.interrupt()
+        assertEquals(
+            listOf("""{"type":"playout","reply_id":3,"played_ms":250}""", InterruptFrame),
+            extensions.socket.texts.takeLast(2),
+        )
+        extensions.extension.onText("""{"type":"clear"}""")
+        assertEquals("The cut reply is reported no more", InterruptFrame, extensions.socket.texts.last())
+
+        extensions.extension.onText("""{"type":"reply","state":"start","id":4}""")
+        extensions.extension.onBinary(ByteArray(24_000))
+        audio.pendingSeconds = 0.1
+        extensions.extension.onText("""{"type":"clear"}""")
+        assertEquals("""{"type":"playout","reply_id":4,"played_ms":400}""", extensions.socket.texts.last())
+    }
+
+    /** An extension without `playout`, or a reply without an id: nothing is reported. */
+    @Test fun noPlayoutReportsWithoutTheFeatureOrAnId() {
+        live()
+        extensions.extension.onText("""{"type":"reply","state":"start","id":3}""")
+        extensions.extension.onBinary(ByteArray(48_000))
+        audio.pendingSeconds = 0.5
+        session.interrupt()
+        assertTrue(extensions.socket.texts.none { it.contains("playout") })
+    }
+
     @Test fun anErrorIsShownAndAFatalOneEndsTheConversation() {
         live()
         extensions.extension.onText("""{"type":"error","message":"查不到日程","fatal":false}""")

@@ -54,6 +54,8 @@ func (c *conversation) readApp() {
 			ClearDraft       string                         `json:"clear_draft"`
 			On               bool                           `json:"on"`
 			EchoCancellation *bool                          `json:"echo_cancellation"`
+			ReplyID          int                            `json:"reply_id"`
+			PlayedMS         int64                          `json:"played_ms"`
 			Artifacts        []prompts.VoiceMeetingArtifact `json:"artifacts"`
 		}
 		if c.dictation || json.Unmarshal(b, &msg) != nil {
@@ -75,7 +77,16 @@ func (c *conversation) readApp() {
 			}
 			c.closeAsst()
 			c.clearApp()
+			if o := c.pace.out; o.told && c.av == nil {
+				c.logf("interrupt: reply %d heard %dms of %dms sent", o.id, durMS(o.heard), durMS(o.sent))
+			}
 			c.closeReply(true)
+			c.mu.Unlock()
+		case "playout": // what the app played of a reply (feature playout); an avatar plays on its own clock
+			c.mu.Lock()
+			if c.av == nil {
+				c.pace.report(time.Now(), msg.ReplyID, time.Duration(msg.PlayedMS)*time.Millisecond)
+			}
 			c.mu.Unlock()
 		case "text":
 			text := strings.TrimSpace(msg.Text)
@@ -160,23 +171,15 @@ func (c *conversation) frameLen(n int) time.Duration {
 }
 
 // cutIn takes a frame of the app's audio, n bytes long, voiced or not (mu held): the user talking over the model's
-// speech for bargeMin (bargeMinAEC with echo cancellation said on) drops what the app has not played of it (gate.go
-// "Barging in"). Protocol 2 only. For non-TTS calls this runs only on an upstream that does not signal its own
-// interruptions (signals), where clear follows its word, or with echo cancellation said on, where the energy rule
-// clears first and the upstream's word only ends the reply. With external TTS, the upstream finishes its text seconds before TTS speech finishes playing, so the energy
-// rule stays armed whenever TTS is still active or playing (unless echo_cancellation is false, where speaker echo
-// would otherwise cut TTS off); a stretch that begins in the speech's first ttsEchoSettle, its echo maybe not cancelled
-// yet, is held until the service hears the user too (confirmCutIn) or it lasts bargeSettling. Protocol 1 does as it
-// always did.
+// speech for bargeMinNow drops what the app has not played of it (gate.go "Barging in"; protocol 2 only). Without TTS
+// it runs on an upstream that does not signal its own interruptions, or with echo cancellation said on. With TTS (its
+// speech plays seconds past the upstream's text) it stays armed while TTS is active or playing, unless the app records
+// without echo cancellation; a stretch in the speech's first ttsEchoSettle waits for confirmCutIn or bargeSettling.
 func (c *conversation) cutIn(now time.Time, voiced bool, n int) {
-	if c.version < 2 || c.p == nil {
+	if c.version < 2 || c.p == nil || c.p.inputRate() <= 0 {
 		return
 	}
-	rate := c.p.inputRate()
-	if rate <= 0 {
-		return
-	}
-	d := time.Duration(n/2) * time.Second / time.Duration(rate)
+	d := c.frameLen(n)
 	if c.tts != nil {
 		if c.gate.echoes || !c.ttsPlaying(now) {
 			c.barge, c.bargeHeld = barge{}, time.Time{}

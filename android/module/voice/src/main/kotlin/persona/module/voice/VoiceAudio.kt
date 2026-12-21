@@ -49,6 +49,9 @@ internal interface VoiceAudio {
     /** Current heard position on the avatar's audio timeline, or null when no avatar audio is playing. */
     fun playhead(): VoiceMediaStamp? = null
 
+    /** Seconds of what [play] was given not heard yet, queued or in the player (`playout`, #33179); null: not measured. */
+    fun pending(): Double? = null
+
     /** Drops what has not been played yet. */
     fun clear()
 
@@ -137,6 +140,11 @@ internal class VoicePlayheadClock(initialRateHz: Int = 24_000) {
         }
         writtenFrames += frames
         true
+    }
+
+    /** Seconds written to the track and not yet played at [actualHeadPosition] (`playout`, #33179). */
+    fun unplayedSeconds(actualHeadPosition: Long): Double = synchronized(lock) {
+        (writtenFrames - actualHeadPosition).coerceAtLeast(0L).toDouble() / outputRateHz
     }
 
     /** Returns the avatar timeline stamp currently being heard at [actualHeadPosition], or null if none. */
@@ -350,6 +358,13 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
     override fun playhead(): VoiceMediaStamp? {
         val head = currentPlaybackHead() ?: return null
         return playheadClock.playhead(head)
+    }
+
+    override fun pending(): Double? {
+        val head = currentPlaybackHead() ?: return null
+        val rate = track?.sampleRate?.takeIf { it > 0 } ?: return null
+        val queued = queue.sumOf { it.pcm.size / 2L }
+        return queued.toDouble() / rate + playheadClock.unplayedSeconds(head)
     }
 
     override fun clear() {

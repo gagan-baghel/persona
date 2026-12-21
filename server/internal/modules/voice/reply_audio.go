@@ -43,27 +43,13 @@ func (r *replyAudio) add(now time.Time, n, rate int) {
 		return
 	}
 	if r.chunks == 0 {
-		r.firstAt = now
-		r.lastAt = now
-		r.rate = rate
-		r.minBytes = n
-		r.maxBytes = n
+		r.firstAt, r.lastAt, r.rate, r.minBytes, r.maxBytes = now, now, rate, n, n
 	} else {
-		if gap := now.Sub(r.lastAt); gap > r.maxGap {
-			r.maxGap = gap
-		}
+		r.maxGap = max(r.maxGap, now.Sub(r.lastAt))
 		if now.After(r.lastAt) {
 			r.lastAt = now
 		}
-		if n < r.minBytes {
-			r.minBytes = n
-		}
-		if n > r.maxBytes {
-			r.maxBytes = n
-		}
-		if r.rate == 0 {
-			r.rate = rate
-		}
+		r.minBytes, r.maxBytes = min(r.minBytes, n), max(r.maxBytes, n)
 	}
 	r.chunks++
 	r.bytes += n
@@ -154,14 +140,18 @@ func (c *conversation) openReply(now time.Time) {
 	c.finishReplyAudio(false)
 	if c.replyOpen {
 		c.replyOpen = false
-		if c.version >= 2 && !c.dictation {
-			c.sendApp(map[string]any{"type": "reply", "state": replyEnd})
-		}
+		c.replyFrame(replyEnd)
 	}
 	c.replyAudio.start(now)
+	c.pace.begin()
+	c.replyOpen = c.version >= 2 && !c.dictation
+	c.replyFrame(replyStart)
+}
+
+// replyFrame tells a protocol 2 client (not dictation) the current reply's edge, with its id for playout reports.
+func (c *conversation) replyFrame(state string) {
 	if c.version >= 2 && !c.dictation {
-		c.replyOpen = true
-		c.sendApp(map[string]any{"type": "reply", "state": replyStart})
+		c.sendApp(map[string]any{"type": "reply", "state": state, "id": c.pace.out.id})
 	}
 }
 
@@ -177,9 +167,7 @@ func (c *conversation) closeReply(cut bool) {
 	if !cut {
 		c.noteReadbackReplyEndLocked(time.Now())
 	}
-	if c.version >= 2 && !c.dictation {
-		c.sendApp(map[string]any{"type": "reply", "state": replyEnd})
-	}
+	c.replyFrame(replyEnd)
 }
 
 // finishReplyAudio logs and resets the current reply's audio metrics when any audio arrived (mu held).

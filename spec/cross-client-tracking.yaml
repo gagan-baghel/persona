@@ -1492,6 +1492,41 @@ items:
         - harmony/tests/reply-translation-protocol.test.mjs
         - spec/fixtures/reply-language/cases.json
 
+  - id: voice-playout-reports
+    title: Voice calls report what the speaker actually played
+    priority: P2
+    kind: feature
+    client_changes:
+      - When `ready.features` lists `playout`, send `{"type":"playout","reply_id":N,"played_ms":M}` for the reply whose `reply{start}` carried `id` N (audio received since then, less what is held, queued or still on its way to the speaker), about every 500 ms while it plays, once when it played out, and just before `interrupt` or applying `clear`.
+      - Send none on a call with the avatar, a meeting call, or for a reply without an id.
+    impact: Without it, the extension times the model's speech from the bytes it sent, so what it says by itself can talk over a reply still in the app's jitter buffer, and it cannot tell how much of a cut reply was heard.
+    rollout: Additive protocol 2 feature; an app that sends nothing, or an extension that does not list it, keeps the byte estimate.
+    clients:
+      server:
+        status: shipped
+        note: "Built-in voice module: `pacing.report` in `gate.go` moves the play end to the reported position, at most 4 s past the byte estimate; `reply` frames carry `id`; a cut reply records what was heard (#38071)."
+      web:
+        status: shipped
+        note: "`PlayoutTracker` in `modules/voice/playout.ts`, `BrowserVoiceAudio.pending`, reported from `conversation.ts` (#38071)."
+      ios:
+        status: shipped
+        note: "`VoicePlayoutReport` and `PhoneVoiceAudio.pending`, reported from `VoiceConversation` (#38071)."
+      android:
+        status: shipped
+        note: "`VoicePlayoutReport` and `AndroidVoiceAudio.pending`, reported from `VoiceSession` (#38071)."
+      harmony:
+        status: gap
+        note: Sends no reports yet; the extension keeps its byte estimate for it.
+    exit_bar: Every client that plays the voice reports playout, verified on a device against the extension's log.
+    evidence:
+      issues: [33179, 38071]
+      paths:
+        - server/internal/modules/voice/gate.go
+        - server/internal/modules/voice/playout_test.go
+        - web/src/modules/voice/playout.ts
+        - apple/Persona/Voice/VoicePlayout.swift
+        - android/module/voice/src/main/kotlin/persona/module/voice/VoiceProtocol.kt
+
   - id: main-accept-all-verifications
     title: Accept all for verification-only tasks in the main conversation
     priority: P2

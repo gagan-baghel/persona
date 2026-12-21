@@ -124,6 +124,9 @@ internal class FakeAudio : VoiceAudio {
         timedPlayed += pcm to stamp
     }
     override fun playhead(): VoiceMediaStamp? = currentPlayhead
+    /** What is still to be heard, as the test sets it (`playout`, #33179); null: not measured. */
+    var pendingSeconds: Double? = null
+    override fun pending(): Double? = pendingSeconds
     override fun clear() { clears++; currentPlayhead = null }
     override fun stop() { stops++; currentPlayhead = null }
 }

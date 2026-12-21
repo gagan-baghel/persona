@@ -1,6 +1,7 @@
 package persona.module.voice
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -137,10 +138,40 @@ class VoiceProtocolTest {
 
         assertEquals(VoiceEvent.Reply(started = true), VoiceEvent.parse("""{"type":"reply","state":"start"}"""))
         assertEquals(VoiceEvent.Reply(started = false), VoiceEvent.parse("""{"type":"reply","state":"end"}"""))
+        // playout (#33179): the reply's id, a positive whole number or none
+        assertEquals(VoiceEvent.Reply(started = true, id = 7), VoiceEvent.parse("""{"type":"reply","state":"start","id":7}"""))
+        assertEquals(VoiceEvent.Reply(started = false, id = 7), VoiceEvent.parse("""{"type":"reply","state":"end","id":7}"""))
+        assertEquals(VoiceEvent.Reply(started = true), VoiceEvent.parse("""{"type":"reply","state":"start","id":0}"""))
+        assertEquals(VoiceEvent.Reply(started = true), VoiceEvent.parse("""{"type":"reply","state":"start","id":"7"}"""))
+        assertEquals(VoiceEvent.Reply(started = true), VoiceEvent.parse("""{"type":"reply","state":"start","id":1.5}"""))
+        assertEquals("""{"type":"playout","reply_id":3,"played_ms":2140}""", playoutFrame(3, 2140))
 
         // Late user caption with `before` places itself before the named assistant line.
         var lines = listOf(Line("a1", false, "Sure", false))
         lines = lines.with(VoiceEvent.Transcript("u1", true, "First option", true, before = "a1"))
         assertEquals(listOf("u1", "a1"), lines.map { it.id })
+    }
+
+    /** What the speaker played of a reply, for the extension's `playout` (#33179). */
+    @Test fun thePlayoutReportSaysWhatWasHeardOfTheReply() {
+        val report = VoicePlayoutReport()
+        assertNull("no reply yet", report.report(0.0))
+        report.begin(4)
+        report.add(0.5)
+        report.add(0.5)
+        assertEquals(playoutFrame(4, 400), report.report(0.6))
+        assertNull("nothing moved", report.report(0.6))
+        assertEquals(playoutFrame(4, 400), report.report(0.6, force = true))
+        assertEquals(playoutFrame(4, 1000), report.report(0.0))
+        // The reply before it still playing: none of this one heard yet.
+        report.begin(5)
+        report.add(1.0)
+        assertEquals(playoutFrame(5, 0), report.report(1.5))
+        report.reset()
+        assertNull(report.report(0.0, force = true))
+        report.begin(null)
+        report.add(1.0)
+        assertFalse(report.active)
+        assertNull(report.report(0.0, force = true))
     }
 }
