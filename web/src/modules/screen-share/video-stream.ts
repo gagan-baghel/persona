@@ -200,6 +200,7 @@ export class ScreenVideoStream {
     this.partialSince = this.parser.pendingBytes > 0 ? (raws.length ? arrived : (this.partialSince ?? arrived)) : null;
     let firstOfRead = true;
     for (const raw of raws) {
+      if (this.over) return;
       const first = firstOfRead;
       firstOfRead = false;
       let m;
@@ -217,6 +218,7 @@ export class ScreenVideoStream {
           this.held = null;
           this.newDecoder();
           this.onEvent({ type: "hello", hello: m });
+          if (this.over) return;
           if (this.tiers) this.apply(this.tiers.hello(m, this.nowMicros() / 1_000_000));
           break;
         case "format": {
@@ -239,6 +241,7 @@ export class ScreenVideoStream {
             const tier = this.held;
             this.held = null;
             this.apply(tier);
+            if (this.over) return;
           }
           // Only the read's first message can have begun in an earlier read.
           this.tiers?.frame(m.capture_micros, arrived, first ? waiting : null, raw.body.length + 5, (m.flags & FRAME_REFINEMENT) !== 0, (m.flags & FRAME_KEYFRAME) !== 0);
@@ -333,6 +336,7 @@ export function relayTransport(url: string, opts?: { token?: string }): VideoTra
   const ac = new AbortController();
   let ws: WebSocket | null = null;
   let closed = false;
+  let closedByCaller = false;
   const detach = () => {
     if (!ws) return;
     ws.onopen = null;
@@ -346,6 +350,7 @@ export function relayTransport(url: string, opts?: { token?: string }): VideoTra
       else queue.push(b);
     },
     close: () => {
+      closedByCaller = true;
       if (closed) return;
       closed = true;
       ac.abort();
@@ -356,15 +361,28 @@ export function relayTransport(url: string, opts?: { token?: string }): VideoTra
     onBytes: () => {},
     onClosed: () => {},
   };
+  const failAsync = () => {
+    if (closed) return;
+    closed = true;
+    queue.length = 0;
+    detach();
+    queueMicrotask(() => {
+      if (!closedByCaller) t.onClosed();
+    });
+  };
   const attach = (signedURL: string) => {
     if (closed) return;
     if (!signedURL) {
-      closed = true;
-      queue.length = 0;
-      t.onClosed();
+      failAsync();
       return;
     }
-    const sock = new WebSocket(signedURL);
+    let sock: WebSocket;
+    try {
+      sock = new WebSocket(signedURL);
+    } catch {
+      failAsync();
+      return;
+    }
     sock.binaryType = "arraybuffer";
     ws = sock;
     sock.onopen = () => {
