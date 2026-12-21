@@ -482,13 +482,28 @@ func Reporter(p *assistantwire.RolePipeline, machine, session string) (assistant
 	return "", nil
 }
 
-// Independent seats may commit concurrently within one review round. A
-// single-worker verdict is valid only for the assignment just checked.
-func ReportRevision(p *assistantwire.RolePipeline, in assistantwire.RolePipelineReceipt) int64 {
-	if in.SeatRole != "" {
-		return 0
+// checkReportAssignment runs on every receipt load, including a retry after a
+// sibling seat reported. A role and even a commit can recur in a later round.
+func checkReportAssignment(origin, current *assistantwire.RolePipeline, in assistantwire.RolePipelineReceipt) error {
+	if in.SeatRole == "" {
+		if origin.Revision != current.Revision {
+			return ErrConflict
+		}
+		return nil
 	}
-	return p.Revision
+	idx := in.StageIndex
+	if !ParallelStageActive(origin, idx) || !ParallelStageActive(current, idx) ||
+		origin.TodoID != current.TodoID || !origin.CreatedAt.Equal(current.CreatedAt) ||
+		origin.ReworkRounds != current.ReworkRounds || origin.Stages[idx].ID != current.Stages[idx].ID {
+		return ErrConflict
+	}
+	before, after := findSeat(origin, idx, in.SeatRole), findSeat(current, idx, in.SeatRole)
+	if before == nil || after == nil || before.SessionID == "" || before.MachineID == "" ||
+		before.SessionID != after.SessionID || before.MachineID != after.MachineID ||
+		!before.StartedAt.Equal(after.StartedAt) || before.Head != after.Head {
+		return ErrConflict
+	}
+	return nil
 }
 
 // WriterMode excludes inferred launcher defaults and read-only sessions

@@ -181,6 +181,40 @@ func TestParallelMergedReworkIsOneRoundWithDedupedRolePrefixes(t *testing.T) {
 	}
 }
 
+func TestParallelBlockedReceiptKeepsLockedHead(t *testing.T) {
+	head := strings.Repeat("a", 40)
+	for _, tc := range []struct {
+		name, reported string
+		refuse         bool
+	}{
+		{"missing", "", false},
+		{"matching", strings.ToUpper(head), false},
+		{"short", head[:8], true},
+		{"other commit", strings.Repeat("b", 40), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := parallelPipeline(t, 2, "@review", "@qa")
+			store := newTestCASStore(p)
+			in := assistantwire.RolePipelineReceipt{StageIndex: 1, SeatRole: "@review", Kind: assistantwire.RoleReceiptBlocked, Head: tc.reported, Summary: "checkout unavailable"}
+			_, decision, err := ApplyReceipt(store.load, store.save, in, 0, time.Now())
+			got, _ := store.load()
+			seat := got.Stages[1].VerifySeats[0]
+			if seat.Head != head {
+				t.Fatalf("blocked receipt changed the locked head to %q", seat.Head)
+			}
+			if tc.refuse {
+				if !errors.Is(err, ErrInvalid) || got.Revision != 0 || seat.State != assistantwire.RolePipelineSeatStatePending {
+					t.Fatalf("stale report changed the round: %v %+v", err, seat)
+				}
+				return
+			}
+			if err != nil || !decision.Waiting || seat.State != assistantwire.RolePipelineSeatStateFailed {
+				t.Fatalf("valid block did not leave the other seat outstanding: %v %+v", err, decision)
+			}
+		})
+	}
+}
+
 func TestParallelDegradesOnFailureAndTimeout(t *testing.T) {
 	now := time.Now()
 	p := parallelPipeline(t, 2, "@review", "@qa")
@@ -574,5 +608,58 @@ func TestNormalizeAnyStageTopologyAndReadonlyCeiling(t *testing.T) {
 		{Role: "@architect", Kind: assistantwire.RoleStageImplement, Worktree: true, Prompt: "write it"},
 	}}, 1, now, roles); err == nil {
 		t.Fatal("a readonly role was allowed to write in a worktree")
+	}
+}
+
+func TestParallelReportRetriesOnlySameAssignment(t *testing.T) {
+	now := time.Now()
+	origin := parallelPipeline(t, 2, "@review", "@qa")
+	if !SeatStarted(origin, 1, "@review", "runner-a", "worker", now) {
+		t.Fatal("could not bind reviewer")
+	}
+	in := assistantwire.RolePipelineReceipt{StageIndex: 1, Kind: assistantwire.RoleReceiptBlocked, SeatRole: "@review"}
+	for _, tc := range []struct {
+		name   string
+		change func(*assistantwire.RolePipeline)
+		accept bool
+	}{
+		{"sibling", func(p *assistantwire.RolePipeline) { SeatStarted(p, 1, "@qa", "runner-a", "other", now) }, true},
+		{"machine", func(p *assistantwire.RolePipeline) { p.Stages[1].VerifySeats[0].MachineID = "runner-b" }, false},
+		{"session", func(p *assistantwire.RolePipeline) { p.Stages[1].VerifySeats[0].SessionID = "other" }, false},
+		{"round", func(p *assistantwire.RolePipeline) { p.ReworkRounds++ }, false},
+		{"new start", func(p *assistantwire.RolePipeline) { p.Stages[1].VerifySeats[0].StartedAt = now.Add(time.Second) }, false},
+		{"commit", func(p *assistantwire.RolePipeline) { p.Stages[1].VerifySeats[0].Head = strings.Repeat("b", 40) }, false},
+		{"replacement", func(p *assistantwire.RolePipeline) { p.CreatedAt = now.Add(time.Second) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newTestCASStore(origin)
+			load := func() (*assistantwire.RolePipeline, error) {
+				p, err := store.load()
+				if err != nil {
+					return nil, err
+				}
+				return p, checkReportAssignment(origin, p, in)
+			}
+			// A different write wins between authorization and the first save.
+			save := func(p *assistantwire.RolePipeline, rev int64, at time.Time) (*assistantwire.RolePipeline, error) {
+				if rev == 0 {
+					other := Clone(origin)
+					tc.change(other)
+					if _, err := store.save(other, 0, at); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return store.save(p, rev, at)
+			}
+			_, _, err := ApplyReceipt(load, save, in, 0, now)
+			got, _ := store.load()
+			if tc.accept {
+				if err != nil || got.Revision != 2 || got.Stages[1].VerifySeats[0].State != assistantwire.RolePipelineSeatStateFailed {
+					t.Fatalf("sibling prevented reporting: %v", err)
+				}
+			} else if !errors.Is(err, ErrConflict) || got.Revision != 1 || len(got.Attempts) != len(origin.Attempts) {
+				t.Fatalf("a stale receipt crossed assignments: %v, revision %d", err, got.Revision)
+			}
+		})
 	}
 }

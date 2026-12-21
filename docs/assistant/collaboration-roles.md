@@ -160,7 +160,12 @@ an outstanding seat, with a verdict of `pass` or `changes` and the exact locked 
 against the stage's `artifact` and `summary` contract fields, and the accepted attempt keeps `artifact_ref` and the
 summary (so `last_artifact` projects it). A different or short SHA, a missing required artifact or summary evidence,
 an invalid verdict, a duplicate report or a receipt from outside the group's sessions is refused. Receipts are applied
-under compare-and-set retries, so concurrent seats never lose an update.
+under compare-and-set retries. A retry of a worker report checks the original round, role, computer, session,
+start time and locked commit again. Another seat can finish concurrently, but an old report cannot follow a
+reassigned role into the next round.
+
+A blocked seat can report without a commit when it could not inspect the checkout. If it names a commit,
+the full SHA must match the locked producer commit. A blocked report never changes the lock.
 
 The group reduces deterministically:
 

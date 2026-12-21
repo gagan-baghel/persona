@@ -341,11 +341,22 @@ func decideParallel(p *assistantwire.RolePipeline, st *assistantwire.RolePipelin
 	if seat.State != assistantwire.RolePipelineSeatStatePending && seat.State != assistantwire.RolePipelineSeatStateRunning {
 		return refuse(fmt.Sprintf("verification seat %s has already reported for this round", seat.Role))
 	}
+	// A seat may be blocked before it can inspect the checkout. If it names a
+	// commit, the same lock applies as for a verdict. Only the producer sets it.
+	if in.Kind != assistantwire.RoleReceiptBlocked || in.Head != "" {
+		want := LastProducedHead(p)
+		if want == "" {
+			return refuse("there is no upstream commit for the verification seats to check")
+		}
+		if seat.Head != "" && seat.Head != want {
+			return refuse(fmt.Sprintf("the stage's locked commit is %s, not this receipt's", want))
+		}
+		if !fullCommitID(in.Head) || in.Head != want {
+			return refuse(fmt.Sprintf("the seat must name the exact produced commit %s", want))
+		}
+	}
 	if in.Kind == assistantwire.RoleReceiptBlocked {
 		seat.State = assistantwire.RolePipelineSeatStateFailed
-		if in.Head != "" {
-			seat.Head = in.Head
-		}
 		seat.Summary = cleanSeatSummary(in.Summary)
 		if seat.Summary == "" {
 			seat.Summary = "blocked"
@@ -356,16 +367,6 @@ func decideParallel(p *assistantwire.RolePipeline, st *assistantwire.RolePipelin
 		attempt.Accepted, attempt.Reason = true, "blocked"
 		p.Attempts = appendAttempt(p.Attempts, attempt)
 		return settleOrWait(p, st, now), nil
-	}
-	want := LastProducedHead(p)
-	if want == "" {
-		return refuse("there is no upstream commit for the verification seats to check")
-	}
-	if seat.Head != "" && seat.Head != want {
-		return refuse(fmt.Sprintf("the stage's locked commit is %s, not this receipt's", want))
-	}
-	if !fullCommitID(in.Head) || in.Head != want {
-		return refuse(fmt.Sprintf("the seat must name the exact produced commit %s", want))
 	}
 	if st.Contract.Artifact && in.ArtifactRef == "" {
 		return refuse("an artifact_ref is required")

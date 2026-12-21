@@ -331,23 +331,8 @@ func (s *Service) createRolePipelineDocument(ctx context.Context, todo Todo, in 
 }
 
 func (s *Service) applyRolePipelineReceipt(ctx context.Context, todoID string, in assistantwire.RolePipelineReceipt, expected int64, now time.Time) (*assistantwire.RolePipeline, assistantwire.RolePipelineDecision, error) {
-	saved, decision, err := rolepipeline.ApplyReceipt(
-		func() (*assistantwire.RolePipeline, error) {
-			// A personal stage finishes only through its live turn (rolepipeline.FinishTurn).
-			p, err := s.loadRolePipeline(ctx, todoID)
-			if err != nil || p == nil {
-				return p, err
-			}
-			return p, rolepipeline.CheckTurn(p, "")
-		},
-		func(p *assistantwire.RolePipeline, expected int64, now time.Time) (*assistantwire.RolePipeline, error) {
-			return s.saveRolePipeline(ctx, p, expected, now)
-		}, in, expected, now)
-	if err != nil {
-		return saved, decision, err
-	}
-	rolepipeline.ReleaseResolvedSeats(ctx, personalHost{s, Todo{ID: todoID}}, saved, in.StageIndex, decision)
-	return saved, decision, nil
+	req := assistantwire.RolePipelineReceiptRequest{Receipt: in, ExpectedRevision: expected}
+	return rolepipeline.SubmitReceipt(ctx, personalHost{s, Todo{ID: todoID}}, req, nil, now)
 }
 
 // rolePipelineBlocksReview is true while a running pipeline has not passed its final contract.
@@ -773,8 +758,7 @@ func (s *Service) rolePipelineReport(ctx context.Context, t Todo, machine, sessi
 	if err != nil {
 		return rolePipelineReportOutcome{Note: err.Error(), Handled: true, Refused: true}
 	}
-	expected := rolepipeline.ReportRevision(p, in)
-	saved, decision, err := s.applyRolePipelineReceipt(ctx, t.ID, in, expected, now)
+	saved, decision, err := rolepipeline.SubmitReceipt(ctx, personalHost{s, t}, assistantwire.RolePipelineReceiptRequest{Receipt: in}, p, now)
 	if err != nil {
 		return rolePipelineReportOutcome{Note: "Collaboration pipeline: receipt not accepted: " + err.Error(), Handled: true, Refused: true}
 	}

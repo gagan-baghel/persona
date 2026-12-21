@@ -29,6 +29,31 @@ func updateRound(ctx context.Context, h ParallelHost, now time.Time, mutate func
 		}, now, mutate)
 }
 
+// SubmitReceipt applies an owner request or a worker report. Only the Manager
+// supplies the original worker assignment. It must survive every CAS retry.
+func SubmitReceipt(ctx context.Context, h DeliveryHost, req assistantwire.RolePipelineReceiptRequest, origin *assistantwire.RolePipeline, now time.Time) (*assistantwire.RolePipeline, assistantwire.RolePipelineDecision, error) {
+	load := func() (*assistantwire.RolePipeline, error) {
+		p, err := h.Load(ctx)
+		if err != nil || p == nil {
+			return p, err
+		}
+		if origin != nil {
+			if err := checkReportAssignment(origin, p, req.Receipt); err != nil {
+				return nil, err
+			}
+		}
+		// A personal stage finishes only through its live turn.
+		return p, CheckTurn(p, "")
+	}
+	saved, decision, err := ApplyReceipt(load, func(p *assistantwire.RolePipeline, expected int64, at time.Time) (*assistantwire.RolePipeline, error) {
+		return h.Save(ctx, p, expected, at)
+	}, req.Receipt, req.ExpectedRevision, now)
+	if err == nil {
+		ReleaseResolvedSeats(ctx, h, saved, req.Receipt.StageIndex, decision)
+	}
+	return saved, decision, err
+}
+
 // ReleaseResolvedSeats releases every read-only seat session once a parallel verification round has resolved.
 func ReleaseResolvedSeats(ctx context.Context, h DeliveryHost, p *assistantwire.RolePipeline, stageIndex int, decision assistantwire.RolePipelineDecision) {
 	if !ShouldReleaseSeats(p, stageIndex, decision) {
