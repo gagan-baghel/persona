@@ -121,7 +121,7 @@ func (s *Service) prepareDismissalForAnswer(ctx context.Context, t Todo) (func()
 		b.byTodo[t.ID] = next
 		if err := s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, st, taskReviewDismissalsKey, b.byTodo); err != nil {
 			b.byTodo[t.ID] = d
-			s.logf("task %s: answer delivered, dismissal retained: %v", t.ID, err)
+			s.tasks.turns.judging.LogErr(err, s.logf, "task %s: answer delivered, dismissal retained: %v", t.ID)
 		}
 	}, nil
 }

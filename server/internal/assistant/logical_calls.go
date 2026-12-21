@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/swarmboard"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/turnresume"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -195,6 +196,11 @@ func (s *Service) logicalPhysical(pc PhysicalCtx, machine, method string, params
 	if err := s.checkRoutedWake(ctx, method); err != nil {
 		return nil, err
 	}
+	ctx, unfence, err := roundbind.FenceSend(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unfence()
 	if logicalSendMethod(method) || method == "assistant.segment.prepare" {
 		defer func() { err = callerror.WithStartupDelivery(err) }()
 	}

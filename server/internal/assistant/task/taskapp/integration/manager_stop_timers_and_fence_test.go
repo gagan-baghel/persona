@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -117,9 +118,9 @@ func TestManagerStopDisarmsReportTimersAndCancelsPostReportAsks(t *testing.T) {
 		}
 		hub.hookMu.Unlock()
 
-		s1 := newStopGateService(t, hub, database, map[string]time.Duration{
-			"report_delay": 15 * time.Millisecond,
-			"report_retry": 15 * time.Millisecond,
+		s1 := newStopGateService(t, hub, database, &testTaskTimings{
+			ReportDelay: 15 * time.Millisecond,
+			ReportRetry: 15 * time.Millisecond,
 		}, nil)
 		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
 
@@ -204,9 +205,9 @@ func TestManagerStopDisarmsReportTimersAndCancelsPostReportAsks(t *testing.T) {
 		}
 		hub.hookMu.Unlock()
 
-		s1 := newStopGateService(t, hub, database, map[string]time.Duration{
-			"report_delay": 15 * time.Millisecond,
-			"report_retry": 15 * time.Millisecond,
+		s1 := newStopGateService(t, hub, database, &testTaskTimings{
+			ReportDelay: 15 * time.Millisecond,
+			ReportRetry: 15 * time.Millisecond,
 		}, nil)
 		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
 
@@ -374,8 +375,8 @@ func TestManagerStopCancelsAcceptanceRetryAndReminder(t *testing.T) {
 		}
 		hub.hookMu.Unlock()
 
-		s1 := newStopGateService(t, hub, database, map[string]time.Duration{
-			"accept_tick": 15 * time.Millisecond,
+		s1 := newStopGateService(t, hub, database, &testTaskTimings{
+			AcceptTick: 15 * time.Millisecond,
 		}, nil)
 		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
 		waitChan(t, "acceptance FeishuPost", 8*time.Second, entered)
@@ -431,7 +432,7 @@ func TestManagerStopCancelsParkDeployParkReplyAndPRFollowupSweeps(t *testing.T) 
 		rel := func() { releaseOnce.Do(func() { close(release) }) }
 		t.Cleanup(rel)
 
-		s1 := newStopGateService(t, hub, database, map[string]time.Duration{"deploy_tick": 15 * time.Millisecond}, nil)
+		s1 := newStopGateService(t, hub, database, &testTaskTimings{DeployTick: 15 * time.Millisecond}, nil)
 		s1.SetExtensions(&stopGateGitHubExt{
 			connected: true,
 			onGet: func(ctx context.Context, path string, out any) (bool, error) {
@@ -515,7 +516,7 @@ func TestManagerStopCancelsParkDeployParkReplyAndPRFollowupSweeps(t *testing.T) 
 		}
 		hub.hookMu.Unlock()
 
-		s1 := newStopGateService(t, hub, database, map[string]time.Duration{"deploy_tick": 15 * time.Millisecond}, nil)
+		s1 := newStopGateService(t, hub, database, &testTaskTimings{DeployTick: 15 * time.Millisecond}, nil)
 		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
 		waitChan(t, "sweepParkRepliesBounded ConnectorsLarkReply", 8*time.Second, entered)
 
@@ -558,7 +559,7 @@ func TestManagerStopCancelsParkDeployParkReplyAndPRFollowupSweeps(t *testing.T) 
 		rel := func() { releaseOnce.Do(func() { close(release) }) }
 		t.Cleanup(rel)
 
-		s1 := newStopGateService(t, hub, repoStore, map[string]time.Duration{"deploy_tick": 15 * time.Millisecond}, nil)
+		s1 := newStopGateService(t, hub, repoStore, &testTaskTimings{DeployTick: 15 * time.Millisecond}, nil)
 		s1.SetExtensions(&stopGateGitHubExt{
 			connected: true,
 			onGet: func(ctx context.Context, path string, out any) (bool, error) {
@@ -589,143 +590,382 @@ func TestManagerStopCancelsParkDeployParkReplyAndPRFollowupSweeps(t *testing.T) 
 	})
 }
 
-// TestWriterLeaseFenceCancelsTaskSupervisionModelNodeAndCardCalls proves that task supervision's model, node and card
-// outbound calls bind to s.writerLease.Bind (#36004): when a real Postgres 18 writer lease fence ends (without calling
-// stopTasks), in-flight calls cancel with db.ErrWriterLeaseLost and new calls refuse to send.
+// controllableFence simulates dbpools.WriterLeaseFence lapsing on a late renewal and renewing on a later success.
+type controllableFence struct {
+	mu     sync.Mutex
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+}
+
+func newControllableFence() *controllableFence {
+	f := &controllableFence{}
+	f.ctx, f.cancel = context.WithCancelCause(context.Background())
+	return f
+}
+
+func (f *controllableFence) Context() context.Context {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ctx
+}
+
+func (f *controllableFence) lapse() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancel(fmt.Errorf("%w: fence lapsed", db.ErrWriterLeaseLost))
+}
+
+func (f *controllableFence) renew() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ctx.Err() != nil {
+		f.ctx, f.cancel = context.WithCancelCause(context.Background())
+	}
+}
+
+// TestWriterLeaseFenceCancelsTaskSupervisionModelNodeAndCardCalls proves that task supervision's outbound model, node
+// and card calls bind to s.writerLease.Bind (#36004) while a transient fence lapse defers work instead of treating it
+// as a permanent stop (reports and receipt rechecks recover once the fence renews).
 func TestWriterLeaseFenceCancelsTaskSupervisionModelNodeAndCardCalls(t *testing.T) {
 	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
 	t.Cleanup(restore)
 
-	database := openIsolatedManagerDB(t)
-	if err := database.PutSetting(t.Context(), "assistant", map[string]any{"machine_id": "server", "main": "main0001", "done_delay_ms": 1}); err != nil {
-		t.Fatal(err)
-	}
-	sess, err := dbpools.StartWriterLeaseSession(t.Context(), database, "mgr-fence-test", 15*time.Second, 20*time.Millisecond, time.Second, nil, safeTestLogf(t))
-	if err != nil {
-		t.Fatalf("StartWriterLeaseSession: %v", err)
-	}
-	t.Cleanup(sess.StopAndRelease)
-
-	hub := newStopGateHub(t)
-	parentID, peerID := "01a27901-wlf-parent", "01a27901-wlf-peer"
-	t0 := time.Now().UTC().Add(-2 * time.Minute)
-	hub.setConnectedAt("box", t0)
-	hub.setSessions("box",
-		rr5Codex(parentID, "box", "Parent", proto.StatusIdle, proto.StateIdle, t0, 10),
-		rr5Codex(peerID, "box", "Peer", proto.StatusIdle, proto.StateIdle, t0, 10),
-	)
-	hub.setItems(parentID, closedCodexItems(t0, "wlf-p0", "Ready.")...)
-	hub.setItems(peerID, closedCodexItems(t0, "wlf-a0", "Ready.")...)
-
-	modelEntered, modelRelease := make(chan struct{}), make(chan struct{})
-	var modelEnteredOnce, modelReleaseOnce sync.Once
-	var modelCancelled atomic.Bool
-	relModel := func() { modelReleaseOnce.Do(func() { close(modelRelease) }) }
-	t.Cleanup(relModel)
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b, _ := io.ReadAll(r.Body)
-		if strings.Contains(string(b), "Fence test report") {
-			modelEnteredOnce.Do(func() { close(modelEntered) })
-			select {
-			case <-r.Context().Done():
-				modelCancelled.Store(true)
-				return
-			case <-modelRelease:
-			}
+	t.Run("model_call_cancelled_by_real_lease_fence", func(t *testing.T) {
+		database := openIsolatedManagerDB(t)
+		if err := database.PutSetting(t.Context(), "assistant", map[string]any{"machine_id": "server", "main": "main0001", "done_delay_ms": 1}); err != nil {
+			t.Fatal(err)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"content": []any{map[string]any{"type": "text", "text": "Fenced summary."}}, "stop_reason": "end_turn",
-		})
-	}))
-	t.Cleanup(srv.Close)
-	hub.resumeFakeHub.mu.Lock()
-	hub.hello.Models.AI.BaseURL = srv.URL
-	hub.resumeFakeHub.mu.Unlock()
-
-	var postFenceNodeReads, postFenceCards atomic.Int64
-	var fenceEnded atomic.Bool
-	hub.hookMu.Lock()
-	hub.onDeviceCall = func(ctx context.Context, p assistant.DeviceCall) (bool, json.RawMessage, error) {
-		if fenceEnded.Load() && p.Method == assistantwire.DeviceSessionItems {
-			if ctx.Err() != nil {
-				return true, nil, ctx.Err()
-			}
-			postFenceNodeReads.Add(1)
+		sess, err := dbpools.StartWriterLeaseSession(t.Context(), database, "mgr-fence-test", 15*time.Second, 20*time.Millisecond, time.Second, nil, safeTestLogf(t))
+		if err != nil {
+			t.Fatalf("StartWriterLeaseSession: %v", err)
 		}
-		return false, nil, nil
-	}
-	hub.onAppCall = func(ctx context.Context, p assistant.AppCall) (bool, json.RawMessage, error) {
-		if p.AppID == assistantwire.AppFeishu {
+		t.Cleanup(sess.StopAndRelease)
+
+		hub := newStopGateHub(t)
+		parentID := "01a27901-wlf-model"
+		modelEntered, modelRelease := make(chan struct{}), make(chan struct{})
+		var modelEnteredOnce, modelReleaseOnce sync.Once
+		var modelCancelled atomic.Bool
+		relModel := func() { modelReleaseOnce.Do(func() { close(modelRelease) }) }
+		t.Cleanup(relModel)
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			b, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(b), "Fence test report") {
+				modelEnteredOnce.Do(func() { close(modelEntered) })
+				select {
+				case <-r.Context().Done():
+					modelCancelled.Store(true)
+					return
+				case <-modelRelease:
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"content": []any{map[string]any{"type": "text", "text": "Fenced summary."}}, "stop_reason": "end_turn",
+			})
+		}))
+		t.Cleanup(srv.Close)
+		hub.resumeFakeHub.mu.Lock()
+		hub.hello.Models.AI.BaseURL = srv.URL
+		hub.resumeFakeHub.mu.Unlock()
+
+		s1 := newStopGateService(t, hub, database, nil, sess.Fence())
+		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
+		_ = createStopGateTodo(t, s1, hub, parentID, "Writer lease fence model task")
+
+		if _, err := runAgentToolOn(t, s1, "box", parentID, "report_to_supervisor", map[string]any{
+			"kind": "progress", "text": "Fence test report",
+		}); err != nil {
+			t.Fatalf("report_to_supervisor: %v", err)
+		}
+		waitChan(t, "fenced model call", 8*time.Second, modelEntered)
+
+		sess.TriggerLost()
+		if !pollUntil(3*time.Second, modelCancelled.Load) {
+			t.Fatal("in-flight task-supervision model call was NOT cancelled when WriterLeaseFence ended")
+		}
+		relModel()
+		stopMgr()
+		waitChan(t, "Manager 1 BusHub.Run stop", 8*time.Second, stopped)
+		s1.Close()
+	})
+
+	t.Run("node_read_cancelled_by_lapse_and_resumes_after_renewal", func(t *testing.T) {
+		database := openIsolatedManagerDB(t)
+		if err := database.PutSetting(t.Context(), "assistant", map[string]any{"machine_id": "server", "main": "main0001", "done_delay_ms": 1}); err != nil {
+			t.Fatal(err)
+		}
+		fence := newControllableFence()
+		hub := newStopGateHub(t)
+		parentID, peer1, peer2, peer3 := "01a27901-wlf-np", "01a27901-wlf-n1", "01a27901-wlf-n2", "01a27901-wlf-n3"
+		t0 := time.Now().UTC().Add(-2 * time.Minute)
+		hub.setConnectedAt("box", t0)
+		hub.setSessions("box",
+			rr5Codex(parentID, "box", "Parent", proto.StatusIdle, proto.StateIdle, t0, 10),
+			rr5Codex(peer1, "box", "Peer1", proto.StatusIdle, proto.StateIdle, t0, 10),
+			rr5Codex(peer2, "box", "Peer2", proto.StatusIdle, proto.StateIdle, t0, 10),
+			rr5Codex(peer3, "box", "Peer3", proto.StatusIdle, proto.StateIdle, t0, 10),
+		)
+		for _, id := range []string{parentID, peer1, peer2, peer3} {
+			hub.setItems(id, closedCodexItems(t0, id+"-t0", "Ready.")...)
+		}
+
+		entered, release := make(chan struct{}), make(chan struct{})
+		var enteredOnce, releaseOnce sync.Once
+		rel := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(rel)
+		var cancelMu sync.Mutex
+		var cancelCause error
+		var blockPeer1 atomic.Bool
+		blockPeer1.Store(true)
+		var lapsed atomic.Bool
+		var unfencedDuringLapse, postRenewReads atomic.Int64
+		var countRenew atomic.Bool
+
+		hub.hookMu.Lock()
+		hub.onDeviceCall = func(ctx context.Context, p assistant.DeviceCall) (bool, json.RawMessage, error) {
+			if p.Method != assistantwire.DeviceSessionItems {
+				return false, nil, nil
+			}
+			var params struct {
+				SessionID string `json:"session_id"`
+			}
+			_ = json.Unmarshal(p.Params, &params)
+			if blockPeer1.Load() && params.SessionID == peer1 {
+				enteredOnce.Do(func() { close(entered) })
+				select {
+				case <-ctx.Done():
+					cancelMu.Lock()
+					cancelCause = context.Cause(ctx)
+					cancelMu.Unlock()
+					return true, nil, ctx.Err()
+				case <-release:
+					return false, nil, nil
+				}
+			}
+			if lapsed.Load() && ctx.Err() == nil {
+				unfencedDuringLapse.Add(1)
+			}
+			if countRenew.Load() && params.SessionID == peer3 && ctx.Err() == nil {
+				postRenewReads.Add(1)
+			}
+			return false, nil, nil
+		}
+		hub.hookMu.Unlock()
+
+		s1 := newStopGateService(t, hub, database, nil, fence)
+		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
+		todoID := createStopGateTodo(t, s1, hub, parentID, "Writer lease fence node task")
+		hub.setSessions("box",
+			rr5Codex(parentID, "box", "Parent", proto.StatusIdle, proto.StateIdle, t0, 10),
+			rr5Codex(peer1, "box", "Peer1", proto.StatusIdle, proto.StateIdle, t0, 10),
+			rr5Codex(peer2, "box", "Peer2", proto.StatusIdle, proto.StateIdle, t0, 10),
+			rr5Codex(peer3, "box", "Peer3", proto.StatusIdle, proto.StateIdle, t0, 10),
+		)
+
+		// 1. In-flight DeviceSessionItems (markRound via PUT .../agents/...) cancels with db.ErrWriterLeaseLost on lapse.
+		putDone := make(chan int, 1)
+		go func() {
+			code, _ := resumeHTTPJSON(t, s1, http.MethodPut, "/api/v1/todos/"+todoID+"/agents/box/"+peer1, nil)
+			putDone <- code
+		}()
+		waitChan(t, "in-flight markRound DeviceSessionItems", 8*time.Second, entered)
+		blockPeer1.Store(false)
+		lapsed.Store(true)
+		fence.lapse()
+		if !pollUntil(3*time.Second, func() bool { cancelMu.Lock(); defer cancelMu.Unlock(); return cancelCause != nil }) {
+			t.Fatal("in-flight DeviceSessionItems was NOT cancelled when writer lease fence lapsed")
+		}
+		cancelMu.Lock()
+		if !errors.Is(cancelCause, db.ErrWriterLeaseLost) {
+			t.Errorf("in-flight DeviceSessionItems cancel cause = %v, want db.ErrWriterLeaseLost", cancelCause)
+		}
+		cancelMu.Unlock()
+		rel()
+		if code := <-putDone; code != http.StatusOK {
+			t.Fatalf("PUT peer1: %d", code)
+		}
+
+		// 2. New node read during lapse sends 0 unfenced RPCs.
+		if code, body := resumeHTTPJSON(t, s1, http.MethodPut, "/api/v1/todos/"+todoID+"/agents/box/"+peer2, nil); code != http.StatusOK {
+			t.Fatalf("PUT peer2: %d %s", code, body)
+		}
+		if pollUntil(200*time.Millisecond, func() bool { return unfencedDuringLapse.Load() > 0 }) {
+			t.Fatalf("%d unfenced DeviceSessionItems RPC(s) went out while the fence was lapsed", unfencedDuringLapse.Load())
+		}
+
+		// 3. After fence renewal, subsequent node reads succeed again (lapse did not permanently stop supervision).
+		lapsed.Store(false)
+		countRenew.Store(true)
+		fence.renew()
+		if code, body := resumeHTTPJSON(t, s1, http.MethodPut, "/api/v1/todos/"+todoID+"/agents/box/"+peer3, nil); code != http.StatusOK {
+			t.Fatalf("PUT peer3: %d %s", code, body)
+		}
+		if !pollUntil(5*time.Second, func() bool { return postRenewReads.Load() > 0 }) {
+			t.Fatal("markRound DeviceSessionItems did not resume after writer lease fence renewed")
+		}
+		stopMgr()
+		waitChan(t, "Manager 1 BusHub.Run stop", 8*time.Second, stopped)
+		s1.Close()
+	})
+
+	t.Run("report_card_cancelled_by_lapse_and_delivered_after_renewal", func(t *testing.T) {
+		database := openIsolatedManagerDB(t)
+		if err := database.PutSetting(t.Context(), "assistant", map[string]any{"machine_id": "server", "main": "main0001", "done_delay_ms": 1}); err != nil {
+			t.Fatal(err)
+		}
+		fence := newControllableFence()
+		hub := newStopGateHub(t)
+		parentID := "01a27901-wlf-card"
+
+		entered := make(chan struct{})
+		var enteredOnce sync.Once
+		var blockFirst atomic.Bool
+		blockFirst.Store(true)
+		var lapsed atomic.Bool
+		var unfencedWhileLapsed atomic.Int64
+		var mu sync.Mutex
+		var cancelCause error
+		var delivered []string
+
+		hub.hookMu.Lock()
+		hub.onAppCall = func(ctx context.Context, p assistant.AppCall) (bool, json.RawMessage, error) {
+			if p.AppID != assistantwire.AppFeishu {
+				return false, nil, nil
+			}
 			switch p.Method {
 			case assistantwire.FeishuStatusGet:
 				return true, feishuReadyStatusJSON(), nil
 			case assistantwire.FeishuPost:
-				if fenceEnded.Load() {
-					if ctx.Err() != nil {
-						return true, nil, ctx.Err()
-					}
-					postFenceCards.Add(1)
+				var m struct {
+					Card string `json:"card"`
 				}
-				return true, json.RawMessage(`{"message_id":"om_wlf_1"}`), nil
+				_ = json.Unmarshal(p.Params, &m)
+				if lapsed.Load() && ctx.Err() == nil {
+					unfencedWhileLapsed.Add(1)
+				}
+				if blockFirst.Load() {
+					enteredOnce.Do(func() { close(entered) })
+					<-ctx.Done()
+					mu.Lock()
+					cancelCause = context.Cause(ctx)
+					mu.Unlock()
+					return true, nil, ctx.Err()
+				}
+				if ctx.Err() != nil {
+					return true, nil, ctx.Err()
+				}
+				mu.Lock()
+				delivered = append(delivered, m.Card)
+				mu.Unlock()
+				return true, json.RawMessage(`{"message_id":"om_wlf_delivered"}`), nil
 			}
+			return false, nil, nil
 		}
-		return false, nil, nil
-	}
-	hub.hookMu.Unlock()
+		hub.hookMu.Unlock()
 
-	s1 := newStopGateService(t, hub, database, map[string]time.Duration{
-		"report_delay": 15 * time.Millisecond,
-		"accept_tick":  15 * time.Millisecond,
-	}, sess.Fence())
-	stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
-	todoID := createStopGateTodo(t, s1, hub, parentID, "Writer lease fence task")
+		s1 := newStopGateService(t, hub, database, &testTaskTimings{
+			ReportDelay: 20 * time.Millisecond,
+			ReportRetry: 40 * time.Millisecond,
+		}, fence)
+		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
+		_ = createStopGateTodo(t, s1, hub, parentID, "Fence lapse report deferral task")
 
-	// 1. Start an in-flight model call (goReportLine) while the fence holds.
-	if _, err := runAgentToolOn(t, s1, "box", parentID, "report_to_supervisor", map[string]any{
-		"kind": "progress", "text": "Fence test report",
-	}); err != nil {
-		t.Fatalf("report_to_supervisor: %v", err)
-	}
-	waitChan(t, "fenced model call", 8*time.Second, modelEntered)
+		ix1 := proto.Interaction{
+			ID: "ix-wlf-lapse-1", MachineID: "box", SessionID: parentID,
+			Kind: "question", Questions: []proto.Question{{Question: "First question?", Options: []proto.QuestionOption{{Label: "Yes"}}}},
+			CreatedAt: time.Now().UTC(),
+		}
+		cancelAsk1 := registerAskCard(t, s1, hub, ix1)
+		defer cancelAsk1()
+		waitRow := rr5Codex(parentID, "box", "Parent", proto.StatusIdle, proto.StateNeedsYou, time.Now().UTC(), 15)
+		waitRow.PendingInteractions = 1
+		hub.setSessions("box", waitRow)
+		rr5NodeSessions(s1, "box", waitRow)
+		s1.InteractionRaised(t.Context(), assistant.InteractionRaised{Interaction: ix1})
+		s1.InteractionAnnounced(t.Context(), assistant.InteractionAnnounced{Interaction: ix1})
+		waitChan(t, "first report card FeishuPost", 8*time.Second, entered)
 
-	// End the writer lease fence WITHOUT stopping BusHub.Run (unstopped manager that lost its lease).
-	fenceEnded.Store(true)
-	sess.TriggerLost()
+		// Lapse the fence while the report card is in flight.
+		blockFirst.Store(false)
+		lapsed.Store(true)
+		fence.lapse()
+		if !pollUntil(3*time.Second, func() bool { mu.Lock(); defer mu.Unlock(); return cancelCause != nil }) {
+			t.Fatal("in-flight report FeishuPost was NOT cancelled by writer lease fence lapse")
+		}
+		mu.Lock()
+		if !errors.Is(cancelCause, db.ErrWriterLeaseLost) {
+			t.Errorf("in-flight report cancel cause = %v, want db.ErrWriterLeaseLost", cancelCause)
+		}
+		mu.Unlock()
 
-	// The in-flight model call must cancel immediately from WriterLeaseFence alone.
-	if !pollUntil(3*time.Second, modelCancelled.Load) {
-		t.Errorf("in-flight task-supervision model call was NOT cancelled when WriterLeaseFence ended")
-	}
-	relModel()
+		// Across several retry intervals while lapsed, 0 unfenced posts may go out.
+		if pollUntil(250*time.Millisecond, func() bool { return unfencedWhileLapsed.Load() > 0 }) {
+			t.Fatalf("%d report post(s) went out unfenced while fence was lapsed", unfencedWhileLapsed.Load())
+		}
 
-	// 2. Node call (markRound via PUT .../agents/...) must see ended fence context and send 0 unfenced node reads.
-	_, _ = resumeHTTPJSON(t, s1, http.MethodPut, "/api/v1/todos/"+todoID+"/agents/box/"+peerID, nil)
-	if n := postFenceNodeReads.Load(); n > 0 {
-		t.Errorf("unstopped manager with ended WriterLeaseFence sent %d unfenced DeviceSessionItems node RPC(s)", n)
-	}
+		// Renew the fence: the deferred report must now reach the chat instead of having been dropped.
+		lapsed.Store(false)
+		fence.renew()
+		if !pollUntil(5*time.Second, func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(delivered) > 0
+		}) {
+			t.Fatal("deferred report batch was dropped during transient fence lapse and never delivered after renewal")
+		}
+		stopMgr()
+		waitChan(t, "Manager 1 BusHub.Run stop", 8*time.Second, stopped)
+		s1.Close()
+	})
 
-	// 3. Card call (taskReport -> sendReports) must see ended fence and send 0 unfenced Feishu posts.
-	waitRow := rr5Codex(parentID, "box", "Parent", proto.StatusIdle, proto.StateNeedsYou, time.Now().UTC(), 15)
-	waitRow.PendingInteractions = 1
-	hub.setSessions("box", waitRow, rr5Codex(peerID, "box", "Peer", proto.StatusIdle, proto.StateIdle, t0, 10))
-	rr5NodeSessions(s1, "box", waitRow, rr5Codex(peerID, "box", "Peer", proto.StatusIdle, proto.StateIdle, t0, 10))
-	cardIx := proto.Interaction{
-		ID: "ix-wlf-card-1", MachineID: "box", SessionID: parentID,
-		Kind: "question", Questions: []proto.Question{{Question: "Confirm?", Options: []proto.QuestionOption{{Label: "Yes"}}}},
-		CreatedAt: time.Now().UTC(),
-	}
-	cancelAsk := registerAskCard(t, s1, hub, cardIx)
-	defer cancelAsk()
-	s1.InteractionRaised(t.Context(), assistant.InteractionRaised{Interaction: cardIx})
-	s1.InteractionAnnounced(t.Context(), assistant.InteractionAnnounced{Interaction: cardIx})
-	if pollUntil(120*time.Millisecond, func() bool { return postFenceCards.Load() > 0 }) {
-		t.Errorf("unstopped manager with ended WriterLeaseFence sent %d unfenced FeishuPost card(s)", postFenceCards.Load())
-	}
+	t.Run("receipt_recheck_survives_transient_lapse", func(t *testing.T) {
+		database := openIsolatedManagerDB(t)
+		if err := database.PutSetting(t.Context(), "assistant", map[string]any{"machine_id": "server", "main": "main0001", "done_delay_ms": 1}); err != nil {
+			t.Fatal(err)
+		}
+		fence := newControllableFence()
+		hub := newStopGateHub(t)
+		parentID := "01a27901-wlf-rcpt"
+		s0 := newStopGateService(t, hub, database, nil, nil)
+		todoID := createStopGateTodo(t, s0, hub, parentID, "Fence lapse receipt recheck task")
+		s0.Close()
 
-	stopMgr()
-	waitChan(t, "Manager 1 BusHub.Run stop", 8*time.Second, stopped)
-	s1.Close()
+		// Seed a due receipt recheck whose mismatched LinkedAt lets runReceiptRecheck claim and complete it once it runs.
+		rec := schedule.ReceiptRecheckFor("box", parentID)
+		rec.TodoID = todoID
+		rec.LinkedAt = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		doc := schedule.DelayedWaitDoc{
+			Revision: 1,
+			Waits: []schedule.DelayedWait{{
+				ID:      "rcpt-wlf-lapse-1",
+				Kind:    schedule.DelayedReceiptRecheck,
+				At:      time.Now().UTC().Add(30 * time.Millisecond),
+				Receipt: rec,
+			}},
+		}
+		if err := database.PutSetting(t.Context(), schedule.DelayedWaitsKey, doc); err != nil {
+			t.Fatalf("seed delayed_waits: %v", err)
+		}
+
+		// Lapse the fence before the recheck timer fires (the manager is still running and holds its Postgres lease).
+		fence.lapse()
+		s1 := newStopGateService(t, hub, database, nil, fence)
+		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
+
+		// Wait for the due receipt recheck to fire and complete instead of dropping on the lapsed fence.
+		if !pollUntil(5*time.Second, func() bool {
+			var cur schedule.DelayedWaitDoc
+			ok, err := database.Setting(t.Context(), schedule.DelayedWaitsKey, &cur)
+			return err == nil && ok && len(cur.Waits) == 0
+		}) {
+			t.Fatal("receipt recheck firing during transient fence lapse was dropped (delayed_waits still pending)")
+		}
+		fence.renew()
+		stopMgr()
+		waitChan(t, "Manager 1 BusHub.Run stop", 8*time.Second, stopped)
+		s1.Close()
+	})
 }
 
 // TestCloseBoundsWaitTaskTimers proves Nit 1: Service.Close bounds waitTaskTimers with shutdown's timeout instead of
@@ -877,8 +1117,8 @@ func TestManagerStopDrainsPruneQuietPublishSessions(t *testing.T) {
 	hub.setSessions("box", rr5Codex(parentID, "box", "Parent", proto.StatusIdle, proto.StateIdle, t0, 10))
 	hub.setItems(parentID, closedCodexItems(t0, "pq-t0", "Ready.")...)
 
-	s1 := newStopGateService(t, hub, database, map[string]time.Duration{
-		"quiet_mark_keep": time.Nanosecond,
+	s1 := newStopGateService(t, hub, database, &testTaskTimings{
+		QuietMarkKeep: time.Nanosecond,
 	}, nil)
 	todoID := createStopGateTodo(t, s1, hub, parentID, "Prune quiet publish drain task")
 	_ = todoID
@@ -952,8 +1192,27 @@ func TestManagerStopDrainsPruneQuietPublishSessions(t *testing.T) {
 	s1.Close()
 }
 
-// TestAgentWaitSweepDoesNotRaceShutdownDrain proves Scope 5: concurrent superviseWatch -> startAgentWaitSweep and
-// shutdown drainInflight -> agentWaitWg.Wait never race under -race.
+type holdAfterPutSupervisionStore struct {
+	*db.DB
+	todoID      string
+	armed       atomic.Bool
+	entered     chan struct{}
+	release     chan struct{}
+	enteredOnce sync.Once
+}
+
+func (s *holdAfterPutSupervisionStore) PutTodoSupervision(ctx context.Context, r db.TodoSupervisionRow) error {
+	err := s.DB.PutTodoSupervision(ctx, r)
+	if err == nil && r.TodoID == s.todoID && s.armed.CompareAndSwap(true, false) {
+		s.enteredOnce.Do(func() { close(s.entered) })
+		<-s.release
+	}
+	return err
+}
+
+// TestAgentWaitSweepDoesNotRaceShutdownDrain proves Scope 5: concurrent watch/stop (startAgentWaitSweep ->
+// agentWaitWg.Add) racing BusHub.Run shutdown drainInflight (agentWaitWg.Wait) with a real ParkWatchRow never races
+// under -race and never launches a post-stop sweepAgentWaits wake RPC.
 func TestAgentWaitSweepDoesNotRaceShutdownDrain(t *testing.T) {
 	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
 	t.Cleanup(restore)
@@ -968,11 +1227,9 @@ func TestAgentWaitSweepDoesNotRaceShutdownDrain(t *testing.T) {
 	todoID := createStopGateTodo(t, s0, hub, parentID, "AgentWaitWg shutdown race task")
 	s0.Close()
 
-	// Rapidly race watch-stop (startAgentWaitSweep -> agentWaitWg.Add) and BusHub.Run startup superviseWatch against
-	// shutdown drainInflight (agentWaitWg.Wait) across multiple cycles under -race.
-	parkAt := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)
-	until := time.Now().UTC().Add(time.Hour).Format(time.RFC3339Nano)
-	for range 12 {
+	for range 8 {
+		parkAtTime := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+		untilTime := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
 		rows, err := database.ListTodoSupervision(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -980,24 +1237,69 @@ func TestAgentWaitSweepDoesNotRaceShutdownDrain(t *testing.T) {
 		for _, r := range rows {
 			if r.TodoID == todoID {
 				r.State = "parked"
-				r.Reviews = json.RawMessage(`[{"verdict":"parked","at":"` + parkAt + `","until":"` + until + `","waiting_on":"external_event","agent_wait":{"machine":"box","session":"` + parentID + `"}}]`)
+				r.Reviews = json.RawMessage(`[{"verdict":"parked","at":"` + parkAtTime.Format(time.RFC3339Nano) + `","until":"` + untilTime.Format(time.RFC3339Nano) + `","waiting_on":"external_event","evidence":{"kind":"external_event","watch":{"machine":"box","command":"true","trigger":"exit_code","exit_code":0}},"agent_wait":{"machine":"box","session":"` + parentID + `"}}]`)
 				if err := database.PutTodoSupervision(t.Context(), r); err != nil {
 					t.Fatal(err)
 				}
 			}
 		}
+		if err := database.PutParkWatch(t.Context(), db.ParkWatchRow{
+			TodoID:    todoID,
+			ParkAt:    parkAtTime,
+			Machine:   "box",
+			Command:   "true",
+			Condition: json.RawMessage(`{"trigger":"exit_code","exit_code":0}`),
+			Until:     untilTime,
+			NextAt:    time.Now().UTC().Add(time.Hour),
+		}); err != nil {
+			t.Fatalf("PutParkWatch: %v", err)
+		}
 
-		s := newStopGateService(t, hub, database, nil, nil)
-		stopMgr, stopped, _ := startBusHubRun(t, s, helloHub(t))
+		var postStopWakes atomic.Int64
+		var stopStarted atomic.Bool
+		hub.hookMu.Lock()
+		hub.onDeviceCall = func(ctx context.Context, p assistant.DeviceCall) (bool, json.RawMessage, error) {
+			if stopStarted.Load() && (p.Method == assistantwire.DeviceSessionSend || p.Method == assistantwire.DeviceSessionSendOnce) {
+				postStopWakes.Add(1)
+				return true, json.RawMessage(`{"ok":true}`), nil
+			}
+			return false, nil, nil
+		}
+		hub.hookMu.Unlock()
+
+		st1 := &holdAfterPutSupervisionStore{
+			DB:      database,
+			todoID:  todoID,
+			entered: make(chan struct{}),
+			release: make(chan struct{}),
+		}
+		st1.armed.Store(true)
+		var relOnce sync.Once
+		rel := func() { relOnce.Do(func() { close(st1.release) }) }
+
+		s1 := newStopGateService(t, hub, st1, nil, nil)
+		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
+		liveRow := rr5Codex(parentID, "box", "Parent", proto.StatusIdle, proto.StateIdle, time.Now().UTC(), 12)
+		hub.setSessions("box", liveRow)
+		rr5NodeSessions(s1, "box", liveRow)
+
 		var wg sync.WaitGroup
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, _ = resumeHTTPJSON(t, s, http.MethodPost, "/api/v1/todos/"+todoID+"/watch/stop", nil)
+			_, _ = resumeHTTPJSON(t, s1, http.MethodPost, "/api/v1/todos/"+todoID+"/watch/stop", map[string]any{"park_at": parkAtTime.Format(time.RFC3339Nano)})
 		}()
+		waitChan(t, "StopLedger PutTodoSupervision", 8*time.Second, st1.entered)
+
+		stopStarted.Store(true)
 		stopMgr()
+		rel()
 		waitChan(t, "BusHub.Run stop", 8*time.Second, stopped)
 		wg.Wait()
-		s.Close()
+		if n := postStopWakes.Load(); n > 0 {
+			s1.Close()
+			t.Fatalf("startAgentWaitSweep launched sweepAgentWaits after stop and sent %d post-stop wake RPC(s)", n)
+		}
+		s1.Close()
 	}
 }

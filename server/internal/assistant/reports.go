@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -821,13 +822,20 @@ func (s *Service) sendReports() {
 	if len(items) == 0 {
 		return
 	}
-	ctx, cancel := s.tasks.turns.judging.Detach(context.Background(), 60*time.Second) // none sent once stopped or unfenced
+	ctx, cancel := s.tasks.turns.judging.Detach(context.Background(), 60*time.Second) // ended by stop only
 	defer cancel()
 	if ctx.Err() != nil {
 		return
 	}
+	if s.writerLease.Held().Err() != nil {
+		s.requeueReports(items, false) // transient lease lapse: defer without burning retry budget
+		return
+	}
 	f, ready := s.chat().Features(ctx)
 	if !ready || !f.Reports {
+		if !ready && s.writerLease.Held().Err() != nil {
+			s.requeueReports(items, false)
+		}
 		return
 	}
 	var keep, asks []*reportItem // asks: decisions whose own card goes out without a line in the report (only_conclusions)
@@ -871,7 +879,7 @@ func (s *Service) sendReports() {
 		keep = append(keep, it)
 	}
 	if len(keep) == 0 {
-		s.postReportAsks(ctx, asks)
+		s.requeueReports(s.postReportAsks(ctx, asks), false)
 		return
 	}
 	sort.SliceStable(keep, func(i, j int) bool {
@@ -894,32 +902,45 @@ func (s *Service) sendReports() {
 	// A notifications companion takes the report (feishu_companions.go); the decisions' own cards, which answer for
 	// the owner, still go to the chat below.
 	if s.divertNotices(ctx, assistantwire.NoticeReport(), cards, fallbacks) {
-		s.postReportAsks(ctx, append(asks, keep...))
+		s.requeueReports(s.postReportAsks(ctx, append(asks, keep...)), false)
 		return
 	}
 	// Every card must land: a failure after some went out requeues the whole batch (reposts early ones, retry-capped).
 	for i, c := range cards {
 		if _, err := s.chat().Post(ctx, larkhost.Target{}, "", c, fallbacks[i], ""); err != nil {
-			s.logf("bots: report: %v", err)
-			s.requeueReports(append(keep, asks...)) // the decisions held back from the card are not lost with it
+			if !s.tasks.turns.judging.StoppedErr(err) {
+				lapsed := errors.Is(err, db.ErrWriterLeaseLost)
+				if !lapsed {
+					s.logf("bots: report: %v", err)
+				}
+				s.requeueReports(append(keep, asks...), !lapsed)
+			}
 			return
 		}
 	}
-	s.postReportAsks(ctx, append(asks, keep...))
+	s.requeueReports(s.postReportAsks(ctx, append(asks, keep...)), false)
 }
 
 // postReportAsks: a decision to make gets its own card with the choices, answerable there, unless one is already in the chat.
-func (s *Service) postReportAsks(ctx context.Context, items []*reportItem) {
-	for _, it := range items {
+func (s *Service) postReportAsks(ctx context.Context, items []*reportItem) (left []*reportItem) {
+	for i, it := range items {
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
-		if it.state == reportNeeds && it.ix != nil && !s.botCardOut(it.ix.ID) {
-			actx, cancel := context.WithTimeout(ctx, 30*time.Second)
-			s.larkModule().AskPost(actx, *it.ix)
-			cancel()
+		if it.state != reportNeeds || it.ix == nil || s.botCardOut(it.ix.ID) {
+			continue
+		}
+		if s.writerLease.Held().Err() != nil {
+			return append(left, slices.DeleteFunc(slices.Clone(items[i:]), func(r *reportItem) bool { return r.state != reportNeeds || r.ix == nil || s.botCardOut(r.ix.ID) })...)
+		}
+		actx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		s.larkModule().AskPost(actx, *it.ix)
+		cancel()
+		if ctx.Err() == nil && !s.botCardOut(it.ix.ID) && s.writerLease.Held().Err() != nil {
+			left = append(left, it)
 		}
 	}
+	return left
 }
 
 // stuck: the change says the task's goal is stuck — it did not start, or its turns were cut off reportStuckAfter times in
@@ -1000,7 +1021,10 @@ func (s *Service) dropTaskReport(id string) {
 // todo that arrived while the send was in flight replaces the failed one when it is newer; items that have used
 // reportMaxRetries retries are given up (and logged). Whatever is pending afterwards — requeued or newly arrived —
 // gets one timer.
-func (s *Service) requeueReports(items []*reportItem) {
+func (s *Service) requeueReports(items []*reportItem, countTry bool) {
+	if len(items) == 0 {
+		return
+	}
 	b := &s.reports
 	b.mu.Lock()
 	if b.pending == nil {
@@ -1014,11 +1038,13 @@ func (s *Service) requeueReports(items []*reportItem) {
 			}
 			continue // a newer change of this todo arrived meanwhile
 		}
-		if it.tries >= reportMaxRetries {
-			gaveUp = append(gaveUp, it.todo)
-			continue
+		if countTry {
+			if it.tries >= reportMaxRetries {
+				gaveUp = append(gaveUp, it.todo)
+				continue
+			}
+			it.tries++
 		}
-		it.tries++
 		b.pending[it.todo] = it
 	}
 	if !s.tasks.turns.judging.Stopped() && len(b.pending) > 0 {

@@ -530,9 +530,14 @@ func (s *Service) deliverToLeaderAgent(ctx context.Context, lead TodoAgent, list
 	if session.Status == proto.StatusOffline {
 		delivery = leaderResumeDelivery
 	}
+	if !s.tasks.turns.judging.Enter("") {
+		s.restoreDigest(kept, now, prev)
+		return false
+	}
+	defer s.tasks.turns.judging.Add("", -1)
 	entries, kept, rollback, err := s.reserveSupervisionDelivery(ctx, entries, kept, now, delivery)
 	if err != nil {
-		s.logf("supervise: deduplication unavailable; retrying: %v", err)
+		s.tasks.turns.judging.LogErr(err, s.logf, "supervise: deduplication unavailable; retrying: %v")
 		s.restoreDigest(kept, now, prev)
 		return false
 	}

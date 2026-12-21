@@ -43,35 +43,111 @@ func (j *Judging) Stop() {
 	}
 }
 
-// Bind ties every context handed out by Ctx, Detach, Track and Go to an external send fence (the manager's writer
-// lease watch): when the fence ends, outward calls under way cancel at once and none starts afterwards.
+type judgingCtxKey struct{}
+
+// Bind sets an external send fence (the manager's writer lease watch) used by Fence and BindSend for outward
+// model, node and card calls. Supervision contexts from Ctx, Detach, Track and Go end only on Stop (or their caller
+// context), so a transient lease renewal lapse defers outward sends instead of dropping timers, batches or rechecks.
 func (j *Judging) Bind(f func(context.Context) (context.Context, func())) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.bind = f
 }
 
-// Ctx is ctx that Stop ends as well, at once (and ended already once Stop was called), and bound to Bind's fence when
-// set; release lets it go, and is called once its work is done.
-func (j *Judging) Ctx(ctx context.Context) (_ context.Context, release func()) {
+// Fence binds ctx to the external send fence set by Bind (if any) and fails closed once Stop was called.
+func (j *Judging) Fence(ctx context.Context) (_ context.Context, release func()) {
 	j.mu.Lock()
 	bind, stopped := j.bind, j.stopped
 	j.mu.Unlock()
 	if stopped {
-		ctx, end := context.WithCancelCause(ctx)
+		c, end := context.WithCancelCause(ctx)
 		end(ErrStopped)
+		return c, func() {}
+	}
+	if bind == nil {
 		return ctx, func() {}
 	}
-	unfence := func() {}
-	if bind != nil {
-		ctx, unfence = bind(ctx)
+	return bind(ctx)
+}
+
+// BindSend binds ctx to its Judging's external send fence when ctx came from Judging (Ctx, Detach, Track or Go).
+// For non-Judging contexts it is a no-op with fenced=false.
+func BindSend(ctx context.Context) (_ context.Context, release func(), fenced bool) {
+	j, ok := ctx.Value(judgingCtxKey{}).(*Judging)
+	if !ok || j == nil {
+		return ctx, func() {}, false
 	}
-	ctx, end := context.WithCancelCause(ctx)
+	b, rel := j.Fence(ctx)
+	return b, rel, true
+}
+
+// DoSend runs fn with ctx bound via BindSend, returning context.Cause without calling fn when fenced and already ended.
+// If fn fails because the fence cancelled fctx while ctx stayed alive, DoSend surfaces context.Cause(fctx).
+func DoSend[T any](ctx context.Context, fn func(context.Context) (T, error)) (T, error) {
+	fctx, unfence, fenced := BindSend(ctx)
+	defer unfence()
+	if fenced && fctx.Err() != nil {
+		var zero T
+		return zero, context.Cause(fctx)
+	}
+	res, err := fn(fctx)
+	if err != nil && fenced && fctx.Err() != nil && ctx.Err() == nil {
+		return res, context.Cause(fctx)
+	}
+	return res, err
+}
+
+// CallSend runs fn with ctx bound via BindSend, returning context.Cause without calling fn when fenced and already ended.
+func CallSend(ctx context.Context, fn func(context.Context) error) error {
+	fctx, unfence, fenced := BindSend(ctx)
+	defer unfence()
+	if fenced && fctx.Err() != nil {
+		return context.Cause(fctx)
+	}
+	err := fn(fctx)
+	if err != nil && fenced && fctx.Err() != nil && ctx.Err() == nil {
+		return context.Cause(fctx)
+	}
+	return err
+}
+
+// WithSend runs fn with ctx bound via BindSend and returns its result.
+func WithSend[T any](ctx context.Context, fn func(context.Context) T) T {
+	fctx, unfence, _ := BindSend(ctx)
+	defer unfence()
+	return fn(fctx)
+}
+
+// StoppedErr reports whether err is a shutdown refusal (ErrStopped) or a cancellation caused by Stop.
+func (j *Judging) StoppedErr(err error) bool {
+	return errors.Is(err, ErrStopped) || (j.Stopped() && errors.Is(err, context.Canceled))
+}
+
+// LogErr logs err via logf unless err is nil or a shutdown error (StoppedErr).
+func (j *Judging) LogErr(err error, logf func(string, ...any), format string, args ...any) {
+	if err != nil && !j.StoppedErr(err) {
+		logf(format, append(args, err)...)
+	}
+}
+
+// FenceSend binds ctx via BindSend and returns context.Cause when fenced and already ended.
+func FenceSend(ctx context.Context) (context.Context, func(), error) {
+	fctx, unfence, fenced := BindSend(ctx)
+	if fenced && fctx.Err() != nil {
+		unfence()
+		return fctx, func() {}, context.Cause(fctx)
+	}
+	return fctx, unfence, nil
+}
+
+// Ctx is ctx that Stop ends as well, at once (and ended already once Stop was called); release lets it go, and is
+// called once its work is done. It does not end on a transient Bind fence lapse; outward sends use BindSend/Fence.
+func (j *Judging) Ctx(ctx context.Context) (_ context.Context, release func()) {
+	ctx, end := context.WithCancelCause(context.WithValue(ctx, judgingCtxKey{}, j))
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if j.stopped {
 		end(ErrStopped)
-		unfence()
 		return ctx, func() {}
 	}
 	if j.ends == nil {
@@ -85,7 +161,6 @@ func (j *Judging) Ctx(ctx context.Context) (_ context.Context, release func()) {
 		delete(j.ends, id)
 		j.mu.Unlock()
 		end(context.Canceled)
-		unfence()
 	}
 }
 
@@ -172,10 +247,21 @@ func (j *Judging) Enter(todo string) bool {
 	return true
 }
 
-// Write is the gate of task supervision's store writes. Once Stop was called it writes nothing and says ErrStopped,
-// whatever ctx the caller has. Until then write runs counted, so that Wait waits for it: a write begun before the stop
-// lands before the drain ends (half of a change is never left for the next service), none after it. ctx is the caller's:
-// a path that must not outlast the stop has one from Track, Go, Ctx or Detach. A write's error is told to Observe's f too.
+// Write is the gate of the store writes of task supervision sent through it, and of no others. The assistant sends
+// these: the turn ledger (assistant.task_turns, by WriteWhole), the round starts (assistant.task_rounds, by Gated), the
+// sends of more for accepted tasks (assistant.sends_out), the supervision rows (PutTodoSupervision, ReviewTodo and
+// LinkTodoReviewer, by GatedSupervision), the acceptance asks and their outside directions (assistant.acceptance), the
+// report stages (assistant.todo_stages), the PR status claims (assistant.todo_pr_claim/*), deduplication reservations,
+// acks, clears and pruning (assistant.supervision_dedup), push holds and handled stalls (assistant.supervision_holds,
+// assistant.supervision_stalls_handled), background round forks (assistant.background_round_forks), sentinel recovery
+// budgets (assistant.sentinel_recovery), review dismissals (assistant.task_review_dismissals), completed-task stop
+// evidence (assistant.completed_task_stops), and all receipt-recheck writes (assistant.delayed_waits, by
+// schedule.Component.GatedReceipts). Writes outside Write: outcome records (drained by tasks.outcomeRuns) and
+// deduplication rollback of a reservation entered before Stop (CAS-checked via RollbackWhole inside the tracked send
+// unit). Once Stop was called Write writes nothing and says ErrStopped, whatever ctx the caller has. Until then write
+// runs counted, so that Wait waits for it: a write begun before the stop lands before the drain ends (half of a change
+// is never left for the next service), none after it. ctx is the caller's: a path that must not outlast the stop has
+// one from Track, Go, Ctx or Detach. A write's error is told to Observe's f too.
 func (j *Judging) Write(ctx context.Context, write func(context.Context) error) error {
 	if !j.Enter("") {
 		return ErrStopped
@@ -254,7 +340,7 @@ func (j *Judging) Put(ctx context.Context, st RoundStore, key string, value any)
 	return j.Write(ctx, func(ctx context.Context) error { return st.PutSetting(ctx, key, value) })
 }
 
-// DetachPut writes key to st through Write on a detached context bounded by d (ended by Stop and any Bind fence).
+// DetachPut writes key to st through Write on a detached context bounded by d (ended by Stop).
 func (j *Judging) DetachPut(ctx context.Context, d time.Duration, st RoundStore, key string, value any) error {
 	if st == nil {
 		return nil
@@ -264,7 +350,40 @@ func (j *Judging) DetachPut(ctx context.Context, d time.Duration, st RoundStore,
 	return j.Put(wctx, st, key, value)
 }
 
-// TrackTimeout is Track with a timeout of d, returning ok=false once stopped or when the bound fence already ended.
+// RollbackWhole reverts a setting written before Stop during graceful drain without refusing at Stop, using CAS over
+// expectedRev when st is a RevisionStore so a stale rollback can never overwrite a successor's write. On a store
+// without revisions it falls back to refusing once stopped. Real store errors are reported to Observe.
+func (j *Judging) RollbackWhole(d time.Duration, st RoundStore, key string, expectedRev int64, value any) error {
+	if st == nil {
+		return nil
+	}
+	wctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	var err error
+	if rs, ok := st.(RevisionStore); ok {
+		var saved bool
+		_, saved, err = rs.CompareSettingRevision(wctx, key, expectedRev, value)
+		if err == nil && !saved {
+			return ErrStale
+		}
+	} else {
+		if j.Stopped() {
+			return ErrStopped
+		}
+		err = st.PutSetting(wctx, key, value)
+	}
+	if err != nil {
+		j.mu.Lock()
+		observe := j.observe
+		j.mu.Unlock()
+		if observe != nil {
+			observe(err)
+		}
+	}
+	return err
+}
+
+// TrackTimeout is Track with a timeout of d, returning ok=false once stopped or when ctx already ended.
 func (j *Judging) TrackTimeout(ctx context.Context, todo string, d time.Duration) (_ context.Context, leave func(), ok bool) {
 	ctx, stop, admitted := j.Track(ctx, todo)
 	if !admitted {
@@ -278,7 +397,7 @@ func (j *Judging) TrackTimeout(ctx context.Context, todo string, d time.Duration
 	return ctx, func() { cancel(); stop() }, true
 }
 
-// RunTimeout runs fn under TrackTimeout when not stopped and the bound fence holds.
+// RunTimeout runs fn under TrackTimeout when not stopped and ctx has not ended.
 func (j *Judging) RunTimeout(ctx context.Context, todo string, d time.Duration, fn func(context.Context)) {
 	ctx, leave, ok := j.TrackTimeout(ctx, todo, d)
 	if !ok {

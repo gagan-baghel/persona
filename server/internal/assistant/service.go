@@ -79,6 +79,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/setuproutes"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/swarmboard"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/todo/categories"
 	"github.com/nwverse/persona/server/internal/assistant/todo/statestore"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
@@ -173,8 +174,12 @@ type Options struct {
 	// RelayNow overrides time.Now for relay backoff and drain scheduling (tests; nil uses time.Now).
 	RelayNow func() time.Time
 	// StartAutoRetry overrides startAutoRetryBackoff for automatic task-start retries (tests; nil uses the default).
-	StartAutoRetry   []time.Duration
-	TaskTimings      map[string]time.Duration
+	StartAutoRetry []time.Duration
+	// TaskTimings overrides task-supervision cadences for tests (zero fields keep defaults).
+	TaskTimings struct {
+		ReportDelay, ReportRetry, AcceptTick, DeployTick, CloseEvery, CloseIdle, QuietMarkKeep time.Duration
+	}
+	// WriterLeaseFence binds task-supervision outbound calls to a writer-lease fence (tests; production uses StartWriterLeaseSession).
 	WriterLeaseFence writerlease.Fence
 }
 
@@ -679,7 +684,7 @@ func New(o Options) *Service {
 	bootEpoch := "boot_" + randomHex(8)
 	s.recoveryBootEpoch.Store(&bootEpoch)
 	s.tasks.timings = o.TaskTimings
-	s.reports.delay, s.reports.retry = o.TaskTimings["report_delay"], o.TaskTimings["report_retry"]
+	s.reports.delay, s.reports.retry = o.TaskTimings.ReportDelay, o.TaskTimings.ReportRetry
 	s.setStore(o.Store)
 	s.writerLease.SetFence(o.WriterLeaseFence)
 	s.tasks.turns.judging.Observe(s.observeStoreWriteErr) // a supervision write the writer lease refused stops the manager
@@ -1309,7 +1314,7 @@ func (s *Service) appCall(ctx context.Context, app, method string, params, out a
 	p := AppCall{AppID: app, Method: method, Params: raw}
 	res, ok, err := s.localFleetAppCall(ctx, p) // the interaction queue (fleet_routes.go)
 	if !ok {
-		res, err = s.hub.AppCall(ctx, p)
+		res, err = roundbind.DoSend(ctx, func(fctx context.Context) (json.RawMessage, error) { return s.hub.AppCall(fctx, p) })
 	}
 	if err != nil || out == nil || len(res) == 0 {
 		return err

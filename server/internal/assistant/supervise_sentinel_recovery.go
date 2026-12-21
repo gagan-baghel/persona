@@ -145,9 +145,7 @@ func (s *Service) loadSentinelRecovery(ctx context.Context) sentinelRecoveryDoc 
 // mutateSentinelDoc instead.
 func (s *Service) saveSentinelRecovery(ctx context.Context, doc sentinelRecoveryDoc) {
 	if st := s.store(); st != nil {
-		if err := s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, st, sentinelRecoveryKey, doc); err != nil {
-			s.logf("sentinel recovery: save budget: %v", err)
-		}
+		s.tasks.turns.judging.LogErr(s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, st, sentinelRecoveryKey, doc), s.logf, "sentinel recovery: save budget: %v")
 		return
 	}
 	// Storeless fallback: publish the document through the atomic pointer. Production writes reach here only

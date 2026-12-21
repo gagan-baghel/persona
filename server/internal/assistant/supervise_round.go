@@ -132,9 +132,7 @@ func (s *Service) saveBackgroundForks(ctx context.Context, forks map[string]back
 	if forks == nil {
 		forks = map[string]backgroundRoundFork{}
 	}
-	if err := s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, s.store(), backgroundRoundForksKey, forks); err != nil {
-		s.logf("supervise: save background round forks: %v", err)
-	}
+	s.tasks.turns.judging.LogErr(s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, s.store(), backgroundRoundForksKey, forks), s.logf, "supervise: save background round forks: %v")
 }
 
 // registerBackgroundRoundFork records a manager-attested forkID returned for baseID (the background supervisor) on

@@ -198,9 +198,6 @@ func TestReleaseWriterLeaseKeepsBoundLeaseFailClosedUntilClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	ReleaseWriterLease(stopping, l1, time.Second, t.Logf)
-	if stopping.WriterLease() == nil {
-		t.Fatal("ReleaseWriterLease cleared store.WriterLease before database.Close")
-	}
 	l2, err := takeLease(t.Context(), next, "next")
 	if err != nil || l2.Epoch != l1.Epoch+1 {
 		t.Fatalf("successor acquire after release: lease=%+v err=%v", l2, err)
@@ -214,5 +211,8 @@ func TestReleaseWriterLeaseKeepsBoundLeaseFailClosedUntilClose(t *testing.T) {
 	var got string
 	if ok, err := next.Setting(t.Context(), "assistant.release_fence_probe", &got); err != nil || !ok || got != "successor" {
 		t.Fatalf("successor value after stray post-release write: ok=%v err=%v got=%q", ok, err, got)
+	}
+	if stopping.WriterLease() == nil {
+		t.Fatal("ReleaseWriterLease cleared store.WriterLease before database.Close")
 	}
 }

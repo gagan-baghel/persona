@@ -481,7 +481,9 @@ func (s *Service) settleDelay(ctx context.Context) time.Duration {
 }
 
 type tasksState struct {
-	timings        map[string]time.Duration
+	timings struct {
+		ReportDelay, ReportRetry, AcceptTick, DeployTick, CloseEvery, CloseIdle, QuietMarkKeep time.Duration
+	}
 	budget         atomic.Pointer[workflowbudget.Controller]
 	stopLoss       atomic.Pointer[stoploss.Controller]
 	agentSendWaits agentSendWaitTracker
@@ -506,12 +508,8 @@ type tasksState struct {
 	// however many turns the wait's wakes end. recheckTimers/recheckWG track live receipt-recheck timers so tests
 	// can stop and drain them before teardown; reachAttempts/reachBackoff/reachMax snapshot the reach retry bounds
 	// at service construction so in-flight rechecks never read package globals mutated by another test.
-	limitLooks     map[SessionRef]time.Time
-	recheckStopped bool
-	recheckTimers  map[*time.Timer]struct{}
-	recheckCtx     context.Context
-	recheckCancel  context.CancelFunc
-	recheckWG      sync.WaitGroup
+	limitLooks map[SessionRef]time.Time
+	rechecks   taskapp.TimerGroup
 	// settle tracks each session's pending task-turn settlement timer (scheduleTaskTurnSettle).
 	settle        taskapp.SettleTimers[SessionRef]
 	reachAttempts int

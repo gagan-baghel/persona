@@ -501,3 +501,84 @@ func (t *StoppableTimer) armLocked(d time.Duration, fn func()) {
 	})
 	t.tm = tm
 }
+
+// TimerGroup tracks a set of stoppable one-shot timers sharing a cancellation context so Stop disarms every pending
+// timer, cancels callbacks under way, and Wait drains them without racing Add against Wait. The zero value is ready.
+type TimerGroup struct {
+	mu      sync.Mutex
+	stopped bool
+	timers  map[*time.Timer]struct{}
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+}
+
+// After schedules fn to run after d with a context derived from makeCtx and ended on Stop.
+func (g *TimerGroup) After(d time.Duration, makeCtx func() (context.Context, func()), fn func(context.Context)) {
+	g.mu.Lock()
+	if g.stopped {
+		g.mu.Unlock()
+		return
+	}
+	if g.timers == nil {
+		g.timers = map[*time.Timer]struct{}{}
+	}
+	if g.ctx == nil {
+		g.ctx, g.cancel = context.WithCancel(context.Background())
+	}
+	groupCtx := g.ctx
+	g.wg.Add(1)
+	var tm *time.Timer
+	tm = time.AfterFunc(max(d, 0), func() {
+		defer g.wg.Done()
+		g.mu.Lock()
+		delete(g.timers, tm)
+		stopped := g.stopped
+		g.mu.Unlock()
+		if stopped {
+			return
+		}
+		ctx, cancel := makeCtx()
+		defer cancel()
+		stop := context.AfterFunc(groupCtx, cancel)
+		defer stop()
+		fn(ctx)
+	})
+	g.timers[tm] = struct{}{}
+	g.mu.Unlock()
+}
+
+// Stop disarms every pending timer, cancels callbacks under way, and refuses future After calls.
+func (g *TimerGroup) Stop() {
+	g.mu.Lock()
+	g.stopped = true
+	cancel := g.cancel
+	for tm := range g.timers {
+		if tm.Stop() {
+			delete(g.timers, tm)
+			g.wg.Done()
+		}
+	}
+	g.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// Wait waits for callbacks already started once Stop disarmed the group. Before Stop it waits for none.
+func (g *TimerGroup) Wait() {
+	g.mu.Lock()
+	stopped := g.stopped
+	g.mu.Unlock()
+	if stopped {
+		g.wg.Wait()
+	}
+}
+
+// SameOptionalTime compares two optional timestamps at microsecond precision.
+func SameOptionalTime(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Truncate(time.Microsecond).Equal(b.Truncate(time.Microsecond))
+}

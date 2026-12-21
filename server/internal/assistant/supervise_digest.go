@@ -602,9 +602,15 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		return false
 	}
 	holds := kept
+	if !s.tasks.turns.judging.Enter("") {
+		s.releaseFailedStartBatches(ctx, kept)
+		s.restoreDigest(kept, now, prev)
+		return false
+	}
+	defer s.tasks.turns.judging.Add("", -1) // drain waits through rollback/ack of the reservation begun before Stop
 	entries, kept, rollback, err := s.reserveSupervision(ctx, entries, kept, now)
 	if err != nil {
-		s.logf("supervise: deduplication unavailable; retrying: %v", err)
+		s.tasks.turns.judging.LogErr(err, s.logf, "supervise: deduplication unavailable; retrying: %v")
 		s.releaseFailedStartBatches(ctx, kept)
 		s.restoreDigest(kept, now, prev)
 		return false

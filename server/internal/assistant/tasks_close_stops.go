@@ -55,7 +55,7 @@ func (s *Service) saveTaskCloseStops(ctx context.Context) {
 		return
 	}
 	if err := s.tasks.turns.judging.DetachPut(ctx, agentArchiveTimeout, s.store(), taskCloseStopsKey, b.Completions()); err != nil {
-		s.logf("completed task agents: save stop evidence: %v", err)
+		s.tasks.turns.judging.LogErr(err, s.logf, "completed task agents: save stop evidence: %v")
 		return // retry on the next pass
 	}
 	b.ClearDirty()

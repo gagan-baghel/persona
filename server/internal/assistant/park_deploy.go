@@ -88,56 +88,53 @@ func (s *Service) forwardDeploymentSkipToWait(ctx context.Context, it *InboxItem
 }
 
 func (s *Service) sweepParkDeployments(now time.Time, hub string) {
-	ctx, leave, ok := s.tasks.turns.judging.TrackTimeout(context.Background(), "", 30*time.Second)
-	if !ok {
-		return
-	}
-	defer leave()
-	if hub == "" || s.ensureTodosLoaded(ctx) != nil {
-		return
-	}
-	s.todos.mu.RLock()
-	var tasks []Todo
-	for _, t := range s.todos.todos {
-		if _, ok := parkedDeployment(todoParking(*t)); ok && taskOpen(*t) {
-			tasks = append(tasks, copyTodoLocked(t))
-		}
-	}
-	s.todos.mu.RUnlock()
-	if len(tasks) == 0 {
-		return
-	}
-	manifest := s.deployedListFor(hub)
-	results := map[parkDeployment]bool{}
-	for _, t := range tasks {
-		if ctx.Err() != nil {
+	s.tasks.turns.judging.RunTimeout(context.Background(), "", 30*time.Second, func(ctx context.Context) {
+		if hub == "" || s.ensureTodosLoaded(ctx) != nil {
 			return
 		}
-		held := todoParking(t)
-		d, _ := parkedDeployment(held)
-		contains, checked := results[d]
-		if !checked {
-			if !s.parkReadDue("deploy|"+d.Commit+"|"+hub, now) {
-				continue
+		s.todos.mu.RLock()
+		var tasks []Todo
+		for _, t := range s.todos.todos {
+			if _, ok := parkedDeployment(todoParking(*t)); ok && taskOpen(*t) {
+				tasks = append(tasks, copyTodoLocked(t))
 			}
-			cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-			contains = hub == d.Commit || manifest != nil && strings.EqualFold(manifest.Repository(), d.Repository) && manifest.Contains(d.Commit)
-			if !contains {
-				in, found, err := s.forge().Contains(cctx, d.Repository, d.Commit, hub)
-				contains = in && found && err == nil
+		}
+		s.todos.mu.RUnlock()
+		if len(tasks) == 0 {
+			return
+		}
+		manifest := s.deployedListFor(hub)
+		results := map[parkDeployment]bool{}
+		for _, t := range tasks {
+			if ctx.Err() != nil {
+				return
+			}
+			held := todoParking(t)
+			d, _ := parkedDeployment(held)
+			contains, checked := results[d]
+			if !checked {
+				if !s.parkReadDue("deploy|"+d.Commit+"|"+hub, now) {
+					continue
+				}
+				cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+				contains = hub == d.Commit || manifest != nil && strings.EqualFold(manifest.Repository(), d.Repository) && manifest.Contains(d.Commit)
+				if !contains {
+					in, found, err := s.forge().Contains(cctx, d.Repository, d.Commit, hub)
+					contains = in && found && err == nil
+				}
+				if contains {
+					// A compare may take time. Discard it if the running slot changed while checking ancestry.
+					current, err := s.runningHubCommit(cctx)
+					contains = err == nil && current == hub
+				}
+				cancel()
+				results[d] = contains
 			}
 			if contains {
-				// A compare may take time. Discard it if the running slot changed while checking ancestry.
-				current, err := s.runningHubCommit(cctx)
-				contains = err == nil && current == hub
+				s.applyParkDeployment(ctx, t.ID, held, d, hub, time.Now().UTC())
 			}
-			cancel()
-			results[d] = contains
 		}
-		if contains {
-			s.applyParkDeployment(ctx, t.ID, held, d, hub, time.Now().UTC())
-		}
-	}
+	})
 }
 
 func (s *Service) applyParkDeployment(ctx context.Context, id string, held *TaskReview, d parkDeployment, hub string, at time.Time) {

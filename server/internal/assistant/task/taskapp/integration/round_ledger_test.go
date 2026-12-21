@@ -29,9 +29,11 @@ type ledgerStore struct {
 	failClear, turnsErr, turnsRefuse, reviewErr, outage, down, unreadDown, roundsUnread atomic.Bool
 	cleared, turnsErred, reviewErred, refused, roundsRefused                            atomic.Int32
 
-	mu                         sync.Mutex
-	armed, holding, holdingRun bool
-	entered, letGo             chan struct{}
+	mu                                        sync.Mutex
+	armed, holding, holdingRun, holdIgnoreCtx bool
+	entered, letGo                            chan struct{}
+	postCloseWrites                           atomic.Int32
+	trackPostClose                            atomic.Bool
 }
 
 // holdTurnsAfterReview holds the turn ledger's first write after the next pending review is stored: entered closes as
@@ -50,7 +52,18 @@ func (w *ledgerStore) holdTurnsAfterReview() (entered <-chan struct{}, release f
 func (w *ledgerStore) holdRun() (entered <-chan struct{}, release func()) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.holdingRun, w.entered, w.letGo = true, make(chan struct{}), make(chan struct{})
+	w.holdingRun, w.holdIgnoreCtx, w.entered, w.letGo = true, false, make(chan struct{}), make(chan struct{})
+	letGo := w.letGo
+	var once sync.Once
+	return w.entered, func() { once.Do(func() { close(letGo) }) }
+}
+
+// holdRunUntilRelease holds the next read of a task's run without aborting on ctx.Done(), simulating an in-flight
+// read begun before Close that does not observe cancellation until it returns.
+func (w *ledgerStore) holdRunUntilRelease() (entered <-chan struct{}, release func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.holdingRun, w.holdIgnoreCtx, w.entered, w.letGo = true, true, make(chan struct{}), make(chan struct{})
 	letGo := w.letGo
 	var once sync.Once
 	return w.entered, func() { once.Do(func() { close(letGo) }) }
@@ -84,12 +97,18 @@ func (w *ledgerStore) readFault(key string) error {
 }
 
 func (w *ledgerStore) PutSetting(ctx context.Context, key string, v any) error {
+	if w.trackPostClose.Load() {
+		w.postCloseWrites.Add(1)
+	}
 	_, err := w.write(ctx, key, v, func() (bool, error) { return true, w.DB.PutSetting(ctx, key, v) })
 	return err
 }
 
 // CompareSettingRevision is how the turn ledger is written: it fails and holds as PutSetting does.
 func (w *ledgerStore) CompareSettingRevision(ctx context.Context, key string, rev int64, v any) (int64, bool, error) {
+	if w.trackPostClose.Load() {
+		w.postCloseWrites.Add(1)
+	}
 	var next int64
 	saved, err := w.write(ctx, key, v, func() (saved bool, err error) {
 		next, saved, err = w.DB.CompareSettingRevision(ctx, key, rev, v)
@@ -138,21 +157,28 @@ func (w *ledgerStore) write(ctx context.Context, key string, v any, store func()
 
 func (w *ledgerStore) ReadTodoRun(ctx context.Context, id string) (db.TodoRun, error) {
 	w.mu.Lock()
-	hold, entered, letGo := w.holdingRun, w.entered, w.letGo
-	w.holdingRun = false
+	hold, ignoreCtx, entered, letGo := w.holdingRun, w.holdIgnoreCtx, w.entered, w.letGo
+	w.holdingRun, w.holdIgnoreCtx = false, false
 	w.mu.Unlock()
 	if hold {
 		close(entered)
-		select {
-		case <-letGo:
-		case <-ctx.Done():
-			return db.TodoRun{}, ctx.Err()
+		if ignoreCtx {
+			<-letGo
+		} else {
+			select {
+			case <-letGo:
+			case <-ctx.Done():
+				return db.TodoRun{}, ctx.Err()
+			}
 		}
 	}
 	return w.DB.ReadTodoRun(ctx, id)
 }
 
 func (w *ledgerStore) PutTodoSupervision(ctx context.Context, r db.TodoSupervisionRow) error {
+	if w.trackPostClose.Load() {
+		w.postCloseWrites.Add(1)
+	}
 	if w.down.Load() {
 		w.refused.Add(1)
 		return errors.New("simulated transient database error writing todo_supervision")
@@ -676,7 +702,7 @@ func TestCloseStopsTheJudgmentBeingMade(t *testing.T) {
 	var st *ledgerStore
 	s, hub, database, todoID := ledgerTask(t, `{"verdict":"done","reason":"round 1 verified"}`,
 		func(d *db.DB) assistant.Store { st = &ledgerStore{DB: d}; return st }, parentID, peerID)
-	entered, release := st.holdRun()
+	entered, release := st.holdRunUntilRelease()
 	defer release()
 	roundEnds(t, s, hub, todoID, parentID, peerID, "closing", false)
 	if !pollUntil(5*time.Second, func() bool {
@@ -695,7 +721,7 @@ func TestCloseStopsTheJudgmentBeingMade(t *testing.T) {
 		defer close(closed)
 		s.Close()
 	}()
-	if pollUntil(500*time.Millisecond, func() bool {
+	if pollUntil(300*time.Millisecond, func() bool {
 		select {
 		case <-closed:
 			return true
@@ -707,9 +733,14 @@ func TestCloseStopsTheJudgmentBeingMade(t *testing.T) {
 	}
 	release()
 	<-closed
+	st.trackPostClose.Store(true)
 	if calls := hub.judgeCalls.Load() - callsAtClose; calls != 0 {
 		t.Fatalf("the closed service asked the model %d time(s) for a judgment it applies nothing of", calls)
 	}
+	if n := st.postCloseWrites.Load(); n != 0 {
+		t.Fatalf("the closed service performed %d store write(s) after Close returned", n)
+	}
+	st.trackPostClose.Store(false)
 	s = restartOnStore(t, hub, st)
 	if state := readStaleTodo(t, s, todoID).Supervision.State; state == "pending_review" {
 		t.Fatalf("the closed service's judgment asked for its review: state=%q", state)

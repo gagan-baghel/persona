@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -589,10 +590,12 @@ func (s *Service) callDevice(ctx context.Context, call DeviceCall) (json.RawMess
 			if err = s.checkRoutedWake(ctx, call.Method); err != nil {
 				return nil, err
 			}
-			res, ok, err = s.localFleetDeviceCall(ctx, call)
-		}
-		if !ok {
-			res, err = s.hub.DeviceCall(ctx, call)
+			res, err = roundbind.DoSend(ctx, func(fctx context.Context) (json.RawMessage, error) {
+				if out, handled, derr := s.localFleetDeviceCall(fctx, call); handled {
+					return out, derr
+				}
+				return s.hub.DeviceCall(fctx, call)
+			})
 		}
 		return res, err
 	}

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/reportline"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 )
 
 // A supervised task's report gets a one-sentence line in the user's language for the Progress row (#3181,
@@ -30,7 +31,9 @@ func (s *Service) goReportLine(t Todo, at time.Time, kind, text string) {
 		}
 		s.supervise.lines.Go(func() {
 			defer leave()
-			if line := reportline.Paraphrase(ctx, s.models().PurposeModel(reportline.Purpose), s.hello(ctx).Locale, t.Title, kind, text, s.logf); line != "" {
+			if line := roundbind.WithSend(ctx, func(mctx context.Context) string {
+				return reportline.Paraphrase(mctx, s.models().PurposeModel(reportline.Purpose), s.hello(ctx).Locale, t.Title, kind, text, s.logf)
+			}); line != "" {
 				s.setProgressLine(ctx, t.ID, at, line)
 			}
 		})

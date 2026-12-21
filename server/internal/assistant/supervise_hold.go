@@ -92,7 +92,7 @@ func (s *Service) saveSupervisionHoldsLocked(ctx context.Context) error {
 		return nil
 	}
 	if err := s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, s.store(), supervisionHoldsKey, b.holds); err != nil {
-		s.logf("supervise: save push holds: %v", err)
+		s.tasks.turns.judging.LogErr(err, s.logf, "supervise: save push holds: %v")
 		return err
 	}
 	b.holdsDirty = false
@@ -204,7 +204,7 @@ func (s *Service) saveStallsHandledLocked(ctx context.Context) error {
 		return nil
 	}
 	if err := s.tasks.turns.judging.DetachPut(ctx, 5*time.Second, s.store(), supervisionStallsHandledKey, b.stallsHandled); err != nil {
-		s.logf("supervise: save handled stalls: %v", err)
+		s.tasks.turns.judging.LogErr(err, s.logf, "supervise: save handled stalls: %v")
 		return err
 	}
 	b.stallsHandledDirty = false

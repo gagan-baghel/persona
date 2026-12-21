@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larkhost"
@@ -234,7 +235,9 @@ func (s *Service) acceptLines(ctx context.Context, t Todo, machine, session, rep
 	}
 	input := prompts.RenderAcceptanceInput(prompts.Acceptance{Title: t.Title, Prompt: clipMiddle(strings.TrimSpace(t.Notes), 800),
 		Reply: clipMiddle(reply, 2000), Links: links})
-	if err := s.models().PurposeModel("inbox.judge").JSON(ctx, prompts.RenderAcceptance(), input, &out); err != nil {
+	if err := roundbind.CallSend(ctx, func(mctx context.Context) error {
+		return s.models().PurposeModel("inbox.judge").JSON(mctx, prompts.RenderAcceptance(), input, &out)
+	}); err != nil {
 		s.logf("task %s: acceptance lines: %v (plain ones)", t.ID, err)
 		return a
 	}

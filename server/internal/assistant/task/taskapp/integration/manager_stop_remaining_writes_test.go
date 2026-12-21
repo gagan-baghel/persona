@@ -12,9 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
-	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
-	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/writerlease"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -119,17 +117,24 @@ func (d *stopGateDevices) Summary(id string) (devices.Summary, bool) {
 	return devices.Summary{ID: id, Name: id, Online: true, Reachable: true}, true
 }
 
-func newStopGateService(t *testing.T, hub *stopGateHub, st assistant.Store, timings map[string]time.Duration, fence writerlease.Fence) *assistant.Service {
+type testTaskTimings struct {
+	ReportDelay, ReportRetry, AcceptTick, DeployTick, CloseEvery, CloseIdle, QuietMarkKeep time.Duration
+}
+
+func newStopGateService(t *testing.T, hub *stopGateHub, st assistant.Store, timings *testTaskTimings, fence writerlease.Fence) *assistant.Service {
 	t.Helper()
 	base := &settleIntegrationDevices{Devices: devices.New(devices.Options{}), hub: hub.settleIntegrationHub}
-	s := assistant.New(assistant.Options{
+	opts := assistant.Options{
 		Hub:              hub,
 		Devices:          &stopGateDevices{rrDevices: &rrDevices{settleIntegrationDevices: base, rr: hub.rrHub}, sgHub: hub},
 		Store:            func() assistant.Store { return st },
 		Logf:             safeTestLogf(t),
-		TaskTimings:      timings,
 		WriterLeaseFence: fence,
-	})
+	}
+	if timings != nil {
+		opts.TaskTimings = *timings
+	}
+	s := assistant.New(opts)
 	t.Cleanup(s.Close)
 	return s
 }
@@ -156,7 +161,7 @@ func TestManagerStopGatesSuperviseDedupRollbackAndClear(t *testing.T) {
 	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
 	t.Cleanup(restore)
 
-	runSendCase := func(t *testing.T, returnErr bool) {
+	runSendCase := func(t *testing.T, returnErr, seedSuccessor bool) {
 		database := openIsolatedManagerDB(t)
 		if err := database.PutSetting(t.Context(), "assistant", map[string]any{"machine_id": "server", "main": "main0001", "done_delay_ms": 1}); err != nil {
 			t.Fatal(err)
@@ -207,32 +212,32 @@ func TestManagerStopGatesSuperviseDedupRollbackAndClear(t *testing.T) {
 		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
 		waitChan(t, "supervise digest assistant.send", 8*time.Second, entered)
 
-		// Stop Manager 1; seed successor dedup entry right after stopTasks fires (before releasing send).
+		// Stop Manager 1; wait until stopTasks has ended Judging (observable via done-check returning 503).
 		stopMgr()
-		// Wait until stopTasks has ended Judging (observable via done-check returning 503).
 		if !pollUntil(5*time.Second, func() bool {
 			code, _ := resumeHTTPJSON(t, s1, http.MethodPost, "/api/v1/todos/"+todoID+"/done-check", nil)
 			return code == http.StatusServiceUnavailable
 		}) {
 			t.Fatal("Manager 1 Judging did not stop")
 		}
-		var cur map[string]json.RawMessage
-		if _, err := database.Setting(t.Context(), "assistant.supervision_dedup", &cur); err != nil {
-			t.Fatalf("read supervise_dedup: %v", err)
-		}
-		if cur == nil {
-			cur = map[string]json.RawMessage{}
-		}
-		cur["successor_dedup_key"] = json.RawMessage(`{"hash":"h-succ","at":"2026-12-20T14:00:00Z","permanent":true}`)
-		if err := database.PutSetting(t.Context(), "assistant.supervision_dedup", cur); err != nil {
-			t.Fatalf("seed successor supervise_dedup: %v", err)
+		if seedSuccessor {
+			var cur map[string]json.RawMessage
+			if _, err := database.Setting(t.Context(), "assistant.supervision_dedup", &cur); err != nil {
+				t.Fatalf("read supervise_dedup: %v", err)
+			}
+			if cur == nil {
+				cur = map[string]json.RawMessage{}
+			}
+			cur["successor_dedup_key"] = json.RawMessage(`{"hash":"h-succ","at":"2026-12-20T14:00:00Z","permanent":true}`)
+			if err := database.PutSetting(t.Context(), "assistant.supervision_dedup", cur); err != nil {
+				t.Fatalf("seed successor supervise_dedup: %v", err)
+			}
 		}
 
-		// When testing rollback, fail relay queue admission so accepted stays false and rollback() executes post-stop.
+		// When testing rollback, fail relay queue admission so accepted stays false and rollback() executes at stop.
 		if returnErr {
 			failRelays.Store(true)
 		}
-		// Release assistant.send AFTER stopTasks so rollback (error) or ack (nil) runs post-stop.
 		rel()
 		waitChan(t, "Manager 1 BusHub.Run stop", 8*time.Second, stopped)
 		s1.Close()
@@ -241,13 +246,18 @@ func TestManagerStopGatesSuperviseDedupRollbackAndClear(t *testing.T) {
 		if ok, err := database.Setting(t.Context(), "assistant.supervision_dedup", &after); err != nil || !ok {
 			t.Fatalf("read supervise_dedup after stop: ok=%v err=%v", ok, err)
 		}
-		if len(after["successor_dedup_key"]) == 0 {
-			t.Fatalf("returnErr=%v: stopped Manager 1 clobbered successor_dedup_key in Postgres assistant.supervision_dedup", returnErr)
+		if seedSuccessor {
+			if len(after["successor_dedup_key"]) == 0 {
+				t.Fatalf("returnErr=%v: stopped Manager 1 clobbered successor_dedup_key in Postgres assistant.supervision_dedup", returnErr)
+			}
+		} else if len(after) != 0 {
+			t.Fatalf("graceful stop refused dedup rollback; reservation left stranded in Postgres: %v", after)
 		}
 	}
 
-	t.Run("rollback_after_stop", func(t *testing.T) { runSendCase(t, true) })
-	t.Run("ack_after_stop", func(t *testing.T) { runSendCase(t, false) })
+	t.Run("graceful_stop_rolls_back_reservation", func(t *testing.T) { runSendCase(t, true, false) })
+	t.Run("stale_rollback_does_not_clobber_successor", func(t *testing.T) { runSendCase(t, true, true) })
+	t.Run("ack_after_stop", func(t *testing.T) { runSendCase(t, false, true) })
 
 	t.Run("reopen_clear_dedup_after_stop", func(t *testing.T) {
 		database := openIsolatedManagerDB(t)
@@ -761,9 +771,9 @@ func TestManagerStopGatesCompletedTaskStops(t *testing.T) {
 	}
 	hub.hookMu.Unlock()
 
-	s1 := newStopGateService(t, hub, st1, map[string]time.Duration{
-		"close_every": 15 * time.Millisecond,
-		"close_idle":  time.Millisecond,
+	s1 := newStopGateService(t, hub, st1, &testTaskTimings{
+		CloseEvery: 15 * time.Millisecond,
+		CloseIdle:  time.Millisecond,
 	}, nil)
 	stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
 	waitChan(t, "completed_task_stops first PutSetting", 8*time.Second, entered)
@@ -875,64 +885,175 @@ func TestManagerStopGatesExternalParkPRStatusClaim(t *testing.T) {
 	}
 }
 
-// TestManagerStopGatesAllReceiptRecheckWrites proves that all receipt-recheck store writes (Persist, Claim, Reschedule,
-// Release, Complete) go through Judging.Write and refuse to write Postgres assistant.delayed_waits once stopped.
+// TestManagerStopGatesAllReceiptRecheckWrites proves through the real Service production paths (taskTurnSettled ->
+// releaseReceipt -> taskTurnEndedAfter -> persistReceiptRecheck, and armed runReceiptRecheck timers) that receipt
+// recheck writes to Postgres assistant.delayed_waits are gated by Judging.Write and stop after BusHub.Run stops.
 func TestManagerStopGatesAllReceiptRecheckWrites(t *testing.T) {
-	database := openIsolatedManagerDB(t)
-	var j roundbind.Judging
-	comp := schedule.New(receiptTestHost{st: database})
-	gate := comp.GatedReceipts(j.Write)
+	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
+	t.Cleanup(restore)
 
-	now := time.Now().UTC()
-	rec := schedule.ReceiptRecheckFor("box", "sess-rcpt-1")
-	rec.TodoID = "todo_rcpt_1"
-	w := schedule.DelayedWait{
-		ID:      "rcpt-gate-1",
-		Kind:    schedule.DelayedReceiptRecheck,
-		At:      now.Add(-time.Second),
-		Receipt: rec,
-	}
-	// Persist before stop succeeds in Postgres.
-	if _, arm, err := gate.Persist(t.Context(), w); err != nil || !arm {
-		t.Fatalf("Persist before stop: arm=%v err=%v", arm, err)
-	}
+	t.Run("persist_after_stop", func(t *testing.T) {
+		database := openIsolatedManagerDB(t)
+		if err := database.PutSetting(t.Context(), "assistant", map[string]any{"machine_id": "server", "main": "main0001", "done_delay_ms": 1}); err != nil {
+			t.Fatal(err)
+		}
+		hub := newStopGateHub(t)
+		parentID := "01a27901-rcpt-p"
+		s0 := newStopGateService(t, hub, database, nil, nil)
+		todoID := createStopGateTodo(t, s0, hub, parentID, "Receipt recheck persist stop gate task")
+		s0.Close()
 
-	// Stop Judging: every receipt-recheck write must return ErrStopped and leave Postgres untouched.
-	j.Stop()
+		entered, release := make(chan struct{}), make(chan struct{})
+		var enteredOnce, releaseOnce sync.Once
+		rel := func() { releaseOnce.Do(func() { close(release) }) }
+		t.Cleanup(rel)
+		var armed atomic.Bool
+		hub.hookMu.Lock()
+		hub.onDeviceCall = func(ctx context.Context, p assistant.DeviceCall) (bool, json.RawMessage, error) {
+			if armed.Load() && p.Method == assistantwire.DeviceSessionItems {
+				var params struct {
+					Turns      int  `json:"turns"`
+					LazyImages bool `json:"lazy_images"`
+				}
+				_ = json.Unmarshal(p.Params, &params)
+				if params.Turns == 1 && !params.LazyImages {
+					enteredOnce.Do(func() { close(entered) })
+					<-release
+					return true, nil, errors.New("node unreachable at stop")
+				}
+			}
+			return false, nil, nil
+		}
+		hub.hookMu.Unlock()
 
-	w2 := w
-	w2.ID = "rcpt-gate-2"
-	w2.Receipt = schedule.ReceiptRecheckFor("box", "sess-rcpt-2")
-	w2.Receipt.TodoID = "todo_rcpt_2"
-	if _, _, err := gate.Persist(context.Background(), w2); !errors.Is(err, roundbind.ErrStopped) {
-		t.Fatalf("Persist after stop: err=%v, want ErrStopped", err)
-	}
-	if _, _, err := gate.Claim(context.Background(), w.ID, "tok-1", now); !errors.Is(err, roundbind.ErrStopped) {
-		t.Fatalf("Claim after stop: err=%v, want ErrStopped", err)
-	}
-	if _, err := gate.Reschedule(context.Background(), w, now.Add(time.Minute), false); !errors.Is(err, roundbind.ErrStopped) {
-		t.Fatalf("Reschedule after stop: err=%v, want ErrStopped", err)
-	}
-	if _, err := gate.Release(context.Background(), w, "tok-1", now.Add(time.Minute)); !errors.Is(err, roundbind.ErrStopped) {
-		t.Fatalf("Release after stop: err=%v, want ErrStopped", err)
-	}
-	if err := gate.Complete(context.Background(), w.ID, "tok-1"); !errors.Is(err, roundbind.ErrStopped) {
-		t.Fatalf("Complete after stop: err=%v, want ErrStopped", err)
-	}
+		var afterStop atomic.Bool
+		var postStopDelayedWaitOps atomic.Int64
+		st1 := &delayedWaitAccessStore{DB: database, after: &afterStop, count: &postStopDelayedWaitOps}
+		s1 := newStopGateService(t, hub, st1, nil, nil)
+		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
+		_ = readStaleTodo(t, s1, todoID) // ensure todos are loaded before TurnStarted records s.tasks.working
 
-	var doc schedule.DelayedWaitDoc
-	if ok, err := database.Setting(t.Context(), schedule.DelayedWaitsKey, &doc); err != nil || !ok {
-		t.Fatalf("read delayed_waits: ok=%v err=%v", ok, err)
-	}
-	if len(doc.Waits) != 1 || doc.Waits[0].ID != w.ID || doc.Waits[0].Claim != "" || !doc.Waits[0].At.Equal(w.At) {
-		t.Fatalf("Postgres delayed_waits mutated after stop: %+v", doc.Waits)
-	}
+		now := time.Now().UTC()
+		hub.setConnectedAt("box", now)
+		working := rr5Codex(parentID, "box", "Parent", proto.StatusWorking, proto.StateWorking, now, 11)
+		hub.setSessions("box", working)
+		rr5NodeSessions(s1, "box", working)
+		s1.TurnStarted(t.Context(), assistant.SessionRef{MachineID: "box", SessionID: parentID})
+
+		armed.Store(true)
+		idle := rr5Codex(parentID, "box", "Parent", proto.StatusIdle, proto.StateIdle, now.Add(time.Second), 12)
+		hub.setSessions("box", idle)
+		rr5NodeSessions(s1, "box", idle)
+		waitChan(t, "taskTurnSettled DeviceSessionItems", 8*time.Second, entered)
+
+		stopMgr()
+		if !pollUntil(5*time.Second, func() bool {
+			code, _ := resumeHTTPJSON(t, s1, http.MethodPost, "/api/v1/todos/"+todoID+"/done-check", nil)
+			return code == http.StatusServiceUnavailable
+		}) {
+			t.Fatal("Manager 1 Judging did not stop")
+		}
+		afterStop.Store(true)
+		// Mark the agent working again before releasing DeviceSessionItems so !taskRuntimeSettled triggers
+		// releaseReceipt -> taskTurnEndedAfter -> persistReceiptRecheck post-stop.
+		working2 := rr5Codex(parentID, "box", "Parent", proto.StatusWorking, proto.StateWorking, now.Add(2*time.Second), 13)
+		hub.setSessions("box", working2)
+		rr5NodeSessions(s1, "box", working2)
+		s1.TurnStarted(t.Context(), assistant.SessionRef{MachineID: "box", SessionID: parentID})
+		rel()
+		waitChan(t, "Manager 1 BusHub.Run stop", 8*time.Second, stopped)
+		s1.Close()
+
+		if n := postStopDelayedWaitOps.Load(); n > 0 {
+			t.Fatalf("stopped Manager 1 accessed assistant.delayed_waits %d time(s) after Judging.Stop (bypassing Judging.Write)", n)
+		}
+		var doc schedule.DelayedWaitDoc
+		if ok, err := database.Setting(t.Context(), schedule.DelayedWaitsKey, &doc); err != nil {
+			t.Fatalf("read delayed_waits: %v", err)
+		} else if ok && len(doc.Waits) > 0 {
+			t.Fatalf("stopped Manager 1 persisted %d receipt recheck(s) into Postgres assistant.delayed_waits: %+v", len(doc.Waits), doc.Waits)
+		}
+	})
+
+	t.Run("armed_recheck_disarmed_on_stop", func(t *testing.T) {
+		database := openIsolatedManagerDB(t)
+		if err := database.PutSetting(t.Context(), "assistant", map[string]any{"machine_id": "server", "main": "main0001", "done_delay_ms": 1}); err != nil {
+			t.Fatal(err)
+		}
+		hub := newStopGateHub(t)
+		parentID := "01a27901-rcpt-c"
+		s0 := newStopGateService(t, hub, database, nil, nil)
+		todoID := createStopGateTodo(t, s0, hub, parentID, "Receipt recheck claim stop gate task")
+		s0.Close()
+
+		rec := schedule.ReceiptRecheckFor("box", parentID)
+		rec.TodoID = todoID
+		rec.LinkedAt = time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+		dueAt := time.Now().UTC().Add(120 * time.Millisecond).Truncate(time.Microsecond)
+		seed := schedule.DelayedWaitDoc{
+			Revision: 1,
+			Waits: []schedule.DelayedWait{{
+				ID:      "rcpt-stop-disarm-1",
+				Kind:    schedule.DelayedReceiptRecheck,
+				At:      dueAt,
+				Receipt: rec,
+			}},
+		}
+		if err := database.PutSetting(t.Context(), schedule.DelayedWaitsKey, seed); err != nil {
+			t.Fatalf("seed delayed_waits: %v", err)
+		}
+		var postStopWrites atomic.Int64
+		st1 := &putCountingStore{DB: database, key: schedule.DelayedWaitsKey, count: &postStopWrites}
+		s1 := newStopGateService(t, hub, st1, nil, nil)
+		stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
+		stopMgr()
+		waitChan(t, "Manager 1 BusHub.Run stop", 8*time.Second, stopped)
+		postStopWrites.Store(0)
+		if pollUntil(250*time.Millisecond, func() bool { return postStopWrites.Load() > 0 }) {
+			t.Fatalf("stopped Manager 1 performed %d post-stop write(s) to assistant.delayed_waits", postStopWrites.Load())
+		}
+		s1.Close()
+
+		var after schedule.DelayedWaitDoc
+		if ok, err := database.Setting(t.Context(), schedule.DelayedWaitsKey, &after); err != nil || !ok {
+			t.Fatalf("read delayed_waits: ok=%v err=%v", ok, err)
+		}
+		if len(after.Waits) != 1 || after.Waits[0].ID != "rcpt-stop-disarm-1" || after.Waits[0].Claim != "" {
+			t.Fatalf("Postgres delayed_waits mutated after stop: %+v", after.Waits)
+		}
+	})
 }
 
-type receiptTestHost struct {
-	schedule.Host
-	st *db.DB
+type delayedWaitAccessStore struct {
+	*db.DB
+	after *atomic.Bool
+	count *atomic.Int64
 }
 
-func (h receiptTestHost) Store() platform.Store { return h.st }
-func (h receiptTestHost) Logf(string, ...any)   {}
+func (s *delayedWaitAccessStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if key == schedule.DelayedWaitsKey && s.after.Load() {
+		s.count.Add(1)
+	}
+	return s.DB.Setting(ctx, key, out)
+}
+
+func (s *delayedWaitAccessStore) SettingWithRevision(ctx context.Context, key string, out any) (int64, bool, error) {
+	if key == schedule.DelayedWaitsKey && s.after.Load() {
+		s.count.Add(1)
+	}
+	return s.DB.SettingWithRevision(ctx, key, out)
+}
+
+func (s *delayedWaitAccessStore) CompareSettingRevision(ctx context.Context, key string, expectedRev int64, v any) (int64, bool, error) {
+	if key == schedule.DelayedWaitsKey && s.after.Load() {
+		s.count.Add(1)
+	}
+	return s.DB.CompareSettingRevision(ctx, key, expectedRev, v)
+}
+
+func (s *delayedWaitAccessStore) PutSetting(ctx context.Context, key string, v any) error {
+	if key == schedule.DelayedWaitsKey && s.after.Load() {
+		s.count.Add(1)
+	}
+	return s.DB.PutSetting(ctx, key, v)
+}
