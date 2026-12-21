@@ -9,7 +9,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // The tests below drive main-sess as a runtime that runs its queued input as turns of its own (Codex's queue, a Codex
@@ -412,24 +414,70 @@ func TestAQueuedReportWithNoSendKnownGoesAheadOfTheMark(t *testing.T) {
 	}
 }
 
-// The hub tells the manager of an app's message the node answered queued, with its words, as the node's own report (a
-// node too old to report it does not): the message, sent while no turn is seen running, with or without an id, takes
-// its place ahead of a third-party message sent after it, which keeps its mark for its own turn.
+// The hub tells the machine's manager of an app's message the node answered queued (session.input_queued, as
+// hub/send.go sends it and the manager's bus takes it; a node too old to report it does not), and the manager takes it
+// as the node's own report: the message, sent while no turn is seen running, with an id (the report names it by that
+// alone) or with none (by its words: the frame the hub's test checks its bytes against, testkit.HubQueuedInputFrame),
+// takes its place ahead of a third-party message, whether the report comes before or after that message is sent. The
+// message keeps its mark for its own turn, and the turn after it asks nothing.
 func TestAnAppMessageTheHubReportsQueuedKeepsTheMarkBehindIt(t *testing.T) {
 	for _, id := range []string{"", "app-1"} {
-		t.Run("id="+id, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
-			svc, hub, _, _ := relayService(t, relayAnswers{})
-			listedQueue(svc, hub, proto.StatusIdle)
-			sendOwnerText(t, ctx, svc, id, "Please also run the tests")
-			sendQuote(t, ctx, svc, "quote-1")
-			svc.NodeEvent("server", "session.turn", json.RawMessage(`{"session_id":"main-sess","client_msg_id":"`+id+`","text":"Please also run the tests","queued":true}`))
-			for i, want := range []bool{true, true, true, false} { // the turn ahead, the owner's, the message's own, the next
-				if got := turnAsks(t, ctx, svc, hub, fmt.Sprintf("ix_hub_report_%d", i)); got != want {
-					t.Fatalf("turn %d (the turn ahead, the owner's, the message's own, the next) asked the owner: %v, want %v", i, got, want)
+		for _, late := range []bool{false, true} {
+			t.Run(fmt.Sprintf("id=%s/reported_after_the_message=%v", id, late), func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+				defer cancel()
+				svc, hub, _, _ := relayService(t, relayAnswers{})
+				listedQueue(svc, hub, proto.StatusIdle)
+				var frame struct {
+					Event  string          `json:"event"`
+					Params json.RawMessage `json:"params"`
 				}
-			}
-		})
+				if err := json.Unmarshal([]byte(testkit.HubQueuedInputFrame), &frame); err != nil || frame.Event != assistantwire.EventInputQueued {
+					t.Fatalf("the hub's frame %q: %v", testkit.HubQueuedInputFrame, err)
+				}
+				report := frame.Params
+				if id != "" {
+					sent := map[string]any{"session_id": "main-sess", "client_msg_id": id, "text": "Please also run the tests"}
+					report, _ = json.Marshal(assistantwire.QueuedInput("server", sent))
+				}
+				sendOwnerText(t, ctx, svc, id, "Please also run the tests")
+				if !late {
+					svc.NodeEvent(assistantwire.QueuedTurn(report))
+				}
+				sendQuote(t, ctx, svc, "quote-1")
+				if late {
+					svc.NodeEvent(assistantwire.QueuedTurn(report))
+				}
+				for i, want := range []bool{true, true, true, false} { // the turn ahead, the owner's, the message's own, the next
+					if got := turnAsks(t, ctx, svc, hub, fmt.Sprintf("ix_hub_report_%d", i)); got != want {
+						t.Fatalf("turn %d (the turn ahead, the owner's, the message's own, the next) asked the owner: %v, want %v", i, got, want)
+					}
+				}
+			})
+		}
+	}
+}
+
+// The same words sent again with no id ("Continue"): the first while no turn is seen running, then a third-party
+// message, then the second once the turn is seen, behind the message. The hub's report that the first was queued is
+// the first's, not the second's (answers come in the order the sends went): the first takes its place ahead of the
+// message, so its turn does not take the message's mark, the message's own turn asks the owner, and the second's,
+// after it, does not.
+func TestTheSameWordsAnsweredQueuedAreTheFirstSendsNotALaterOnes(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	svc, hub, _, _ := relayService(t, relayAnswers{})
+	listedQueue(svc, hub, proto.StatusIdle)
+	sendOwnerText(t, ctx, svc, "", "Continue")
+	sendQuote(t, ctx, svc, "quote-1")
+	listedQueue(svc, hub, proto.StatusWorking) // the turn ahead is seen
+	sendOwnerText(t, ctx, svc, "", "Continue")
+	// The first's report, as the manager takes the hub's (assistantwire.QueuedTurn): its words, no id.
+	svc.NodeEvent("server", "session.turn", json.RawMessage(`{"queued":true,"session_id":"main-sess","text":"Continue"}`))
+	listedQueue(svc, hub, proto.StatusDone)
+	for i, want := range []bool{true, true, false} { // the first's, the message's own, the second's
+		if got := turnAsks(t, ctx, svc, hub, fmt.Sprintf("ix_same_words_%d", i)); got != want {
+			t.Fatalf("turn %d (the first \"Continue\"'s, the message's own, the second's) asked the owner: %v, want %v", i, got, want)
+		}
 	}
 }

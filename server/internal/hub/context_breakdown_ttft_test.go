@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 func TestHubSessionContextBreakdownPreservedInPush(t *testing.T) {
@@ -103,11 +104,11 @@ func TestHubDeliverOnceArmsBeforeSendAndDisarmsOnRefusal(t *testing.T) {
 	hubPeer, nodePeer := rpc.New("h", hubSide), rpc.New("n", nodeSide)
 	t.Cleanup(func() { hubSide.Close(); nodeSide.Close() })
 
-	m := newMachine(h, MachineConfig{ID: "m1", Name: "Test Machine"})
+	m := newMachine(h, MachineConfig{ID: "server", Name: "Test Machine"})
 	m.peer = hubPeer
 
 	deltaSeen := make(chan struct{}, 1)
-	var mode string
+	mode, notices := "", &strings.Builder{} // notices: what the session's manager hears
 	nodePeer.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
 		if method != "session.send" {
 			return nil, &rpc.Error{Code: "unknown", Message: "unexpected"}
@@ -154,7 +155,7 @@ func TestHubDeliverOnceArmsBeforeSendAndDisarmsOnRefusal(t *testing.T) {
 		t.Fatalf("deliverOnce status = %d, want 200", status)
 	}
 	items := []proto.Item{{ID: "f1#0", Seq: 1, TS: time.Now(), Role: "assistant", Kind: proto.KindText, Text: "Hi"}}
-	if !h.ttft.Annotate("m1", "s-fast", items, true) || items[0].TTFTMS == nil || *items[0].TTFTMS < 0 {
+	if !h.ttft.Annotate("server", "s-fast", items, true) || items[0].TTFTMS == nil || *items[0].TTFTMS < 0 {
 		t.Fatalf("expected Hub fallback ttft_ms from early delta during send RPC, got %+v", items[0].TTFTMS)
 	}
 
@@ -164,18 +165,17 @@ func TestHubDeliverOnceArmsBeforeSendAndDisarmsOnRefusal(t *testing.T) {
 	if status == http.StatusOK || outcome != "" {
 		t.Fatalf("expected definitive refusal, got status=%d outcome=%q", status, outcome)
 	}
-	if _, ok := h.ttft.FirstToken("m1", "s-refused", time.Now()); ok {
+	if _, ok := h.ttft.FirstToken("server", "s-refused", time.Now()); ok {
 		t.Fatal("refused send should have disarmed Hub TTFT tracker")
 	}
 
-	// 3. Queued send disarms tracker (no running turn's TTFT) and tells the manager as session.turn (autonomy/taint).
-	mode, notices := "queued", &strings.Builder{}
-	h.bus.current = map[string]*busConn{h.machineOwner("m1"): {peer: rpc.New("manager", notices)}}
-	status, _, _ = h.deliverOnce(ctx, m, map[string]any{"session_id": "s-queued", "text": "follow-up"})
-	if want := `{"machine_id":"m1","event":"session.turn","params":{"queued":true,"session_id":"s-queued","text":"follow-up"}}`; status != http.StatusOK || !strings.Contains(notices.String(), want) {
-		t.Fatalf("queued send status = %d, want 200; the manager heard %s, want %s", status, notices.String(), want)
+	// 3. Queued send disarms tracker (no running turn's TTFT) and tells the session's manager (autonomy/taint).
+	mode, h.bus.current = "queued", map[string]*busConn{h.sessionOwner("server", "main-sess"): {peer: rpc.New("manager", notices)}}
+	status, _, _ = h.deliverOnce(ctx, m, map[string]any{"session_id": "main-sess", "text": "Please also run the tests"})
+	if status != http.StatusOK || notices.String() != testkit.HubQueuedInputFrame {
+		t.Fatalf("queued send status = %d, want 200; the manager heard %q, want %q", status, notices.String(), testkit.HubQueuedInputFrame)
 	}
-	if _, ok := h.ttft.FirstToken("m1", "s-queued", time.Now()); ok {
+	if _, ok := h.ttft.FirstToken("server", "main-sess", time.Now()); ok {
 		t.Fatal("queued send should have disarmed Hub TTFT tracker")
 	}
 }

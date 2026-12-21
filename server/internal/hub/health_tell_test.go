@@ -80,13 +80,13 @@ func TestHealthTellExtensionsCannotReach(t *testing.T) {
 func TestHealthTellOnceSurvivesHubRestart(t *testing.T) {
 	store := newSentStore()
 	var typed atomic.Int32
-	for range 2 {
+	for _, want := range []string{`{"ok":true}`, `{}`} { // the node's answer (queued: autonomy/taint); typed already: none
 		h := newTestHub(t)
 		h.store = store
 		pipeNode(t, h, "box", func(context.Context) error { typed.Add(1); return nil })
 		p := assistantwire.DeviceCall{Device: "box", Method: assistantwire.DeviceSessionSendOnce, Params: json.RawMessage(`{"session_id":"health-chat","text":"private sentence","client_msg_id":"health-tell:tell_replayed"}`)}
-		if _, handled, err := h.channelsDeviceCall(t.Context(), h.byID["box"], p); err != nil || !handled {
-			t.Fatalf("once call: %v %v", handled, err)
+		if res, handled, err := h.channelsDeviceCall(t.Context(), h.byID["box"], p); err != nil || !handled || string(res) != want {
+			t.Fatalf("once call: %s %v %v, want %s", res, handled, err, want)
 		}
 	}
 	if typed.Load() != 1 {

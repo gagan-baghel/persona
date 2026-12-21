@@ -48,7 +48,8 @@ type pendingSends struct {
 // message, a wake), whose place its send gave it (placeInputLocked): answered queued, the place stays, and an input
 // with none gets one (placeQueuedLocked); answered not queued (an answer that says so: the runtime took it at once) or
 // as a duplicate (nothing new went in), its place goes, and the start it waited out passes to what stood behind it; an
-// answer that does not say leaves it (the input may wait behind a turn).
+// answer that does not say leaves it (the input may wait behind a turn). Words sent again with no id are answered in
+// the order they went: an answer is the oldest send's still waiting for one, kept (pendLocked) or in the line.
 func (e *Tracker) TrackInputQueued(machine string, p map[string]any, res json.RawMessage, now time.Time) {
 	if e == nil || p == nil {
 		return
@@ -74,6 +75,9 @@ func (e *Tracker) TrackInputQueued(machine string, p map[string]any, res json.Ra
 	}
 	line := e.extDataLines[session]
 	i := slices.IndexFunc(line, func(m externalDataMark) bool { return m.reason == "" && m.id == key && m.on(machine) && !m.tried })
+	if i >= 0 && !strings.HasPrefix(key, "id:") && e.pendingBeforeLocked(ranKey{session: session, id: key}, line[i].sent, now) {
+		i = -1 // the same words sent before, while no turn was seen running, are answered first: this answer is theirs
+	}
 	switch queued := answer.Queued != nil && *answer.Queued; {
 	case (answer.Duplicate || answer.Queued != nil && !queued) && i >= 0:
 		line = dropPlace(line, i)
@@ -136,6 +140,13 @@ func (e *Tracker) pendingLocked(k ranKey, now time.Time) (uint64, bool) {
 	}
 	delete(e.extDataPending, k)
 	return p.sent[0], true
+}
+
+// pendingBeforeLocked reports whether a send of input k that went before sent, while no turn was seen running, still
+// waits for the node's answer (within ExternalDataTurnTTL): a send's answer comes before the answer to one sent after it.
+func (e *Tracker) pendingBeforeLocked(k ranKey, sent uint64, now time.Time) bool {
+	p, ok := e.extDataPending[k]
+	return ok && len(p.sent) > 0 && p.sent[0] < sent && now.Sub(p.at) <= ExternalDataTurnTTL
 }
 
 // pendLocked keeps the send of input k that went as sent, while no turn was seen running, for the node's answer. An id

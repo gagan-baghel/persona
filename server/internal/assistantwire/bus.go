@@ -338,6 +338,10 @@ const (
 	// the hub sent it (the north star's availability, docs/assistant/north-star.md). An older manager ignores it.
 	EventConversationSent = "session.assistant_sent"
 
+	// EventInputQueued (InputQueued): a send the hub delivered that the node answered queued, told to the machine's
+	// manager (the one session.user_spoke goes to), never to the node.
+	EventInputQueued = "session.input_queued"
+
 	// EventPushDeliveryFailed (PushDeliveryFailed): an alert push targeted at least one APNs/relay device, finished
 	// with zero devices accepting (every device refused or unknown), and no live WebSocket or Web Push delivery took it.
 	// An older manager ignores it.
