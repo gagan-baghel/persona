@@ -168,11 +168,12 @@ func TestHubDeliverOnceArmsBeforeSendAndDisarmsOnRefusal(t *testing.T) {
 		t.Fatal("refused send should have disarmed Hub TTFT tracker")
 	}
 
-	// 3. Queued send disarms tracker so it does not claim an already-running turn's TTFT.
-	mode = "queued"
+	// 3. Queued send disarms tracker (no running turn's TTFT) and tells the manager as session.turn (autonomy/taint).
+	mode, notices := "queued", &strings.Builder{}
+	h.bus.current = map[string]*busConn{h.machineOwner("m1"): {peer: rpc.New("manager", notices)}}
 	status, _, _ = h.deliverOnce(ctx, m, map[string]any{"session_id": "s-queued", "text": "follow-up"})
-	if status != http.StatusOK {
-		t.Fatalf("queued send status = %d, want 200", status)
+	if want := `{"machine_id":"m1","event":"session.turn","params":{"queued":true,"session_id":"s-queued","text":"follow-up"}}`; status != http.StatusOK || !strings.Contains(notices.String(), want) {
+		t.Fatalf("queued send status = %d, want 200; the manager heard %s, want %s", status, notices.String(), want)
 	}
 	if _, ok := h.ttft.FirstToken("m1", "s-queued", time.Now()); ok {
 		t.Fatal("queued send should have disarmed Hub TTFT tracker")

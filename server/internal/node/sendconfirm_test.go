@@ -203,7 +203,7 @@ func TestSendAPictureOnlyPromptLeftInTheBoxGetsEnter(t *testing.T) {
 }
 
 // While Claude works, the prompt goes into its queue: the transcript's enqueue of it confirms it at once, with no
-// Enter and without waiting out the window.
+// Enter and without waiting out the window, and the send is answered queued though the row did not show the turn yet.
 func TestSendConfirmedByClaudesQueue(t *testing.T) {
 	n, f, home, cwd := guideNode(t, true)
 	withSubmitWindow(t, 10*time.Second, 20*time.Millisecond)
@@ -215,8 +215,8 @@ func TestSendConfirmedByClaudesQueue(t *testing.T) {
 		}
 	})
 	start := time.Now()
-	if _, err := request(t, n, "session.send", map[string]any{"session_id": sidA, "text": "fix the flaky test"}); err != nil {
-		t.Fatalf("send: %v", err)
+	if res, err := request(t, n, "session.send", map[string]any{"session_id": sidA, "text": "fix the flaky test"}); err != nil || res["queued"] != true {
+		t.Fatalf("send: %v, %v", res, err)
 	}
 	if took := time.Since(start); took > 5*time.Second {
 		t.Fatalf("waited %s for a prompt the queue had", took)

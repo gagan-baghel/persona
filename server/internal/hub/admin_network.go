@@ -3,7 +3,6 @@ package hub
 import (
 	"errors"
 	"net/http"
-	"net/netip"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
@@ -11,12 +10,10 @@ import (
 )
 
 // Network page + public/access edits moved to hub/httpauth/admin_handlers_network.go. The root keeps the exact route
-// literals, the generic slice/CIDR helpers other root files use, and the machine-network diagnostic wrapper (which
-// stays Hub-coupled through withMachine/callNode).
+// literals, the generic slice helper other root files use, and the machine-network diagnostic wrapper (which stays
+// Hub-coupled through withMachine/callNode).
 
 func nonNilSlice[T any](s []T) []T { return httpauth.NonNilSlice(s) }
-
-func cidrStrings(cidrs []netip.Prefix) []string { return httpauth.CIDRStrings(cidrs) }
 
 type networkField = httpauth.NetworkField
 

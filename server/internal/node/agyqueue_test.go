@@ -21,6 +21,7 @@ func TestAgyBusyQueueLifecycleAndClear(t *testing.T) {
 	agyQueuePollEvery = time.Hour
 
 	n, f, home := herdrNode(t)
+	hub := withFakeHub(t, n)
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
 	a := agyTestAgent(agyTestPane, home, agyTestID)
 	a["agent_status"] = proto.StatusWorking
@@ -51,6 +52,11 @@ func TestAgyBusyQueueLifecycleAndClear(t *testing.T) {
 	if res["ok"] != true || res["queued"] != true {
 		t.Fatalf("busy agy send response = %#v, want ok=true queued=true", res)
 	}
+	cliWait(t, "the queued send's report (autonomy/taint)", func() bool {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		return slices.Equal(hub.byEvent["session.turn"], []string{`{"session_id":"` + agyTestRow + `","client_msg_id":"msg-queued-1","queued":true}`})
+	})
 
 	findRow := func() *proto.Session {
 		for _, s := range listSessions(t, n) {

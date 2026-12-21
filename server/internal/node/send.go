@@ -486,10 +486,6 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		text = claudeMessageText(keepImagePaths(text))
 		watch = n.watchPrompt(id, text) // where the transcript ends before the typing: what comes after may be this (sendsafe_submit.go)
 	}
-	wasWorking := false
-	if current, ok := n.agent(id); ok {
-		wasWorking = current.AgentStatus == proto.StatusWorking
-	}
 	telemetry.NodeSendOf(ctx).Via("terminal").Mark("preflight_done", true)
 	typedAt := time.Now()
 	if kind == "codex" && codexWaitsForPaste() && host.ParsePane(pane).Kind != host.Botmux {
@@ -530,9 +526,9 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		n.lostFirst.clear(id) // the message the start could not deliver went in now, or another one
 		if kind == "claude" {
 			confirmed, err := n.afterPrompt(ctx, id, pane, text, typedAt, watch) // sendsafe_submit.go
-			if err == nil && confirmed && wasWorking {
-				// A queue receipt belongs to this follow-up. Only the explicit
-				// queue action may press the CLI's send-now keys.
+			if err == nil && confirmed {
+				// A queue receipt belongs to this follow-up, also when the row did not show the turn running yet. Only
+				// the explicit queue action may press the CLI's send-now keys.
 				path := n.transcriptPath(id)
 				if st, err := os.Stat(path); err == nil && slices.Contains(n.metaNow(path, st).queue, text) {
 					markSendQueued(ctx)

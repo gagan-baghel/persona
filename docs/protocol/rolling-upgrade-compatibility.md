@@ -1172,13 +1172,17 @@ process's turns in the order the process prints its lines, so an end that arrive
 of the same conversation, ends no newer turn's mark; an end that numbers no turn ends none. `{session_id,
 client_msg_id?, once_id?, held: true}` says a message the node held behind a turn for a compaction, or sent after a
 compaction ran, goes in now. `{session_id, client_msg_id?, once_id?, queued: true}` says a runtime took a message sent
-to it (`session.send`, from any runtime and any sender: an app's message too) as queued behind its running turn. The
+to it (`session.send`, from any runtime and any sender: an app's message too) as queued behind its running turn; the
+hub sends the manager the same event, with the message's `text`, for an app's message the node answered `queued`, as a
+node too old to report it would not. The
 `assistant.send` answer to a repeat under a `once_id` (made per conversation: the same id sent to another conversation
 is a new message), which replays its first send's receipt, carries `duplicate: true`. Where the node does not report
 which message each turn runs, the manager keeps a place in the line for each input with no third-party content: sent
 while a turn is seen running, when it is sent; sent while none is, when the node answers it `queued: true`
-(`assistant.send`, `session.send_once`) or reports it queued, where its send stood. Only an answer saying the input was
-not queued, or a duplicate, takes a place out before a turn start takes it. The queue a session row shows
+(`assistant.send`, `session.send_once`) or reports it queued, where its send stood (an input it knows no send of, a
+picture with no words, ahead of the line's first mark). Only an answer saying the input was not queued, or a duplicate,
+takes a place out before a turn start takes it; the same text sent again with no id is another input. A place marks
+nothing: it carries no content taint. The queue a session row shows
 (`Session.Queued`) only keeps a mark: a turn end while it shows an input queued (within two hours) gives the mark back,
 and a shorter queue ends only the places behind the line's last mark, never one ahead of a mark.
 
@@ -1186,8 +1190,9 @@ and a shorter queue ends only the places behind the line's last mark, never one 
 | --- | --- |
 | New node, new manager | A third-party message's mark goes to the turn the node says runs it, not to the turn at the head of the line, and ends with that turn's reported end; a held message's mark goes to the turn after the node writes it; an input the node reports queued keeps a place ahead of a third-party message sent after it; a repeat answered as a duplicate taints one turn at most. |
 | New node, older manager | The older manager ignores `session.turn` (its node-event switch has no case for it) and `duplicate` (an unknown answer field), and moves marks by the session list as before. |
-| Older node, new manager | No `session.turn` comes and no answer says `duplicate`; the places of inputs sent while a turn is seen running, the `queued` answers the manager's own sends get and the shown queue still keep a third-party message's mark for its own turn. An app's message sent while no turn is seen running gets no place. |
-| Node runtime that does not report its turns (Codex, interactive Claude Code, runtimes on the runtime socket, terminal panes) | Sends only `queued` and `held` reports; its conversations' marks move by the session list, the places and the shown queue. |
+| Older node, new manager | No `session.turn` comes from the node and no answer says `duplicate`; the places of inputs sent while a turn is seen running, the `queued` answers the manager's own sends get, the hub's reports of the app's messages answered `queued` and the shown queue still keep a third-party message's mark for its own turn. An input no answer says is queued, sent while no turn is seen running, gets no place. |
+| New node, older hub | The node's own `queued` reports place the app's messages it names by id; one with no id gets no place. |
+| Node runtime that does not report its turns (Codex, interactive Claude Code, runtimes on the runtime socket, terminal panes) | Sends only `queued` and `held` reports (a Claude Code pane's send its transcript shows queued, an Antigravity CLI pane's its screen shows queued); its conversations' marks move by the session list, the places and the shown queue. A runtime that queues input without saying so (a Codex in a terminal pane with no app-server route) leaves an input sent while no turn is seen running without a place. |
 
 ## Withdrawn messages (`withdrawn`, #24231)
 

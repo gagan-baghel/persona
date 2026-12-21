@@ -680,6 +680,7 @@ func (h *Hub) deliverOnce(ctx context.Context, m *Machine, p map[string]any) (in
 	case err == nil:
 		if sid != "" && sendReturnedQueued(out) {
 			turn.Disarm()
+			_ = h.notifyBus(h.machineOwner(m.cfg.ID), devicewire.EventNotify, devicewire.QueuedSend(m.cfg.ID, p)) // autonomy/taint
 		}
 		if len(out) == 0 {
 			out = json.RawMessage("{}")

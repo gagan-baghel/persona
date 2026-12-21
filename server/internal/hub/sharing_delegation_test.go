@@ -529,7 +529,6 @@ func TestAssistantDelegationEndToEndStep1(t *testing.T) {
 	type capturedStart struct {
 		machine string
 		params  map[string]any
-		del     *devicewire.ShareDelegationRequest
 	}
 	var mu sync.Mutex
 	var starts []capturedStart
