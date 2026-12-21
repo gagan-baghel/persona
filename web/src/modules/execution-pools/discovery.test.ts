@@ -1,11 +1,19 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../lib/api";
 import type { ExecutionCatalog } from "../../lib/execution";
+
+const launcherModelsMock = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/launcher-models", async (orig) => ({
+  ...(await orig<typeof import("../../lib/launcher-models")>()),
+  launcherModels: launcherModelsMock,
+}));
+
 import {
   ALL_MACHINES_SCOPE,
   clampPullMachineScope,
   classifyPoolModelFetchError,
   defaultPullMachineForTool,
+  discoverNativeModels,
   effortsForRoute,
   foldChannelModels,
   localModelsCacheKey,
@@ -14,6 +22,10 @@ import {
   resolveRouteModelCatalog,
   splitNativeModelsList,
 } from "./discovery";
+
+beforeEach(() => {
+  launcherModelsMock.mockReset();
+});
 
 describe("execution-pools discovery helpers", () => {
   it("folds effort-suffixed variants into one base option and resolves concrete IDs by effort", () => {
@@ -164,5 +176,36 @@ describe("execution-pools discovery helpers", () => {
     expect(classifyPoolModelFetchError(new ApiError(503, "all computers offline", { code: "node_offline" })).kind).toBe("node_offline");
     expect(classifyPoolModelFetchError(new ApiError(401, "login required", { code: "not_logged_in" })).kind).toBe("native_auth_or_empty");
     expect(classifyPoolModelFetchError(new ApiError(502, "upstream timeout", { code: "upstream_error" })).kind).toBe("gateway_error");
+  });
+
+  it("stops discoverNativeModels immediately on AbortSignal without querying later machines or returning partial results", async () => {
+    const preAborted = new AbortController();
+    preAborted.abort(new DOMException("aborted", "AbortError"));
+    await expect(
+      discoverNativeModels("claude", {
+        machines: [{ id: "m1" }, { id: "m2" }],
+        signal: preAborted.signal,
+      }),
+    ).rejects.toThrow();
+    expect(launcherModelsMock).not.toHaveBeenCalled();
+
+    const ac = new AbortController();
+    launcherModelsMock.mockImplementation(async (machineId: string) => {
+      if (machineId === "m1") return { models: [{ id: "claude-opus-4" }] };
+      if (machineId === "m2") {
+        ac.abort(new DOMException("aborted", "AbortError"));
+        throw new DOMException("aborted", "AbortError");
+      }
+      return { models: [{ id: "claude-sonnet-4" }] };
+    });
+
+    await expect(
+      discoverNativeModels("claude", {
+        machines: [{ id: "m1" }, { id: "m2" }, { id: "m3" }],
+        signal: ac.signal,
+      }),
+    ).rejects.toThrow();
+
+    expect(launcherModelsMock.mock.calls.map(([id]) => id)).toEqual(["m1", "m2"]);
   });
 });
