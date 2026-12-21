@@ -15,6 +15,7 @@ internal/assistant/knowledge/kb.go Component.guarded logs a panic with its stack
 internal/assistant/launcher_import_tool.go the launcher_import confidentiality boundary catches RPC/store panics so discovered credentials are never formatted into outer recovery or model errors
 internal/assistant/managerhost/peers.go Manager reports an extension host construction, lifecycle or device callback panic without stopping Assistant or Devices
 internal/assistant/models/profile_trial.go a model-routing trial logs its panic, so a trial can never fail or alter the real dispatch
+internal/assistant/models/managed_cache.go platform.Store may be a comparable struct whose interface value holds an uncomparable store; storeComparable recovers the runtime comparison panic and treats it as a cache miss so model reads do not crash (issue #36677)
 internal/assistant/modruntime/routes.go register turns ServeMux's panic on a conflicting module route into the error that leaves the module out
 internal/assistant/outboundcomposeadapt/component.go detached shadow and async outbound compose goroutines log any panic with stack and fall back to publishing the baseline draft so outbound composition can never crash the assistant or drop an approval card
 internal/domainkit/defect/defect.go defect.Catch, the one recover() a site in catch_sites.txt defers
