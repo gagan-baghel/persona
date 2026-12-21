@@ -30,8 +30,9 @@ func AgentState(sess proto.Session, seenAt time.Time) string {
 	case proto.StatusIdle:
 		return proto.StateIdle
 	case proto.StatusInterrupted:
-		// The node confirmed the pane stopped. Keep its resumable status and
-		// avoid projecting the missing process as an unreadable live session.
+		// A restart is resumable, unlike an offline terminal. With no
+		// host state, keep the status-only row so older clients also
+		// infer the restart reason. Never erase an explicit unknown.
 		if sess.State == proto.StateNeedsYou {
 			return proto.StateNeedsYou
 		}
@@ -41,7 +42,7 @@ func AgentState(sess proto.Session, seenAt time.Time) string {
 		if sess.State != "" && sess.State != proto.StateOffline {
 			return proto.StateUnknown
 		}
-		return proto.StateOffline
+		return sess.State
 	case proto.StatusOffline:
 		return proto.StateOffline
 	}

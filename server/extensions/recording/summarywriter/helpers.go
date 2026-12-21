@@ -175,6 +175,21 @@ func citedSet(m *minutesalgo.Minutes) map[int]bool {
 	for _, a := range m.Actions {
 		add(a.Artifact)
 	}
+	for _, o := range m.Open {
+		add(o.Artifact)
+	}
+	if o := m.Overview; o != nil {
+		for _, c := range o.Conclusions {
+			add(c.Artifact)
+		}
+		for _, g := range o.Groups {
+			for _, t := range g.Topics {
+				for _, b := range t.Bullets {
+					add(b.Artifact)
+				}
+			}
+		}
+	}
 	return out
 }
 

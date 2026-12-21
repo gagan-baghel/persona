@@ -44,6 +44,7 @@ import (
 // relayed route (fleet_routes.go).
 
 type pending struct {
+	screen      *screencard.Presence
 	ix          proto.Interaction
 	done        chan proto.Resolution
 	nativeCodex *nativeCodexCard // authenticated node request, available before the session inventory catches up
@@ -1642,11 +1643,11 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 			if s.fleet.screenAnswered == nil {
 				s.fleet.screenAnswered = map[string]answeredScreen{}
 			}
-			s.fleet.screenAnswered[id] = answeredScreen{machine: p.ix.MachineID, session: p.ix.SessionID,
+			s.fleet.screenAnswered[id] = answeredScreen{machine: p.ix.MachineID, session: p.ix.SessionID, screen: p.screen,
 				createdAt: p.ix.CreatedAt}
 		} else if p.ix.Kind == proto.IxScreen {
 			// Handed back to the computer: no key goes, the dialog stays, and the next list must not ask it again.
-			s.handBackScreenLocked(p.ix)
+			s.handBackScreenLocked(p.ix, p.screen)
 		}
 	} else if p != nil {
 		p.claimed = true
@@ -2196,13 +2197,19 @@ func (s *Service) expireLoop(ctx context.Context) {
 // The tick supplies one cutoff for the whole pass.
 func (s *Service) expireLocalInteractions(now time.Time) {
 	s.fleet.mu.Lock()
-	var expired []*pending
-	for _, p := range s.fleet.interactions {
-		if p.local != nil && !p.ix.ExpiresAt.IsZero() && now.After(p.ix.ExpiresAt) {
+	var expired, withdrawn []*pending
+	for id, p := range s.fleet.interactions {
+		if p.screen.Expired(now) {
+			delete(s.fleet.interactions, id)
+			withdrawn = append(withdrawn, p)
+		} else if p.local != nil && !p.ix.ExpiresAt.IsZero() && now.After(p.ix.ExpiresAt) {
 			expired = append(expired, p)
 		}
 	}
 	s.fleet.mu.Unlock()
+	for _, p := range withdrawn {
+		s.finishScreen(p)
+	}
 	for _, p := range expired {
 		s.finishExpiredPending(p)
 	}

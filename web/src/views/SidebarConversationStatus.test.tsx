@@ -266,9 +266,9 @@ describe("an unread Persona chat's sidebar mark (#13425)", () => {
     const badge = () => rowOf(sid).querySelector(".text-status-needs-ink:has([aria-hidden='true'])");
     const count = badge()!;
     expect(count.querySelector("[aria-hidden='true']")?.textContent).toBe("2");
-    // the count steps aside on hover only where the row's ⋯ lays over its end: an ordinary chat's. A lead's row ("review",
-    // 常驻) keeps its ⋯ in flow beside the counts since #22605, so they stay (SessionRow `aside`)
-    expect(count.classList.contains("group-hover/row:invisible")).toBe(sid !== "review");
+    // Pinned and Recent rows share the urgent-count contract: the count glides left to clear the hover ⋯ overlay.
+    expect(count.className).toContain("group-hover/row:mr-7");
+    expect(count.classList.contains("group-hover/row:invisible")).toBe(false);
     expect(slotOf(sid).contains(cue())).toBe(true);
     const close = open(sid);
     expect(cue()).toBeNull();

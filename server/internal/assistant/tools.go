@@ -448,64 +448,51 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			})
 			return "Quiet hours are active for this internal autopull turn: non-P0 notifications are suppressed and nothing was sent to the user or chat channels. Finish silently with supervision_finish(visibility=\"silent\", ...) or use a native approval card only if an owner decision is required.", nil
 		}
-		// Asked for explicitly: every device, the Feishu bot too, and no separate push when this turn ends. pushResult holds
-		// it to its track's push_cap (track_attention.go), and the track tells immersive mode where it is from.
+		// An explicit call replaces the turn-end push; its track still caps the urgency.
 		decision := s.classifyNotifyAlert(ctx, machine, self, a.PushLevel, a.OwnerQuote, cardNotifyUser, time.Now())
 		notifID := "ntf_" + randomHex(8)
 		suppressWake := s.inDeliveryFollowupTurn(self)
 		res, err := s.pushResult(withCard(ctx, decision.CardSource), Notification{ID: notifID, Subtitle: "Persona", DeviceID: machine, SessionID: self, Title: a.Title, Body: a.Body,
 			Asked: true, Level: a.PushLevel, RelatedKey: clip(strings.TrimSpace(a.RelatedKey), 200), Track: space, GateClass: decision.GateClass,
 			ScheduledBriefing: s.schedule().ScheduledBriefingTurn(ctx, machine, self)})
-		if err != nil {
-			return "", err
-		}
 		if res.Held && decision.HeldReason != "" &&
 			(res.Reason == assistantwire.PushHeldDecisionGate ||
 				decision.HeldReason == assistantwire.PushHeldDecisionGateQuoteUnverified ||
 				decision.HeldReason == assistantwire.PushHeldDecisionGateQuoteUsed) {
 			res.Reason = decision.HeldReason
 		}
+		// Account even when the request or the later promotion fails; on success let channel copies finish first.
+		entry := notificationEntry{id: notifID, pushLevel: a.PushLevel, kind: assistantwire.NotificationKindNotifyUser, source: decision.CardSource,
+			title: a.Title, body: a.Body, machineID: machine, sessionID: self, space: space, spaceKnown: spaceKnown,
+			held: res.Held, heldReason: res.Reason, deliverySuppressWake: suppressWake}
+		missed := pushgrade.Missed(res)
+		if err != nil {
+			entry.deliveryFailed, entry.deliveryReason, entry.deliverySuppressWake = true, err.Error(), true
+			missed = pushgrade.MissedRequestFailed
+		}
+		defer func() {
+			recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			s.northStar().RecordNotify(recordCtx, machine, self, missed)
+			s.recordNotification(recordCtx, entry)
+		}()
+		if err != nil {
+			return "", err
+		}
 		if !res.Held && decision.ConsumeQuoteKey != "" {
 			s.consumeOwnerNotifyQuote(ctx, decision.ConsumeQuoteKey, time.Now())
 		}
-		// The owner hears the news only if the hub actually let this notice through: a notice the hub held (push grading,
-		// the decision-rights gate, a mute or the keyless cooldown) never interrupted them, so the supervision turn it
-		// came from stays background activity instead of turning owner-visible (#7711). A real push, no_device, filtered,
-		// kept and queued outcomes promote as before.
-		if !pushgrade.SuppressesCopies(res) {
-			if err := s.promoteSupervision(self); err != nil {
-				return "", err
-			}
-		}
-		// The Feishu bot and the channels with pushes on (pushgrade/copies.go), unless the hub deliberately suppressed
-		// this exact notice through grading, the default decision-rights gate, a session mute or the keyless cooldown:
-		// a copy there would interrupt where the phone does not. A suppressed notice marks no channel pushed, so a
-		// turn-end mirror goes as it would without it (#8268). no_device and filtered outcomes keep their existing
-		// channel-copy behavior.
+		// Held or dropped notices neither promote the supervision turn nor send a channel copy.
 		var copies *pushgrade.CopyReport
 		if pushgrade.SuppressesCopies(res) {
 			s.logf("assistant: notify_user suppressed (%s): no copy to the chat channels", res.Reason)
 		} else {
+			if err := s.promoteSupervision(self); err != nil {
+				return "", err
+			}
 			copies = s.channelsCopiedFor(notifID, machine, self, a.Title, a.Body)
 		}
-		copied := copies.Answer()
-		s.northStar().RecordNotify(ctx, machine, self, pushgrade.Missed(res)) // an interruption when a device took it (northstar/north_star.go)
-		s.recordNotification(ctx, notificationEntry{
-			id:                   notifID,
-			pushLevel:            a.PushLevel,
-			kind:                 assistantwire.NotificationKindNotifyUser,
-			source:               decision.CardSource,
-			title:                a.Title,
-			body:                 a.Body,
-			machineID:            machine,
-			sessionID:            self,
-			space:                space,
-			spaceKnown:           spaceKnown,
-			held:                 res.Held,
-			heldReason:           res.Reason,
-			deliverySuppressWake: suppressWake,
-		})
-		return pushgrade.AnswerText(s.lang(ctx), res, copied), nil
+		return pushgrade.AnswerText(s.lang(ctx), res, copies.Answer()), nil
 	case "urgent_call":
 		return s.urgentcall().Tool(ctx, machine, self, args) // urgentcall/urgent_call_tool.go
 	case channelroute.ReplyTool:

@@ -25,7 +25,7 @@ func TestAgentState(t *testing.T) {
 		{proto.Session{Status: proto.StatusIdle, UpdatedAt: now}, time.Time{}, proto.StateIdle},
 		{proto.Session{Status: proto.StatusOffline}, time.Time{}, proto.StateOffline},
 		{proto.Session{Status: proto.StatusUnknown}, time.Time{}, proto.StateUnknown},
-		{proto.Session{Status: proto.StatusInterrupted}, time.Time{}, proto.StateOffline},
+		{proto.Session{Status: proto.StatusInterrupted}, time.Time{}, ""},
 		{proto.Session{Status: proto.StatusInterrupted, State: proto.StateOffline}, time.Time{}, proto.StateOffline},
 		{proto.Session{Status: proto.StatusInterrupted, State: proto.StateNeedsYou}, time.Time{}, proto.StateNeedsYou},
 		{proto.Session{Status: proto.StatusInterrupted, State: proto.StateWorking}, time.Time{}, proto.StateWorking},

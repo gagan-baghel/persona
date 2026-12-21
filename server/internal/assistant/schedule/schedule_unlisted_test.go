@@ -15,8 +15,6 @@ func (h *modelsHostST) NodeSessionsWhere(string, func(*proto.Session) bool) ([]p
 	return nil, 0
 }
 
-func (h *modelsHostST) PhysicalDeviceLayer() models.DeviceLayer { return nil }
-
 func scheduledCatalogFixture(t *testing.T, primaryCatalog, backupCatalog string) *Component {
 	t.Helper()
 	f := newFakeHubST().withMachine()

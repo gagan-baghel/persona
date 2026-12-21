@@ -2261,7 +2261,8 @@ struct InboxDetailView: View {
             hasDoc: current.doc != nil,
             hasConnector: current.connector != nil,
             hasMoment: current.moment != nil,
-            hasNativeSource: item.larkConversation != nil || item.mailSummary != nil,
+            // Mail reads via BODY.PEEK without marking seen, so only Lark chats collapse to prevent silent read cursors.
+            hasNativeSource: current.larkConversation != nil,
             showsSlotSource: slot.showsSource
         )
     }
@@ -2305,7 +2306,7 @@ struct InboxDetailView: View {
             InboxConnectorDetailView(item: current, manager: model.itemManager(current.manager))
         } else if let m = current.moment {
             LarkMomentsPostView(postID: m.postID, pushed: true, manager: model.linkManager(current.manager)) // the post and its comments, as a shared Moments card opens
-        } else if item.larkConversation != nil || item.mailSummary != nil {
+        } else if current.larkConversation != nil || current.mailSummary != nil {
             #if os(iOS)
             if usesCollapsibleSource {
                 collapsibleSource
@@ -2316,16 +2317,18 @@ struct InboxDetailView: View {
             originalSource
             #endif
         } else {
-            EmptyStateView(symbol: "questionmark", title: item.title, message: item.preview)
+            EmptyStateView(symbol: "questionmark", title: current.title, message: current.preview)
         }
     }
 
     /// The unchanged source, opened directly on other platforms and by an extension, or explicitly expanded on iOS.
     @ViewBuilder private var originalSource: some View {
-        if let c = item.larkConversation {
+        if let c = current.larkConversation {
             LarkChatView(conversation: c, manager: model.linkManager(current.manager))
-        } else if let m = item.mailSummary {
-            MailReaderView(item: item, summary: m, accounts: accounts)
+        } else if let m = current.mailSummary {
+            MailReaderView(item: current, summary: m, accounts: accounts)
+                .navigationTitle(current.title)
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 

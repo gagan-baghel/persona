@@ -131,17 +131,13 @@ func (s *Service) AskDayRecap(ctx context.Context, id string, silent bool) (*Day
 // RecapTarget is the meta.json due marker (same fields as the wire mirror).
 type RecapTarget = matwire.RecapTarget
 
+// coverageTo is how far the recording's text reaches: coverage.to when the
+// phone sent one, duration otherwise (recordingwire.CoverageTo).
 func coverageTo(m *Meta) float64 {
 	if m.Coverage != nil {
-		var to float64
-		for _, g := range m.Coverage.Gaps {
-			if g.To > to {
-				to = g.To
-			}
-		}
-		_ = to
+		return m.Coverage.To
 	}
-	return 0
+	return m.Duration
 }
 
 func recapTargetFailed(t *RecapTarget) bool {
@@ -196,7 +192,7 @@ func (s *Service) runDayRecap(ctx context.Context, did kbdoc.DomainID) (*dayReca
 	lang := langCode(m.Language)
 	start := m.StartedAt
 	hasCoverage := m.Coverage != nil
-	baseTo := dayBaseTo(m)
+	baseTo := coverageTo(m)
 	lines, to := recapalgo.RecapLines(toRecapSegments(segs), baseTo, hasCoverage)
 	if len(lines) == 0 {
 		return nil, ErrRecordingIncomplete
@@ -387,24 +383,6 @@ const (
 	recapNotePoints  = 20
 	recapNoteActions = 12
 )
-
-func dayBaseTo(m *Meta) float64 {
-	// Coverage.To is the reached coverage end when present; otherwise the
-	// caller passes the duration and RecapLines extends to segment ends.
-	if m.Coverage != nil {
-		var to float64
-		for _, g := range m.Coverage.Gaps {
-			if g.To > to {
-				to = g.To
-			}
-		}
-		if m.Duration > to {
-			to = m.Duration
-		}
-		return to
-	}
-	return m.Duration
-}
 
 func recapCoverageGaps(m *Meta) []recapalgo.Gap {
 	if m.Coverage == nil {

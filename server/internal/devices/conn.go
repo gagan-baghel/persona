@@ -467,6 +467,7 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 	launchersReady, listed, now := make(chan struct{}), make(chan struct{}), time.Now().UTC()
 	m.mu.Lock()
 	m.peer, m.info, m.online, m.err, m.lastSeen, m.connectedAt = c.peer, c.info, true, "", now, now
+	m.sessionGeneration = new(byte)
 	m.launchersReady, m.sessionsListed, m.initialListDone, m.sessionsComplete, m.sessionsReady = launchersReady, false, false, false, listed
 	m.sessionsUnforwarded = false
 	m.reloadUntil, m.herdrAsked, m.via, m.path = time.Time{}, time.Time{}, via, ""
@@ -543,6 +544,7 @@ func (m *Machine) serve(ctx context.Context, c *nodeConn) error {
 			m.fetchNetExposed(sctx, c.peer)
 		}
 		snap := m.beginSessionSnapshot(c.peer)
+		snap.initial = true
 		// A new connection starts with no filter accounting; the initial sessions.list repopulates it.
 		m.clearPersonaFilterCounts()
 		lctx, lcancel := context.WithTimeout(ctx, initialListWait)
@@ -707,6 +709,7 @@ func (m *Machine) retryInitialSessionGate(ctx context.Context, peer *rpc.Peer, i
 				listedOK = true
 			} else {
 				snapshot := m.beginSessionSnapshot(peer)
+				snapshot.initial = true
 				lctx, lcancel := context.WithTimeout(ctx, initialListWait)
 				list, err := buswire.Call(lctx, peer, devicewire.SessionsListMethod, buswire.None{})
 				lcancel()

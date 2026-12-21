@@ -109,6 +109,7 @@ func MessageFrom(a *MailAccount, mailbox string, m *imapclient.FetchMessageBuffe
 		raw = m.BodySection[0].Bytes
 	}
 	ParseMessage(raw, msg)
+	msg.OpenURL = MessageOpenURL(a, msg.MessageID)
 	msg.HasAttach = len(msg.Attachments) > 0
 	msg.Snippet = TruncateRunes(strings.Join(strings.Fields(msg.Text), " "), SnippetRunes)
 	if msg.Snippet == "" {

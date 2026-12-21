@@ -17,6 +17,9 @@ func TestBlocksPlannedSwitch(t *testing.T) {
 		}
 	}
 	for _, s := range []Session{{Starting: true}, {Queued: []string{"pending"}}, {PendingInteractions: 1},
+		{BackgroundWorking: true}, {BackgroundWaiting: true},
+		{Workflows: []Workflow{{Running: true, Status: WorkflowCompleted}}}, {Workflows: []Workflow{{Status: WorkflowRunning}}},
+		{Workflows: []Workflow{{Status: WorkflowCompleted, AgentsRunning: 1}}}, {Workflows: []Workflow{{Status: "future"}}},
 		{Subagents: []Subagent{{Running: true}}}, {Background: []BackgroundTask{{ID: "task"}}}} {
 		s.SessionID = "s"
 		s.Status, s.State = StatusInterrupted, StateOffline
@@ -26,6 +29,35 @@ func TestBlocksPlannedSwitch(t *testing.T) {
 		s.Status, s.State = StatusIdle, ""
 		if !BlocksPlannedSwitch(s) {
 			t.Fatal("secondary activity invisible")
+		}
+	}
+}
+
+func TestPlannedSwitchRequiresWorkflowToEnd(t *testing.T) {
+	for _, tc := range []struct {
+		flow  Workflow
+		block bool
+	}{
+		{Workflow{Status: WorkflowCompleted, Agents: []WorkflowAgent{{Status: WorkflowAgentDone}}}, false},
+		{Workflow{Status: WorkflowKilled}, false},
+		{Workflow{Status: WorkflowFailed}, false},
+		{Workflow{Status: WorkflowStalled}, true},
+		{Workflow{Status: WorkflowFailed, PhaseStats: []WorkflowPhaseStats{{Running: 1}}}, true},
+		{Workflow{Status: WorkflowCompleted, Agents: []WorkflowAgent{{Status: WorkflowAgentRunning}}}, true},
+		{Workflow{Status: WorkflowCompleted, Agents: []WorkflowAgent{{Status: WorkflowAgentDone, Running: true}}}, true},
+		{Workflow{Status: WorkflowCompleted, Agents: []WorkflowAgent{{Status: "future"}}}, true},
+	} {
+		if BlocksPlannedSwitch(Session{SessionID: "s", Status: StatusInterrupted, Workflows: []Workflow{tc.flow}}) != tc.block {
+			t.Errorf("workflow %+v, want block=%t", tc.flow, tc.block)
+		}
+	}
+}
+
+func TestPlannedSwitchRequiresKnownCompactionResult(t *testing.T) {
+	for _, state := range []string{"", "future", CompactionRunning, CompactionDone, CompactionFailed} {
+		s := Session{SessionID: "s", Status: StatusInterrupted, Compaction: &Compaction{State: state}}
+		if BlocksPlannedSwitch(s) != (state != CompactionDone && state != CompactionFailed) {
+			t.Errorf("compaction %q", state)
 		}
 	}
 }

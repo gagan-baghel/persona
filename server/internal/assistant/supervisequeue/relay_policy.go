@@ -193,6 +193,8 @@ func SendNotTaken(err error, failure int, code, machineOfflineCode string) bool 
 // RefusedBodyKey returns the i18n key for a permanent relay refusal notification body.
 func RefusedBodyKey(tool, superviseTool, code string, runtimeRefusal bool) string {
 	switch {
+	case code == proto.CodeOrchestratorOverrideUnsupported:
+		return "rpc-errors.orchestrator_override_unsupported"
 	case code == assistantwire.CodeSupervisionAccount:
 		return "rpc-errors.assistant_supervision_account"
 	case tool == superviseTool && runtimeRefusal:
@@ -887,4 +889,11 @@ func MissingSupervisors(ctx context.Context, primary string, machines, ids []str
 		missing[id] = !listed[id] && !unknown[pair[0]] && !unknown[pair[1]]
 	}
 	return list, missing
+}
+
+// ReviewRefusalRetryable requires evidence about all attempts, including a
+// logical queue acceptance that outlives the latest RPC. Older model refusal
+// codes without a delivery receipt cannot prove the supervisor saw nothing.
+func ReviewRefusalRetryable(code string, tried, doubted, queued, notTaken bool) bool {
+	return !tried && !doubted && !queued && (code != proto.CodeOrchestratorOverrideUnsupported || notTaken)
 }

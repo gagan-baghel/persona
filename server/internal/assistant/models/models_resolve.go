@@ -264,13 +264,23 @@ func (c *Component) ResolveModel(ctx context.Context, id string) (assistantwire.
 
 // ResolveModelRecord is resolveModel on id's record r when the caller has read it already (nil: it reads it).
 func (c *Component) ResolveModelRecord(ctx context.Context, id string, r *ModelRecord) (assistantwire.ModelBinding, error) {
+	b, _, err := c.resolveModelRecord(ctx, id, r)
+	return b, err
+}
+
+// resolveModelRecord also returns the evaluated record, including the owner record of a shared purpose.
+func (c *Component) resolveModelRecord(ctx context.Context, id string, r *ModelRecord) (assistantwire.ModelBinding, ModelRecord, error) {
 	e := c.modelEvaluator(ctx)
 	p, err := e.definition(id)
 	if err != nil {
-		return assistantwire.ModelBinding{}, err
+		return assistantwire.ModelBinding{}, ModelRecord{}, err
 	}
 	result, err := e.evaluate(p, r, nil)
-	return result.effective, err
+	if err != nil {
+		return result.effective, result.record, err
+	}
+	result.effective, err = c.resolveConfiguredFamilyAlias(ctx, result.effective)
+	return result.effective, result.record, err
 }
 
 func LauncherProvider(name string) string {

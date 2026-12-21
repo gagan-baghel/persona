@@ -1127,6 +1127,21 @@ test('session.start fails closed on mismatched ACP orchestrator override and clo
   assert.equal(f.n.last('runtime.sessions')?.sessions?.length ?? 0, 0)
 })
 
+test('a resumed send reports an unsupported Orchestrator override before sending the prompt', async (t) => {
+  const f = await fixture(t, { noStart: true, initialCatalog: { models: orchEntries } })
+  f.settings({ model: 'Orchestrator (Neon)', orchestrator: { planner: 'Gemini 4 Neon (High)' } })
+  const turn = { session_id: resumedSession, client_msg_id: 'follow-up', text: 'Continue', model: 'gemini-pro-orchestrator-neon' }
+  await assert.rejects(
+    f.n.peer.call('session.send', { ...turn, orchestrator: { planner: 'gemini-4-neon-xhigh' } }),
+    (err) => err.code === 'orchestrator_override_unsupported' &&
+      err.data?.delivered === 'none' && err.data.retryable === false,
+  )
+  const prompts = () => f.calls().filter((call) => call.method === 'session/prompt')
+  assert.equal(prompts().length, 0)
+  await f.n.peer.call('session.send', { ...turn, orchestrator: { planner: 'gemini-4-neon-high' } })
+  await until('one corrected prompt sent', () => prompts().length === 1)
+})
+
 test('session.modes rolls back model and persisted .persona-model when ACP orchestrator override is unsupported (#18756)', async (t) => {
   const f = await fixture(t, { noStart: true })
   f.catalog({ models: orchEntries })

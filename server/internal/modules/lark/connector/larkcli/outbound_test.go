@@ -2071,3 +2071,460 @@ printf '%s\n' '{"ok":true,"data":{}}'
 		}
 	})
 }
+
+func TestLarkCLIOutboundPrepareRedactedStubBotDMAndCacheInvalidation(t *testing.T) {
+	requirePOSIXThreadTest(t)
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "stub-outbound.log")
+	joinFlag := filepath.Join(dir, "joined")
+	sendFailFlag := filepath.Join(dir, "send_fail")
+	replyMgetFailFlag := filepath.Join(dir, "reply_mget_fail")
+	inboxReplyFailFlag := filepath.Join(dir, "inbox_reply_fail")
+	bin := filepath.Join(dir, "fake-lark-stub-outbound.sh")
+	script := `#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "` + logPath + `"
+if [ "${1:-}" = "--profile" ]; then
+  shift 2
+fi
+if [ "${1:-}" = "auth" ] && [ "${2:-}" = "status" ]; then
+  case "${LARKCLI_STUB_AUTH_SCOPES:-default}" in
+    chat_readonly)
+      printf '%s\n' '{"appId":"cli_test_app_1","brand":"feishu","identities":{"user":{"status":"ready","openId":"ou_test_owner_1","userName":"Test Owner","tokenStatus":"valid","scopes":["im:chat:readonly","im:message:readonly","im:message:send_as_user"]}}}'
+      ;;
+    *)
+      printf '%s\n' '{"appId":"cli_test_app_1","brand":"feishu","identities":{"user":{"status":"ready","openId":"ou_test_owner_1","userName":"Test Owner","tokenStatus":"valid","scopes":["im:chat:read","im:message:readonly","im:message:send_as_user","im:chat.members:read"]}}}'
+      ;;
+  esac
+  exit 0
+fi
+if [ "${1:-}" = "api" ] && [ "${2:-}" = "GET" ] && [ "${3:-}" = "/open-apis/bot/v3/info" ]; then
+  printf '%s\n' '{"ok":true,"data":{"bot":{"open_id":"ou_test_bot_1"}}}'
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "chats" ] && [ "${3:-}" = "get" ]; then
+  chat=""
+  ident=""
+  prev=""
+  for arg in "$@"; do
+    case "$arg" in
+      --chat-id=*) chat="${arg#--chat-id=}" ;;
+    esac
+    if [ "$prev" = "--chat-id" ]; then chat="$arg"; fi
+    if [ "$prev" = "--as" ]; then ident="$arg"; fi
+    prev="$arg"
+  done
+  case "$ident:$chat" in
+    bot:oc_test_stub_private|bot:oc_test_stub_public|bot:oc_test_stub_topic|bot:oc_test_stub_owner_dm)
+      printf '%s\n' '{"ok":true,"data":{"agent_count":"0","avatar":"https://example.invalid/a.png","bot_count":"0","chat_status":"normal","i18n_names":{"en_us":"","ja_jp":"","zh_cn":""},"name":"Redacted Stub Name","user_count":"0"}}'
+      ;;
+    user:oc_test_stub_private)
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_stub_private","name":"Private Eng Group","chat_mode":"group","chat_type":"private","owner_id":"ou_test_owner_1","bot_count":"0","user_count":"6"}}'
+      ;;
+    user:oc_test_stub_public)
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_stub_public","name":"Public Release Group","chat_mode":"group","chat_type":"public","owner_id":"ou_test_owner_1","bot_count":"0","user_count":"20"}}'
+      ;;
+    user:oc_test_stub_topic)
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_stub_topic","name":"Topic Forum","chat_mode":"topic","chat_type":"private","owner_id":"ou_test_owner_1","bot_count":"0","user_count":"9"}}'
+      ;;
+    user:oc_test_stub_owner_dm)
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_stub_owner_dm","name":"Peer User","chat_mode":"p2p","chat_type":"p2p"}}'
+      ;;
+    bot:oc_test_bot_dm_1|user:oc_test_bot_dm_1)
+      printf '%s\n' '{"ok":true,"data":{"avatar":"","bot_count":"0","chat_mode":"p2p","chat_status":"normal","chat_type":"private","description":"","external":false,"name":"","owner_id":"","user_count":"0"}}'
+      ;;
+    bot:oc_test_bot_dm_2|user:oc_test_bot_dm_2)
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_bot_dm_2","chat_type":"p2p","name":"Direct Bot","bot_count":"0","user_count":"0"}}'
+      ;;
+    bot:oc_test_joined_group|user:oc_test_joined_group)
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_joined_group","name":"Bot Member Group","chat_mode":"group","chat_type":"private","owner_id":"ou_test_owner_1","bot_count":"1","user_count":"4","chat_status":"normal"}}'
+      ;;
+    bot:oc_test_public_other_bots|user:oc_test_public_other_bots)
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_public_other_bots","name":"Public With Other Bots","chat_mode":"group","chat_type":"public","owner_id":"ou_test_owner_1","bot_count":"2","user_count":"10","chat_status":"normal"}}'
+      ;;
+    bot:oc_test_public_our_bot|user:oc_test_public_our_bot)
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_public_our_bot","name":"Public With Our Bot","chat_mode":"group","chat_type":"public","owner_id":"ou_test_owner_1","bot_count":"2","user_count":"10","chat_status":"normal"}}'
+      ;;
+    bot:oc_test_public_bots_err|user:oc_test_public_bots_err)
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_public_bots_err","name":"Public Bots Err","chat_mode":"group","chat_type":"public","owner_id":"ou_test_owner_1","bot_count":"1","user_count":"5","chat_status":"normal"}}'
+      ;;
+    bot:oc_test_invite_flow)
+      if [ -f "` + joinFlag + `" ]; then
+        printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_invite_flow","name":"Invited Group","chat_mode":"group","chat_type":"private","owner_id":"ou_test_owner_1","bot_count":"1","user_count":"3","chat_status":"normal"}}'
+      else
+        printf '%s\n' '{"ok":true,"data":{"agent_count":"0","avatar":"","bot_count":"0","chat_status":"normal","i18n_names":{},"name":"Invited Group","user_count":"0"}}'
+      fi
+      ;;
+    user:oc_test_invite_flow)
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_invite_flow","name":"Invited Group","chat_mode":"group","chat_type":"private","owner_id":"ou_test_owner_1","bot_count":"0","user_count":"3"}}'
+      ;;
+    bot:oc_test_kicked_group)
+      if [ -f "` + sendFailFlag + `" ]; then
+        printf '%s\n' '{"ok":true,"data":{"agent_count":"0","avatar":"","bot_count":"0","chat_status":"normal","i18n_names":{},"name":"Kicked Group","user_count":"0"}}'
+      else
+        printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_kicked_group","name":"Kicked Group","chat_mode":"group","chat_type":"private","owner_id":"ou_test_owner_1","bot_count":"1","user_count":"3","chat_status":"normal"}}'
+      fi
+      ;;
+    user:oc_test_kicked_group)
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_kicked_group","name":"Kicked Group","chat_mode":"group","chat_type":"private","owner_id":"ou_test_owner_1","bot_count":"0","user_count":"3"}}'
+      ;;
+    bot:oc_test_reply_kicked)
+      if [ -f "` + replyMgetFailFlag + `" ]; then
+        printf '%s\n' '{"ok":true,"data":{"agent_count":"0","avatar":"","bot_count":"0","chat_status":"normal","i18n_names":{},"name":"Reply Kicked Group","user_count":"0"}}'
+      else
+        printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_reply_kicked","name":"Reply Kicked Group","chat_mode":"group","chat_type":"private","owner_id":"ou_test_owner_1","bot_count":"1","user_count":"3","chat_status":"normal"}}'
+      fi
+      ;;
+    user:oc_test_reply_kicked)
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_reply_kicked","name":"Reply Kicked Group","chat_mode":"group","chat_type":"private","owner_id":"ou_test_owner_1","bot_count":"0","user_count":"3"}}'
+      ;;
+    bot:oc_test_inbox_kicked)
+      if [ -f "` + inboxReplyFailFlag + `" ]; then
+        printf '%s\n' '{"ok":true,"data":{"agent_count":"0","avatar":"","bot_count":"0","chat_status":"normal","i18n_names":{},"name":"Inbox Kicked Group","user_count":"0"}}'
+      else
+        printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_inbox_kicked","name":"Inbox Kicked Group","chat_mode":"group","chat_type":"private","owner_id":"ou_test_owner_1","bot_count":"1","user_count":"3","chat_status":"normal"}}'
+      fi
+      ;;
+    user:oc_test_inbox_kicked)
+      printf '%s\n' '{"ok":true,"data":{"chat_id":"oc_test_inbox_kicked","name":"Inbox Kicked Group","chat_mode":"group","chat_type":"private","owner_id":"ou_test_owner_1","bot_count":"0","user_count":"3"}}'
+      ;;
+    bot:oc_test_err_expired)
+      printf '%s\n' '{"error":{"type":"authentication","subtype":"token_expired","message":"token expired"}}' >&2
+      exit 1
+      ;;
+    bot:oc_test_err_rate)
+      printf '%s\n' '{"error":{"type":"rate_limit","subtype":"rate_limited","message":"too many requests"}}' >&2
+      exit 4
+      ;;
+    bot:oc_test_err_net)
+      printf '%s\n' 'connection reset by peer' >&2
+      exit 1
+      ;;
+    bot:oc_test_err_230002)
+      printf '%s\n' '{"code":230002,"msg":"Bot not in the chat"}' >&2
+      exit 1
+      ;;
+    user:oc_test_err_*)
+      printf '{"ok":true,"data":{"chat_id":"%s","name":"Error Group","chat_mode":"group","chat_type":"private"}}\n' "$chat"
+      ;;
+    *)
+      printf '{"ok":true,"data":{"chat_id":"%s","name":"Default Group","chat_mode":"group","chat_type":"group"}}\n' "$chat"
+      ;;
+  esac
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "chat.members" ] && [ "${3:-}" = "bots" ]; then
+  chat=""
+  prev=""
+  for arg in "$@"; do
+    case "$arg" in
+      --chat-id=*) chat="${arg#--chat-id=}" ;;
+    esac
+    if [ "$prev" = "--chat-id" ]; then chat="$arg"; fi
+    prev="$arg"
+  done
+  case "$chat" in
+    oc_test_public_other_bots)
+      printf '%s\n' '{"ok":true,"data":{"items":[{"bot_id":"ou_test_other_bot_1","bot_name":"Other 1"},{"bot_id":"ou_test_other_bot_2","bot_name":"Other 2"}]}}'
+      ;;
+    oc_test_public_our_bot)
+      printf '%s\n' '{"ok":true,"data":{"items":[{"bot_id":"ou_test_other_bot_1","bot_name":"Other 1"},{"bot_id":"ou_test_bot_1","bot_name":"Persona"}]}}'
+      ;;
+    oc_test_public_bots_err)
+      printf '%s\n' '{"error":{"type":"rate_limit","subtype":"rate_limited","message":"too many requests"}}' >&2
+      exit 4
+      ;;
+    *)
+      printf '%s\n' '{"ok":true,"data":{"items":[]}}'
+      ;;
+  esac
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "+messages-mget" ]; then
+  msg=""
+  ident=""
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "--message-ids" ]; then msg="$arg"; fi
+    if [ "$prev" = "--as" ]; then ident="$arg"; fi
+    prev="$arg"
+  done
+  if [ "$msg" = "om_test_reply_kicked_1" ] && [ "$ident" = "bot" ] && [ -f "` + replyMgetFailFlag + `" ]; then
+    printf '%s\n' '{"code":230002,"msg":"Bot not in the chat"}' >&2
+    exit 1
+  fi
+  if [ "$msg" = "om_test_reply_kicked_1" ]; then
+    printf '%s\n' '{"ok":true,"data":{"messages":[{"message_id":"om_test_reply_kicked_1","chat_id":"oc_test_reply_kicked","msg_type":"text","sender":{"name":"Teammate"},"content":"{\"text\":\"Reply target\"}"}]}}'
+    exit 0
+  fi
+  printf '%s\n' '{"ok":true,"data":{"messages":[{"message_id":"om_test_stub_reply_1","chat_id":"oc_test_stub_private","msg_type":"text","sender":{"name":"Teammate"},"content":"{\"text\":\"Please check status\"}"}]}}'
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "+messages-reply" ]; then
+  if [ -f "` + inboxReplyFailFlag + `" ]; then
+    printf '%s\n' '{"code":230002,"msg":"Bot not in the chat"}' >&2
+    exit 1
+  fi
+  printf '%s\n' '{"ok":true,"data":{"message_id":"om_test_reply_sent_1"}}'
+  exit 0
+fi
+if [ "${1:-}" = "im" ] && [ "${2:-}" = "+messages-send" ]; then
+  if [ -f "` + sendFailFlag + `" ]; then
+    printf '%s\n' '{"code":230002,"msg":"Bot not in the chat"}' >&2
+    exit 1
+  fi
+  printf '%s\n' '{"ok":true,"data":{"message_id":"om_test_sent_1"}}'
+  exit 0
+fi
+printf '%s\n' '{"ok":true,"data":{}}'
+`
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	r := adapter.New(adapter.Config{Bin: bin, Profile: "example", Timeout: 5 * time.Second})
+	c := NewWithRunner(r)
+	enCtx := i18n.With(context.Background(), i18n.En)
+
+	// 1. Redacted 7-field stub on private, public, and topic groups disables larkcli:bot with bot_not_in_chat.
+	for _, tc := range []struct {
+		target   string
+		wantName string
+		replyTo  string
+	}{
+		{"oc_test_stub_private", "Private Eng Group", "om_test_stub_reply_1"},
+		{"oc_test_stub_public", "Public Release Group", ""},
+		{"oc_test_stub_topic", "Topic Forum", ""},
+	} {
+		prep, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+			Channel: "larkcli",
+			Target:  tc.target,
+			Text:    "Status update",
+			ReplyTo: tc.replyTo,
+		})
+		if err != nil || !prep.Supported || len(prep.Options) != 2 {
+			t.Fatalf("stub %s prepare = %+v, err=%v", tc.target, prep, err)
+		}
+		botOpt, userOpt := prep.Options[0], prep.Options[1]
+		if !botOpt.Disabled || botOpt.UnavailableReason != i18n.T(i18n.En, "assistant-outbound.bot_not_in_chat") ||
+			botOpt.ChatScope != connectorwire.OutboundChatScopeGroup || botOpt.ResolvedName != tc.wantName {
+			t.Fatalf("stub %s bot option = %+v, want disabled bot_not_in_chat in %q", tc.target, botOpt, tc.wantName)
+		}
+		if userOpt.Disabled || userOpt.ChatScope != connectorwire.OutboundChatScopeGroup || userOpt.ResolvedName != tc.wantName {
+			t.Fatalf("stub %s user option = %+v, want enabled group", tc.target, userOpt)
+		}
+		if tc.replyTo != "" && prep.ReplyPreview != "Teammate: Please check status" {
+			t.Fatalf("stub %s ReplyPreview = %q, want Teammate: Please check status", tc.target, prep.ReplyPreview)
+		}
+		// Must never be cached as a positive bot chat: a direct GetChatAs still reports KindBotNotInChat.
+		if _, err := r.GetChatAs(enCtx, "bot", tc.target); adapter.KindOf(err) != adapter.KindBotNotInChat {
+			t.Fatalf("stub %s cached positive bot chat: err=%v", tc.target, err)
+		}
+	}
+
+	// 2. Redacted stub on Owner DM disables bot with bot_not_in_dm and keeps user enabled.
+	ownerDM, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_stub_owner_dm", Text: "Hello peer",
+	})
+	if err != nil || len(ownerDM.Options) != 2 {
+		t.Fatalf("stub owner dm = %+v, err=%v", ownerDM, err)
+	}
+	if botOpt := ownerDM.Options[0]; !botOpt.Disabled || botOpt.ChatScope != connectorwire.OutboundChatScopeOwnerDM ||
+		botOpt.UnavailableReason != i18n.T(i18n.En, "assistant-outbound.bot_not_in_dm") {
+		t.Fatalf("stub owner dm bot option = %+v, want disabled bot_not_in_dm", botOpt)
+	}
+	if userOpt := ownerDM.Options[1]; userOpt.Disabled || userOpt.ChatScope != connectorwire.OutboundChatScopeOwnerDM {
+		t.Fatalf("stub owner dm user option = %+v, want enabled owner_dm", userOpt)
+	}
+
+	// 3. Real bot-in-group response stays enabled and cached.
+	joined, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_joined_group", Text: "Hi team",
+	})
+	if err != nil || len(joined.Options) != 2 || joined.Options[0].Disabled ||
+		joined.Options[0].ChatScope != connectorwire.OutboundChatScopeGroup || joined.Options[0].ResolvedName != "Bot Member Group" {
+		t.Fatalf("joined group prepare = %+v, err=%v", joined, err)
+	}
+
+	// 4. Bot DM / P2P (including realistic Feishu zero counts + empty owner/name) is NEVER falsely disabled.
+	for _, target := range []string{"oc_test_bot_dm_1", "oc_test_bot_dm_2"} {
+		dmPrep, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+			Channel: "larkcli", Target: target, Text: "Hi bot dm",
+		})
+		if err != nil || len(dmPrep.Options) != 2 {
+			t.Fatalf("bot dm %s prepare = %+v, err=%v", target, dmPrep, err)
+		}
+		if botOpt := dmPrep.Options[0]; botOpt.Disabled || botOpt.ChatScope != connectorwire.OutboundChatScopeBotDM {
+			t.Fatalf("bot dm %s falsely disabled or wrong scope: %+v", target, botOpt)
+		}
+	}
+
+	// 5. Public group fallback via `im chat.members bots`: disables bot only when confirmed absent.
+	pubAbsent, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_public_other_bots", Text: "Public check",
+	})
+	if err != nil || len(pubAbsent.Options) != 2 {
+		t.Fatalf("public other bots prepare = %+v, err=%v", pubAbsent, err)
+	}
+	if botOpt := pubAbsent.Options[0]; !botOpt.Disabled || botOpt.UnavailableReason != i18n.T(i18n.En, "assistant-outbound.bot_not_in_chat") {
+		t.Fatalf("public group without our bot should disable bot: %+v", botOpt)
+	}
+	pubPresent, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_public_our_bot", Text: "Public check",
+	})
+	if err != nil || len(pubPresent.Options) != 2 || pubPresent.Options[0].Disabled {
+		t.Fatalf("public group with our bot should keep bot enabled: %+v, err=%v", pubPresent, err)
+	}
+	pubErr, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_public_bots_err", Text: "Public check",
+	})
+	if err != nil || len(pubErr.Options) != 2 || pubErr.Options[0].Disabled {
+		t.Fatalf("public group bots lookup failure must fail open: %+v, err=%v", pubErr, err)
+	}
+
+	// 6. InvalidateChatCache lets a newly invited bot become enabled immediately on the next PrepareOutbound.
+	beforeJoin, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_invite_flow", Text: "Before invite",
+	})
+	if err != nil || len(beforeJoin.Options) != 2 || !beforeJoin.Options[0].Disabled {
+		t.Fatalf("before invite prepare = %+v, err=%v", beforeJoin, err)
+	}
+	if err := os.WriteFile(joinFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.InvalidateChatCache("oc_test_invite_flow")
+	afterJoin, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_invite_flow", Text: "After invite",
+	})
+	if err != nil || len(afterJoin.Options) != 2 || afterJoin.Options[0].Disabled {
+		t.Fatalf("after invite + InvalidateChatCache prepare = %+v, err=%v", afterJoin, err)
+	}
+
+	// 7. SendOutbound failing with 230002 invalidates stale positive cache so next PrepareOutbound disables bot.
+	warmPrep, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_kicked_group", Text: "Warm cache",
+	})
+	if err != nil || warmPrep.Options[0].Disabled {
+		t.Fatalf("warm kicked group prepare = %+v, err=%v", warmPrep, err)
+	}
+	if err := os.WriteFile(sendFailFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sendRes, err := c.SendOutbound(enCtx, connectorwire.OutboundSend{
+		RequestKey: "rk_kicked_1", OptionKey: "bot", Channel: "larkcli",
+		Target: "oc_test_kicked_group", Text: "After kick",
+	})
+	if err != nil || sendRes.Outcome != connectorwire.OutboundOutcomeRefused {
+		t.Fatalf("kicked send = %+v, err=%v, want refused", sendRes, err)
+	}
+	afterKick, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_kicked_group", Text: "Next prepare",
+	})
+	if err != nil || !afterKick.Options[0].Disabled ||
+		afterKick.Options[0].UnavailableReason != i18n.T(i18n.En, "assistant-outbound.bot_not_in_chat") {
+		t.Fatalf("post-kick prepare should reflect bot_not_in_chat: %+v, err=%v", afterKick, err)
+	}
+
+	// 8. outboundChatExcluded with DirectChats exclusion falls back cleanly when bot gets redacted stub on a group.
+	if err := c.SetManagedInboxVisibility(nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if c.outboundChatExcluded(enCtx, "bot", "oc_test_stub_private") {
+		t.Fatal("DirectChats exclusion must not falsely exclude group when bot receives redacted stub")
+	}
+	if err := c.SetManagedInboxVisibility(nil, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// 9. Reply-path KindBotNotInChat (verifyAndPreviewReplyTargetWithCache and inbox ReplyRef) evicts stale positive cache.
+	warmReplyPrep, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_reply_kicked", Text: "Warm reply cache",
+	})
+	if err != nil || warmReplyPrep.Options[0].Disabled {
+		t.Fatalf("warm reply kicked prepare = %+v, err=%v", warmReplyPrep, err)
+	}
+	if err := os.WriteFile(replyMgetFailFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// PrepareOutbound with cached positive chat hits mget -> 230002 -> must disable bot AND evict stale positive cache.
+	replyKickedPrep, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_reply_kicked", Text: "Reply after kick", ReplyTo: "om_test_reply_kicked_1",
+	})
+	if err != nil || !replyKickedPrep.Options[0].Disabled ||
+		replyKickedPrep.Options[0].UnavailableReason != i18n.T(i18n.En, "assistant-outbound.bot_not_in_chat") {
+		t.Fatalf("reply-kicked prepare = %+v, err=%v", replyKickedPrep, err)
+	}
+	// Next plain PrepareOutbound (no ReplyTo) must re-query GetChatAs and see redacted stub -> disabled.
+	postReplyKickPrep, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_reply_kicked", Text: "Plain follow-up after reply kick",
+	})
+	if err != nil || !postReplyKickPrep.Options[0].Disabled ||
+		postReplyKickPrep.Options[0].UnavailableReason != i18n.T(i18n.En, "assistant-outbound.bot_not_in_chat") {
+		t.Fatalf("post-reply-kick plain prepare should reflect bot_not_in_chat: %+v, err=%v", postReplyKickPrep, err)
+	}
+
+	// Inbox ReplyRef failing with KindBotNotInChat (230002) also evicts stale positive chat cache.
+	warmInboxPrep, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_inbox_kicked", Text: "Warm inbox cache",
+	})
+	if err != nil || warmInboxPrep.Options[0].Disabled {
+		t.Fatalf("warm inbox kicked prepare = %+v, err=%v", warmInboxPrep, err)
+	}
+	if err := os.WriteFile(inboxReplyFailFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.ReplyRef(enCtx, connectorwire.InboxReply{
+		Thread:   "larkcli:chat:oc_test_inbox_kicked:thread:omt_1",
+		Last:     "om_test_inbox_parent_1",
+		Text:     "Inbox reply after kick",
+		ClientID: "cid_inbox_kick_1",
+	}); adapter.KindOf(err) != adapter.KindBotNotInChat {
+		t.Fatalf("kicked inbox ReplyRef err = %v, want KindBotNotInChat", err)
+	}
+	postInboxKickPrep, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_inbox_kicked", Text: "After inbox kick",
+	})
+	if err != nil || !postInboxKickPrep.Options[0].Disabled ||
+		postInboxKickPrep.Options[0].UnavailableReason != i18n.T(i18n.En, "assistant-outbound.bot_not_in_chat") {
+		t.Fatalf("post-inbox-kick prepare should reflect bot_not_in_chat: %+v, err=%v", postInboxKickPrep, err)
+	}
+
+	// 10. All 4 official im.chat.members.bots scopes enable the public-group fallback (verified with im:chat:readonly).
+	for _, scope := range []string{"im:chat:readonly", "im:chat", "im:chat.group_info:readonly", "im:chat.members:read"} {
+		if !hasChatMembersReadScope([]string{scope}) {
+			t.Fatalf("hasChatMembersReadScope(%q) = false, want true", scope)
+		}
+	}
+	if hasChatMembersReadScope([]string{"im:chat:read", "im:message:readonly"}) {
+		t.Fatal("hasChatMembersReadScope unexpectedly matched unrelated scopes")
+	}
+	t.Setenv("LARKCLI_STUB_AUTH_SCOPES", "chat_readonly")
+	rReadonly := adapter.New(adapter.Config{Bin: bin, Profile: "example", Timeout: 5 * time.Second})
+	cReadonly := NewWithRunner(rReadonly)
+	pubReadonly, err := cReadonly.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+		Channel: "larkcli", Target: "oc_test_public_other_bots", Text: "Public readonly check",
+	})
+	if err != nil || len(pubReadonly.Options) != 2 || !pubReadonly.Options[0].Disabled ||
+		pubReadonly.Options[0].UnavailableReason != i18n.T(i18n.En, "assistant-outbound.bot_not_in_chat") {
+		t.Fatalf("im:chat:readonly public-group fallback prepare = %+v, err=%v", pubReadonly, err)
+	}
+	t.Setenv("LARKCLI_STUB_AUTH_SCOPES", "")
+
+	// 11. Non-stub errors preserve exact existing UnavailableReason mapping.
+	for _, tc := range []struct {
+		target     string
+		wantReason string
+	}{
+		{"oc_test_err_expired", i18n.T(i18n.En, "assistant-outbound.larkcli_not_signed_in")},
+		{"oc_test_err_rate", i18n.T(i18n.En, "assistant-outbound.larkcli_unavailable")},
+		{"oc_test_err_net", i18n.T(i18n.En, "assistant-outbound.larkcli_unavailable")},
+		{"oc_test_err_230002", i18n.T(i18n.En, "assistant-outbound.bot_not_in_chat")},
+	} {
+		errPrep, err := c.PrepareOutbound(enCtx, connectorwire.OutboundPrepare{
+			Channel: "larkcli", Target: tc.target, Text: "Error check",
+		})
+		if err != nil || len(errPrep.Options) == 0 || !errPrep.Options[0].Disabled || errPrep.Options[0].UnavailableReason != tc.wantReason {
+			t.Fatalf("error target %s prepare = %+v, err=%v, want reason %q", tc.target, errPrep, err, tc.wantReason)
+		}
+	}
+}
