@@ -723,12 +723,27 @@ func TestManagerStopGatesCompletedTaskStops(t *testing.T) {
 	}
 	s0.Close()
 
-	// Fail the first PutSetting to assistant.completed_task_stops (inline at tasks_close.go:221) so taskCloseStops stays
-	// dirty, and hold session.archive (tasks_close.go:223) across stopMgr() so defer s.saveTaskCloseStops(ctx) runs
-	// AFTER BusHub.Run stopped.
-	var failFirstStopWrite atomic.Bool
-	failFirstStopWrite.Store(true)
-	st1 := &failKeyStore{DB: database, key: "assistant.completed_task_stops", fail: &failFirstStopWrite}
+	// Hold and fail the first PutSetting to assistant.completed_task_stops (inline at tasks_close.go:221) so
+	// taskCloseStops stays dirty; stop Manager 1 while it is held, seed successor, then release so defer
+	// s.saveTaskCloseStops(ctx) (tasks_close.go:153) runs AFTER BusHub.Run stopped.
+	entered, release := make(chan struct{}), make(chan struct{})
+	var enteredOnce, releaseOnce sync.Once
+	rel := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(rel)
+	var firstWrite atomic.Bool
+	firstWrite.Store(true)
+	st1 := &hookPutStore{
+		DB:  database,
+		key: "assistant.completed_task_stops",
+		onPut: func(ctx context.Context) error {
+			if firstWrite.CompareAndSwap(true, false) {
+				enteredOnce.Do(func() { close(entered) })
+				<-release
+				return errors.New("injected first completed_task_stops failure")
+			}
+			return nil
+		},
+	}
 
 	// Make agent idle and old enough to retire immediately under TaskTimings{close_every: 15ms, close_idle: 1ms}.
 	old := time.Now().UTC().Add(-2 * time.Hour)
@@ -737,20 +752,10 @@ func TestManagerStopGatesCompletedTaskStops(t *testing.T) {
 		PaneID: "pane-1", StartedByPersona: true, Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: old, Cwd: "/code/app",
 		Capabilities: &proto.SessionCapabilities{Read: true},
 	})
-
-	entered, release := make(chan struct{}), make(chan struct{})
-	var enteredOnce, releaseOnce sync.Once
-	rel := func() { releaseOnce.Do(func() { close(release) }) }
-	t.Cleanup(rel)
 	hub.hookMu.Lock()
 	hub.onDeviceCall = func(ctx context.Context, p assistant.DeviceCall) (bool, json.RawMessage, error) {
 		if p.Method == "session.stop_if_idle" || p.Method == "session.stop" || p.Method == "session.retire" {
 			return true, json.RawMessage(`{"stopped":true,"closed":false}`), nil
-		}
-		if p.Method == "session.archive" {
-			enteredOnce.Do(func() { close(entered) })
-			<-release
-			return true, json.RawMessage(`{"ok":true}`), nil
 		}
 		return false, nil, nil
 	}
@@ -761,9 +766,9 @@ func TestManagerStopGatesCompletedTaskStops(t *testing.T) {
 		"close_idle":  time.Millisecond,
 	}, nil)
 	stopMgr, stopped, _ := startBusHubRun(t, s1, helloHub(t))
-	waitChan(t, "completed task archive RPC", 8*time.Second, entered)
+	waitChan(t, "completed_task_stops first PutSetting", 8*time.Second, entered)
 
-	// Stop Manager 1, wait until Judging stopped, seed successor completed_task_stops, allow DB writes again, then release archive RPC.
+	// Stop Manager 1, wait until Judging stopped, seed successor completed_task_stops, then release call 1.
 	stopMgr()
 	if !pollUntil(5*time.Second, func() bool {
 		code, _ := resumeHTTPJSON(t, s1, http.MethodPost, "/api/v1/todos/"+todoID+"/done-check", nil)
@@ -776,7 +781,6 @@ func TestManagerStopGatesCompletedTaskStops(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed successor completed_task_stops: %v", err)
 	}
-	failFirstStopWrite.Store(false)
 
 	rel()
 	waitChan(t, "Manager 1 BusHub.Run stop", 8*time.Second, stopped)
@@ -790,6 +794,21 @@ func TestManagerStopGatesCompletedTaskStops(t *testing.T) {
 	if clobbered {
 		t.Fatalf("stopped Manager 1 clobbered successor completed_task_stops after BusHub.Run stopped")
 	}
+}
+
+type hookPutStore struct {
+	*db.DB
+	key   string
+	onPut func(ctx context.Context) error
+}
+
+func (s *hookPutStore) PutSetting(ctx context.Context, key string, v any) error {
+	if key == s.key && s.onPut != nil {
+		if err := s.onPut(ctx); err != nil {
+			return err
+		}
+	}
+	return s.DB.PutSetting(ctx, key, v)
 }
 
 // TestManagerStopGatesExternalParkPRStatusClaim proves that pr_status.go applyExternalParkOnlyPRStatus routes its
