@@ -260,7 +260,8 @@ func ValidateTaskPermissionStart(p *assistantwire.TaskPermissionPreview, readonl
 		return nil
 	}
 	if readonly || r.Capability == "readonly" || r.LegacyMode != permission ||
-		!SupportsConfirmedMode(machineEngine, r, fit, permission) && !(ownerConfirmed(*p) && fit.SupportsPermissionMode(permission)) {
+		!SupportsConfirmedMode(machineEngine, r, fit, permission) && !(ownerConfirmed(*p) && fit.SupportsPermissionMode(permission)) ||
+		ownerConfirmed(*p) && r.Capability == "workspace" && dispatchcap.ModeRequiredCeiling(permission) == "full" {
 		return ErrExecutionPermissionChanged
 	}
 	return nil
@@ -300,6 +301,9 @@ func EvaluateResolvedPermission(
 		}
 		if *p = Unverified(*p, CauseAgentUnknown); !readonlyIntent {
 			p.Requested = cmp.Or(taskPerm, dispatchcap.TaskWorkspaceMode(taskCap, r, callerPerm, false), r.ConfiguredLegacyMode())
+		}
+		if taskCap == "workspace" && dispatchcap.ModeRequiredCeiling(p.Requested) == "full" {
+			p.Reason = "unsupported" // above the task's ceiling, as on the verified path below: nothing the owner confirms
 		}
 		return
 	}

@@ -444,6 +444,20 @@ func foldEnvelopeJSONEqual(a, b json.RawMessage) bool {
 	return errA == nil && errB == nil && bytes.Equal(ca, cb)
 }
 
+// advertisedSchema is the input schema the snapshot advertises for the direct tool name, nil when it lists none.
+func advertisedSchema(tools []map[string]any, name string) []byte {
+	for _, tool := range tools {
+		if tool["name"] != name {
+			continue
+		}
+		if raw, err := json.Marshal(tool["inputSchema"]); err == nil && string(raw) != "null" {
+			return raw
+		}
+		return nil
+	}
+	return nil
+}
+
 // foldGuessTool is the one folded tool whose parameters a nameless envelope's top-level keys are: every key is one of
 // its properties and every required property is there (#36517). "" when the session has no folding snapshot, or when
 // no tool or more than one fits.
@@ -543,10 +557,14 @@ func foldCallRoute(ctx context.Context, metaName string, rawArgs json.RawMessage
 		return foldRoute{matched: true, answer: toolResult(proto.TextResult(
 			inner+" is a discovery or dispatch meta-tool and cannot be invoked through persona_tool_call; call it directly.", true))}
 	}
-	// ⑤ Direct core tools must be called by their own names (preserves the client's per-name rules and cards).
-	if st.core[inner] {
+	// ⑤ Direct core tools must be called by their own names (preserves the client's per-name rules and cards), except
+	// the supervising supplement's, which come and go with the conversation's open tasks (toolfold.FoldCallableCore).
+	if st.core[inner] && !toolfold.FoldCallableCore(inner) {
 		return foldRoute{matched: true, answer: toolResult(proto.TextResult(
 			inner+" is a core tool advertised directly in tools/list; call "+inner+" directly instead of through persona_tool_call.", true))}
+	} else if st.core[inner] {
+		return foldRoute{matched: true, inner: inner, args: innerArgs, schema: advertisedSchema(snap.Tools, inner), via: assistantwire.MCPCallViaFold,
+			compactSurface: snap.SOTA != nil}
 	}
 	// ③ The inner name must be in this session's permitted folded set.
 	entry, ok := st.byName[inner]

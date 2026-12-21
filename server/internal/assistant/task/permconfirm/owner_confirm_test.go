@@ -70,27 +70,35 @@ func TestOwnerConfirmsAnUnverifiedRowOnTheReview(t *testing.T) {
 }
 
 // A resolved target whose launcher's agent nothing proves previews as unverified at the mode the task asks for, so
-// the owner may confirm it without editing the task first; a read-only task's row is not offered, and a task with no
-// permission intent stays on the agent's own default.
+// the owner may confirm it without editing the task first; a read-only task's row is not offered, a task with no
+// permission intent stays on the agent's own default, and a mode above a workspace-capped task's ceiling reads
+// unsupported, as on the verified path, so no confirmation can start it there.
 func TestUnprovenAgentRowNamesTheTasksMode(t *testing.T) {
 	r := assistantwire.ResolvedLaunchWire{LegacyLauncher: "cc-wrap", Preset: "dev", LegacyMode: proto.ModeBypass}
 	wrapper := models.StartAgent{Agent: "claude", Source: "zshrc"} // no Snapshot: what the launcher runs is unproven
-	preview := func(readonly bool, taskPerm string, managed bool) assistantwire.TaskPermissionPreview {
+	preview := func(readonly bool, taskPerm, taskCap string, managed bool) assistantwire.TaskPermissionPreview {
 		p := assistantwire.TaskPermissionPreview{Source: "device", Reason: "unverified", AllowedModes: []string{}, Workspace: "/Users/me"}
 		permconfirm.FillTarget(&p, "mac", proto.EngineHerdr, r, wrapper)
-		permconfirm.EvaluateResolvedPermission(&p, "mac", proto.EngineHerdr, r, wrapper, readonly, false, taskPerm, "", "", "", "", "", nil,
+		permconfirm.EvaluateResolvedPermission(&p, "mac", proto.EngineHerdr, r, wrapper, readonly, false, taskPerm, taskCap, "", "", "", "", nil,
 			func() string { return proto.ModeDefault }, func() bool { return managed })
 		return p
 	}
-	if p := preview(false, proto.ModeBypass, false); p.Reason != "unverified" || p.Requested != proto.ModeBypass || p.Effective != "" ||
+	if p := preview(false, proto.ModeBypass, "", false); p.Reason != "unverified" || p.Requested != proto.ModeBypass || p.Effective != "" ||
 		len(p.AllowedModes) != 0 || !permconfirm.OwnerConfirmable(p) {
 		t.Fatalf("the unproven wrapper's row = %+v, want unverified at %s and confirmable", p, proto.ModeBypass)
 	}
-	if p := preview(true, proto.ModePlan, false); p.Reason != "unverified" || permconfirm.OwnerConfirmable(p) {
+	if p := preview(true, proto.ModePlan, "", false); p.Reason != "unverified" || permconfirm.OwnerConfirmable(p) {
 		t.Fatalf("a read-only task's row = %+v, want unverified and not confirmable", p)
 	}
-	if p := preview(false, "", true); p.Reason != "" || p.Source != "native" || permconfirm.OwnerConfirmable(p) {
+	if p := preview(false, "", "", true); p.Reason != "" || p.Source != "native" || permconfirm.OwnerConfirmable(p) {
 		t.Fatalf("a task with no permission intent = %+v, want the agent's own default", p)
+	}
+	if p := preview(false, proto.ModeBypass, "workspace", false); p.Reason != "unsupported" || p.Requested != proto.ModeBypass ||
+		permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("a workspace-capped task asking for Full access = %+v, want unsupported and not confirmable", p)
+	}
+	if p := preview(false, "acceptEdits", "workspace", false); p.Reason != "unverified" || !permconfirm.OwnerConfirmable(p) {
+		t.Fatalf("a workspace-capped task asking for a mode under its ceiling = %+v, want unverified and confirmable", p)
 	}
 }
 
@@ -206,6 +214,10 @@ func TestOwnerConfirmedRowStartsAtItsRequestedModeOnTheSameTarget(t *testing.T) 
 	moved := assistantwire.ResolvedLaunchWire{LegacyLauncher: "other-wrap", LegacyMode: mode}
 	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "mac", proto.EngineHerdr, "/Users/me", "", moved, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
 		t.Fatalf("a changed target started on the owner's confirmation: %v", err)
+	}
+	capped := assistantwire.ResolvedLaunchWire{LegacyLauncher: "cc-wrap", LegacyMode: mode, Capability: "workspace"}
+	if err := permconfirm.ValidateTaskPermissionStart(kept, false, mode, "mac", proto.EngineHerdr, "/Users/me", "", capped, wrapper); !errors.Is(err, permconfirm.ErrExecutionPermissionChanged) {
+		t.Fatalf("an owner's confirmation started Full access under a workspace ceiling: %v", err)
 	}
 	plain := unverifiedRow()
 	plain.Effective, plain.AllowedModes = mode, []string{mode}

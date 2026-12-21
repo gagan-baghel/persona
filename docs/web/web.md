@@ -3360,6 +3360,29 @@ spans and sends them as `spans` in the same `POST /api/v1/telemetry/web`, at mos
   loaded (`since_route_s`, `age_s`). Numbers only: no selector, font name or text. It exists because every forced
   layout on a page once cost two to three times more after one visit to the inbox, and nothing outside the user's page
   showed why.
+- **Style sheet bisect** (`lib/rum/sheet-bisect.ts`, #36547): a temporary diagnostic. Delete it, its call in
+  `lib/rum/rum.ts` and this entry once the cause is known. On one user's page every style pass and layout cost time in
+  proportion to the page's elements, already at rest, and about four times more per element after a visit to Tasks;
+  the mock hub showed neither.
+  - When: once a probe finds the number of style sheets changed, the next idle moment (or within 10 s) makes one run.
+    There are at most `BISECT_RUNS` (4) runs a page session, and only while the Sentry SDK runs, which sends it.
+  - How: one synchronous block, so no frame comes between and nothing on screen changes. It times a hidden box's style
+    pass and layout with every sheet on, then with each candidate sheet off in turn, putting each back. It stops before
+    a sheet that would likely end past `BISECT_BUDGET_MS` (150 ms) and says how many it left. Turning a sheet off and
+    back on restyles and lays out the page twice, so a run can end one sheet past the budget. On the mock, with the CPU
+    slowed four times, 10 sheets took 175 ms; without the slowdown 11 took 42 ms.
+  - Order: sheets not ours first, then our own, newest first. Sheets measured earlier in the page session are skipped.
+    The page's base styles (the entry sheet, the font faces, index.html's inline `<style>`) are never turned off.
+  - What leaves: the span `layout.sheets` (op `ui.probe`), with attributes under `persona.probe.`:
+    - the browser's brand (`chrome`, `edge`, `opera`, `brave`, `chromium` or `other`) and major version, from the
+      low-entropy client hints, when the browser has them;
+    - the run's number, the page's elements and sheets, the times with every sheet on, how many sheets it measured and
+      left, and how long the run took;
+    - for each sheet, under `sheet.<n>.`: its source (an own chunk's file name without the hash, or `other` for another
+      origin, an extension, an inline `<style>` or an adopted sheet), its kind (`link`, `style`, `adopted`), its rule
+      and `:has()` rule counts, and the times with it off.
+
+    No address, selector or text.
 - **Build**: every span carries `build`, the hash in the file name of the page's entry script (`assets/main-<hash>.js`),
   which changes with any of the app's code; a tab still on an older page says so. A development build has none.
 - **Trace context**: a same-origin request under `/api/v1/` made during a sampled operation carries `traceparent`
