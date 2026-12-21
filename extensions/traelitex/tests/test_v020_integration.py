@@ -415,7 +415,7 @@ class ManifestTest(unittest.TestCase):
         from helpers import MANIFEST
         with open(MANIFEST, encoding="utf-8") as f:
             m = json.load(f)
-        self.assertEqual(m["version"], "0.2.1")
+        self.assertEqual(m["version"], "0.2.2")
         self.assertEqual(m["permissions"]["network"], ["config:base_url", "frontier-lite.trae.cn", "static.traecn.site"])
         self.assertFalse(any("*" in h for h in m["permissions"]["network"]))
         c = m["contributes"]["connectors"][0]

@@ -104,6 +104,13 @@ def mentions_owner(s):
 # links
 
 
+def _netloc(host, port):
+    """host[:port] with brackets for IPv6 literals; ``port`` is an already-validated int or None."""
+    if ":" in host and not host.startswith("["):
+        host = "[%s]" % host
+    return host if not port else "%s:%d" % (host, port)
+
+
 def origin(base_url):
     """The web origin of the configured base_url: https only (plain http only on loopback, for an offline mock)."""
     if not isinstance(base_url, str) or not base_url.strip():
@@ -119,10 +126,11 @@ def origin(base_url):
         pass
     elif p.scheme != "https" or not host:
         raise BadBaseURL("base_url 必须是 https 地址")
-    netloc = host if not p.port else "%s:%d" % (host, p.port)
-    if ":" in host and not host.startswith("["):
-        netloc = "[%s]" % host if not p.port else "[%s]:%d" % (host, p.port)
-    return "%s://%s" % (p.scheme, netloc)
+    try:
+        port = p.port
+    except ValueError:
+        raise BadBaseURL("base_url 端口不合法")
+    return "%s://%s" % (p.scheme, _netloc(host, port))
 
 
 def link_conversation(org, kind, session_id):
@@ -149,7 +157,7 @@ def link_agent(org, agent_id, main_session_id=""):
 
 def strip_signed(u):
     """A link without the parameters that sign or authorize it, and without userinfo or fragment; "" when it is not
-    an http(s) link at all (javascript:, file:, data: and the like)."""
+    an http(s) link at all (javascript:, file:, data: and the like), or when its port is malformed/out of range."""
     if not isinstance(u, str) or not u.strip():
         return ""
     try:
@@ -160,8 +168,13 @@ def strip_signed(u):
         return ""
     q = [(k, v) for k, v in parse_qsl(p.query, keep_blank_values=True)
          if k.lower() not in SIGNED_PARAMS and not redact.is_secret_name(k)]
-    host = p.hostname if not p.port else "%s:%d" % (p.hostname, p.port)
-    return urlunsplit((p.scheme, host, p.path, urlencode(q), ""))
+    try:
+        port = p.port
+    except ValueError:
+        # A non-numeric/out-of-range port cannot be rebuilt as a trustworthy link; treat it as invalid so one bad URL
+        # in a message can never abort scrub_text/parse_message.
+        return ""
+    return urlunsplit((p.scheme, _netloc(p.hostname, port), p.path, urlencode(q), ""))
 
 
 def safe_link(u, org):

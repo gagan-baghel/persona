@@ -286,7 +286,7 @@ def validate_download_url(url, api_origin, allowed_hosts=CDN_HOSTS, explicit_ori
         raise AttachmentError("host_not_allowed")
     if resolve:
         try:
-            infos = socket.getaddrinfo(host, p.port or 443, type=socket.SOCK_STREAM)
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError:
             infos = []
         for info in infos:

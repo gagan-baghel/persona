@@ -34,7 +34,8 @@ func (ps *extensions) apiRoute(method, path string) (*hubExtension, extension.AP
 			continue
 		}
 		for _, a := range p.Manifest.APIs() {
-			if a.Prefix != seg || !(extwire.APIPrefix{Prefix: a.Prefix, Routes: a.Routes}).MatchesRoute(method, path) {
+			if a.Prefix != seg || !(extwire.APIPrefix{Prefix: a.Prefix, Routes: a.Routes}).MatchesRoute(method, path) ||
+				!assistantwire.RecordingRouteDelegable(a.Prefix, a.Routes, method, path) {
 				continue
 			}
 			if hp := ps.get(p.Record.ID); hp != nil && hp.proc != nil && hp.proxy != nil {
@@ -45,16 +46,37 @@ func (ps *extensions) apiRoute(method, path string) (*hubExtension, extension.AP
 	return nil, extension.APIItem{}
 }
 
+// apiPrefix is the running extension serving prefix, independently of any one route. Internal probes and avatar
+// cache ownership use it when their fixed synthetic path need not be part of the public route allowlist.
+func (ps *extensions) apiPrefix(prefix string) *hubExtension {
+	if ps == nil {
+		return nil
+	}
+	for _, p := range ps.reg.Snapshots() {
+		if !p.Record.Enabled || p.Problem != "" {
+			continue
+		}
+		if !slices.ContainsFunc(p.Manifest.APIs(), func(a extension.APIItem) bool { return a.Prefix == prefix }) {
+			continue
+		}
+		if hp := ps.get(p.Record.ID); hp != nil && hp.proc != nil && hp.proxy != nil {
+			return hp
+		}
+	}
+	return nil
+}
+
 // extensionAPIs serves the requests for a plugin's part of the API; the rest goes to next (the hub's own routes, mux).
 func (h *Manager) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hp, item := h.extensions.apiRoute(r.Method, r.URL.Path)
+		path := r.URL.EscapedPath()
+		hp, item := h.extensions.apiRoute(r.Method, path)
 		if hp == nil {
 			next.ServeHTTP(w, r)
 			return
 		}
-		seg, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
-		if !slices.Contains(migratablePrefixes, seg) && !assistantwire.MigratableRecordingRoute(r.Method, r.URL.Path) &&
+		seg, _, _ := strings.Cut(strings.TrimPrefix(path, "/api/v1/"), "/")
+		if !slices.Contains(migratablePrefixes, seg) && !assistantwire.MigratableRecordingRoute(r.Method, path) &&
 			(hubOwns(mux, seg) || ownsRoute(mux, r)) {
 			next.ServeHTTP(w, r) // the hub's (and the manager's) own API is not a plugin's to take, any of it
 			return
@@ -70,10 +92,11 @@ func (h *Manager) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Hand
 // running extension that declared its method and path. It reports whether it took the request; false means the
 // assistant's own socket handler should serve it.
 func (h *Manager) serveMigratableExtensionSocket(w http.ResponseWriter, r *http.Request) bool {
-	if !assistantwire.MigratableRecordingRoute(r.Method, r.URL.Path) {
+	path := r.URL.EscapedPath()
+	if !assistantwire.MigratableRecordingRoute(r.Method, path) {
 		return false
 	}
-	hp, item := h.extensions.apiRoute(r.Method, r.URL.Path)
+	hp, item := h.extensions.apiRoute(r.Method, path)
 	if hp == nil {
 		return false
 	}

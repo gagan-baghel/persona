@@ -1,6 +1,9 @@
 package extwire
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 // MatchesRoute reports whether fullPath lies under the API prefix and method is declared. An empty Routes keeps
 // the original whole-prefix behavior. Declared routes are "<METHOD> /<subpath>", relative to /api/v1/<prefix>;
@@ -54,6 +57,9 @@ func splitAPIRoute(route string) (method, path string, ok bool) {
 }
 
 func matchAPIPath(pattern, path string) bool {
+	if !validAPIPath(pattern) || !validAPIPath(path) {
+		return false
+	}
 	if pattern == path {
 		return true
 	}
@@ -87,6 +93,32 @@ func matchAPIPath(pattern, path string) bool {
 		return len(got) > len(want) || len(got) == len(want) && strings.HasSuffix(path, "/")
 	}
 	return len(want) == len(got)
+}
+
+// validAPIPath checks the raw, already-escaped path without splitting decoded segments: an encoded slash stays in
+// its segment, while "." and ".." are rejected after unescaping that segment alone. Leading and trailing empty
+// segments are the root and trailing-slash forms; an empty segment in the middle is no route's.
+func validAPIPath(path string) bool {
+	parts := strings.Split(path, "/")
+	for i, raw := range parts {
+		if raw == "" {
+			if i == 0 || i == len(parts)-1 {
+				continue
+			}
+			return false
+		}
+		segment, err := url.PathUnescape(raw)
+		if err != nil {
+			return false
+		}
+		// An encoded slash stays one routing segment, but it must not smuggle a dot segment past the same check.
+		for _, decoded := range strings.Split(segment, "/") {
+			if decoded == "." || decoded == ".." {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func isAPIWildcard(segment string) bool {

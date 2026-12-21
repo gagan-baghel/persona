@@ -453,7 +453,12 @@ class WebSocket:
         if parts.scheme not in ("ws", "wss") or not parts.hostname or parts.username or parts.password:
             raise FrontierError("protocol")
         host = parts.hostname
-        port = parts.port or (443 if parts.scheme == "wss" else 80)
+        try:
+            port = parts.port or (443 if parts.scheme == "wss" else 80)
+        except ValueError:
+            # This read sits before the connection try/except below; a malformed port must become a classified
+            # FrontierError so the manager's reconnect loop catches it instead of letting ValueError kill the thread.
+            raise FrontierError("protocol")
         raw = None
         try:
             proxy = cls._proxy_url(parts.scheme, host)
@@ -462,7 +467,10 @@ class WebSocket:
                 p = urlsplit(proxy_url)
                 if p.scheme not in ("http", "https") or not p.hostname:
                     raise FrontierError("offline")
-                pport = p.port or (443 if p.scheme == "https" else 80)
+                try:
+                    pport = p.port or (443 if p.scheme == "https" else 80)
+                except ValueError:
+                    raise FrontierError("offline")
                 raw = socket.create_connection((p.hostname, pport), timeout=timeout)
                 if p.scheme == "https":
                     raw = ssl.create_default_context().wrap_socket(raw, server_hostname=p.hostname)

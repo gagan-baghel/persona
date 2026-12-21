@@ -478,7 +478,7 @@ func (s *Service) routeRoutes() {
 			value.PinnedConversations = value.normalizedPins()
 			value.AgentConversations = convpins.NormalizePlacements(value.AgentConversations, value.Main, value.BackgroundSupervisor, validSessionID)
 			receipt, touched, err = convpins.ApplyPlacement(ctx, write, &value.AgentConversations, &value.PinnedConversations, s.supervisors(ctx).ActiveIDs(ctx), value.Main, value.BackgroundSupervisor, id, listed, false, s.sameMachine, func(id string) (string, string, string, error) {
-				return resolveEditableConversation(ctx, s, *value, id, convpins.ErrPlacementRole)
+				return resolveEditableConversation(ctx, s, *value, id, convpins.ErrPlacementRole, convpins.ErrPlacementRole)
 			})
 			return err
 		}, profileEditOptions{changed: &receipt.Changed})
@@ -496,7 +496,7 @@ func (s *Service) routeRoutes() {
 	})
 }
 
-func resolveEditableConversation(ctx context.Context, s *Service, value Settings, id string, outsideErr error) (string, string, string, error) {
+func resolveEditableConversation(ctx context.Context, s *Service, value Settings, id string, outsideErr, ineligibleErr error) (string, string, string, error) {
 	direction, _, loaded := s.directionSnapshot(ctx, id)
 	cfg := s.effective(ctx, value)
 	readLogical := func() ([]db.LogicalConversation, error) {
@@ -518,14 +518,14 @@ func resolveEditableConversation(ctx context.Context, s *Service, value Settings
 		space, known := s.logicalHistory().ConversationRowSpace(ctx, row)
 		return origin, ref, space, guest, isMeetingRoomCwd(row.Cwd), known && originErr == nil && guestErr == nil
 	}
-	return convpins.ResolveConversation(id, cfg.MachineID, direction.MachineID, s.managerIdentity(), loaded, direction.Outside != nil, outsideErr, s.assistantMachines(ctx, cfg), readLogical, s.sameMachine, lookup, s.canonical, inspect)
+	return convpins.ResolveConversation(id, cfg.MachineID, direction.MachineID, s.managerIdentity(), loaded, direction.Outside != nil, outsideErr, ineligibleErr, s.assistantMachines(ctx, cfg), readLogical, s.sameMachine, lookup, s.canonical, inspect)
 }
 
 func (s *Service) editPin(ctx context.Context, command convpins.Command) (receipt assistantwire.ConversationPinReceipt, err error) {
 	_, err = s.updateProfile(ctx, func(value *Settings, write settings.ProfileEdit) error {
 		value.PinnedConversations = value.normalizedPins()
 		receipt, err = command.Apply(ctx, write, &value.PinnedConversations, &value.Leaders, value.Main, value.BackgroundSupervisor, s.sameMachine, func(id string) (string, error) {
-			machine, _, _, err := resolveEditableConversation(ctx, s, *value, id, convpins.ErrRole)
+			machine, _, _, err := resolveEditableConversation(ctx, s, *value, id, convpins.ErrRole, convpins.ErrMissing)
 			return machine, err
 		})
 		if err == nil && (receipt.Pinned || command.IsInternal()) && convpins.DropPlacement(&value.AgentConversations, string(receipt.ConversationID)) {

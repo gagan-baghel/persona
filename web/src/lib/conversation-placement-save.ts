@@ -25,6 +25,11 @@ export async function moveConversationPlacement(
   const st = getState();
   const prevListed = Boolean(session.listed_in_agents);
   const machineId = session.machine_id || st.assistant?.machine_id || "";
+  const prevPins = st.assistant?.pinned_conversations;
+  const prevPinIndex = listed && prevPins ? prevPins.findIndex((p) => p.conversation_id === session.session_id) : -1;
+  const restorePin = prevPinIndex >= 0 && prevPins?.[prevPinIndex]
+    ? { pin: prevPins[prevPinIndex]!, index: prevPinIndex }
+    : undefined;
   patchConversationPlacement(machineId, session.session_id, listed);
   try {
     const manager = session.manager || st.assistant?.manager;
@@ -47,7 +52,7 @@ export async function moveConversationPlacement(
     );
     return true;
   } catch (err) {
-    patchConversationPlacement(machineId, session.session_id, prevListed);
+    patchConversationPlacement(machineId, session.session_id, prevListed, restorePin);
     notify(
       t(
         listed ? "sidebar.move_to_agents_failed" : "sidebar.move_to_persona_chats_failed",

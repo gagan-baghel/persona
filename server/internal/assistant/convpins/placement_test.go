@@ -11,6 +11,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestPlacementRulesAndViews(t *testing.T) {
@@ -159,5 +161,22 @@ func TestRegisterPlacementRouteAuthAndValidation(t *testing.T) {
 	}
 	if len(calls) != 3 {
 		t.Fatalf("calls = %+v, want 3", calls)
+	}
+}
+
+func TestResolveConversationIneligibleError(t *testing.T) {
+	same := func(a, b string) bool { return a == b }
+	readLogical := func() ([]db.LogicalConversation, error) { return nil, nil }
+	lookup := func(machine string) (proto.Session, bool) {
+		return proto.Session{MachineID: machine, SessionID: "guest-1", Assistant: true}, true
+	}
+	inspectGuest := func(string, proto.Session) (string, string, string, bool, bool, bool) {
+		return "lark_agent", "larkx", "", true, false, true
+	}
+	if _, _, _, err := ResolveConversation("guest-1", "server", "server", "assistant", true, false, ErrPlacementRole, ErrPlacementRole, []string{"server"}, readLogical, same, lookup, func(m string) string { return m }, inspectGuest); err != ErrPlacementRole {
+		t.Fatalf("placement guest error = %v, want ErrPlacementRole", err)
+	}
+	if _, _, _, err := ResolveConversation("guest-1", "server", "server", "assistant", true, false, ErrRole, ErrMissing, []string{"server"}, readLogical, same, lookup, func(m string) string { return m }, inspectGuest); err != ErrMissing {
+		t.Fatalf("pin guest error = %v, want ErrMissing", err)
 	}
 }

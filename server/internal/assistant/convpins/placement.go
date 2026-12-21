@@ -91,7 +91,7 @@ func ApplyPlacementViews(
 func ResolveConversation(
 	id, primary, owner, manager string,
 	loaded, outside bool,
-	outsideErr error,
+	outsideErr, ineligibleErr error,
 	machines []string,
 	readLogical func() ([]db.LogicalConversation, error),
 	sameMachine func(string, string) bool,
@@ -119,7 +119,7 @@ func ResolveConversation(
 		return "", "", "", ErrUnavailable
 	}
 	if guest || meeting || space != "" || !Eligible(row, manager, origin, ref) {
-		return "", "", "", ErrMissing
+		return "", "", "", ineligibleErr
 	}
 	return machine, origin, ref, nil
 }
@@ -315,7 +315,7 @@ func RegisterPlacement(
 			apierr.Write(writer, http.StatusBadRequest, ErrPlacementInvalid)
 			return
 		}
-		placement := strings.TrimSpace(in.Placement)
+		placement := assistantwire.ConversationPlacementTarget(strings.TrimSpace(string(in.Placement)))
 		var listed bool
 		switch placement {
 		case assistantwire.ConversationPlacementAgents:

@@ -19,15 +19,34 @@ def is_secret_name(name):
     return any(s == n or s in n for s in SECRET_NAMES)
 
 
+def safe_port(parsed):
+    """``parsed.port`` as an int, or None when the port is absent.
+
+    Accessing ``SplitResult.port`` raises ``ValueError`` for a non-numeric or out-of-range port
+    (``http://host:abc/``, ``http://host:99999/``). Untrusted upstream text must never propagate that, so every
+    port read goes through this helper.
+    """
+    try:
+        return parsed.port
+    except ValueError:
+        return None
+
+
 def url(u):
-    """A URL without userinfo, query or fragment: what may be logged."""
+    """A URL without userinfo, query or fragment: what may be logged.
+
+    A malformed/out-of-range port is dropped rather than raised; the scheme, host and path are still kept.
+    """
     try:
         p = urlsplit(u)
     except ValueError:
         return "<url>"
     host = p.hostname or ""
-    if p.port:
-        host = "%s:%d" % (host, p.port)
+    if ":" in host and not host.startswith("["):
+        host = "[%s]" % host  # bracket IPv6 literals before appending a port
+    port = safe_port(p)
+    if port:
+        host = "%s:%d" % (host, port)
     return urlunsplit((p.scheme, host, p.path, "", ""))
 
 

@@ -23,6 +23,7 @@ internal/agentexec/termhost/orcahost/orcawire
 internal/agentviewwire
 internal/aiwire
 internal/assistant/askround/askroundwire
+internal/assistant/dispatch/dispatchwaitwire
 internal/assistant/spaceanchor/anchorwire
 internal/assistant/todo/timeline/timelinewire
 internal/assistantwire

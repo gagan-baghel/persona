@@ -65,6 +65,30 @@
       ]
     }
   },
+  "feishu-bots": {
+    "en": {
+      "name": "Feishu Multi-Bot",
+      "description": "Publish and manage multiple independent Feishu/Lark bots inside one Persona: per-bot dedicated system prompt and isolated non-main conversations, 4-tier proactive group rules (L1 shadow research, L2 owner confirm card, L2.5 smart triage NO_REPLY, L3 auto reply), wildcard dynamic groups, non-owner permit cards, and rule-based Feishu VC meeting auto-join.",
+      "tags": [
+        "Feishu",
+        "Bots",
+        "Multi-Bot",
+        "Meetings",
+        "Triage"
+      ]
+    },
+    "ja": {
+      "name": "Feishu マルチボット",
+      "description": "1 つの Persona 上で複数の独立した Feishu/Lark ボットを公開・管理します。ボットごとの専用システムプロンプトとメイン会話から分離されたセッション、L1/L2/L2.5/L3 のプロアクティブ振り分け、動的グループ、非オーナー承認カード、Feishu 会議への自動参加に対応します。",
+      "tags": [
+        "Feishu",
+        "ボット",
+        "マルチボット",
+        "会議",
+        "振り分け"
+      ]
+    }
+  },
   "feishu-sidebar": {
     "en": {
       "name": "Feishu Sidebar",

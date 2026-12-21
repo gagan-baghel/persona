@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "traelitex",
   "name": "TRAELiteX",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "通过 TRAELiteX 以本人身份连接 TRAE Lite：同步项目群消息、Agent 状态、待确认请求与附件（扫码或 Cookie 登录，实时推送触发补拉）；经手机确认后发送消息、引用回复或提交卡片答案，并可在已同步会话中用 /agent 与助手双向通信。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/traelitex/README.md",

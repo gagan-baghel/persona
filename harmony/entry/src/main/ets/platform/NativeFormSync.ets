@@ -97,13 +97,21 @@ interface WidgetApplyBatch {
   dims: Record<string, string>;
   names: Record<string, WidgetFormName>;
   effectiveCards: WidgetCardsSnapshot;
+  aborted: boolean;
+}
+
+interface ResolvedTodoToggle {
+  readonly done: boolean;
+  readonly queuedAt: number;
 }
 
 async function applyWidgetSnapshot(
   context: common.Context,
   snapshot: WidgetSnapshot,
-  cardsSnapshot?: WidgetCardsSnapshot
-): Promise<void> {
+  cardsSnapshot?: WidgetCardsSnapshot,
+  isCurrent?: () => boolean
+): Promise<boolean> {
+  if (isCurrent && !isCurrent()) return false;
   try {
     const serialized = serializeWidgetSnapshot(snapshot);
     const batch = await widgetSharedStore.update<WidgetApplyBatch>(
@@ -115,6 +123,18 @@ async function applyWidgetSnapshot(
         WIDGET_STORE_FORM_NAMES_KEY
       ],
       (current: Record<string, string>): WidgetStoreMutation<WidgetApplyBatch> => {
+        if (isCurrent && !isCurrent()) {
+          return {
+            writes: {},
+            result: {
+              formIds: [],
+              dims: {},
+              names: {},
+              effectiveCards: defaultWidgetCardsSnapshot(),
+              aborted: true
+            }
+          };
+        }
         const writes: Record<string, string> = {};
         writes[WIDGET_SNAPSHOT_KEY] = serialized;
         if (cardsSnapshot) {
@@ -127,15 +147,19 @@ async function applyWidgetSnapshot(
             formIds: parseFormIds(current[WIDGET_FORM_IDS_KEY] || ''),
             dims: parseFormDims(current[WIDGET_FORM_DIMS_KEY] || ''),
             names: parseFormNames(current[WIDGET_STORE_FORM_NAMES_KEY] || ''),
-            effectiveCards: effectiveCards
+            effectiveCards: effectiveCards,
+            aborted: false
           }
         };
       },
       WIDGET_PREFS_NAME
     );
 
+    if (batch.aborted || (isCurrent && !isCurrent())) return false;
+
     const staleIds: string[] = [];
     for (const formId of batch.formIds) {
+      if (isCurrent && !isCurrent()) return false;
       try {
         const dim = batch.dims[formId] || '2*4';
         const formName = batch.names[formId] || 'PersonaWidgetCard';
@@ -178,7 +202,10 @@ async function applyWidgetSnapshot(
         WIDGET_PREFS_NAME
       );
     }
-  } catch (_) {}
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 class NativeFormSyncController {
@@ -186,6 +213,11 @@ class NativeFormSyncController {
   private pendingContext: common.Context | undefined;
   private pendingModel: ClientModel | undefined;
   private lastSerialized: string = '';
+  private syncSeq: number = 0;
+
+  currentSeq(): number {
+    return this.syncSeq;
+  }
 
   scheduleFromModel(context: common.Context, model: ClientModel): void {
     this.pendingContext = context;
@@ -207,18 +239,22 @@ class NativeFormSyncController {
 
   async syncFromModel(context: common.Context, model: ClientModel, force: boolean): Promise<void> {
     if (!model.ready) return;
+    const seq = ++this.syncSeq;
     const rawPending = await widgetSharedStore.get(
       context,
       WIDGET_STORE_PENDING_TOGGLES_KEY,
       WIDGET_PREFS_NAME
     );
+    if (seq !== this.syncSeq) return;
     const pending = parsePendingTodoToggles(rawPending);
     const legacy = buildWidgetSnapshotFromModel(model);
     const cards = buildWidgetCardsSnapshotFromModel(model, pending);
     const serialized = serializeWidgetSnapshot(legacy) + '|' + serializeWidgetCardsSnapshot(cards);
     if (!force && serialized === this.lastSerialized) return;
-    this.lastSerialized = serialized;
-    await applyWidgetSnapshot(context, legacy, cards);
+    const ok = await applyWidgetSnapshot(context, legacy, cards, (): boolean => seq === this.syncSeq);
+    if (ok && seq === this.syncSeq) {
+      this.lastSerialized = serialized;
+    }
   }
 
   async syncNow(context: common.Context, snapshot: WidgetSnapshot, cards?: WidgetCardsSnapshot): Promise<void> {
@@ -228,9 +264,13 @@ class NativeFormSyncController {
     }
     this.pendingContext = undefined;
     this.pendingModel = undefined;
+    const seq = ++this.syncSeq;
     const clean = buildWidgetSnapshot(snapshot);
-    this.lastSerialized = serializeWidgetSnapshot(clean) + '|' + (cards ? serializeWidgetCardsSnapshot(cards) : '');
-    await applyWidgetSnapshot(context, clean, cards);
+    const serialized = serializeWidgetSnapshot(clean) + '|' + (cards ? serializeWidgetCardsSnapshot(cards) : '');
+    const ok = await applyWidgetSnapshot(context, clean, cards, (): boolean => seq === this.syncSeq);
+    if (ok && seq === this.syncSeq) {
+      this.lastSerialized = serialized;
+    }
   }
 
   async clear(context: common.Context, forgottenHubId: string = ''): Promise<void> {
@@ -240,9 +280,10 @@ class NativeFormSyncController {
     }
     this.pendingContext = undefined;
     this.pendingModel = undefined;
+    const seq = ++this.syncSeq;
     const empty = defaultWidgetSnapshot();
     const emptyCards = defaultWidgetCardsSnapshot();
-    this.lastSerialized = serializeWidgetSnapshot(empty) + '|' + serializeWidgetCardsSnapshot(emptyCards);
+    this.lastSerialized = '';
     try {
       await widgetSharedStore.update<void>(
         context,
@@ -259,7 +300,11 @@ class NativeFormSyncController {
         WIDGET_PREFS_NAME
       );
     } catch (_) {}
-    await applyWidgetSnapshot(context, empty, emptyCards);
+    if (seq !== this.syncSeq) return;
+    const ok = await applyWidgetSnapshot(context, empty, emptyCards, (): boolean => seq === this.syncSeq);
+    if (ok && seq === this.syncSeq) {
+      this.lastSerialized = serializeWidgetSnapshot(empty) + '|' + serializeWidgetCardsSnapshot(emptyCards);
+    }
   }
 }
 
@@ -573,17 +618,17 @@ export async function drainPendingWidgetTodoToggles(
     );
     droppedCount += partitioned.droppedCount;
 
-    const resolvedKeys = new Set<string>();
+    const resolvedByKey = new Map<string, ResolvedTodoToggle>();
     for (let i = 0; i < partitioned.toApply.length; i++) {
       const entry = partitioned.toApply[i];
       const status = await model.applyWidgetTodoToggle(entry.todoId, entry.done, entry.managerId);
       const entryKey = `${entry.profileId}\0${entry.managerId}\0${entry.demoMode ? '1' : '0'}\0${entry.todoId}`;
       if (status === 'applied') {
         appliedCount++;
-        resolvedKeys.add(entryKey);
+        resolvedByKey.set(entryKey, { done: entry.done, queuedAt: entry.queuedAt });
       } else if (status === 'drop') {
         droppedCount++;
-        resolvedKeys.add(entryKey);
+        resolvedByKey.set(entryKey, { done: entry.done, queuedAt: entry.queuedAt });
       }
     }
 
@@ -605,7 +650,8 @@ export async function drainPendingWidgetTodoToggles(
         for (let i = 0; i < latestPart.toApply.length; i++) {
           const e = latestPart.toApply[i];
           const k = `${e.profileId}\0${e.managerId}\0${e.demoMode ? '1' : '0'}\0${e.todoId}`;
-          if (!resolvedKeys.has(k)) {
+          const resolved = resolvedByKey.get(k);
+          if (!resolved || e.done !== resolved.done || e.queuedAt > resolved.queuedAt) {
             keptActive.push(e);
           }
         }
@@ -629,16 +675,18 @@ export async function refreshWidgetFromModelNow(context: common.Context, model: 
     await formSyncController.syncFromModel(context, model, true);
     return;
   }
+  const seq = formSyncController.currentSeq();
   try {
     const data = await widgetSharedStore.getMany(
       context,
       [WIDGET_SNAPSHOT_KEY, WIDGET_STORE_CARDS_KEY],
       WIDGET_PREFS_NAME
     );
+    if (seq !== formSyncController.currentSeq()) return;
     const raw = data[WIDGET_SNAPSHOT_KEY] || '';
     const rawCards = data[WIDGET_STORE_CARDS_KEY] || '';
     const snap = buildWidgetSnapshot(raw ? JSON.parse(raw) as Record<string, Object> : defaultWidgetSnapshot());
     const cards = parseWidgetCardsSnapshot(rawCards);
-    await applyWidgetSnapshot(context, snap, cards);
+    await applyWidgetSnapshot(context, snap, cards, (): boolean => seq === formSyncController.currentSeq());
   } catch (_) {}
 }

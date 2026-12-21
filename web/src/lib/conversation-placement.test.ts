@@ -128,8 +128,11 @@ describe("moveConversationPlacement optimistic save and rollback", () => {
     expect(notices[0]?.tone).toBe("ok");
   });
 
-  it("rolls back optimistic placement and reports an error when the server rejects", async () => {
+  it("rolls back optimistic placement and restores an ordinary pin when the server rejects", async () => {
     const lark = chat("lark-1", { origin: "lark_agent" });
+    const otherPin = { conversation_id: "other-1", machine_id: "box" };
+    const larkPin = { conversation_id: "lark-1", machine_id: "box" };
+    const thirdPin = { conversation_id: "third-1", machine_id: "box" };
     vi.stubGlobal(
       "fetch",
       vi.fn((input: string | URL | Request, init?: RequestInit) => {
@@ -137,7 +140,13 @@ describe("moveConversationPlacement optimistic save and rollback", () => {
         if (url.endsWith("/assistant/conversations/lark-1/placement") && init?.method === "PUT") {
           return jsonResp({ error: "Only Lark-initiated chats can be moved to Agents." }, 409);
         }
-        if (url.includes("/api/v1/assistant")) return jsonResp({ ...baseAssistant, conversations: [lark] });
+        if (url.includes("/api/v1/assistant")) {
+          return jsonResp({
+            ...baseAssistant,
+            conversations: [lark],
+            pinned_conversations: [otherPin, larkPin, thirdPin],
+          });
+        }
         if (url.includes("/api/v1/sessions")) return jsonResp({ sessions: [lark] });
         if (url.includes("/api/v1/machines")) return jsonResp({ machines: [{ id: "box", name: "Box", online: true }] });
         return jsonResp({});
@@ -149,6 +158,7 @@ describe("moveConversationPlacement optimistic save and rollback", () => {
     const ok = await moveConversationPlacement(lark, "agents", (msg, tone) => notices.push({ msg, tone }));
     expect(ok).toBe(false);
     expect(getState().assistant?.conversations[0]?.listed_in_agents).toBeUndefined();
+    expect(getState().assistant?.pinned_conversations).toEqual([otherPin, larkPin, thirdPin]);
     expect(getState().sessions.box?.[0]?.listed_in_agents).toBeUndefined();
     expect(notices[0]?.tone).toBe("error");
   });

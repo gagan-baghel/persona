@@ -120,7 +120,7 @@ class ProtocolTest(unittest.TestCase):
         self.assertFalse(set(rm) & {"icon", "tags", "replaces"})
         self.assertEqual(p.call("initialize", {"protocol": 101})["error"]["code"], "wrong_protocol")
         r = p.init({})["result"]
-        self.assertEqual((r["protocol"], r["id"], r["version"]), (1, "traelitex", "0.2.1"))
+        self.assertEqual((r["protocol"], r["id"], r["version"]), (1, "traelitex", "0.2.2"))
         self.assertEqual(p.call("ping")["result"], {})
         self.assertEqual(p.call("nonexistent.method")["error"]["code"], "unknown_method")
         self.assertEqual(p.call("connector.nope", {"contribution": "traelite"})["error"]["code"], "unknown_method")
