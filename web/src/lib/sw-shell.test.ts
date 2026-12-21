@@ -215,6 +215,33 @@ describe("service worker atomic shell cache and self-healing", () => {
     expect(await shells.store.get("/")?.text()).toContain("main-old.js");
   });
 
+  it("preserves the kept shell's startup chunks when an incomplete shell fetch trims ASSET_CACHE", async () => {
+    const shells = memoryCache([["/", html(shellWithDynamicChunks("old"))]]);
+    const assets = memoryCache([
+      ["/assets/main-old.js", new Response("export {};")],
+      ["/assets/client-old.js", new Response("export {};")],
+      ["/assets/App-old.js", new Response("export {};")],
+      ["/assets/back-close-old.js", new Response("export {};")],
+      ["/assets/stale-v0.js", new Response("export {};")],
+    ]);
+    const ok = await keepCompleteShell(
+      html(shellWithDynamicChunks("new")),
+      shells,
+      assets,
+      async (u) => (u.includes("back-close") ? new Response("503", { status: 503 }) : new Response("export {};", { status: 200, headers: { "Content-Type": "text/javascript" } })),
+      5,
+      assetsIn,
+    );
+    expect(ok).toBe(false);
+    expect(assets.store.size).toBeLessThanOrEqual(5);
+    for (const kept of ["/assets/main-old.js", "/assets/client-old.js", "/assets/App-old.js", "/assets/back-close-old.js"]) {
+      expect(assets.store.has(kept)).toBe(true);
+    }
+    const bootable = await verifiedCachedShell(shells, assets, assetsIn);
+    expect(bootable).toBeDefined();
+    expect(await bootable?.text()).toContain("main-old.js");
+  });
+
   it("drops an incomplete cached shell so navigation never boots into missing startup chunks", async () => {
     const shells = memoryCache([["/", html(shellWithDynamicChunks("old"))]]);
     const assets = memoryCache([["/assets/main-old.js", new Response("export {};", { status: 200 })]]);
