@@ -318,6 +318,9 @@ func (c *Controller) step(ctx context.Context, cl *call, i int, st Step, resume 
 			if cl.noTree {
 				// The owner is shown the screen as it is now; the step goes only if it is still that screen.
 				w.shot = c.before(ctx, cl, deadline)
+				if w.shot == nil {
+					return fail(DeliveryNotSent, "not sent: could not capture the screen for approval; look again")
+				}
 			}
 			r.Delivery = DeliveryNotSent
 			r.Detail = "waits for the owner's approval (" + joinNeeds(needs) + "); nothing of it was sent"
