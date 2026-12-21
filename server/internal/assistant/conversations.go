@@ -308,7 +308,8 @@ type relayBook struct {
 	msgFailedAt        map[string]map[string]time.Time
 	deliveredSupervise supervisequeue.DeliveredTracker // guards retirement forwarding against concurrent delivery
 	// msgBackoff: by conversation and relayMsgID, exponential retry backoff overriding relayRetryGap for repeated
-	msgBackoff map[string]map[string]time.Duration
+	msgBackoff    map[string]map[string]time.Duration
+	originChecked map[string]map[string]bool // first origin refusal per conversation and relayMsgID, independent of retry delay
 	// roleChange: by conversation, a role-change busy refusal waits for the old process's work to end. The value says a
 	roleChange map[string]bool
 	// placeholderGone: by relayMsgID, consecutive "is gone" failures observed while the receiver was projected as a

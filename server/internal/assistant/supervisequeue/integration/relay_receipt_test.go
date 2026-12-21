@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -129,6 +130,7 @@ func TestMainCardAnswerTerminalReceipt(t *testing.T) {
 // saved Inbox start that was missing when the manager loaded its origin book.
 type originRelayHub struct {
 	*setupTestHub
+	t       *testing.T
 	store   *setupTestStore
 	saved   map[string]string
 	refusal error
@@ -147,6 +149,9 @@ func (h *originRelayHub) DeviceCall(ctx context.Context, call assistant.DeviceCa
 			h.store.seedSetting("assistant.origins", map[string]any{"chat": h.saved})
 		}
 		h.setFail("chat", h.refusal)
+		if in.Known && !h.sessions[0].Assistant && in.Origin != assistant.OriginInbox {
+			h.t.Errorf("unexpected attestation before backfill: %q", in.Origin)
+		}
 		if in.Known && (in.Origin == assistant.OriginInbox || h.sessions[0].Assistant && in.Origin == "") {
 			h.setFail("chat", nil)
 		}
@@ -154,22 +159,35 @@ func (h *originRelayHub) DeviceCall(ctx context.Context, call assistant.DeviceCa
 	return h.setupTestHub.DeviceCall(ctx, call)
 }
 
+type originRelayDevices struct{ autoReviewDevices }
+
+func (originRelayDevices) Canonical(id string) string {
+	if id == "old-server" {
+		return "server"
+	}
+	return id
+}
+
 func TestRelayAnswerOriginBackoffAndRecovery(t *testing.T) {
 	const answer = "Synthetic private answer"
 	for _, tc := range []struct {
-		name         string
-		saved        map[string]string
-		legacy, late bool
+		name                       string
+		saved                      map[string]string
+		recoverStart, legacy, late bool
 	}{
-		{"saved Inbox start", map[string]string{"machine_id": "server", "origin": "inbox", "by": "start"}, false, false},
-		{"missing record", nil, false, false},
-		{"legacy and wrong machine", map[string]string{"machine_id": "other", "origin": "inbox", "by": "start"}, true, false},
-		{"late receipt and guessed origin", map[string]string{"machine_id": "server", "origin": "inbox", "by": "backfill"}, false, true},
+		{name: "saved Inbox start", saved: map[string]string{"machine_id": "server", "origin": "inbox", "by": "start"}, recoverStart: true},
+		{name: "unrestricted Inbox start", saved: map[string]string{"machine_id": "", "origin": "inbox", "by": "start"}, recoverStart: true},
+		{name: "aliased Inbox start", saved: map[string]string{"machine_id": "old-server", "origin": "inbox", "by": "start"}, recoverStart: true},
+		{name: "missing record"},
+		{name: "malformed start", saved: map[string]string{"origin": "inbox", "by": "start", "at": "invalid"}},
+		{name: "ordinary start", saved: map[string]string{"origin": "user", "by": "start"}},
+		{name: "legacy and wrong machine", saved: map[string]string{"machine_id": "other", "origin": "inbox", "by": "start"}, legacy: true},
+		{name: "late receipt and guessed origin", saved: map[string]string{"machine_id": "server", "origin": "inbox", "by": "backfill"}, late: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				st := newSetupTestStore()
-				hub := &originRelayHub{setupTestHub: newSetupTestHub(newFakeClock(time.Now())), store: st, saved: tc.saved,
+				hub := &originRelayHub{t: t, setupTestHub: newSetupTestHub(newFakeClock(time.Now())), store: st, saved: tc.saved,
 					refusal: &rpc.Error{Code: assistantwire.CodeAssistantStartFailed, Message: "Synthetic node detail",
 						Data: json.RawMessage(`{"reason":"origin_attestation_unavailable","delivered":"none"}`)}}
 				if tc.legacy {
@@ -185,7 +203,12 @@ func TestRelayAnswerOriginBackoffAndRecovery(t *testing.T) {
 				}
 				st.seedSetting(relaySettingKey, map[string]any{"queue": map[string][]map[string]any{"chat": {head}}})
 				var logs strings.Builder
-				svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return st }, Logf: log.New(&logs, "", 0).Printf})
+				opts := assistant.Options{Hub: hub, Store: func() assistant.Store { return st }, Logf: log.New(&logs, "", 0).Printf}
+				if tc.saved["machine_id"] == "old-server" {
+					devices := &autoReviewHub{sessions: map[string][]proto.Session{"server": hub.sessions}}
+					opts.Devices = originRelayDevices{autoReviewDevices{hub: devices}}
+				}
+				svc := assistant.New(opts)
 				defer svc.Close()
 				refresh := func() {
 					svc.SessionsChanged(t.Context(), assistant.DeviceSessions{MachineID: "server", Sessions: hub.sessions})
@@ -193,7 +216,7 @@ func TestRelayAnswerOriginBackoffAndRecovery(t *testing.T) {
 				}
 				refresh()
 				gaps := []time.Duration{30, 60, 120, 240, 480, 960, 1800, 1800}
-				if tc.saved["machine_id"] == "server" && tc.saved["by"] == "start" {
+				if tc.recoverStart {
 					gaps = gaps[:1]
 				}
 				for i, seconds := range gaps {
@@ -237,6 +260,81 @@ func TestRelayAnswerOriginBackoffAndRecovery(t *testing.T) {
 				if hub.attemptCount("chat") != len(gaps)+want || len(hub.deliveredTo("chat")) != want ||
 					len(savedQueueHeads(st, "chat")) != 0 || len(hub.pushSnapshot()) != 0 {
 					t.Fatalf("delivery or retirement failed: attempts=%d logs=%s", hub.attemptCount("chat"), logs.String())
+				}
+			})
+		})
+	}
+}
+
+type originReadStore struct {
+	*setupTestStore
+	reads atomic.Int32
+}
+
+func (s *originReadStore) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if key == "assistant.origins" {
+		s.reads.Add(1)
+	}
+	return s.setupTestStore.Setting(ctx, key, out)
+}
+
+func TestRelayOriginRefusalAfterLocalFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		saved map[string]string
+	}{
+		{"saved start", map[string]string{"machine_id": "server", "origin": "inbox", "by": "start"}},
+		{"missing start", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				st := &originReadStore{setupTestStore: newSetupTestStore()}
+				hub := &originRelayHub{t: t, setupTestHub: newSetupTestHub(newFakeClock(time.Now())), store: st.setupTestStore,
+					saved: tc.saved, refusal: errors.New("temporary local failure")}
+				hub.sessions = []proto.Session{{SessionID: "chat", MachineID: "server", Status: proto.StatusIdle}}
+				st.seedSetting("assistant", map[string]any{"machine_id": "server", "main": "chat"})
+				queue := []map[string]any{{"from": "sender", "tool": "ask_answer", "owner": true, "text": "first", "at": time.Now(), "once_id": "first"}}
+				if tc.saved == nil {
+					queue = append(queue, map[string]any{"from": "sender", "tool": "ask_answer", "owner": true, "text": "second",
+						"at": time.Now(), "once_id": "second", "due": time.Now().Add(4 * time.Minute)})
+				}
+				st.seedSetting(relaySettingKey, map[string]any{"queue": map[string][]map[string]any{"chat": queue}})
+				svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return st }, Logf: t.Logf})
+				defer svc.Close()
+				refresh := func() {
+					svc.SessionsChanged(t.Context(), assistant.DeviceSessions{MachineID: "server", Sessions: hub.sessions})
+					synctest.Wait()
+				}
+				refresh()
+				initial := st.reads.Load()
+				hub.refusal = &rpc.Error{Message: assistantwire.OriginUnavailableMessage}
+				for i, gap := range []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute} {
+					<-time.After(gap - time.Second)
+					refresh()
+					if hub.attemptCount("chat") != i+1 || len(hub.deliveredTo("chat")) != 0 {
+						t.Fatalf("early retry or delivery before gap %v", gap)
+					}
+					<-time.After(time.Second)
+					synctest.Wait()
+					if hub.attemptCount("chat") != i+2 || st.reads.Load() != initial+1 {
+						t.Fatalf("after gap %v: attempts=%d origin rechecks=%d", gap, hub.attemptCount("chat"), st.reads.Load()-initial)
+					}
+					if tc.saved != nil && i == 1 {
+						if len(hub.deliveredTo("chat")) != 1 || len(savedQueueHeads(st.setupTestStore, "chat")) != 0 {
+							t.Fatal("recovered message was not delivered and retired")
+						}
+						return
+					}
+				}
+				if len(hub.deliveredTo("chat")) != 0 || len(savedQueueHeads(st.setupTestStore, "chat")) != 2 {
+					t.Fatal("missing origin must keep both messages queued")
+				}
+				// A different head gets its own check during the first message's four-minute hold.
+				<-time.After(30 * time.Second)
+				refresh()
+				attempts := hub.attemptsFor("chat")
+				if len(attempts) != 5 || attempts[4].OnceID != "second" || st.reads.Load() != initial+2 {
+					t.Fatalf("new head: attempts=%v origin rechecks=%d", attempts, st.reads.Load()-initial)
 				}
 			})
 		})

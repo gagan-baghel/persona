@@ -219,7 +219,7 @@ func (s *Service) reconcileRelayOrigin(machine, id string) {
 	if ok, err := st.Setting(ctx, originsKey, &saved); !ok || err != nil {
 		return
 	}
-	if o := saved[id]; o != nil && o.By == originByStart && o.MachineID == machine && o.Origin == OriginInbox {
+	if o := saved[id]; o.inboxOn(machine, s.sameMachine) && o.By == originByStart {
 		b.m[id] = o
 	}
 }
@@ -229,7 +229,11 @@ func (s *Service) reconcileRelayOrigin(machine, id string) {
 // catches up.
 func (s *Service) inboxOrigin(ctx context.Context, machine, id string) (inbox, known bool) {
 	o, known := s.originOf(ctx, id)
-	return o != nil && o.Origin == OriginInbox && (o.MachineID == "" || s.sameMachine(machine, o.MachineID)), known
+	return o.inboxOn(machine, s.sameMachine), known
+}
+
+func (o *convOrigin) inboxOn(machine string, sameMachine func(string, string) bool) bool {
+	return o != nil && o.Origin == OriginInbox && (o.MachineID == "" || sameMachine(machine, o.MachineID))
 }
 
 // originMachine returns the computer recorded when conversation id was opened, or "" if unknown.
