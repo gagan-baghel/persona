@@ -211,11 +211,14 @@ func LastSendAfterReview(followedUpAt *time.Time, lastReviewAt time.Time, extra 
 	return latest
 }
 
-// CheckCoversResumed reports whether a persisted TodoCheck with verdict "done" already judged the
-// round marked by resumedAt (both check.at and check.work_since are at or after resumedAt at
-// microsecond storage precision).
-func CheckCoversResumed(resumedAt *time.Time, checkVerdict string, checkAt, checkWorkSince time.Time) bool {
-	if resumedAt == nil || checkVerdict != "done" || checkAt.IsZero() || checkWorkSince.IsZero() {
+// CheckCoversResumed reports whether a persisted TodoCheck already judged the round marked by
+// resumedAt (both check.at and check.work_since are at or after resumedAt at microsecond storage
+// precision). Verdict "done" always covers the round; verdict "not_done" also covers it once the
+// task's delivery PRs have merged (deliveryMerged true), so a stale pre-merge not_done check cannot
+// leave an archived/stopped round refused forever.
+func CheckCoversResumed(resumedAt *time.Time, checkVerdict string, checkAt, checkWorkSince time.Time, deliveryMerged ...bool) bool {
+	merged := len(deliveryMerged) > 0 && deliveryMerged[0]
+	if resumedAt == nil || (checkVerdict != "done" && !(checkVerdict == "not_done" && merged)) || checkAt.IsZero() || checkWorkSince.IsZero() {
 		return false
 	}
 	mark := resumedAt.UTC().Truncate(time.Microsecond)
@@ -225,8 +228,8 @@ func CheckCoversResumed(resumedAt *time.Time, checkVerdict string, checkAt, chec
 
 // CheckCoversAt is CheckCoversResumed returning (true, checkAt) when covered and (false, zero)
 // otherwise.
-func CheckCoversAt(resumedAt *time.Time, hasCheck bool, checkVerdict string, checkAt, checkWorkSince time.Time) (bool, time.Time) {
-	if hasCheck && CheckCoversResumed(resumedAt, checkVerdict, checkAt, checkWorkSince) {
+func CheckCoversAt(resumedAt *time.Time, hasCheck bool, checkVerdict string, checkAt, checkWorkSince time.Time, deliveryMerged ...bool) (bool, time.Time) {
+	if hasCheck && CheckCoversResumed(resumedAt, checkVerdict, checkAt, checkWorkSince, deliveryMerged...) {
 		return true, checkAt
 	}
 	return false, time.Time{}
@@ -871,13 +874,16 @@ func InterruptedSinceResumed(known, interrupted bool, turnAt, resumedAt time.Tim
 // ReconcileStoppedResumed evaluates all stop/send/interrupt guards for task_review(accepted) and
 // runs finish when no active unsuperseded agents remain or recover when stopped agents exist.
 // reachAgents is evaluated lazily only after every guard passes.
-func ReconcileStoppedResumed(resumedAt time.Time, progKind string, progAt time.Time, known, turnDone, turnInterrupted bool, turnAt time.Time, heard, settling, timer, queued, startOnWay, checkCoversResumed bool, followedUpAt *time.Time, lastRev time.Time, extraSends []time.Time, reachAgents func() (hasActive, reached bool), finish, recover func()) {
+func ReconcileStoppedResumed(resumedAt time.Time, progKind string, progAt time.Time, known, turnDone, turnInterrupted bool, turnAt time.Time, heard, settling, timer, queued, startOnWay, checkCoversResumed bool, checkAt time.Time, followedUpAt *time.Time, lastRev time.Time, extraSends []time.Time, reachAgents func() (hasActive, reached bool), finish, recover func()) {
 	if InterruptedSinceResumed(known, turnInterrupted, turnAt, resumedAt, progKind, progAt) || settling || timer || queued || startOnWay {
 		return
 	}
 	var turnEndedAt time.Time
 	if known && turnDone {
 		turnEndedAt = turnAt
+	}
+	if checkCoversResumed && checkAt.After(turnEndedAt) {
+		turnEndedAt = checkAt
 	}
 	if !CanReconcileStoppedResumed(&resumedAt, heard, progKind, progAt, LastSendAfterReview(followedUpAt, lastRev, extraSends...), turnEndedAt, checkCoversResumed) {
 		return

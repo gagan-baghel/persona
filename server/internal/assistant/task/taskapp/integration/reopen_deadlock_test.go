@@ -37,6 +37,23 @@ func (h *reopenDeadlockHub) DeviceCall(ctx context.Context, p assistant.DeviceCa
 	if hook != nil {
 		hook(ctx, p)
 	}
+	if p.Method == "sessions.exists" {
+		var args struct {
+			SessionID string `json:"session_id"`
+		}
+		b, _ := json.Marshal(p.Params)
+		_ = json.Unmarshal(b, &args)
+		h.resumeFakeHub.mu.Lock()
+		exists := false
+		for _, s := range h.resumeFakeHub.sessions[p.Device] {
+			if s.SessionID == args.SessionID {
+				exists = true
+				break
+			}
+		}
+		h.resumeFakeHub.mu.Unlock()
+		return json.Marshal(map[string]any{"exists": exists})
+	}
 	if p.Method == assistantwire.DeviceSessionStart {
 		h.startMu.Lock()
 		h.nextSess++
@@ -1481,5 +1498,129 @@ func TestManagerStopDuringOffQueueListStartCheckWritesNothing(t *testing.T) {
 	}
 	if cur := readReopenTodo(t, s, todoID); cur.Phase == "working" {
 		t.Errorf("todo phase was moved to working after stop")
+	}
+}
+
+type reopenDeadlockDevices struct {
+	*settleIntegrationDevices
+	hub2 *reopenDeadlockHub
+}
+
+func (d *reopenDeadlockDevices) CurrentConnectionListed(id string) bool { return d.Has(id) }
+func (d *reopenDeadlockDevices) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
+	return d.hub2.DeviceCall(ctx, assistant.DeviceCall{Device: id, Method: method, Params: params})
+}
+
+// Reproduces the production stuck task where a follow-up set supervision.resumed_at = T0, an
+// earlier check returned not_done ("PR not merged yet") with check.at = T0+11m and work_since = T0,
+// the delivery PRs later merged (delivery.state = merged at T0+31m), and the only worker session
+// is stopped and archived (no open turn, no pending input). task_review(accepted) must not be
+// refused forever with "its agent started a new round of work that has not been judged yet", while
+// a genuinely new open turn after the check must still keep accept refused.
+func TestNotDoneBeforePRMergeThenMergedArchivedWorkerAccepts(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		listed   bool
+		openTurn bool
+		wantErr  bool
+	}{
+		{"archived_row_listed", true, false, false},
+		{"archived_row_unlisted", false, false, false},
+		{"open_turn_after_not_done_still_refused", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, hub, database, todoID, sid := setupReopenDeadlockEnv(t, `{"verdict":"done","reason":"PRs merged"}`)
+			ctx := t.Context()
+
+			t0 := time.Now().UTC().Add(-24 * time.Hour)
+			checkAt := t0.Add(11 * time.Minute)
+			mergedAt := t0.Add(31 * time.Minute)
+			followedAt := t0.Add(time.Second)
+
+			// Seed exact production DB state: supervision.resumed_at = T0 (follow-up sent),
+			// check.verdict = not_done at T0+11m with work_since = T0, delivery.state = merged at T0+31m.
+			rows, err := database.ListTodoSupervision(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range rows {
+				if r.TodoID == todoID {
+					r.State = "pending_review"
+					r.ResumedAt = &t0
+					r.FollowedUpAt = &followedAt
+					r.UpdatedAt = mergedAt
+					if err := database.PutTodoSupervision(ctx, r); err != nil {
+						t.Fatalf("seed supervision: %v", err)
+					}
+				}
+			}
+			if err := database.PutSetting(ctx, db.TodoStagesKey, map[string]any{
+				todoID: map[string]any{
+					"stage": "merge",
+					"check": map[string]any{
+						"verdict":    "not_done",
+						"reason":     "PR not merged yet",
+						"at":         checkAt,
+						"work_since": t0,
+					},
+					"delivery": map[string]any{
+						"state": "merged",
+						"at":    mergedAt,
+					},
+				},
+			}); err != nil {
+				t.Fatalf("seed todo_stages: %v", err)
+			}
+
+			// Restart cleanly so in-memory working/receipted maps are empty (24h later).
+			s.Close()
+			hub2 := &reopenDeadlockHub{settleIntegrationHub: newSettleIntegrationHub(t, `{"verdict":"done","reason":"PRs merged"}`)}
+			hub2.setSessions("server", proto.Session{
+				SessionID: "main0001", MachineID: "server", Assistant: true,
+				Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/home/u/.persona/assistant",
+			})
+			items := closedClaudeItems(t0.Add(10*time.Minute), "turn-followup", "Opened PRs #42 and #43, waiting for merge.")
+			if tc.openTurn {
+				items = append(items, proto.Item{ID: "u-after", Role: "user", Kind: proto.KindText, Text: "Post-merge follow-up", TS: mergedAt.Add(time.Minute)})
+			}
+			hub2.setItems(sid, items...)
+			if tc.listed {
+				arch := proto.Session{
+					SessionID: sid, MachineID: "box", Agent: "claude",
+					Status: proto.StatusOffline, State: proto.StateIdle, Cwd: "/code/app",
+					Archived: true, Capabilities: &proto.SessionCapabilities{Read: true, Send: false},
+					UpdatedAt: t0.Add(10 * time.Minute), Rev: 25,
+				}
+				hub2.setSessions("box", arch)
+			} else {
+				hub2.setSessions("box")
+			}
+			devs2 := &reopenDeadlockDevices{
+				settleIntegrationDevices: &settleIntegrationDevices{Devices: devices.New(devices.Options{}), hub: hub2.settleIntegrationHub},
+				hub2:                     hub2,
+			}
+			s2 := assistant.New(assistant.Options{
+				Hub: hub2, Devices: devs2, Store: func() assistant.Store { return database }, Logf: safeTestLogf(t),
+			})
+			t.Cleanup(s2.Close)
+
+			res, err := runToolOn(t, s2, "server", "main0001", "task_review", map[string]any{
+				"todo_id": todoID, "verdict": "accepted", "note": "Delivery PRs merged and verified", "checks": acceptChecks(),
+			})
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "new round of work") {
+					t.Fatalf("expected refusal while open turn exists after not_done check, got res=%q err=%v", res, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("task_review(accepted) refused after not_done + merged delivery + archived worker: %v (%s)", err, res)
+			}
+			final := readReopenTodo(t, s2, todoID)
+			if final.DoneAt == nil || final.Supervision == nil || final.Supervision.State != "accepted" {
+				t.Fatalf("expected accepted closed todo, got done_at=%v sup=%+v", final.DoneAt, final.Supervision)
+			}
+			_ = hub
+		})
 	}
 }

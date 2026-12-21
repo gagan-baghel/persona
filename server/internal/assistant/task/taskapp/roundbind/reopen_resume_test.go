@@ -185,12 +185,15 @@ func TestCanReconcileStoppedResumedAndLastSendAfterReview(t *testing.T) {
 	if !CanReconcileStoppedResumed(&resumed, false, "", time.Time{}, sendBefore, t0, false) {
 		t.Fatal("unheard start without post-resumed send should allow reconciliation")
 	}
-	// CheckCoversResumed verifies verdict=="done" and both checkAt & workSince >= resumedAt.
+	// CheckCoversResumed verifies verdict=="done" (or verdict=="not_done" once delivery merged) and both checkAt & workSince >= resumedAt.
 	if !CheckCoversResumed(&resumed, "done", doneAt, resumed) {
 		t.Fatal("CheckCoversResumed must accept done check covering resumed_at")
 	}
-	if CheckCoversResumed(&resumed, "done", doneAt, t0) || CheckCoversResumed(&resumed, "not_done", doneAt, resumed) {
-		t.Fatal("CheckCoversResumed must reject pre-resumed work_since or non-done verdict")
+	if !CheckCoversResumed(&resumed, "not_done", doneAt, resumed, true) {
+		t.Fatal("CheckCoversResumed must accept not_done check covering resumed_at once delivery merged")
+	}
+	if CheckCoversResumed(&resumed, "done", doneAt, t0) || CheckCoversResumed(&resumed, "not_done", doneAt, resumed) || CheckCoversResumed(&resumed, "unsure", doneAt, resumed, true) {
+		t.Fatal("CheckCoversResumed must reject pre-resumed work_since, unmerged not_done, or unsure verdict")
 	}
 
 	// LastSendAfterReview excludes FollowedUpAt equal to or older than the latest review.
@@ -535,12 +538,21 @@ func TestDispatchRecoveredTurnAndReconcileStoppedResumed(t *testing.T) {
 	// ReconcileStoppedResumed evaluates reachAgents lazily only when guards pass.
 	reachedCalled := false
 	sendAfter := resumed.Add(5 * time.Second)
-	ReconcileStoppedResumed(resumed, "done", resumed.Add(2*time.Second), true, true, false, t0, true, false, false, false, false, true, &sendAfter, t0, nil,
+	ReconcileStoppedResumed(resumed, "done", resumed.Add(2*time.Second), true, true, false, t0, true, false, false, false, false, true, resumed.Add(3*time.Second), &sendAfter, t0, nil,
 		func() (bool, bool) { reachedCalled = true; return false, true },
-		func() { t.Fatal("must not finish when send after resumed_at is unresolved") },
-		func() { t.Fatal("must not recover when send after resumed_at is unresolved") })
+		func() { t.Fatal("must not finish when send after checkAt/resumed_at is unresolved") },
+		func() { t.Fatal("must not recover when send after checkAt/resumed_at is unresolved") })
 	if reachedCalled {
 		t.Fatal("reachAgents must not be called when guards block reconciliation")
+	}
+	// When checkAt is strictly after followedUpAt (follow-up sent before check), reconciliation proceeds.
+	finishedAfterMergedCheck := false
+	ReconcileStoppedResumed(resumed, "", time.Time{}, false, false, false, time.Time{}, false, false, false, false, false, true, sendAfter.Add(time.Minute), &sendAfter, t0, nil,
+		func() (bool, bool) { return false, true },
+		func() { finishedAfterMergedCheck = true },
+		func() { t.Fatal("expected finish when no live agents remain") })
+	if !finishedAfterMergedCheck {
+		t.Fatal("expected finish when checkAt > followedUpAt and archived agent is gone")
 	}
 }
 

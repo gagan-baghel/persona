@@ -1559,7 +1559,7 @@ func (s *Service) recoverUnjudgedResumed(ctx context.Context, t Todo, curRaw []p
 		return
 	}
 	end, closed := turnEndForSession(target, items)
-	checkCovers, checkAt := checkCoversTodo(cur.Check, &resumedAt)
+	checkCovers, checkAt := checkCoversTodo(cur.Check, cur.Delivery, &resumedAt)
 	e, known := s.turnOf(ctx, cur.ID)
 	progKind, progAt, _ := supervisionTimes(cur.Supervision)
 	checkWork, matches, checkCovered := maxTime(maxTime(taskWorkingSince(s, cur.ID), resumedAt), checkAt), known && e.of(target, end), checkCovers && (!closed || !end.At.After(checkAt)) && s.taskWorkCurrent(cur.ID, checkAt)
@@ -1602,9 +1602,9 @@ func finishStoppedResumedAccept(ctx context.Context, s *Service, cur Todo, resum
 		return !unconf && (!ok || e.JudgeFailures == 0 && e.deferredAction() == nil) && s.taskWorkCurrent(cur.ID, checkWork)
 	}, func() { s.autoFinishTask(cur, checkWork, true) }, func() { clearSupervisionResumed(ctx, s, cur.ID, checkWork, nil) })
 }
-func checkCoversTodo(c *TodoCheck, resumedAt *time.Time) (bool, time.Time) {
+func checkCoversTodo(c *TodoCheck, d *TodoDelivery, resumedAt *time.Time) (bool, time.Time) {
 	if c != nil {
-		return roundbind.CheckCoversAt(resumedAt, true, c.Verdict, c.At, c.WorkSince)
+		return roundbind.CheckCoversAt(resumedAt, true, c.Verdict, c.At, c.WorkSince, d != nil && d.State == deliveryMerged)
 	}
 	return false, time.Time{}
 }
@@ -1686,16 +1686,16 @@ func reconcileStoppedResumedForAccept(ctx context.Context, s *Service, t Todo) T
 		})
 		e, known := s.turnOf(ctx, t.ID)
 		heard, settling := s.turnStartHeard(t.ID)
-		checkCovers, checkAt := checkCoversTodo(t.Check, &resumedAt)
+		checkCovers, checkAt := checkCoversTodo(t.Check, t.Delivery, &resumedAt)
 		raw, gone, checkWork := []proto.Session(nil), map[[2]string]bool(nil), maxTime(maxTime(taskWorkingSince(s, t.ID), resumedAt), checkAt)
 		roundbind.ReconcileStoppedResumed(resumedAt, progKind, progAt, known, e.State == turnDone, e.State == turnInterrupted, e.At, heard, settling, timer,
-			slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { return a.active() && s.queuedFor(a.SessionID) > 0 }), s.taskStartOnWay(t.ID), checkCovers, t.Supervision.FollowedUpAt, lastRev, extra,
+			slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { return a.active() && s.queuedFor(a.SessionID) > 0 }), s.taskStartOnWay(t.ID), checkCovers, checkAt, t.Supervision.FollowedUpAt, lastRev, extra,
 			func() (bool, bool) {
 				r, ok := s.taskAgentsReached(ctx, t)
 				if ok {
 					raw, gone = r, supersededAgents(t, r)
 				}
-				return ok && len(activeUnsupersededAgents(t, gone)) > 0, ok
+				return ok && len(currentTaskAgents(raw, gone)) > 0, ok
 			}, func() { finishStoppedResumedAccept(ctx, s, t, resumedAt, checkWork, progKind, progAt, checkCovers) }, func() { s.recoverUnjudgedResumed(ctx, t, currentTaskAgents(raw, gone), gone, true) })
 	})
 	cur, _ := s.todoNow(t.ID)
