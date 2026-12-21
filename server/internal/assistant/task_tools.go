@@ -28,7 +28,7 @@ func (s *Service) toolKernelTask(ctx context.Context, machine, self, name string
 	case "task_list":
 		return s.toolTaskList(ctx, args)
 	case "task_get":
-		return s.toolTaskGet(ctx, self, args)
+		return taskview.TaskGet(args, func(one json.RawMessage) (string, error) { return s.toolTaskGet(ctx, self, one) }) // ids (#36519)
 	case "task_create":
 		return s.toolTaskCreate(ctx, machine, self, args)
 	case "task_update":

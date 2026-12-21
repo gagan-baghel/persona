@@ -1222,7 +1222,9 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 	case "agent_transfer":
 		return s.toolAgentTransfer(ctx, self, args) // agent_route.go: the App's Move to path
 	case "agent_archive", "agent_unarchive":
-		return s.toolAgentArchive(ctx, machine, self, args, name == "agent_archive") // agent_archive_tools.go
+		return reqbody.EachOf(args, "session_id", "session_ids", 50, func(one json.RawMessage) (string, error) {
+			return s.toolAgentArchive(ctx, machine, self, one, name == "agent_archive")
+		}) // agent_archive_tools.go; session_ids (#36519)
 	case "agent_autoname":
 		return s.agentNaming().ToolAutoname(ctx, machine, self, args) // agentnaming/agent_naming_tool.go
 	case "agent_autoname_receipt":

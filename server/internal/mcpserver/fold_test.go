@@ -1404,6 +1404,25 @@ func TestFoldCallNormalizesPascalCaseWrapperKeys(t *testing.T) {
 	})
 }
 
+// A supervision tool that is direct because its conversation now supervises an open task still dispatches through
+// persona_tool_call: a client that listed tools before keeps its older list (#36518). Other core tools stay refused.
+func TestFoldCallStillDispatchesTheSupervisingSupplement(t *testing.T) {
+	t.Setenv("PERSONA_ASSISTANT", "1")
+	tools := append(foldMainLikeTools(), foldNodeTool{Name: "agent_read", Description: "Read an Agent.", InputSchema: json.RawMessage(`{"type":"object","properties":{}}`)})
+	body := foldReplyBody(t, "r", true, tools)
+	rec := installFoldRecorder(t, body, []byte(`{"content":[{"type":"text","text":"read"}]}`))
+	res, rerr := handle(context.Background(), "test", foldCallRequest(t, foldCallTool, map[string]any{"name": "agent_read", "arguments": map[string]any{}}))
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	if text, isError := foldResultText(t, res); isError || text != "read" {
+		t.Fatalf("agent_read through the fold: isError=%v text=%q", isError, text)
+	}
+	if calls := rec.callRequests(); len(calls) != 1 || calls[0]["name"] != "agent_read" {
+		t.Fatalf("forwarded %+v", calls)
+	}
+}
+
 // The snake-case and short envelope keys models send after #35463 normalize too, and a nameless envelope whose keys are
 // exactly one folded tool's parameters is refused with that tool's name (#36517).
 func TestFoldCallNormalizesShortWrapperKeysAndNamesAFlattenedTool(t *testing.T) {
