@@ -143,6 +143,7 @@ func TestErrorClassification(t *testing.T) {
 		wantPred func(*Error) bool
 	}{
 		{"unauthorized", 401, "unauthorized", kindUnauthorized, (*Error).Unauthorized},
+		{"read only", 403, "kb_read_only", kindReadOnly, (*Error).ReadOnly},
 		{"final", 409, "final", kindFinal, (*Error).Final},
 		{"expired", 409, "expired", kindExpired, (*Error).Expired},
 		{"deleted", 410, "deleted", kindDeleted, (*Error).Deleted},
@@ -174,6 +175,9 @@ func TestErrorClassification(t *testing.T) {
 			}
 			if tc.wantKind == kindPersistence && !ae.Retryable() {
 				t.Fatal("persistence failure should be retryable")
+			}
+			if tc.wantKind == kindReadOnly && ae.Retryable() {
+				t.Fatal("read-only failure must not be retryable")
 			}
 		})
 	}

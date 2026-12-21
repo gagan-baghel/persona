@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
+import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -155,5 +156,52 @@ class QueuedAnswerShotsTest {
             answerField.assertIsEnabled()
             rule.onNodeWithText("1. Unit tests").assertIsEnabled()
         }
+    }
+
+    @Test fun queuedCardWithWaitReasonShowsReasonElapsedAndInterruptAndDeliverAction() {
+        var request by mutableStateOf(
+            question.copy(
+                agent = "claude",
+                answerDelivery = "queued",
+                answerQueuedAt = Instant.now().minusSeconds(12).toString(),
+                answerWaitReason = "claude_hook_unavailable",
+                canInterruptAnswer = true,
+            ),
+        )
+        var blocked by mutableStateOf<String?>(null)
+        val sent = mutableListOf<Resolution>()
+        rule.setContent {
+            PersonaTheme(style = AppStyle.Glass, darkTheme = false, reduceMotion = true) {
+                InteractionPanel(
+                    listOf(request),
+                    null,
+                    600.dp,
+                    null,
+                    emptySet(),
+                    onResolve = { _, resolution -> sent += resolution },
+                    onTerminal = null,
+                    onOverlay = {},
+                    blockedReason = blocked,
+                    terminalHelp = false,
+                )
+            }
+        }
+        rule.onNodeWithText(
+            "This question has no confirmed in-turn reply channel. Sending through the available channel would interrupt the turn.",
+            substring = true,
+        ).assertIsDisplayed()
+        rule.onNodeWithText("Waiting ", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("1. Unit tests").assertIsNotEnabled()
+        rule.onNodeWithTag("interrupt-deliver-button").assertIsDisplayed().assertIsEnabled().performClick()
+        assertEquals(listOf(Resolution(action = "interrupt_and_deliver")), sent)
+
+        rule.runOnIdle { blocked = "Answer on the computer" }
+        rule.onNodeWithTag("interrupt-deliver-button").assertDoesNotExist()
+
+        rule.runOnIdle {
+            blocked = null
+            request = request.copy(canInterruptAnswer = false)
+        }
+        rule.onNodeWithTag("interrupt-deliver-button").assertDoesNotExist()
     }
 }

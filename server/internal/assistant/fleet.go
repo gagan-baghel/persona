@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/limitwait"
 	"github.com/nwverse/persona/server/internal/assistant/mcpdedup"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/assistant/sessionspatch"
 	"github.com/nwverse/persona/server/internal/assistant/sidebar"
 	"github.com/nwverse/persona/server/internal/assistant/spaceorder/spaceorderadapt"
@@ -81,6 +82,7 @@ type fleetBook struct {
 	codexAnswered map[string]time.Time
 	// screenAnswered: screen card id -> when it was answered (fleet_ix_screen.go screenJustAnsweredLocked)
 	screenAnswered map[string]answeredScreen
+	screenProbes   screencard.Probes
 	// screenDetached: screen card id -> the card its node's connection ended while it was open (fleet_ix_screen.go
 	// screenBackLocked): read again off the same dialog once the node is back, it is that card, not a new question.
 	screenDetached map[string]screenGone

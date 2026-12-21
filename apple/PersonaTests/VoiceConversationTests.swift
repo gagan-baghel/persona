@@ -350,6 +350,22 @@ struct VoiceConversationTests {
         call.end(.user)
     }
 
+    @Test func unmutingDoesNotResumeHearingAnOldPartialCaption() async {
+        let rig = VoiceRig()
+        let (call, socket) = await live(rig)
+        socket.deliver(#"{"type":"transcript","id":"u1","role":"user","text":"hello","final":false}"#)
+        #expect(call.phase == .live(.hearing))
+        call.muted = true
+        #expect(call.phase == .live(.listening))
+        socket.deliver(#"{"type":"transcript","id":"u1","role":"user","text":"hello again","final":false}"#)
+        call.muted = false
+        #expect(call.phase == .live(.listening))
+        #expect(call.captions.last?.text == "hello again")
+        socket.deliver(#"{"type":"transcript","id":"u2","role":"user","text":"next","final":false}"#)
+        #expect(call.phase == .live(.hearing))
+        call.end(.user)
+    }
+
     @Test func phaseFollowsTheVoiceAndTheUsersCaption() async {
         let rig = VoiceRig()
         let (call, socket) = await live(rig)

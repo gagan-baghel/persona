@@ -952,7 +952,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
         </>
       ) : chatRow ? (
         // a Persona chat's row shares the 20×20 leading slot with Main chat's 20px avatar so dot centers and titles align.
-        !combinedRoleAvatar && <span className="flex size-5 shrink-0 items-center justify-center">{result ? <UnseenResultMark /> : st === "working" || unseen || leadActive ? stateMark : <StatusMark state={phase === "error" ? "error" : st === "needs_you" ? "needs_you" : "idle"} />}</span>
+        !combinedRoleAvatar && <span className="flex size-5 shrink-0 items-center justify-center">{result ? <UnseenResultMark /> : st === "working" || unseen || leadActive ? stateMark : <StatusMark state="idle" />}</span>
       ) : (
         !combinedRoleAvatar && <span className="flex size-5 shrink-0 items-center justify-center">{showState || st === "working" || unseen || leadActive ? stateMark : <Icon name={icon} size={12} className="text-ink-3" />}</span>
       )}

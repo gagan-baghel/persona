@@ -64,13 +64,20 @@ func buildMinutesLines(segs []wire.RecordingSegment, photos *materialalgo.PhotoB
 		remaining := minutesArtifactTotalRunes
 		for _, a := range arts.Artifacts {
 			text := strings.Join(strings.Fields(a.Content), " ")
-			limit := min(materialalgo.MinutesArtifactRunes, remaining)
-			if n := len([]rune(text)); n > limit && limit > 0 {
-				text = clipRunes(text, limit)
-				remaining -= limit
-				materialsTruncated = true
-			} else {
-				remaining -= n
+			if text != "" {
+				limit := min(materialalgo.MinutesArtifactRunes, remaining)
+				n := len([]rune(text))
+				if n > limit {
+					materialsTruncated = true
+					if limit > 0 {
+						text = clipRunes(text, limit)
+						remaining -= limit
+					} else {
+						text = ""
+					}
+				} else {
+					remaining -= n
+				}
 			}
 			wt := materialalgo.ArtifactText{
 				N: a.N, Kind: a.Kind, Source: a.Source, At: a.At, Sharer: a.Sharer,

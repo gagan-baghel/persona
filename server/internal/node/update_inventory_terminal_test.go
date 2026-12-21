@@ -157,7 +157,7 @@ func TestUpdateRemoteResumeRequiresExplicitUnambiguousArguments(t *testing.T) {
 	endpoint := "unix:///tmp/synthetic-control.sock"
 	for _, args := range [][]string{
 		{"/usr/bin/codex", "resume", "--remote", endpoint, remoteRaw},
-		// The form Persona's own Codex start writes (codex_start.go), with or without --no-alt-screen.
+		{"codex", "--config=check_for_update_on_startup=false", "--remote", endpoint, "resume", remoteRaw},
 		{"codex", "--remote", endpoint, "resume", remoteRaw},
 		{"/usr/bin/codex", "--remote", endpoint, "--no-alt-screen", "resume", remoteRaw},
 	} {

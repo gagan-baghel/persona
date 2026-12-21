@@ -810,6 +810,9 @@ func serveStandalone(ctx context.Context, n *Node, config LocalConfig, in io.Rea
 		return fmt.Errorf("standalone node sockets: %w", err)
 	}
 	defer owner.close(nil)
+	if config.OnStandaloneClaimed != nil {
+		config.OnStandaloneClaimed(ctx)
+	}
 	n.prepareAgentFiles()
 	rh := NewRuntimeHost(n.Version, config.DataDir, config.RuntimePath)
 	rh.autoCompanions = n.autoCompanions

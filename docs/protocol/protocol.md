@@ -8315,19 +8315,20 @@ it `partial` (`mail_move_partial`, retaining valid `COPYUID` destination mapping
 the chunk 1:1 without wildcards or duplicates; callers can batch-undo by passing the returned `dest_uid`s and
 `dest_uid_validity` back to the batch move route.
 
-The mail details page first reads the body and attachment list, then submits `{"mailbox":"INBOX","seen":true}` via `/flags`. The details GET uses `BODY.PEEK`, preserving old clients' behavior rather than marking messages read automatically. Attachments include a stable `id`, filename, MIME type and decoded size; IDs bind the MIME order, file metadata and decoded content, so attachments with the same name can be distinguished. Downloads also use read-only `BODY.PEEK`, with no dependency on extensions such as BINARY; the server streams decoded content into a temporary file, then returns byte ranges of the decoded content via HTTP Range. Unknown attachments or changed content return 404; an account the manager doesn't have is 404 `mail_account_unknown`, with an `error` that names the account in the request's language (`/test` still answers `{"ok":false,"error"}`); a mailbox that couldn't be reached even after reconnecting once is 502 `mail_unreachable`, its `error` in the request's language.
+The mail details GET uses read-only `BODY.PEEK`, so viewing an email never marks it seen automatically. Clients display the original message read-only and submit `{"mailbox":"INBOX","seen":true}` via `/flags` only when the user explicitly marks it as read (older clients may still submit automatic `/flags` updates on open). Attachments include a stable `id`, filename, MIME type and decoded size; IDs bind the MIME order, file metadata and decoded content, so attachments with the same name can be distinguished. Downloads also use read-only `BODY.PEEK`, with no dependency on extensions such as BINARY; the server streams decoded content into a temporary file, then returns byte ranges of the decoded content via HTTP Range. Unknown attachments or changed content return 404; an account the manager doesn't have is 404 `mail_account_unknown`, with an `error` that names the account in the request's language (`/test` still answers `{"ok":false,"error"}`); a mailbox that couldn't be reached even after reconnecting once is 502 `mail_unreachable`, its `error` in the request's language.
 
 ```jsonc
 // MailAccount
 {"id":"acc_…","name":"Gmail","email":"me@example.com","provider":"gmail|feishu|imap","auth":"password|oauth2",
  "username":"…","imap_host":"imap.gmail.com","imap_port":993,"smtp_host":"smtp.gmail.com","smtp_port":465,
- "smtp_security":"tls|starttls","status":"ok|error","error":""}
-// Extra field on add: password. With provider feishu, the supplied servers are ignored; the hub tries both imap/smtp.larkoffice.com and imap/smtp.feishu.cn (993 / 465, SSL), saving the first pair that signs in successfully (docs/extensions/mail.md ("Lark mail"))
+ "smtp_security":"tls|starttls","status":"ok|error","error":"","web_url":"https://mail.google.com/mail/u/?authuser=…"}
+// Extra field on add: password. `web_url` is omitted for unknown custom IMAP servers. With provider feishu, the supplied servers are ignored; the hub tries both imap/smtp.larkoffice.com and imap/smtp.feishu.cn (993 / 465, SSL), saving the first pair that signs in successfully (docs/extensions/mail.md ("Lark mail"))
 // MailSummary
 {"account_id","mailbox","uid":123,"message_id","subject","from":{"name","email"},"to":[{"name","email"}],
  "date","snippet","seen":false,"answered":false,"flagged":false,"has_attachments":false}
 // MailMessage = MailSummary + {"cc":[…],"text":"…","html":"…","attachments":[{"id","filename","mime","size"}],
-//                               "in_reply_to","references":[…]}
+//                               "in_reply_to","references":[…],"open_url":"…"}
+// `open_url` is omitted when unknown; for providers that support message-level web deep links (such as Gmail) it points to the message, otherwise to the account's webmail URL.
 ```
 
 ## Outward-message settings (#9762)

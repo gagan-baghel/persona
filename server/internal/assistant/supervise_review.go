@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/parkconsent"
 	"github.com/nwverse/persona/server/internal/assistant/parkwatch"
+	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
@@ -1245,8 +1246,8 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 				case closed && ownerDelivery.messageID() != "":
 					s.dropTaskReport(t.ID) // the checked reply or the committed notice carries this task's result
 				case closed && ledger && verdict == reviewAccepted:
-					s.pushOwnerAccepted(ctx, self, t, note, a.Reason)
-					// The conclusion is the one push about it: its card, not a line in the task report (#1226).
+					conclusion.KeepOffChat = s.pushOwnerAccepted(ctx, self, t, note, a.Reason)
+					// Keep one conclusion rather than a second line in the task report.
 					s.dropTaskReport(t.ID)
 					if cur, ok := s.todoNow(t.ID); ok {
 						conclusion.Verified = supervisorVerified(cur)
@@ -2067,17 +2068,16 @@ func settleCancelledTask(ctx context.Context, s *Service, t Todo, self, note str
 		}, s.logf)
 }
 
-// pushOwnerAccepted tells the owner on their phone that work they asked for themselves is accepted and closed (the
-// user_check case has its own "Please verify" card). Work another system or the assistant started stays quiet.
-func (s *Service) pushOwnerAccepted(ctx context.Context, self string, t Todo, note, reason string) {
-	if b, ok := s.briefOfTodo(t.ID); !ok || !ownerAsked(b) {
-		return
+// pushOwnerAccepted reports an owner's own accepted work and says whether its conclusion must stay off chat.
+func (s *Service) pushOwnerAccepted(ctx context.Context, self string, t Todo, note, reason string) bool {
+	if b, ok := s.briefOfTodo(t.ID); !ok || !ownerAsked(b) || strings.TrimSpace(t.ID) == "" {
+		return false
 	}
 	first, _, _ := strings.Cut(note, "\n")
 	body := cmp.Or(strings.TrimSpace(first), clip(oneLine(reason), 120), "验收通过") // i18n-ignore: as the review's reason above
 	c, _ := ctx.Value(toolCallerKey{}).(toolCaller)                              // the machine; the hub's own call carries none
-	// Asked: no separate finished push for this conversation follows (service.go push).
-	s.push(withCard(ctx, cardOwnerAccepted), Notification{Subtitle: "Persona", DeviceID: c.machine, SessionID: self, Title: t.Title, Body: body, Asked: true})
-	s.channelsPushed(c.machine, self, t.Title, body)
-	s.recordNotify(ctx, c.machine, self, "")
+	space, spaceKnown := s.selfSpace(ctx, self)
+	s.noteAsked(self) // the acceptance replaces this conversation's completion notice
+	return pushgrade.DeliverOwnerAccepted(withCard(ctx, cardOwnerAccepted), Notification{ID: "ntf_" + randomHex(8), Subtitle: "Persona", DeviceID: c.machine,
+		SessionID: self, Title: t.Title, Body: body, Track: space, Level: assistantwire.LevelP1}, t.ID, cardOwnerAccepted, spaceKnown, s.pushResult, s.notifyLog().Record, s.channelsPushed, s.recordNotify)
 }

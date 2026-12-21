@@ -325,6 +325,10 @@ func writeAudioState(w http.ResponseWriter, st kb.AudioRangeState) {
 // extension client can classify failures without matching message text.
 func writeAudioRangeError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, kb.ErrReadOnly):
+		// A read-only archive is a stable owner condition, not a transient
+		// disk fault: the extension must not retry the write.
+		writeBridgeError(w, http.StatusForbidden, "kb_read_only", err.Error())
 	case errors.Is(err, kb.ErrAudioRangeFinal):
 		writeBridgeError(w, http.StatusConflict, "final", err.Error())
 	case errors.Is(err, kb.ErrAudioRangeExpired):
