@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -256,28 +257,55 @@ func (c *Component) memoryDreamOutcome(ctx context.Context, run Run) (memoryDrea
 	progress := change.Progress
 	resumeOnly := time.Since(run.StartedAt) >= 5*time.Minute || b.main != progress.Session ||
 		!c.memoryDreamCanCommit(ctx, b, progress.Machine) || c.host.SessionBusy(ctx, progress.Machine, progress.Session)
-	provReq := dreamProvenanceRequest(run.ID, progress.Machine, progress.Session, change)
 	pStore, hasProv := provenance.StoreOf(c.host.Store())
-	if hasProv && !resumeOnly {
-		if berr := ensureDreamBaseline(ctx, pStore, progress.Machine, progress.Session, change); berr != nil {
-			return dreamFailed, assistantwire.MemoryDreamReasonMemory, berr
+	afterRaw, hasAfterRaw := dreamAfterRaw(change)
+	var state WriteState
+	var applyErr error
+	blocked := false
+	lockErr := provenance.WithArtifactLock(pStore, dreamArtifactID(progress.Machine, change.Cwd), func() error {
+		if hasProv && !resumeOnly {
+			if berr := ensureDreamBaselineLocked(ctx, pStore, progress.Machine, progress.Session, change); berr != nil {
+				return berr
+			}
+			if hasAfterRaw {
+				provReq := dreamProvenanceRequest(run.ID, progress.Machine, progress.Session, change, afterRaw)
+				decision, gerr := provenance.GuardAutomatedWriteLocked(ctx, pStore, provReq, c.host.Logf)
+				if gerr != nil {
+					return gerr
+				}
+				if !decision.Allowed() {
+					blocked = true
+					return nil
+				}
+			} else if provenance.GuardMode() == assistantwire.ProvenanceGuardEnforce {
+				pinned, perr := isOwnerPinnedDreamLocked(ctx, pStore, progress.Machine, change.Cwd)
+				if perr != nil {
+					return perr
+				}
+				if pinned {
+					c.host.Logf("memory dreaming: skipping recovery of owner-pinned legacy intent %s in enforce mode without raw frontmatter", run.ID)
+					blocked = true
+					return nil
+				}
+			}
 		}
-		decision, gerr := provenance.GuardAutomatedWrite(ctx, pStore, provReq, c.host.Logf)
-		if gerr != nil {
-			return dreamFailed, assistantwire.MemoryDreamReasonMemory, gerr
+		state, applyErr = c.applyMemoryDream(ctx, run, change, resumeOnly)
+		if applyErr == nil && hasProv && state == Applied && hasAfterRaw {
+			provReq := dreamProvenanceRequest(run.ID, progress.Machine, progress.Session, change, afterRaw)
+			if rerr := recordDreamProvenanceDedupLocked(ctx, pStore, provReq, run.ID, afterRaw); rerr != nil {
+				c.host.Logf("memory dreaming: record provenance on recovery: %v", rerr)
+			}
 		}
-		if !decision.Allowed() {
-			return dreamNoChange, "", nil
-		}
+		return nil
+	})
+	if lockErr != nil {
+		return dreamFailed, assistantwire.MemoryDreamReasonMemory, lockErr
 	}
-	state, err := c.applyMemoryDream(ctx, run, change, resumeOnly)
-	if err == nil && hasProv && state == Applied {
-		if rerr := recordDreamProvenanceDedup(ctx, pStore, provReq, run.ID, dreamAfterRaw(change)); rerr != nil {
-			c.host.Logf("memory dreaming: record provenance on recovery: %v", rerr)
-		}
+	if blocked {
+		return dreamNoChange, "", nil
 	}
 	result, reason := Outcome(state)
-	return result, reason, err
+	return result, reason, applyErr
 }
 
 // Routes registers the memory dreaming's review routes: the runs' status and undo, and the proposals' list, approval
@@ -404,18 +432,56 @@ func (c *Component) visibleMemoryDreamMessage(ctx context.Context) func(string, 
 }
 
 func (c *Component) finishMemoryDreamUndo(ctx context.Context, entry Entry) (assistantwire.MemoryDreamUndo, error) {
-	var state WriteState
-	var err error
 	change := *entry.Change
 	if entry.Kind == dreamStyle {
-		state, err = c.undoMemoryDreamStyle(ctx, entry.MemoryDreamRunIntent, change)
-	} else if change.Progress != nil {
-		var out WriteResult
-		err = c.host.Call(ctx, change.Progress.Machine, assistantwire.DeviceAssistantMemory, map[string]any{
-			"op": "dream-undo", "cwd": change.Cwd, "operation_id": entry.ID,
-		}, &out)
-		state = out.State
+		state, err := c.undoMemoryDreamStyle(ctx, entry.MemoryDreamRunIntent, change)
+		return c.settleMemoryDreamUndo(ctx, entry, state, err)
 	}
+	var machine, session string
+	if change.Progress != nil {
+		machine, session = change.Progress.Machine, change.Progress.Session
+	}
+	pStore, hasProv := provenance.StoreOf(c.host.Store())
+	var undo assistantwire.MemoryDreamUndo
+	var undoErr error
+	_ = provenance.WithArtifactLock(pStore, dreamArtifactID(machine, change.Cwd), func() error {
+		var state WriteState
+		var err error
+		if change.Progress != nil {
+			var out WriteResult
+			err = c.host.Call(ctx, machine, assistantwire.DeviceAssistantMemory, map[string]any{
+				"op": "dream-undo", "cwd": change.Cwd, "operation_id": entry.ID,
+			}, &out)
+			state = out.State
+		}
+		undo, undoErr = c.settleMemoryDreamUndo(ctx, entry, state, err)
+		if undoErr != nil || undo != assistantwire.MemoryDreamUndoUndone || !hasProv {
+			return nil
+		}
+		restored, hasBefore := dreamBeforeRaw(change)
+		if !hasBefore {
+			c.host.Logf("memory dreaming: skipping undo provenance for %s: legacy intent lacks raw frontmatter", entry.ID)
+			return nil
+		}
+		undoLineage := assistantwire.ProvenanceLineageID(string(entry.ID) + ":undo")
+		req := provenance.NewWriteRequest(
+			assistantwire.ArtifactKindMemoryFile, dreamArtifactScope(machine, change.Cwd), "dreaming.md",
+			assistantwire.ProvenanceSourceOwnerRollback, restored,
+		).WithAuthor("owner").WithMachine(wireids.MachineID(machine)).WithSessionRef(session).WithLineage(undoLineage)
+		if restored == "" && (change.AfterRaw == "" || strings.HasPrefix(change.AfterRaw, dreamNoteHeader)) {
+			req = req.WithDeleteTombstone("memory dream undo removed " + string(entry.ID))
+		} else {
+			req = req.WithNote("memory dream undo " + string(entry.ID))
+		}
+		if rerr := recordDreamProvenanceDedupLocked(ctx, pStore, req, assistantwire.MemoryDreamOperationID(undoLineage), restored); rerr != nil {
+			c.host.Logf("memory dreaming: record provenance on undo: %v", rerr)
+		}
+		return nil
+	})
+	return undo, undoErr
+}
+
+func (c *Component) settleMemoryDreamUndo(ctx context.Context, entry Entry, state WriteState, err error) (assistantwire.MemoryDreamUndo, error) {
 	if err != nil {
 		return assistantwire.MemoryDreamUndoPending, nil
 	}
@@ -429,27 +495,6 @@ func (c *Component) finishMemoryDreamUndo(ctx context.Context, entry Entry) (ass
 	}
 	if err := At(c.host.Store()).FinishUndo(ctx, entry.ID, undo); err != nil {
 		return undo, err
-	}
-	if undo == assistantwire.MemoryDreamUndoUndone && entry.Kind != dreamStyle {
-		if pStore, ok := provenance.StoreOf(c.host.Store()); ok {
-			restored := dreamBeforeRaw(change)
-			var machine, session string
-			if change.Progress != nil {
-				machine, session = change.Progress.Machine, change.Progress.Session
-			}
-			undoLineage := assistantwire.ProvenanceLineageID(string(entry.ID) + ":undo")
-			note := "memory dream undo " + string(entry.ID)
-			if restored == "" {
-				note = "memory dream undo removed " + string(entry.ID)
-			}
-			req := provenance.NewWriteRequest(
-				assistantwire.ArtifactKindMemoryFile, "", "dreaming.md",
-				assistantwire.ProvenanceSourceOwnerRollback, restored,
-			).WithAuthor("owner").WithMachine(wireids.MachineID(machine)).WithSessionRef(session).WithLineage(undoLineage).WithNote(note)
-			if rerr := recordDreamProvenanceDedup(ctx, pStore, req, assistantwire.MemoryDreamOperationID(undoLineage), restored); rerr != nil {
-				c.host.Logf("memory dreaming: record provenance on undo: %v", rerr)
-			}
-		}
 	}
 	return undo, nil
 }

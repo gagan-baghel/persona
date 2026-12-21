@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/todo/duegroups"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistant/todo/topology"
@@ -487,7 +488,7 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 		}
 	}
 
-	if sst, ok := st.(supervisionStore); ok {
+	if sst, ok := st.(roundbind.SupervisionStore); ok {
 		rows, err := sst.ListTodoSupervision(ctx)
 		if err != nil {
 			return err
@@ -1569,7 +1570,7 @@ func (s *Service) todoRoutes() {
 			apierr.Write(w, http.StatusBadRequest, errors.New("title cannot be empty"))
 			return
 		}
-		kind, err := todoKind(in.Kind)
+		kind, err := tododir.Kind(in.Kind)
 		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
@@ -2330,8 +2331,9 @@ func (s *Service) setTodoRowLocked(id string, row db.TodoRow, guard func(*Todo) 
 			s.notifyInboxTaskTerminal(todoTerminalEvent(out))
 		}
 		if reopened {
-			go s.markRound(s.runCtx(), id, time.Time{}) // its new round starts where its links are now
-			s.dropSourcePlan(id)                        // what was planned to be told may not be what it comes to now (todo_source.go)
+			// its new round starts where its links are now
+			s.tasks.turns.judging.Go(s.runCtx(), "", func(ctx context.Context) { s.markRound(ctx, id, time.Time{}) })
+			s.dropSourcePlan(id) // what was planned to be told may not be what it comes to now (todo_source.go)
 			s.dropReopenedCheck(id)
 			s.workEvent("", "", todoReopenedEvent, reopenedEvent) // a wrong "done" in the work stats (agents_work_wrong_done.go)
 		}

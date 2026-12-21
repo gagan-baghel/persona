@@ -14,6 +14,8 @@ When a gate graduates (its stage moves to an on state, its id disappears, or its
 
 See docs/architecture/core-ui-governance.md, "Parent gates" (#36134).
 """
+from __future__ import annotations
+
 import json
 import re
 from typing import NamedTuple

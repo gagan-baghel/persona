@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/quotaroute"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -814,6 +815,9 @@ func (s *Engine) A2ALaunch(ctx context.Context, st a2aStore, t *a2aTask) error {
 		var err error
 		if launchCopy.Resolved != nil {
 			resolved = *launchCopy.Resolved
+			if block := s.models().ResolvedGuardrailBlock(models.WithGuardrailWorkload(ctx, quotaroute.WorkloadSubagentBatch), resolved); block != nil {
+				err = errors.New(block.QuotaNote)
+			}
 		} else {
 			ceiling, ceilingSource := launchCopy.CallerCeiling, launchCopy.CallerCeilingSource
 			if ceiling == "" {

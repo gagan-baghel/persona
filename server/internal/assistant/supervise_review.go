@@ -356,10 +356,10 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if !s.canReviewLedger(ctx, self, t, t.Supervision) {
 		var ok bool
 		if a.Verdict != reviewFindings {
-			return "", fmt.Errorf("task %s was not handed out from this conversation", t.ID)
+			return "", taskapp.NotHandedOutError(t.ID)
 		}
 		if takeoverSup, ok = s.findingsTakeoverSupervisor(ctx, self, t); !ok {
-			return "", fmt.Errorf("task %s was not handed out from this conversation", t.ID)
+			return "", taskapp.NotHandedOutError(t.ID)
 		}
 	}
 	if len(a.Links) > 0 || strings.TrimSpace(a.Link) != "" {
@@ -1103,7 +1103,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 		return "", taskapp.ResumedWorkErrorWithDetail(t.ID, s.resumedAcceptWaitDetail(ctx, t))
 	}
 	if unauthorized {
-		return "", fmt.Errorf("task %s was not handed out from this conversation", t.ID)
+		return "", taskapp.NotHandedOutError(t.ID)
 	}
 	if criteriaErr != nil {
 		return "", criteriaErr
@@ -1215,7 +1215,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 			s.clearPlaceholderState(ctx, t.ID, false)
 			if cur, ok := s.todoNow(t.ID); ok {
 				ag := lastAgent(cur)
-				s.askAcceptanceRound(cur, ag.MachineID, ag.SessionID, taskapp.ReviewReply(note, checks), true)
+				s.askAcceptanceRound(ctx, cur, ag.MachineID, ag.SessionID, taskapp.ReviewReply(note, checks), true)
 			}
 			// Delivered advisory (#29998): ordinary after dependents may learn the work is delivered and awaiting
 			// owner verification now; this never resolves blockers or auto-starts anything.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
+	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/convattention"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
@@ -351,6 +352,10 @@ type turnPrev struct {
 	LateRecovery             bool
 	// Launcher is what the session runs on: the admission gate's launcher groups count by it (admission.go).
 	Launcher string
+	// LastNonPlanMode remembers the session's most recent non-plan PermissionMode so supervisor plan approval
+	// restores bypassPermissions/acceptEdits/auto instead of forcing a writable session back to default.
+	LastNonPlanMode string
+	ReadOnly        bool
 }
 
 // fleetPrevious is the machine's list setSessions saw last, by session id (the turns' starts and ends are against it). The map is never written once kept: fleetKeepPrevious replaces it.
@@ -381,8 +386,9 @@ func (s *Service) fleetKeep(machine string, list []proto.Session, conn time.Time
 			next[sess.SessionID] = before[sess.SessionID]
 			continue
 		}
+		lastNonPlan, ro := cardanswer.TrackSessionPlanMode(before[sess.SessionID].LastNonPlanMode, sess.PermissionMode, sess.ReadOnlyReason)
 		p := turnPrev{Status: sess.Status, NativeLoop: sess.Loop != nil, GoalTurn: sess.GoalTurn(), WokeByTask: sess.WokeByTask, Rev: sess.Rev, CapacityTurn: models.SessionTurnOutcomeOf(sess),
-			LastText: sess.LastText, UpdatedAt: sess.UpdatedAt, Launcher: sess.Launcher, A2AIdle: a2aIdle(*sess),
+			LastText: sess.LastText, UpdatedAt: sess.UpdatedAt, Launcher: sess.Launcher, LastNonPlanMode: lastNonPlan, ReadOnly: ro, A2AIdle: a2aIdle(*sess),
 			LateRecovery: models.TurnErrorTransient(*sess) || models.UpstreamInvalidArgument(*sess) || sess.TurnErrorKind == proto.TurnErrorUsageLimit}
 		if sess.Status == proto.StatusUnknown {
 			if was := before[sess.SessionID]; was.Status == proto.StatusWorking || was.WorkingBeforeUnknown {

@@ -557,6 +557,25 @@ func TestEvaluateAgentCardPermissionsPlanAndPhysicalBoundary(t *testing.T) {
 	}
 }
 
+func TestAutonomousCardResolutionForMode(t *testing.T) {
+	bypass := AutonomousCardResolutionForMode(proto.IxPlan, proto.ModeBypass)
+	if bypass.Approve == nil || !*bypass.Approve || bypass.Mode != proto.ModeBypass || bypass.AnsweredBy != proto.AnsweredByAssistant {
+		t.Fatalf("AutonomousCardResolutionForMode(bypass) = %+v", bypass)
+	}
+	edits := AutonomousCardResolutionForMode(proto.IxPlan, "acceptEdits")
+	if edits.Mode != "acceptEdits" {
+		t.Fatalf("AutonomousCardResolutionForMode(acceptEdits) = %+v", edits)
+	}
+	empty := AutonomousCardResolutionForMode(proto.IxPlan, "")
+	if empty.Mode != proto.ModeDefault {
+		t.Fatalf("AutonomousCardResolutionForMode(empty) = %+v, want %q", empty, proto.ModeDefault)
+	}
+	legacy := AutonomousCardResolution(proto.IxPlan)
+	if legacy.Mode != proto.ModeDefault {
+		t.Fatalf("AutonomousCardResolution(IxPlan) = %+v, want %q", legacy, proto.ModeDefault)
+	}
+}
+
 func TestEvaluateTaskPlanParkWatchAndRoutineCheck(t *testing.T) {
 	trustedLeader := EvaluateCaller(NewCallerContext(settings.OrchestrationAutonomous, "srv", "lead-1").WithRoles(false, true, false, false))
 	guidedLeader := EvaluateCaller(NewCallerContext(settings.OrchestrationGuided, "srv", "lead-1").WithRoles(false, true, false, false))

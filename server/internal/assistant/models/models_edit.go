@@ -31,7 +31,7 @@ type ModelPatch struct {
 	ConfigDir json.RawMessage `json:"config_dir"`
 	// Orchestrator: Planner & Executor role overrides when Model is an Antigravity Orchestrator model.
 	Orchestrator json.RawMessage `json:"orchestrator"`
-	// Candidates: an extension's purpose only (#10398): {mode, custom}, or null for the extension's own lists.
+	// Candidates is {mode, custom} for an API purpose, or null to use only its binding (an extension's own lists).
 	Candidates json.RawMessage `json:"candidates"`
 	// Pool: optional node execution pool reference for core purposes (purpose_pools.go); null or "" clears it.
 	Pool json.RawMessage `json:"pool"`

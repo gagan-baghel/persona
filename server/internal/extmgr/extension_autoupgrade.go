@@ -112,6 +112,9 @@ type ExtensionUpgrade struct {
 	Detail           string                     `json:"detail,omitempty"`
 	// SkippedBy is "user" for a skipped version the user rolled back from (absent: it did not come up).
 	SkippedBy string `json:"skipped_by,omitempty"`
+	// MovedFrom is the market the plugin was installed from when that market no longer lists it and Market, the official
+	// market, does (movedToOfficial): the version always waits for the owner's confirmation.
+	MovedFrom string `json:"moved_from,omitempty"`
 }
 
 type extensionUpgrades struct {
@@ -435,8 +438,17 @@ func (u *extensionUpgrades) candidateIn(p *extension.Extension, l i18n.Lang) (up
 	if !ok {
 		return up, rec, nil, false
 	}
+	movedFrom := ""
 	rec, e, err := u.h.marketEntry(mid, p.Record.ID)
-	if err != nil || p.Record.MarketKey != "" && !rec.HasTrustedSignature() {
+	if err != nil {
+		// Gone from its market because the official market carries it now: offered from there, for the owner to confirm.
+		var moved bool
+		if rec, e, moved = u.h.movedToOfficial(mid, p); !moved {
+			return up, rec, nil, false
+		}
+		movedFrom, mid = mid, rec.ID
+	}
+	if p.Record.MarketKey != "" && !rec.HasTrustedSignature() {
 		return up, rec, nil, false
 	}
 	m := e.Parsed
@@ -470,7 +482,7 @@ func (u *extensionUpgrades) candidateIn(p *extension.Extension, l i18n.Lang) (up
 		return up, rec, nil, false
 	}
 	id := p.Record.StorageKey()
-	up = ExtensionUpgrade{ID: p.Record.ID, Name: p.Manifest.Name, Market: mid, From: p.Record.Version, To: version}
+	up = ExtensionUpgrade{ID: p.Record.ID, Name: p.Manifest.Name, Market: mid, From: p.Record.Version, To: version, MovedFrom: movedFrom}
 	if m.ID != p.Record.ID {
 		up.RenameFrom, up.RenameTo = p.Record.ID, m.ID
 	}
@@ -512,6 +524,10 @@ func (u *extensionUpgrades) candidateIn(p *extension.Extension, l i18n.Lang) (up
 		up.State = upgradeOff
 	case up.RenameFrom != "":
 		up.State, up.Detail = upgradeNeedsConsent, i18n.T(l, "extension-identity.confirmation", i18n.Args{"from": up.RenameFrom, "to": up.RenameTo})
+	case up.MovedFrom != "" && s.autoOff(id):
+		up.State, up.Detail = upgradeOff, i18n.T(l, "hub-extension_autoupgrade.moved_to_official")
+	case up.MovedFrom != "":
+		up.State, up.Detail = upgradeNeedsConsent, i18n.T(l, "hub-extension_autoupgrade.moved_to_official")
 	case extension.AutoUpgradeNeedsConsent(p, m):
 		up.State, up.AddedPermissions = upgradeNeedsConsent, extension.AddedWith(l, p.Full, m, saved)
 	case bundleConsent:
@@ -591,6 +607,9 @@ func upgradeConsentText(l i18n.Lang, up ExtensionUpgrade) string {
 	if up.RenameFrom != "" {
 		return i18n.T(l, "extension-identity.confirmation", i18n.Args{"from": up.RenameFrom, "to": up.RenameTo})
 	}
+	if up.MovedFrom != "" {
+		return i18n.T(l, "hub-extension_autoupgrade.moved_to_official")
+	}
 	if up.Detail != "" {
 		return i18n.T(l, "hub-extension_autoupgrade.bundle_confirmation")
 	}
@@ -622,9 +641,9 @@ func morePermissionsText(l i18n.Lang, added []extension.PermissionLine) string {
 
 // install upgrades p to up.To from its market (watchUpgrade then says whether it came up: watched).
 func (u *extensionUpgrades) install(ctx context.Context, p *extension.Extension, rec extension.MarketRecord, e *extension.MarketEntry, up ExtensionUpgrade) {
-	if e.Parsed.ID != p.Record.ID || up.RenameFrom != "" {
+	if e.Parsed.ID != p.Record.ID || up.RenameFrom != "" || up.MovedFrom != "" {
 		return
-	} // Identity changes never install automatically.
+	} // Identity changes and moves to another market never install automatically.
 	h, reg, id := u.h, u.h.extensions.reg, p.Record.ID
 	key := p.Record.StorageKey()
 	op := h.startOp(opUpgrade, id, extensionUpgradeActor, h.contextLang(ctx), true) // the apps see it go (#3277)

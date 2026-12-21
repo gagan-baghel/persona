@@ -114,11 +114,12 @@ func TestRuntimePackagesStripCleanly(t *testing.T) {
 }
 
 func TestPackedAntigravityRuntimeIndentation(t *testing.T) {
-	const runtime = "antigravity/lib/runtime.js"
 	src := []byte("/*! keep */\n  const value = `a\n  b`\n\tread(value) // drop\n")
 	want := "/*! keep */\nconst value = `a\n  b`\nread(value)\n"
-	if got := packedJS(runtime, src); string(got) != want {
-		t.Fatalf("packed runtime = %q, want %q", got, want)
+	for _, rel := range []string{"antigravity/lib/runtime.js", "antigravity/lib/map.js"} {
+		if got := packedJS(rel, src); string(got) != want {
+			t.Fatalf("packed %s = %q, want %q", rel, got, want)
+		}
 	}
 	if got := packedJS("antigravity/lib/other.js", src); !bytes.Contains(got, []byte("\n  const value")) {
 		t.Fatalf("another script lost its indentation: %q", got)

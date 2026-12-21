@@ -6,13 +6,7 @@ import "slices"
 // manager derives it. Any supplied state must also be conclusively quiet.
 func BlocksPlannedSwitch(s Session) bool {
 	switch s.Status {
-	case StatusInterrupted:
-		// The raw status is authoritative: its process has stopped. The UI
-		// projects that stopped state as unknown. Still check every busy flag.
-		if s.State == StateUnknown {
-			s.State = ""
-		}
-	case StatusIdle, StatusDone, StatusOffline:
+	case StatusIdle, StatusDone, StatusOffline, StatusInterrupted:
 	default:
 		return true
 	}

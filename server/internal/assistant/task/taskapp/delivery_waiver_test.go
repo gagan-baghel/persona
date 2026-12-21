@@ -40,13 +40,16 @@ func TestOwnerDeliveryWaiverDecision(t *testing.T) {
 	at := created.Add(2 * time.Hour)
 	reopen := created.Add(24 * time.Hour)
 	rows := []db.TodoDecisionRow{
-		{ID: "dec_card", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "conv1", CreatedAt: at},
-		{ID: "dec_ask", TodoID: "t1", Source: db.DecisionManual, AskID: "todo:decision@round", CreatedAt: at},
-		{ID: "dec_agent", TodoID: "t1", Source: db.DecisionAgent, CreatedAt: at},
-		{ID: "dec_bare", TodoID: "t1", Source: db.DecisionManual, CreatedAt: at},
-		{ID: "dec_sup", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", SupersededBy: "dec_new", CreatedAt: at},
-		{ID: "dec_old", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", CreatedAt: created.Add(-time.Hour)},
-		{ID: "dec_reopen", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", CreatedAt: at},
+		{ID: "dec_card", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "conv1", Choice: "通过，结项", CreatedAt: at},
+		{ID: "dec_ask", TodoID: "t1", Source: db.DecisionManual, AskID: "todo:decision@round", Choice: "把两个 MR 改成参考链接后关单", CreatedAt: at},
+		{ID: "dec_agent", TodoID: "t1", Source: db.DecisionAgent, Choice: "通过，结项", CreatedAt: at},
+		{ID: "dec_bare", TodoID: "t1", Source: db.DecisionManual, Choice: "通过，结项", CreatedAt: at},
+		{ID: "dec_sup", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", Choice: "通过，结项", SupersededBy: "dec_new", CreatedAt: at},
+		{ID: "dec_old", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", Choice: "通过，结项", CreatedAt: created.Add(-time.Hour)},
+		{ID: "dec_reopen", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", Choice: "通过，结项", CreatedAt: at},
+		{ID: "dec_blank_choice", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", CreatedAt: at},
+		{ID: "dec_defer", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", Choice: "先不合，12-19 复盘", CreatedAt: at},
+		{ID: "dec_keep", TodoID: "t1", Source: db.DecisionCard, SourceMachine: "box", SourceSession: "c", Choice: "保持 RESOLVED，等完整回归后再关", CreatedAt: at},
 	}
 	for _, tc := range []struct {
 		name string
@@ -61,12 +64,51 @@ func TestOwnerDeliveryWaiverDecision(t *testing.T) {
 		{name: "superseded rejected", id: "dec_sup"},
 		{name: "before task rejected", id: "dec_old"},
 		{name: "before reopen rejected", id: "dec_reopen", reop: &reopen},
+		{name: "blank choice rejected", id: "dec_blank_choice"},
+		{name: "deferring choice rejected", id: "dec_defer"},
+		{name: "keep-until-regression choice rejected", id: "dec_keep"},
 		{name: "unknown id", id: "dec_missing"},
 		{name: "empty id", want: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := OwnerDeliveryWaiverDecision(rows, tc.id, created, tc.reop); got != tc.want {
 				t.Fatalf("OwnerDeliveryWaiverDecision=%v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDeliveryWaiverPurposeOKRealSamples pins the two real production
+// decisions that must pass and the two same-task high-trust decisions that must
+// be refused (the cross-purpose reuse the review flagged).
+func TestDeliveryWaiverPurposeOKRealSamples(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		choice string
+		want   bool
+	}{
+		// Real positive decisions (verbatim durable Choice).
+		{name: "cbcb approved and close", choice: "通过，结项", want: true},
+		{name: "c51 reclassify links then close (long sentence)", choice: "把两个 MR 改成参考链接后关单", want: true},
+		// Real negative high-trust decisions on the same c51 task.
+		{name: "c51 do not merge until review", choice: "先不合，12-19 跟其它 Draft 一起复盘", want: false},
+		{name: "c51 keep resolved pending regression", choice: "保持 RESOLVED，等完整回归后再关", want: false},
+		{name: "mixed approval but defer merge wins", choice: "通过验收，但先不合，等回归后再关", want: false},
+		{name: "chinese cannot close", choice: "不可以关，还要再观察", want: false},
+		{name: "english cannot close", choice: "cannot close yet", want: false},
+		// Generic boundary cases.
+		{name: "empty", choice: "   ", want: false},
+		{name: "unrelated execution choice", choice: "加入 ad_effect_workspace", want: false},
+		{name: "hide the pages", choice: "隐藏这两页", want: false},
+		{name: "english approve", choice: "Approve and close", want: true},
+		{name: "english live", choice: "It is live, close it", want: true},
+		{name: "english not yet", choice: "Not merged yet, wait", want: false},
+		{name: "substring trap alive", choice: "alive status unknown", want: false},
+		{name: "substring trap yesterday", choice: "answered yesterday", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DeliveryWaiverPurposeOK(tc.choice); got != tc.want {
+				t.Fatalf("DeliveryWaiverPurposeOK(%q)=%v want %v", tc.choice, got, tc.want)
 			}
 		})
 	}

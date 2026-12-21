@@ -59,6 +59,10 @@ export function frameFile(raw: string | undefined, s: Scrubbers): string | undef
 /** The only request and response headers that may leave (lowercase): none names the user, the device or a credential. */
 export const REQUEST_HEADERS = ["accept", "content-type", "content-length", "content-encoding"];
 export const RESPONSE_HEADERS = ["content-type", "content-length", "content-encoding", "cache-control", "retry-after", "vary", "x-request-id"];
+/** User timing marks and measures the SDK leaves out (`userTimingIntegration`'s `ignore`): every one but the app's
+ *  own, named `persona.` (the Inbox's, lib/inbox.ts `markInbox`). A page's others are its browser extensions', and
+ *  would say which the person has installed, with whatever detail they attach. */
+export const FOREIGN_USER_TIMING = /^(?!persona\.)/;
 
 /** headers with only the listed names (any case), each value a short line of printable ASCII; undefined for none. */
 export function keptHeaders(headers: unknown, listed: readonly string[]): Record<string, string> | undefined {
@@ -119,7 +123,8 @@ export function scrubBreadcrumb(crumb: Breadcrumb, hint: BreadcrumbHint | undefi
 }
 
 /** An error event as it may leave (beforeSend): no user, server name, extra data or request but its URL's template;
- *  messages scrubbed; frames by the app's own file paths; the page's breadcrumbs as beforeBreadcrumb kept them. */
+ *  its transaction the page's type; messages scrubbed; frames by the app's own file paths; the page's breadcrumbs as
+ *  beforeBreadcrumb kept them. */
 export function scrubEvent(event: ErrorEvent, s: Scrubbers): ErrorEvent {
   delete event.user;
   delete event.server_name;
@@ -133,7 +138,8 @@ export function scrubEvent(event: ErrorEvent, s: Scrubbers): ErrorEvent {
     if (headers) event.request.headers = headers;
   } else event.request = undefined;
   if (event.message) event.message = s.scrubText(event.message);
-  if (event.transaction) event.transaction = s.scrubText(event.transaction);
+  // the SDK names an event's transaction by the page's path (a machine's name, a session's id): its type instead
+  if (event.transaction) event.transaction = PAGE.test(event.transaction) ? event.transaction : s.page(event.transaction);
   for (const ex of event.exception?.values ?? []) {
     if (ex.value) ex.value = s.scrubText(ex.value);
     for (const f of ex.stacktrace?.frames ?? []) {

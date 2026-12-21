@@ -15,6 +15,9 @@ import (
 
 type healthCleanupHostStub struct{ Host }
 
+// PhysicalDeviceLayer is absent from this lightweight test host.
+func (healthCleanupHostStub) PhysicalDeviceLayer() DeviceLayer { return nil }
+
 type healthCleanupHost struct {
 	healthCleanupHostStub
 	*platformtest.FakeBase

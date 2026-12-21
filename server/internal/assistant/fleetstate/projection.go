@@ -29,6 +29,19 @@ func AgentState(sess proto.Session, seenAt time.Time) string {
 		return proto.StateUnread
 	case proto.StatusIdle:
 		return proto.StateIdle
+	case proto.StatusInterrupted:
+		// The node confirmed the pane stopped. Keep its resumable status and
+		// avoid projecting the missing process as an unreadable live session.
+		if sess.State == proto.StateNeedsYou {
+			return proto.StateNeedsYou
+		}
+		if sess.Starting || sess.State == proto.StateWorking || todoruntime.BackgroundRunning(sess) {
+			return proto.StateWorking
+		}
+		if sess.State != "" && sess.State != proto.StateOffline {
+			return proto.StateUnknown
+		}
+		return proto.StateOffline
 	case proto.StatusOffline:
 		return proto.StateOffline
 	}

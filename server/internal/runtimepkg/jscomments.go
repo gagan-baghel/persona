@@ -16,9 +16,9 @@ func packedJS(rel string, data []byte) []byte {
 	if ext := path.Ext(rel); ext != ".js" && ext != ".mjs" {
 		return data
 	}
-	// The large Antigravity dispatcher leaves little room under the archive ceiling.
-	// Limit indentation compaction to it so other runtime package contents keep their hashes.
-	if out, ok := stripJSComments(data, rel == "antigravity/lib/runtime.js"); ok {
+	// The large Antigravity dispatcher and transcript mapper share one archive.
+	// Limit indentation compaction to them so other runtime packages keep their hashes.
+	if out, ok := stripJSComments(data, rel == "antigravity/lib/runtime.js" || rel == "antigravity/lib/map.js"); ok {
 		return out
 	}
 	return data

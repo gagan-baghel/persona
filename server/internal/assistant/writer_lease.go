@@ -109,6 +109,8 @@ func (s *Service) drainInflight(timeout time.Duration) bool {
 		s.schedule().WaitInflight, s.relays.inflight.Wait, s.supervise.sentinelWg.Wait, s.stopSuperviseTimers,
 		func() { s.parkWatchSweep.Lock(); s.parkWatchSweep.Unlock() }, s.agentWaitWg.Wait, s.notifs.deliveryWG.Wait,
 		s.tasks.turns.judging.Wait, s.tasks.turns.recover.Wait, s.approvals.Sends.Stop,
+		func() { waitTaskTimers(s) }, // the receipt rechecks and settle timers under way, once stopTasks disarmed them
+		s.tasks.outcomeRuns.Wait,     // the outcomes, lessons and worker memories being recorded (tasks.outcomeRuns)
 	}, []func(){s.waitInboxTaskTerminal}) {
 		return true
 	}

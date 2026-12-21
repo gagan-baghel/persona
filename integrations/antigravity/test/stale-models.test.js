@@ -1,5 +1,6 @@
 // An agy acp process can keep the model list it had when the account's plan lapsed or the CLI signed out (#10368).
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -32,8 +33,11 @@ async function fixture(t, models, configured = CARBON_NAME, options = {}) {
   writeFileSync(join(agyDir, 'settings.json'), JSON.stringify({ model: configured }))
   const bin = join(home, 'agy')
   const fake = fileURLToPath(new URL('./fake-acp-stale.mjs', import.meta.url))
-  writeFileSync(bin, `#!/bin/sh\nexec '${process.execPath}' '${fake}' '${home}' "$@"\n`)
+  writeFileSync(bin, `#!/bin/sh\n[ "$1" = fixture-ready ] && exit 0\nexec '${process.execPath}' '${fake}' '${home}' "$@"\n`)
   chmodSync(bin, 0o755)
+  // Some hosts inspect a newly-created executable on first launch. Pay
+  // that cost before the timeout exercise without preloading a catalog.
+  if (startDiscoveryHeld && runtimeOptions.modelsTimeoutMs) execFileSync(bin, ['fixture-ready'])
   if (startDiscoveryHeld) writeFileSync(join(home, 'models-hold'), '')
   if (modelsFail) writeFileSync(join(home, 'models-fail'), modelsFail)
   const n = await startFakeNode(t)

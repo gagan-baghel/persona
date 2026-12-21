@@ -24,13 +24,9 @@ const (
 	leaderDecisionsMaxCount = 12
 )
 
-// withLeaderMemory appends a leader conversation's bound-project extension memory and active scoped user decisions
+// withLeaderMemoryWith appends a leader conversation's bound-project extension memory and active scoped user decisions
 // to its snapshot. Because the node sends full snapshot sections on start, resume, and after compaction (and only
 // changed sections between turns), leaders deterministically receive these blocks without restarting their process.
-func (s *Service) withLeaderMemory(ctx context.Context, machine, session, snapshot string) string {
-	return s.withLeaderMemoryWith(ctx, machine, session, snapshot, nil)
-}
-
 func (s *Service) withLeaderMemoryWith(ctx context.Context, machine, session, snapshot string, dedup *memrecall.TurnDedup) string {
 	if !s.supervisionRoleOf(ctx, session).IsLeader() {
 		return snapshot

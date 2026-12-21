@@ -581,7 +581,7 @@ func (s *Service) deliverDigest(ctx context.Context, here Settings, to string, l
 		}
 		for i, g := range kept {
 			// Keep the matching turn end with the reply wake so they still coalesce when the sender is ready.
-			if supervisionSignalNeedsRevalidation(g) || replyTodos[g.Todo] && agentSendReplyCovered(g.Kind) {
+			if supervisionSignalNeedsRevalidation(g) || replyTodos[g.Todo] && supervisequeue.AgentSendReplyCovered(g.Kind) {
 				reval = append(reval, g)
 			} else {
 				queueableEntries = append(queueableEntries, entries[i])
@@ -1860,8 +1860,6 @@ func (s *Service) agentSendRepliesDigestEntry(ctx context.Context, g superviseSi
 	s.setEntryTaskContext(ctx, t, web, &e)
 	return e, true, false
 }
-
-func agentSendReplyCovered(kind string) bool { return supervisequeue.AgentSendReplyCovered(kind) }
 
 func coalesceAgentSendReplyEntries(list []prompts.SuperviseEntry) []prompts.SuperviseEntry {
 	return supervisequeue.CoalesceAgentSendReplyEntries(list)

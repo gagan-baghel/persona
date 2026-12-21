@@ -49,7 +49,7 @@ internal/shellcmd
 internal/protectedapps
 internal/lcuconfirm
 internal/mcpwait
-internal/node/displays
+internal/machineops/displays
 internal/testkit/fakeexe
 internal/moduleswitch
 internal/node/screenport

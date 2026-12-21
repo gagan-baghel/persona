@@ -12,8 +12,8 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 	cdx "github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
-	"github.com/nwverse/persona/server/internal/node/codexdesktop"
 )
 
 // The Codex App's bus on Windows (codex_desktop.go): the App's main process (ChatGPT.exe, package OpenAI.Codex) serves

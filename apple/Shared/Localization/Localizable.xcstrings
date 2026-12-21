@@ -331703,6 +331703,52 @@
           }
         }
       }
+    },
+    "Now provided by the official extension market": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Now provided by the official extension market"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已改由官方扩展市场提供"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公式の拡張機能マーケットから提供されるようになりました"
+          }
+        }
+      }
+    },
+    "This extension is now provided by the official extension market, and the market you installed it from no longer updates it. Once you confirm the upgrade, it upgrades automatically from the official market.": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This extension is now provided by the official extension market, and the market you installed it from no longer updates it. Once you confirm the upgrade, it upgrades automatically from the official market."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此扩展已改由官方扩展市场提供，原来的扩展市场不再更新它。确认升级一次后，以后会从官方扩展市场自动升级。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この拡張機能は公式の拡張機能マーケットから提供されるようになり、インストール元のマーケットでは更新されなくなりました。一度更新を確認すると、以後は公式マーケットから自動で更新されます。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

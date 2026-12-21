@@ -227,6 +227,8 @@ func (s *Service) resumeDeferredTaskAction(ctx context.Context, t Todo, expected
 	}
 	if current, err := s.taskResultRunCurrent(ctx, t.ID, e); err != nil || !current {
 		return err == nil
+	} else if s.tasks.turns.judging.Stopped() {
+		return false // stopped for good while the run was read: the next service releases it (stopTasks)
 	}
 	d := *e.deferredAction()
 	if e.Signal != nil || d.Outcome != "" {
@@ -313,13 +315,15 @@ func (s *Service) requestTaskResult(ctx context.Context, id, resultID string) (*
 		return nil, err
 	}
 	s.todosChanged(ctx)
-	go func() {
-		send, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskDoneTimeout)
+	// The drain waits for the release; a service stopped for good leaves it to the next one (resumeTurn), and its
+	// context ends with the stop (stopTasks): the owner's choice above is written, nothing is released after it.
+	s.tasks.turns.judging.Go(context.WithoutCancel(ctx), id, func(ctx context.Context) {
+		send, cancel := context.WithTimeout(ctx, taskDoneTimeout)
 		defer cancel()
-		if s.taskCompletionCurrent(send, t, e.Work) {
+		if s.taskCompletionCurrent(send, t, e.Work) && !s.tasks.turns.judging.Stopped() {
 			s.resumeDeferredTaskAction(send, t, e)
 		}
-	}()
+	})
 	return s.resultReport(ctx, e), nil
 }
 
@@ -336,10 +340,16 @@ func (s *Service) taskResultRoutes() {
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-tasks.result_id_required"))
 			return
 		}
-		if !s.todosReadable(r.Context(), w) {
+		ctx, leave, ok := s.tasks.turns.judging.Track(r.Context(), r.PathValue("id")) // the drain waits for it, as done-check
+		if !ok {
+			apierr.Write(w, http.StatusServiceUnavailable, errors.New("todos service unavailable")) // stopped for good (stopTasks)
 			return
 		}
-		out, err := s.requestTaskResult(r.Context(), r.PathValue("id"), in.ResultID)
+		defer leave()
+		if !s.todosReadable(ctx, w) {
+			return
+		}
+		out, err := s.requestTaskResult(ctx, r.PathValue("id"), in.ResultID)
 		switch {
 		case errors.Is(err, db.ErrTodoNotFound):
 			apierr.Write(w, http.StatusNotFound, i18n.Err("assistant-todos.not_found"))

@@ -21,10 +21,8 @@ type parkDeployment struct {
 
 func (d parkDeployment) valid() bool {
 	// The local hub only serves Persona builds. A fork's commits can be checked in the serving build manifest.
-	return d.Environment == "local_hub" && d.Repository == "nwverse/persona" && fullDeployCommit(d.Commit)
+	return d.Environment == "local_hub" && d.Repository == "nwverse/persona" && update.IsFullCommitSHA(d.Commit)
 }
-
-func fullDeployCommit(sha string) bool { return update.IsFullCommitSHA(sha) }
 
 type parkDeploymentObservation struct {
 	Commit       string    `json:"running_commit,omitempty"`

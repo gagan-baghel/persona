@@ -1579,6 +1579,10 @@ func (s *Service) resolveActiveAnswer(ctx context.Context, id string, r proto.Re
 		}
 		r.Values = declaredValues(p.ix, r.Values)
 		r = honest(p.ix, r)
+		if p.ix.Kind == proto.IxPlan && r.Approve != nil && *r.Approve {
+			ro, prevMode := s.sessionPlanStateLocked(p.ix.MachineID, p.ix.SessionID)
+			r.Mode = cardanswer.ResolveActiveAnswerPlanMode(p.ix.PlanThen, prevMode, r.AnsweredBy, true, ro, r.Mode)
+		}
 	}
 	if p != nil && p.persisting != nil {
 		attempt := p.persisting

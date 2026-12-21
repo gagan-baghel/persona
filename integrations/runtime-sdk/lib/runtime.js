@@ -270,7 +270,7 @@ async function ask(interaction,{signal,timeoutSeconds}={}){const sessionId=inter
 async function request(source, method, params, signal) {
   if (method === "runtime.check_idle") {
     const rev = bindingRevision
-    const rows = await driver.listSessions()
+    const rows = await driver.listSessions({ forIdle: true })
     const quiet = row => !!row?.session_id && ['idle', 'done', 'offline', 'interrupted'].includes(row.status) &&
       !row.starting && !row.pending_interactions && !row.background?.length && !row.queued?.length &&
       !row.subagents?.some(s => s.running) && (!row.state || ['idle', 'unread', 'offline'].includes(row.state))

@@ -1148,7 +1148,13 @@ func (d *Devices) summaryOf(m *Machine) Summary {
 		GoalSync:       m.online && m.info.Protocol > 0 && slices.Contains(m.info.Capabilities, nodeproto.GoalSync)}
 	m.mu.Unlock()
 	s.Reachable = m.reachable()
+	s.HubOwn = d.hubOwn(m)
 	return s
+}
+
+// hubOwn: one of m's paths is a local entry (Summary.HubOwn).
+func (d *Devices) hubOwn(m *Machine) bool {
+	return slices.ContainsFunc(d.pathsOf(m), func(p *nodePath) bool { return p.via == "local" })
 }
 
 // Summary is List's entry for the machine id names (an entry another one absorbed: that one's), false when List has
@@ -1255,6 +1261,11 @@ type Summary struct {
 	RepoAdapters      bool // the online node advertised a local repository adapter
 	TodoCreationID    bool
 	GoalSync          bool
+	// HubOwn: one of the computer's paths is a local entry, so it is the hub's own computer, whatever kind the entry
+	// it is listed under has. A link entry whose node reports the local node's machine_uid is merged into the same
+	// computer ("Multiple paths to one computer", docs/server/mesh.md), and is listed under its kind when hub.json
+	// names it first (#36529).
+	HubOwn bool
 }
 
 // Shown is how a machine's sessions are shown now, for a reader that takes them as the computer's word (the assistant's

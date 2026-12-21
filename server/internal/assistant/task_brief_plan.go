@@ -17,12 +17,8 @@ import (
 
 // ---- the brief of a task_plan task (#3822) ----
 
-// briefRequired refuses a plan's task without done_when (writable) or goal (read-only); continuations keep their brief.
-func briefRequired(t *PlanTask) error {
-	_, err := briefRequiredForPolicy(t, false)
-	return err
-}
-
+// briefRequiredForPolicy refuses a plan's task without done_when (writable) or goal (read-only); continuations keep
+// their brief.
 func briefRequiredForPolicy(t *PlanTask, modelLed bool) (string, error) {
 	return taskapp.CheckPlanBrief(t.Title, &t.Goal, &t.ContinuesWhy, t.Continues != "", t.DoneWhen, t.Readonly, modelLed)
 }

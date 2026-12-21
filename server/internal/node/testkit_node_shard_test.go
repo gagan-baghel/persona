@@ -26,10 +26,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode"
 
+	"github.com/coder/websocket"
 	"github.com/nwverse/persona/server/internal/acceptloop"
+	"github.com/nwverse/persona/server/internal/agentexec/agy/agygeminidir"
 	"github.com/nwverse/persona/server/internal/agentexec/claude/peer"
 	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
@@ -44,7 +47,6 @@ import (
 	"github.com/nwverse/persona/server/internal/localport"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
-	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/node/workspace/gitops"
@@ -8031,3 +8033,1244 @@ func (b *lockedLogBuffer) String() string {
 	defer b.mu.Unlock()
 	return b.buf.String()
 }
+
+// --- W10-1e5 codex cluster shared helpers (Refs #33387) ---
+// Moved, not copied, from codex* shard-tagged test files so every shard compiles them.
+
+func orcaCodexPreferenceSettings(args string) map[string]any {
+	return map[string]any{
+		"agentDefaultArgs":  map[string]string{"codex": args},
+		"agentCmdOverrides": map[string]string{},
+		"environmentNames":  map[string]any{},
+	}
+}
+
+func orcaCodexPreferenceAnswer(settings map[string]any) map[string]any {
+	return map[string]any{"settings": settings}
+}
+
+func assertNoOrcaSettingsMutations(t *testing.T, o *orcarttest.Fake) {
+	t.Helper()
+	for _, method := range []string{"settings.mutate", "settings.mutateAgentLaunch", "settings.update"} {
+		if got := o.Count(method); got != 0 {
+			t.Errorf("%s calls = %d, want zero", method, got)
+		}
+	}
+}
+
+// codexCatalogBody is a Codex model catalog as a gateway serves it: a listed model with levels, one that takes none,
+// and a hidden one.
+var codexCatalogBody = catalogJSON(catalogEntry("example-big", "list", "low", "high"), catalogEntry("example-plain", "list"),
+	catalogEntry("example-hidden", "hide", "low"))
+
+func paneRow(t *testing.T, n *Node, id string) proto.Session {
+	t.Helper()
+	for _, s := range n.sessionList(context.Background(), false) {
+		if s.SessionID == id {
+			return s
+		}
+	}
+	t.Fatalf("no row for %s", id)
+	return proto.Session{}
+}
+
+// effortPane is daemonPane on a node that keeps the phone's choices (as New's does).
+func effortPane(t *testing.T) (*Node, *remoteFixture, *codexRemote) {
+	t.Helper()
+	n, f, c, _ := daemonPane(t)
+	n.modes = map[string]sessionModes{}
+	return n, f, c
+}
+
+// threadCalls is how many thread/* requests the fake app-server got.
+func (f *remoteFixture) threadCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	calls := 0
+	for _, m := range f.got {
+		if strings.HasPrefix(m.Method, "thread/") {
+			calls++
+		}
+	}
+	return calls
+}
+
+// conns is how many connections the fake app-server is serving now, and how many it accepted in all.
+func (f *remoteFixture) conns() (open, accepted int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.open, f.accepted
+}
+
+func projectSQL(t *testing.T, home, sql string) string {
+	t.Helper()
+	p := filepath.Join(home, "state_5.sqlite")
+	cmd := exec.Command(sqlite3WithJSON(t), p)
+	// Read SQL as UTF-8 bytes; Windows sqlite builds may decode command-line SQL with the active code page.
+	cmd.Stdin = strings.NewReader(sql)
+	hideCodexSQLiteWindow(cmd)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sqlite3: %v: %s", err, out)
+	}
+	return p
+}
+
+const remoteRaw = "11111111-2222-3333-4444-555555555555"
+
+const remoteOther = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+type remoteFixture struct {
+	mu            sync.Mutex
+	home          string
+	threads       []string
+	got           []codexMessage
+	socket        *websocket.Conn
+	replies       []codexMessage
+	drop          string
+	reject        string
+	rejectCode    int    // the error code a rejected call gets; 0: -32600
+	rejectMessage string // the error text a rejected call gets; empty: "rejected"
+	hangup        string // a call to it closes the connection instead of an answer
+	// slowRead: threads whose thread/read is never answered, as an app-server too slow for it.
+	slowRead      map[string]bool
+	resumeRequest bool
+	ephemeral     string
+	// active: thread/read and thread/resume say a turn runs in the threads (status "active"), as while one does.
+	active bool
+	// models answers model/list; threadModel / threadEffort are the threads' configured model and effort (codex_effort.go).
+	models                    any
+	threadModel, threadEffort string
+	// archive plays thread/archive and thread/unarchive on the home's files (archive_test.go), before any reject.
+	archive func(method, thread string)
+	// backgroundReply overrides the versioned inventory fixture's terminal response.
+	backgroundReply map[string]any
+	backgroundPages map[string]map[string]any
+	response        func(string, map[string]any) (any, bool)
+	// open: the connections being served now; accepted: every connection served so far. A connection stops counting
+	// as open only once all it carried is in got.
+	open, accepted int
+}
+
+func (f *remoteFixture) serve(w http.ResponseWriter, r *http.Request) {
+	c, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer c.CloseNow()
+	f.mu.Lock()
+	f.socket = c
+	f.open++
+	f.accepted++
+	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		f.open--
+		f.mu.Unlock()
+	}()
+	for {
+		_, b, err := c.Read(r.Context())
+		if err != nil {
+			return
+		}
+		var m codexMessage
+		if json.Unmarshal(b, &m) != nil {
+			continue
+		}
+		f.mu.Lock()
+		f.got = append(f.got, m)
+		ids := append([]string(nil), f.threads...)
+		drop, reject, code, rejectMessage, ephemeral, hangup := f.drop, f.reject, f.rejectCode, f.rejectMessage, f.ephemeral, f.hangup
+		models, model, effort, archive := f.models, f.threadModel, f.threadEffort, f.archive
+		background := f.backgroundReply
+		backgroundPages := f.backgroundPages
+		status := map[string]any{"type": "idle"}
+		if f.active {
+			status = map[string]any{"type": "active", "activeFlags": []string{}}
+		}
+		response := f.response
+		f.mu.Unlock()
+		if code == 0 {
+			code = -32600
+		}
+		if m.Method == "" {
+			f.mu.Lock()
+			f.replies = append(f.replies, m)
+			f.mu.Unlock()
+			continue
+		}
+		if len(m.ID) == 0 {
+			continue
+		}
+		if m.Method == drop {
+			continue
+		}
+		if m.Method == hangup {
+			return
+		}
+		if archive != nil && (m.Method == "thread/archive" || m.Method == "thread/unarchive") {
+			var p struct {
+				ThreadID string `json:"threadId"`
+			}
+			_ = json.Unmarshal(m.Params, &p)
+			archive(m.Method, p.ThreadID)
+		}
+		if m.Method == reject {
+			if rejectMessage == "" {
+				rejectMessage = "rejected"
+			}
+			f.push(map[string]any{"id": m.ID, "error": map[string]any{"code": code, "message": rejectMessage}})
+			continue
+		}
+		var p map[string]any
+		_ = json.Unmarshal(m.Params, &p)
+		var result any = map[string]any{}
+		thread, _ := p["threadId"].(string)
+		d := map[string]any{"id": thread, "name": "合成会话", "cwd": f.home, "status": status}
+		if model != "" {
+			d["model"] = model
+		}
+		if effort != "" {
+			d["reasoningEffort"] = effort
+		}
+		if response != nil {
+			if value, handled := response(m.Method, p); handled {
+				if rpcErr, ok := value.(*codexError); ok {
+					f.push(map[string]any{"id": m.ID, "error": rpcErr})
+				} else {
+					f.push(map[string]any{"id": m.ID, "result": value})
+				}
+				continue
+			}
+		}
+		switch m.Method {
+		case "thread/queue/add":
+			f.push(map[string]any{"id": m.ID, "error": &codexError{Code: -32601, Message: "method not found"}})
+			continue
+		case "initialize":
+			result = map[string]any{"codexHome": f.home}
+		case "thread/loaded/list":
+			if p["cursor"] == nil && len(ids) > 1 {
+				result = map[string]any{"data": ids[:1], "nextCursor": "page2"}
+			} else {
+				if len(ids) > 1 {
+					ids = ids[1:]
+				}
+				result = map[string]any{"data": ids}
+			}
+		case "thread/read":
+			f.mu.Lock()
+			slow := f.slowRead[thread]
+			f.mu.Unlock()
+			if slow {
+				continue
+			}
+			if thread == ephemeral {
+				// What Codex 0.166's TUI leaves loaded after naming a thread.
+				d = map[string]any{"id": thread, "ephemeral": true, "path": nil, "threadSource": "thread_title", "cwd": f.home, "status": map[string]any{"type": "active", "activeFlags": []string{}}}
+			}
+			result = map[string]any{"thread": d}
+		case "thread/backgroundTerminals/list":
+			result = map[string]any{"data": []any{}}
+			if background != nil {
+				result = background
+			}
+			if backgroundPages != nil {
+				cursor, _ := p["cursor"].(string)
+				result = backgroundPages[cursor]
+			}
+		case "thread/resume":
+			result = map[string]any{"thread": d}
+		case "turn/start":
+			result = map[string]any{"turn": map[string]any{"id": "turn-1"}}
+			fallthrough // its effort is the thread's from then on, as a settings update's
+		case "thread/settings/update":
+			f.mu.Lock()
+			if mod, ok := p["model"].(string); ok {
+				f.threadModel = mod
+			}
+			if e, ok := p["effort"].(string); ok {
+				f.threadEffort = e
+			}
+			f.mu.Unlock()
+		case "model/list":
+			if models != nil {
+				result = models
+			}
+		}
+		f.push(map[string]any{"id": m.ID, "result": result})
+		f.mu.Lock()
+		request := f.resumeRequest
+		f.mu.Unlock()
+		if m.Method == "thread/resume" && request {
+			f.push(map[string]any{"id": 71, "method": "item/commandExecution/requestApproval", "params": map[string]any{"threadId": thread, "itemId": "cmd-1", "command": "printf synthetic"}})
+		}
+	}
+}
+
+func (f *remoteFixture) push(v any) {
+	f.mu.Lock()
+	socket := f.socket
+	f.mu.Unlock()
+	if socket == nil {
+		return
+	}
+	b, _ := json.Marshal(v)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = socket.Write(ctx, websocket.MessageText, b)
+}
+
+func (f *remoteFixture) count(method string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, m := range f.got {
+		if m.Method == method {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *remoteFixture) replyCount() int { f.mu.Lock(); defer f.mu.Unlock(); return len(f.replies) }
+
+func remoteTestNode(t *testing.T) *Node {
+	n, home := testNode(t)
+	n.codices = newCodexRegistry()
+	n.codices.scan = func() []codexProcess { return nil }
+	n.codices.checked = func() ([]codexProcess, bool) { return n.codices.scan(), true }
+	fixtureCodexIndex(n.codices)
+	n.logger = log.New(io.Discard, "", 0)
+	n.metas = map[string]quickMeta{}
+	n.bgScans = map[string]*bgScan{}
+	n.dir = filepath.Join(home, ".persona")
+	n.configureCodex(proto.CodexConfig{})
+	return n
+}
+
+// fixtureCodexIndex gives a fixture node's Codex home index room to finish a cold scan of a healthy test home, which can
+// invoke several sqlite3 subprocesses (desktop projects and sidebar threads). Under multi-shard CPU contention that
+// scan can outlast the production 100ms/300ms budgets, and a list that stops waiting leaves the home's threads out of
+// its rows (#15981, #15990). Stall-isolation tests use boundedTestNode to keep the production budgets.
+func fixtureCodexIndex(r *codexRegistry) {
+	r.index.scanWait = 5 * time.Second
+	r.index.listWait = 5 * time.Second
+}
+
+// boundedTestNode returns a remoteTestNode with the production Codex home index wait budgets
+// (codexHomeScanWait and codexHomeListWait), for tests that deliberately block a home's scan.
+func boundedTestNode(t *testing.T) *Node {
+	t.Helper()
+	n := remoteTestNode(t)
+	n.codices.index.scanWait = 0
+	n.codices.index.listWait = 0
+	return n
+}
+
+func connectRemoteFixture(t *testing.T, n *Node, home, id string, threads ...string) (*remoteFixture, *codexRemote) {
+	t.Helper()
+	f := &remoteFixture{home: home, threads: threads}
+	server := httptest.NewServer(http.HandlerFunc(f.serve))
+	t.Cleanup(server.Close)
+	c := connectFixtureEndpoint(t, n, home, id, "ws"+strings.TrimPrefix(server.URL, "http"))
+	return f, c
+}
+
+// makePrivateDir makes a directory this user's alone where mode bits can't say it (EnsurePrivateDir on Windows, set by
+// runtimepipe_windows_test.go).
+var makePrivateDir func(dir string) error
+
+func (f *remoteFixture) readCount(thread string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, m := range f.got {
+		var p struct {
+			ThreadID string `json:"threadId"`
+		}
+		if m.Method == "thread/read" && json.Unmarshal(m.Params, &p) == nil && p.ThreadID == thread {
+			n++
+		}
+	}
+	return n
+}
+
+type fakeTakeoverLauncherHost struct {
+	kind        string
+	readText    string
+	readBySrc   map[string]string
+	readErr     error
+	readSources []string
+	onRead      func(host.ReadOpts)
+	pids        []int
+	pidsErr     error
+	keysSent    [][]string
+	keysErr     error
+	paneEnv     string
+	workspace   string
+}
+
+func (h *fakeTakeoverLauncherHost) Kind() string { return h.kind }
+
+func (h *fakeTakeoverLauncherHost) PaneEnv() string { return h.paneEnv }
+
+func (h *fakeTakeoverLauncherHost) Version(context.Context) string { return "1.0" }
+
+func (h *fakeTakeoverLauncherHost) Snapshot(context.Context) (*host.Layout, error) {
+	return &host.Layout{}, nil
+}
+
+func (h *fakeTakeoverLauncherHost) Agents(context.Context) ([]host.Agent, error) { return nil, nil }
+
+func (h *fakeTakeoverLauncherHost) Agent(context.Context, host.PaneRef) (*host.Agent, error) {
+	return nil, host.ErrNoAgent
+}
+
+func (h *fakeTakeoverLauncherHost) Read(_ context.Context, _ host.PaneRef, opts host.ReadOpts) (string, error) {
+	h.readSources = append(h.readSources, opts.Source)
+	if h.onRead != nil {
+		h.onRead(opts)
+	}
+	if h.readBySrc != nil {
+		if text, ok := h.readBySrc[opts.Source]; ok {
+			return text, h.readErr
+		}
+	}
+	return h.readText, h.readErr
+}
+
+func (h *fakeTakeoverLauncherHost) SendText(context.Context, host.PaneRef, string) error { return nil }
+
+func (h *fakeTakeoverLauncherHost) SendKeys(_ context.Context, _ host.PaneRef, keys ...string) error {
+	h.keysSent = append(h.keysSent, slices.Clone(keys))
+	return h.keysErr
+}
+
+func (h *fakeTakeoverLauncherHost) Prompt(context.Context, host.PaneRef, string) error { return nil }
+
+func (h *fakeTakeoverLauncherHost) PaneProcesses(context.Context, host.PaneRef) ([]int, error) {
+	return slices.Clone(h.pids), h.pidsErr
+}
+
+func (h *fakeTakeoverLauncherHost) Spaces(context.Context) ([]host.Space, error) {
+	return nil, nil
+}
+
+func (h *fakeTakeoverLauncherHost) CreateSpace(context.Context, string, string) (*host.Created, error) {
+	return &host.Created{SpaceID: "s1", SlotID: "t1", Pane: host.PaneRef{Kind: h.kind, ID: "p1"}}, nil
+}
+
+func (h *fakeTakeoverLauncherHost) CreateSlot(context.Context, string, string, string) (*host.Created, error) {
+	return &host.Created{SpaceID: "s1", SlotID: "t1", Pane: host.PaneRef{Kind: h.kind, ID: "p1"}}, nil
+}
+
+func (h *fakeTakeoverLauncherHost) Run(context.Context, host.PaneRef, string) error { return nil }
+
+func (h *fakeTakeoverLauncherHost) NameAgent(context.Context, host.PaneRef, string) error {
+	return nil
+}
+
+func writeCodexTestRollout(t *testing.T, home, thread, cwd, originator string, source any, at time.Time, extra ...string) string {
+	t.Helper()
+	dir := filepath.Join(home, "sessions", at.UTC().Format("2006"), at.UTC().Format("01"), at.UTC().Format("02"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := map[string]any{"id": thread, "cwd": cwd}
+	if originator != "" {
+		payload["originator"] = originator
+	}
+	if source != nil {
+		payload["source"] = source
+	}
+	meta, _ := json.Marshal(map[string]any{"timestamp": at.UTC().Format(time.RFC3339Nano), "type": "session_meta", "payload": payload})
+	lines := append([]string{string(meta)}, extra...)
+	path := filepath.Join(dir, "rollout-2026-11-23T10-00-00-"+thread+".jsonl")
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// readCounts is how many thread/read calls each thread has had, counted in one pass.
+func (f *remoteFixture) readCounts() map[string]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	counts := map[string]int{}
+	for _, m := range f.got {
+		var p struct {
+			ThreadID string `json:"threadId"`
+		}
+		if m.Method == "thread/read" && json.Unmarshal(m.Params, &p) == nil {
+			counts[p.ThreadID]++
+		}
+	}
+	return counts
+}
+
+func rewindTurn(id string, texts ...string) codexRewindTurn {
+	items := []json.RawMessage{}
+	for _, text := range texts {
+		items = append(items, json.RawMessage(userItem("u-"+id, text)[1]))
+	}
+	b, _ := json.Marshal(map[string]any{"id": id, "status": "completed", "items": items})
+	var turn codexRewindTurn
+	_ = json.Unmarshal(b, &turn)
+	return turn
+}
+
+func listenCodexControlSocket(t *testing.T, socket string) *net.UnixListener {
+	t.Helper()
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	if err := os.Chmod(socket, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return listener
+}
+
+const cxUpdate0169 = "  Update available · 0.169.0 → 0.170.0\n\n› 1. Update now\n  2. Skip\n  3. Skip until next version\n\n  enter continue · esc skip\n"
+
+// writeRollout writes a made-up Codex rollout that started on day (its directory) in cwd, last written at written.
+func writeRollout(t testing.TB, home, id, cwd string, day, written time.Time, events ...string) {
+	t.Helper()
+	dir := filepath.Join(home, ".codex", "sessions", day.Format("2006"), day.Format("01"), day.Format("02"))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{`{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":"` + id + `","cwd":"` + cwd + `"}}`}
+	lines = append(lines, events...)
+	p := filepath.Join(dir, "rollout-"+day.Format("2006-01-02T15-04-05")+"-"+id+".jsonl")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p, written, written); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func event(typ string) string {
+	return `{"timestamp":"2026-01-01T00:00:01Z","type":"event_msg","payload":{"type":"` + typ + `"}}`
+}
+
+// The made-up turn a pane is in the middle of: the last turn completed, the user wrote again, Codex ran a command and
+// is compacting its context (it has written the compaction, not yet anything after it).
+var turnAfterTurn = []string{
+	event("task_started"),
+	`{"timestamp":"2026-01-01T00:00:01Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u1","content":[{"type":"text","text":"第一轮"}]}}}`,
+	event("task_complete"),
+	event("task_started"),
+	`{"timestamp":"2026-01-01T00:00:02Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u2","content":[{"type":"text","text":"再看一下主分支"}]}}}`,
+	`{"timestamp":"2026-01-01T00:00:03Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"c1","command":["git","status"],"aggregated_output":"clean","exit_code":0}}}`,
+	`{"timestamp":"2026-01-01T00:00:04Z","type":"compacted","payload":{"message":""}}`,
+	`{"timestamp":"2026-01-01T00:00:04Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"ContextCompaction","id":"cc1"}}}`,
+}
+
+const (
+	appChat     = "019a0000-0000-7000-8000-000000000001" // in a project; its rollout is gone
+	appOld      = "019a0000-0000-7000-8000-000000000002" // without a project; its rollout is older than two weeks
+	appDeleted  = "019a0000-0000-7000-8000-000000000003" // still in the sidebar's list, deleted from the database
+	appArchived = "019a0000-0000-7000-8000-000000000004"
+	appExec     = "019a0000-0000-7000-8000-000000000005" // in the database, not in the sidebar
+	appMigrated = "019a0000-0000-7000-8000-000000000006" // in the database only: the migrated App writes no legacy keys
+)
+
+const codexAppSchema = `CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL, source TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT NOT NULL,
+	archived INTEGER NOT NULL DEFAULT 0, updated_at_ms INTEGER, name TEXT, originator TEXT);`
+
+// writeCodexApp writes the App's sidebar (appChat in project Alpha at project; appOld, appDeleted and appArchived without
+// one) and runs sql against its state database in home.
+func writeCodexApp(t *testing.T, home, project, sql string) {
+	t.Helper()
+	state := fmt.Sprintf(`{"projectless-thread-ids": [%q, %q, %q, "not-an-id"],
+		"thread-project-assignments": {%q: {"projectKind": "local", "projectId": "p1"}},
+		"local-projects": {"p1": {"name": "Alpha", "rootPaths": [%q]}}}`, appOld, appDeleted, appArchived, appChat, project)
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".codex-global-state.json"), []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sqliteWrite(t, filepath.Join(home, "state_5.sqlite"), sql)
+	codexAppDBs.Lock()
+	clear(codexAppDBs.byHome) // read the database again now, not after codexAppDBRefresh (under any spelling of home)
+	codexAppDBs.Unlock()
+}
+
+func codexAppRow(id, rollout, cwd, name string, updated time.Time, archived int, originator ...string) string {
+	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	o := "Codex Desktop"
+	if len(originator) > 0 {
+		o = originator[0]
+	}
+	return fmt.Sprintf("INSERT INTO threads VALUES (%s, %s, 0, %d, 'vscode', %s, 'auto title', %d, %d, %s, %s);",
+		q(id), q(rollout), updated.Unix(), q(cwd), archived, updated.UnixMilli(), q(name), q(o))
+}
+
+// writeAppRollout writes a Codex App rollout (originator Codex Desktop) under home, last written at written.
+func writeAppRollout(t *testing.T, home, id, cwd string, written time.Time) string {
+	return codexapptest.WriteAppRollout(t, home, id, cwd, written)
+}
+
+func rowsByThread(rows []proto.Session) map[string]proto.Session {
+	out := map[string]proto.Session{}
+	for _, s := range rows {
+		out[s.SourceThreadID] = s
+	}
+	return out
+}
+
+// codexHistoryNode is a herdr node whose ~/.codex has one rollout, of a Codex CLI started outside Persona in cwd and
+// since closed: listed as a Codex history row.
+func codexHistoryNode(t *testing.T) (*Node, *fakeHerdr, string) {
+	t.Helper()
+	n, f, home := herdrNode(t)
+	cwd := mkdir(t, filepath.Join(home, "proj"))
+	day := time.Now()
+	dir := mkdir(t, filepath.Join(home, ".codex", "sessions", day.Format("2006"), day.Format("01"), day.Format("02")))
+	meta, _ := json.Marshal(map[string]any{"timestamp": day.UTC().Format(time.RFC3339Nano), "type": "session_meta",
+		"payload": map[string]any{"id": startThread, "cwd": cwd, "originator": "codex-tui", "source": "cli"}})
+	if err := os.WriteFile(filepath.Join(dir, "rollout-2026-11-02T10-00-00-"+startThread+".jsonl"), append(meta, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n.codices = newCodexRegistry()
+	n.codices.scan = func() []codexProcess { return nil }
+	n.codices.checked = func() ([]codexProcess, bool) { return nil, true }
+	fixtureCodexIndex(n.codices)
+	n.configureCodex(proto.CodexConfig{}) // ~/.codex is the legacy home: its thread ids are the session ids
+	return n, f, cwd
+}
+
+// resumeFile answers the tab the resume opens: it records what codex-start was given and lists the Codex in its pane.
+func resumeFile(f *fakeHerdr, cwd string) func() codexStartFile {
+	f.reply("workspace.list", map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w1", "label": "proj"}}})
+	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
+	// A resumed terminal has a composer. Tests for an update, trust dialog, or
+	// startup failure can still replace this screen on their own fake host.
+	f.setScreen("w1:p2", cxReady)
+	var mu sync.Mutex
+	var file codexStartFile
+	f.after(func(c herdrCall) {
+		if c.Method != "pane.send_input" {
+			return
+		}
+		if path := codexStartFilePath(str(c.Params["text"])); path != "" {
+			b, _ := os.ReadFile(path)
+			mu.Lock()
+			_ = json.Unmarshal(b, &file)
+			mu.Unlock()
+			f.reply("session.snapshot", snapshot(nil, nil, []any{agentOf("codex", "", proto.StatusWorking, "w1:p2", "w1:t2", "w1", cwd, "")}, nil))
+		}
+	})
+	return func() codexStartFile { mu.Lock(); defer mu.Unlock(); return file }
+}
+
+func forgetMetas(n *Node) {
+	n.mu.Lock()
+	clear(n.metas)
+	n.mu.Unlock()
+}
+
+// codexAppNode is a node whose Codex home has the App's bus (one window owning nothing yet: the App opens a chat at
+// codex://threads/<id> and owns it from then on), with the App's codex and its chat start faked.
+func codexAppNode(t *testing.T) (*Node, *fakeCodexBus, *fakeCodexAppSeed, *[]string) {
+	t.Helper()
+	busHome, bus := startFakeCodexBus(t, "")
+	n, _ := testNode(t)
+	n.dir, n.home = t.TempDir(), filepath.Dir(busHome)
+	n.metas, n.bgScans = map[string]quickMeta{}, map[string]*bgScan{}
+	shellLaunchers(t)
+	cli := writeExecutable(t, filepath.Join(t.TempDir(), "codex"), "#!/bin/sh\n")
+	seed := &fakeCodexAppSeed{}
+	opened := &[]string{}
+	oldCLI, oldSeed, oldOpen := codexAppCLI, seedCodexAppChat, openCodexThread
+	codexAppCLI = func() (string, error) { return cli, nil }
+	seedCodexAppChat = func(_ context.Context, cli, home, dir, title string) (string, error) {
+		seed.mu.Lock()
+		defer seed.mu.Unlock()
+		if seed.fail != nil {
+			return "", seed.fail
+		}
+		thread := newUUID()
+		seed.seeds = append(seed.seeds, codexAppSeed{cli, home, dir, title, thread})
+		writeCodexAppRollout(t, home, thread, codexAppClient, dir)
+		bus.later = thread
+		return thread, nil
+	}
+	var mu sync.Mutex
+	openCodexThread = func(thread string) error {
+		mu.Lock()
+		*opened = append(*opened, thread)
+		mu.Unlock()
+		bus.opened.Store(true)
+		return nil
+	}
+	t.Cleanup(func() { codexAppCLI, seedCodexAppChat, openCodexThread = oldCLI, oldSeed, oldOpen })
+	return n, bus, seed, opened
+}
+
+func startCodexApp(t *testing.T, n *Node, params map[string]any) (proto.Session, error) {
+	t.Helper()
+	b, _ := json.Marshal(params)
+	res, err := n.handle(context.Background(), "session.start", b)
+	if err != nil {
+		return proto.Session{}, err
+	}
+	out, _ := json.Marshal(res)
+	var r struct {
+		Session proto.Session `json:"session"`
+	}
+	if err := json.Unmarshal(out, &r); err != nil {
+		t.Fatal(err)
+	}
+	return r.Session, nil
+}
+
+func stalledCodexNode(t *testing.T) (*Node, *fakeHerdr) {
+	t.Helper()
+	withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
+	n, f, home := herdrNode(t)
+	cwd := mkdir(t, filepath.Join(home, "proj"))
+	f.reply("workspace.list", map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w1", "label": "proj"}}})
+	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
+	f.reply("agent.get", map[string]any{"agent": agentOf("codex", "", proto.StatusBlocked, "w1:p2", "w1:t2", "w1", cwd, "")})
+	f.setScreen("w1:p2", "Codex is waiting for setup\n")
+	old := codexStartWait
+	codexStartWait = 0
+	t.Cleanup(func() { codexStartWait = old })
+	return n, f
+}
+
+// cxModelsCache is the Codex home's models_cache.json in these tests: gpt-a takes low to high, gpt-b low, medium and
+// max (low its default), gpt-c no level at all.
+const cxModelsCache = `{"models":[
+{"slug":"gpt-a","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"}]},
+{"slug":"gpt-b","default_reasoning_level":"low","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"max"}]},
+{"slug":"gpt-c","supported_reasoning_levels":[]}]}`
+
+// cxSettingsLine is the thread_settings_applied Codex writes when it applies model and effort ("" effort: null).
+func cxSettingsLine(model, effort string) string {
+	var e any
+	if effort != "" {
+		e = effort
+	}
+	b, _ := json.Marshal(map[string]any{"timestamp": time.Now().UTC().Format(time.RFC3339Nano), "type": "event_msg",
+		"payload": map[string]any{"type": "thread_settings_applied", "thread_id": cxID,
+			"thread_settings": map[string]any{"model": model, "reasoning_effort": e, "approval_policy": "on-request"}}})
+	return string(b)
+}
+
+type historyTurn struct {
+	thread, id, status string
+	ordinal            int
+	errJSON            string
+	items              [][2]string // kind, JSON
+}
+
+// writeCodexHistory inserts items in reverse order to exercise ordinal-based reads.
+func writeCodexHistory(t *testing.T, home string, turns []historyTurn) {
+	t.Helper()
+	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	var b strings.Builder
+	b.WriteString(`CREATE TABLE IF NOT EXISTS thread_turns (thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, rollout_ordinal INTEGER NOT NULL,
+		status TEXT NOT NULL, error_json TEXT, duration_ms INTEGER, PRIMARY KEY (thread_id, turn_id));
+		CREATE TABLE IF NOT EXISTS thread_items (thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, item_id TEXT NOT NULL,
+		rollout_ordinal INTEGER NOT NULL, created_at_ms INTEGER NOT NULL, item_json TEXT NOT NULL, item_type TEXT NOT NULL DEFAULT '',
+		PRIMARY KEY (thread_id, turn_id, item_id)); DELETE FROM thread_turns; DELETE FROM thread_items;`)
+	n := 0
+	var rows []string
+	for _, turn := range turns {
+		errJSON := "NULL"
+		if turn.errJSON != "" {
+			errJSON = q(turn.errJSON)
+		}
+		fmt.Fprintf(&b, "INSERT INTO thread_turns VALUES (%s, %s, %d, %s, %s, 1200);", q(turn.thread), q(turn.id), turn.ordinal, q(turn.status), errJSON)
+		for _, it := range turn.items {
+			// Item ids sort against their ordinals (z…a): neither the rows' order nor the key's is the history's.
+			rows = append(rows, fmt.Sprintf("INSERT INTO thread_items VALUES (%s, %s, 'i%04d', %d, %d, %s, %s);", q(turn.thread), q(turn.id), 9999-n, n,
+				time.Date(2026, 11, 1, 10, 0, n, 0, time.UTC).UnixMilli(), q(it[1]), q(it[0])))
+			n++
+		}
+	}
+	for i := len(rows) - 1; i >= 0; i-- {
+		b.WriteString(rows[i])
+	}
+	sqliteWrite(t, filepath.Join(home, "thread_history_1.sqlite"), b.String())
+}
+
+func userItem(id, text string) [2]string {
+	return [2]string{"userMessage", fmt.Sprintf(`{"type":"userMessage","id":%q,"content":[{"type":"text","text":%q,"text_elements":[]}]}`, id, text)}
+}
+
+func answerItem(id, text string) [2]string {
+	return [2]string{"agentMessage", fmt.Sprintf(`{"type":"agentMessage","id":%q,"text":%q,"phase":"final_answer"}`, id, text)}
+}
+
+func historyText(list []proto.Item) string {
+	var parts []string
+	for _, it := range list {
+		parts = append(parts, it.Role+":"+string(it.Kind)+":"+it.Text)
+	}
+	return strings.Join(parts, " | ")
+}
+
+func statOf(t *testing.T, p string) os.FileInfo {
+	t.Helper()
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// readChat lists the chats and reads one's transcript afresh.
+func readChat(t *testing.T, n *Node, thread string) (string, string) {
+	t.Helper()
+	var id string
+	for _, s := range n.codexSessions(map[string]bool{}) {
+		if s.SourceThreadID == thread {
+			id = s.SessionID
+		}
+	}
+	f, err := n.file(id)
+	if err != nil {
+		return id, ""
+	}
+	got, err := f.Refresh()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, historyText(got)
+}
+
+func remoteAssistantTestNode(t *testing.T) *Node {
+	t.Helper()
+	n := remoteTestNode(t)
+	if _, err := request(t, n, "node.configure", map[string]any{"machine_id": "box", "manager_id": "assistant"}); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func writeOfflineAssistantHeader(t *testing.T, base, raw, cwd string, data map[string]any) string {
+	t.Helper()
+	now := time.Now()
+	writeRollout(t, base, raw, cwd, now, now)
+	path := rolloutPath(filepath.Join(base, ".codex"), raw)
+	writeOfflineAssistantHeaderAt(t, path, raw, cwd, data)
+	return path
+}
+
+func writeOfflineAssistantHeaderAt(t *testing.T, path, raw, cwd string, data map[string]any) {
+	t.Helper()
+	payload := map[string]any{"id": raw, "cwd": cwd, "originator": codexAssistantClient}
+	for key, value := range data {
+		payload[key] = value
+	}
+	header, err := json.Marshal(map[string]any{"type": "session_meta", "payload": payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(header, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Screens of Codex 0.153.4 in a fresh herdr tab (2026-11-12), the directory replaced.
+const (
+	cxUpdateOffer = "\n  ✨ Update available! 0.153.4 -> 0.167.1\n\n  Release notes: https://github.com/openai/codex/releases/latest\n\n" +
+		"› 1. Update now (runs `sh -c 'curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh'`)\n" +
+		"  2. Skip\n  3. Skip until next version\n\n  Press enter to continue\n"
+	cxTrust0153 = "  Welcome to Codex, OpenAI's command-line coding agent\n\n> You are in /tmp/proj\n\n" +
+		"  Do you trust the contents of this directory? Working with untrusted contents comes with higher risk of prompt injection. Trusting the directory allows\n" +
+		"  project-local config, hooks, and exec policies to load.\n\n› 1. Yes, continue\n  2. No, quit\n\n  Press enter to continue\n"
+	cxLoading = "╭──────────────────────────────────────╮\n│ >_ OpenAI Codex (v0.153.4)           │\n│                                      │\n" +
+		"│ model:     loading   /model to change │\n│ directory: /tmp/proj                 │\n╰──────────────────────────────────────╯\n\n\n" +
+		"› Ask Codex to do anything\n\n  ? for shortcuts\n"
+	cxMCP = "│ model:     gpt-6 xhigh   /model to change │\n│ directory: /tmp/proj                     │\n" +
+		"╰──────────────────────────────────────────╯\n\n• Starting MCP servers (1/3): codex_apps (0s • esc to interrupt)\n\n" +
+		"› Ask Codex to do anything\n\n  gpt-6 xhigh · /tmp/proj\n"
+	cxReady = "│ model:     gpt-6 xhigh   /model to change │\n│ directory: /tmp/proj                     │\n" +
+		"╰──────────────────────────────────────────╯\n\n› Ask Codex to do anything\n\n  gpt-6 xhigh · /tmp/proj\n"
+)
+
+// codexWaitHerdr is codexStartHerdr whose new tab shows Codex's update offer once the launcher runs, then (after Escape)
+// its box with the model loading, then ready a few reads later. The pane lists as a Codex herdr says works (it starts
+// its MCP servers), with no session id.
+func codexWaitHerdr(t *testing.T) (*Node, *fakeHerdr, string, *[]string) {
+	t.Helper()
+	withCodexWaits(t)
+	withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
+	n, f, cwd, cmds := codexStartHerdr(t, time.Hour)
+	var mu sync.Mutex
+	reads := -1
+	f.setScreen("w1:p2", "")
+	f.after(func(c herdrCall) {
+		if str(c.Params["pane_id"]) != "w1:p2" {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case c.Method == "pane.send_input" && strings.Contains(str(c.Params["text"]), "codex-start"):
+			f.setScreen("w1:p2", cxUpdateOffer)
+		case c.Method == "pane.send_keys" && slices.Equal(keysOf(c), []string{"escape"}):
+			f.setScreen("w1:p2", cxLoading)
+			reads = 0
+		case c.Method == "pane.read" && reads >= 0:
+			if reads++; reads == 3 {
+				f.setScreen("w1:p2", cxReady)
+			}
+		}
+	})
+	return n, f, cwd, cmds
+}
+
+func withCodexWaits(t *testing.T) {
+	t.Helper()
+	oldTick, oldBox, oldFirst, oldGone, oldStartPoll, oldPause := codexWaitTick, codexBoxWait, codexFirstWait, codexWaitGone, codexStartPoll, codexDialogPause
+	codexWaitTick, codexBoxWait, codexFirstWait, codexWaitGone = time.Hour, 5*time.Second, 5*time.Second, 2
+	codexStartPoll, codexDialogPause = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() {
+		codexWaitTick, codexBoxWait, codexFirstWait, codexWaitGone = oldTick, oldBox, oldFirst, oldGone
+		codexStartPoll, codexDialogPause = oldStartPoll, oldPause
+	})
+}
+
+func startWaiting(t *testing.T, n *Node) proto.Session {
+	t.Helper()
+	res, err := request(t, n, "session.start", map[string]any{"cwd": "~/proj", "launcher": "codex"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return decodeSessions(t, []any{res["session"]})[0]
+}
+
+// writeWaitRollout writes a thread's rollout as Codex does once it has its first message.
+func writeWaitRollout(t *testing.T, home, cwd, thread string, at time.Time, first string) string {
+	t.Helper()
+	dir := mkdir(t, filepath.Join(home, ".codex", "sessions", at.Format("2006"), at.Format("01"), at.Format("02")))
+	resolved, _ := filepath.EvalSymlinks(cwd)
+	ts := at.UTC().Format(time.RFC3339Nano)
+	meta, _ := json.Marshal(map[string]any{"timestamp": ts, "type": "session_meta", "payload": map[string]any{"id": thread, "cwd": resolved}})
+	user, _ := json.Marshal(map[string]any{"timestamp": ts, "type": "event_msg", "payload": map[string]any{"type": "item_completed",
+		"item": map[string]any{"type": "UserMessage", "id": "u1", "content": []any{map[string]any{"type": "text", "text": first}}}}})
+	path := filepath.Join(dir, "rollout-"+at.Format("2006-01-02T15-04-05")+"-"+thread+".jsonl")
+	if err := os.WriteFile(path, []byte(string(meta)+"\n"+string(user)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	clearRolloutCache(filepath.Join(home, ".codex"))
+	return path
+}
+
+func clearRolloutCache(home string) {
+	rolloutCaches.Lock()
+	for h, c := range rolloutCaches.byHome {
+		if h == home || strings.HasPrefix(h, home) || strings.HasPrefix(home, h) {
+			c.lock("test-expire-waiting-rollouts")
+			c.at = time.Time{}
+			c.unlock()
+		}
+	}
+	rolloutCaches.Unlock()
+}
+
+// windowsHoldOpen holds a file open from another process on Windows (set by codex_desktop_windows_test.go).
+var windowsHoldOpen func(t *testing.T, path string) int
+
+const (
+	cxID   = "01a19756-bcef-7f23-91dd-a562c8d078e4"
+	cxPane = "w1:p1"
+
+	cxMeta          = `{"timestamp":"2026-11-01T13:40:00.000Z","type":"session_meta","payload":{"id":"` + cxID + `","cwd":"/private/tmp/project","cli_version":"0.163.0"}}`
+	cxAsyncCallLine = `{"timestamp":"2026-11-01T13:40:29.600Z","type":"response_item","payload":{"type":"function_call","name":"request_user_input_async","arguments":"{\"questions\":[{\"title\":\"Which color should the banner be?\",\"options\":[\"Red\",\"Green\",\"Blue\"]}]}","call_id":"call_a1"}}`
+	// the async item Codex writes once it accepted the call: it carries the questions (cxAsyncCall is both lines)
+	cxAsyncItemLine = `{"timestamp":"2026-11-01T13:40:29.650Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"call_a1","content":[{"type":"Text","text":"Which color should the banner be?\n- Red\n- Green\n- Blue"}],"phase":"final_answer","delivery":"async","questions":[{"title":"Which color should the banner be?","options":["Red","Green","Blue"]}]}}}`
+	cxAsyncCall     = cxAsyncCallLine + "\n" + cxAsyncItemLine
+	cxAsyncOut      = `{"timestamp":"2026-11-01T13:40:29.700Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_a1","output":"{\"accepted\":true}"}}`
+	cxSyncCall      = `{"timestamp":"2026-11-01T13:49:35.000Z","type":"response_item","payload":{"type":"function_call","name":"request_user_input","arguments":"{\"questions\":[{\"header\":\"Color\",\"id\":\"color\",\"question\":\"Which color should the banner be?\",\"options\":[{\"label\":\"Red\",\"description\":\"warm\"},{\"label\":\"Blue\",\"description\":\"calm\"}]},{\"header\":\"Size\",\"id\":\"size\",\"question\":\"How tall should it be?\",\"options\":[{\"label\":\"Small\",\"description\":\"one line\"},{\"label\":\"Large\",\"description\":\"two lines\"}]}]}","call_id":"call_s1"}}`
+	cxSyncOut       = `{"timestamp":"2026-11-01T13:49:55.788Z","type":"response_item","payload":{"type":"function_call_output","call_id":"call_s1","output":"{\"answers\":{}}"}}`
+
+	cxEmpty = "• Done.\n\n› Ask Codex to do anything\n\n  gpt-6 low · /private/tmp/project\n"
+
+	cxTimestamplessAsk = `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"call_without_timestamp","content":[],"phase":"final_answer","delivery":"async","questions":[{"title":"Which color?","options":["Red","Green"]}]}}}`
+)
+
+func cxBox(text string) string {
+	return "• Done.\n\n› " + text + "\n\n  gpt-6 low · /private/tmp/project\n"
+}
+
+// codexNode is a node on a fake herdr with one live Codex session whose rollout holds lines.
+func codexNode(t *testing.T, status string, lines ...string) (*Node, *fakeHerdr, string) {
+	t.Helper()
+	oldStep, oldPoll, oldConfirm := codexStep, codexPoll, codexConfirm
+	codexStep, codexPoll, codexConfirm = 5*time.Millisecond, 10*time.Millisecond, time.Second
+	t.Cleanup(func() { codexStep, codexPoll, codexConfirm = oldStep, oldPoll, oldConfirm })
+	n, f, home := herdrNode(t)
+	day := time.Now()
+	dir := filepath.Join(home, ".codex", "sessions", day.Format("2006"), day.Format("01"), day.Format("02"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "rollout-2026-11-01T21-40-06-"+cxID+".jsonl")
+	if err := os.WriteFile(path, []byte(cxToday(strings.Join(append([]string{cxMeta}, lines...), "\n"))+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n.agents[cxID] = host.Agent{Agent: "codex", PaneID: cxPane, AgentStatus: status, Cwd: "/private/tmp/project"}
+	return n, f, path
+}
+
+func appendLine(t *testing.T, path, line string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(line + "\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func refusalCode(err error) string {
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		return re.Code
+	}
+	return ""
+}
+
+func unpaste(s string) string { return strings.TrimSuffix(strings.TrimPrefix(s, pasteStart), pasteEnd) }
+
+const continuationSegment = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+func continuationFixture(t *testing.T, path, thread, parent string) []byte {
+	t.Helper()
+	payload := map[string]any{"id": thread, "cwd": "/project"}
+	if parent != "" {
+		payload["session_id"], payload["parent_thread_id"] = parent, parent
+		payload["source"] = map[string]any{"subagent": map[string]string{"other": "guardian"}}
+	}
+	header, err := json.Marshal(map[string]any{"type": "session_meta", "payload": payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := append(header, '\n')
+	body = append(body, []byte(`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"u-current","content":[{"type":"text","text":"current segment"}]}}}`+"\n")...)
+	if err := os.WriteFile(path, body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// daemonPane is a node with a live Codex pane whose thread (remoteRaw) a connected app-server runs.
+func daemonPane(t *testing.T) (*Node, *remoteFixture, *codexRemote, *fakeHub) {
+	t.Helper()
+	n := remoteTestNode(t)
+	fh := withFakeHub(t, n)
+	home := canonicalCodexHome(filepath.Join(n.home, ".codex"), n.home) // the default home: thread ids stay as they are
+	f, c := connectRemoteFixture(t, n, home, "daemon", remoteRaw)
+	if id := n.registerCodex(home, remoteRaw, ""); id != remoteRaw {
+		t.Fatalf("registered as %q", id)
+	}
+	n.mu.Lock()
+	n.agents[remoteRaw] = host.Agent{Agent: "codex", PaneID: "w1:p1", Cwd: home, AgentStatus: proto.StatusIdle}
+	n.mu.Unlock()
+	return n, f, c, fh
+}
+
+func (f *remoteFixture) sent(method string) []map[string]any {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []map[string]any
+	for _, m := range f.got {
+		if m.Method == method {
+			var p map[string]any
+			_ = json.Unmarshal(m.Params, &p)
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func inputText(p map[string]any) string {
+	in, _ := p["input"].([]any)
+	if len(in) == 0 {
+		return ""
+	}
+	m, _ := in[0].(map[string]any)
+	s, _ := m["text"].(string)
+	return s
+}
+
+const codexHooksReviewScreen = "  Hooks need review\n  8 hooks are new or changed.\n  Hooks can run outside the sandbox after you trust them.\n\n› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n\n  enter confirm · esc skip\n"
+
+// blockCodexGlobsFor holds the given filesystem hooks for home inside a synctest bubble.
+func blockCodexGlobsFor(t *testing.T, n *Node, home string, globs ...*func(string) ([]string, error)) (<-chan struct{}, func()) {
+	t.Helper()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	markEntered := sync.OnceFunc(func() { close(entered) })
+	closeRelease := sync.OnceFunc(func() { close(release) })
+	unblock := func() {
+		closeRelease()
+		waitCodexIndexIdle(n)
+		// The worker returns its slot after publishing the result.
+		synctest.Wait()
+	}
+	prefix := filepath.Clean(home) + string(filepath.Separator)
+	for _, glob := range globs {
+		old := *glob
+		*glob = func(pattern string) ([]string, error) {
+			if strings.HasPrefix(filepath.Clean(pattern), prefix) {
+				markEntered()
+				<-release
+			}
+			return old(pattern)
+		}
+		t.Cleanup(func() {
+			unblock()
+			*glob = old
+		})
+	}
+	return entered, unblock
+}
+
+const sampleCodexConfig = `# my codex
+model = "gpt-old"   # the default one
+model_reasoning_effort = 'high'
+hide_agent_reasoning = false
+notify = ["a", "b"]
+
+[model_providers.example]
+name = "example"
+model = "not-top-level"
+
+[projects."/home/me/code"]
+trust_level = "trusted"
+`
+
+// --- W10-1e5 codex cluster shared helpers (Refs #33387) ---
+// Moved, not copied, from codex* shard-tagged test files so every shard compiles them.
+
+// fakeCodexAppSeed stands in for the App's codex starting a chat: it records what it was asked and writes the chat's
+// rollout (as thread/name/set has the app-server do) under the App's home, with the originator Persona's chats carry.
+type fakeCodexAppSeed struct {
+	mu    sync.Mutex
+	seeds []codexAppSeed
+	fail  error
+}
+
+type codexAppSeed struct{ cli, home, dir, title, thread string }
+
+func (f *fakeCodexAppSeed) seeded() []codexAppSeed {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]codexAppSeed(nil), f.seeds...)
+}
+
+func writeCodexAppRollout(t *testing.T, home, thread, originator, cwd string) string {
+	t.Helper()
+	dir := filepath.Join(home, "sessions", "2026", "11", "12")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "rollout-2026-11-12T09-00-00-"+thread+".jsonl")
+	meta := fmt.Sprintf(`{"timestamp":"2026-11-12T09:00:00Z","type":"session_meta","payload":{"id":%q,"originator":%q,"source":"vscode","cwd":%q}}`, thread, originator, cwd)
+	if err := os.WriteFile(p, []byte(meta+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// cxToday moves the fixtures' timestamps (2026-11-01 13:40 on) to an hour ago, keeping their order: async questions
+// older than codexAskMaxAge are dropped, and with the fixed day every test that lists one failed from 2026-11-02
+// 01:40 UTC on.
+func cxToday(lines string) string {
+	shift := time.Since(time.Date(2026, 11, 1, 13, 40, 0, 0, time.UTC)) - time.Hour
+	return cxStamp.ReplaceAllStringFunc(lines, func(m string) string {
+		at, err := time.Parse(time.RFC3339Nano, m[len(`"timestamp":"`):len(m)-1])
+		if err != nil {
+			return m
+		}
+		return `"timestamp":"` + at.Add(shift).UTC().Format("2006-01-02T15:04:05.000Z") + `"`
+	})
+}
+
+// catalogEntry is a Codex model entry with every field Codex requires (codexCatalogFields), and a few it reads.
+func catalogEntry(slug, visibility string, levels ...string) map[string]any {
+	ls := []map[string]any{}
+	for _, l := range levels {
+		ls = append(ls, map[string]any{"effort": l, "description": l})
+	}
+	return map[string]any{"slug": slug, "display_name": slug, "description": "From example-gateway", "visibility": visibility,
+		"supported_reasoning_levels": ls, "shell_type": "shell_command", "supported_in_api": true, "priority": 1,
+		"support_verbosity": false, "truncation_policy": map[string]any{"mode": "tokens", "limit": 10000},
+		"experimental_supported_tools": []string{}, "context_window": 1000000}
+}
+
+func catalogJSON(entries ...map[string]any) string {
+	b, _ := json.Marshal(map[string]any{"models": entries})
+	return string(b)
+}
+
+func waitCodexIndexIdle(n *Node) {
+	for {
+		n.codices.index.mu.Lock()
+		var waits []chan struct{}
+		for _, s := range n.codices.index.homes {
+			if s != nil && s.run != nil {
+				waits = append(waits, s.run.done)
+			}
+		}
+		for _, p := range n.codices.index.probes {
+			if p != nil {
+				waits = append(waits, p.done)
+			}
+		}
+		n.codices.index.mu.Unlock()
+		if len(waits) == 0 {
+			return
+		}
+		for _, ch := range waits {
+			<-ch
+		}
+	}
+}
+
+func connectFixtureEndpoint(t *testing.T, n *Node, home, id, endpoint string) *codexRemote {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	spec := proto.CodexServer{ID: id, Home: canonicalCodexHome(home, n.home), Endpoint: endpoint}
+	n.ensureCodexRemote(ctx, spec)
+	waitFor(t, "remote connected", func() bool {
+		n.codices.mu.Lock()
+		c := n.codices.remotes[id]
+		n.codices.mu.Unlock()
+		if c == nil {
+			return false
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.ready
+	})
+	n.codices.mu.Lock()
+	c := n.codices.remotes[id]
+	n.codices.mu.Unlock()
+	t.Cleanup(func() { cancel(); c.close(); c.refreshWG.Wait() })
+	return c
+}
+
+// --- W10-1e5 codex cluster shared helpers (Refs #33387) ---
+// Moved, not copied, from codex* shard-tagged test files so every shard compiles them.
+
+var cxStamp = regexp.MustCompile(`"timestamp":"[^"]+"`)

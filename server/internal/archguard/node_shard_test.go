@@ -28,6 +28,7 @@ var nodeShardClusters = []string{
 	"runtime", "extgate", // W10-1e2 re-integrated C-class clusters
 	"assistant",           // W10-1e3 assistant*/guest* cluster
 	"session", "launcher", // W10-1e4 session*/sessions*/task*/inbox* and launcher*/launchers*/usagewindows*/engine* clusters
+	"codex", // W10-1e5 codex* cluster
 }
 
 var (

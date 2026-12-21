@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func (d ExecDecl) launchFacts() (launch.LaunchFacts, bool) {
@@ -240,7 +241,7 @@ func (c *Component) PreflightTaskDraft(ctx context.Context, req LaunchResolveReq
 	if req.EntryPoint == "" {
 		req.EntryPoint = "task_plan"
 	}
-	wire, _, err := c.ResolveLaunch(ctx, req)
+	wire, _, err := c.resolveLaunchCandidates(ctx, req)
 	if err != nil && req.Draft.Preset != "" {
 		_, pickErr := c.PickTierCandidate(ctx, req.Draft.Preset, TierFacts{
 			Launcher: strings.TrimSpace(req.Draft.Launcher), Model: strings.TrimSpace(req.Draft.Model), TaskDispatch: true,
@@ -263,7 +264,7 @@ func (c *Component) PreflightTaskDraft(ctx context.Context, req LaunchResolveReq
 	// for placement unless every candidate independently rules it out.
 	for i := range devices {
 		req.Draft.Machine, req.Target = devices[i].ID, &devices[i]
-		_, _, candidateErr := c.ResolveLaunch(ctx, req)
+		_, _, candidateErr := c.resolveLaunchCandidates(ctx, req)
 		if !IsEffortRefusal(candidateErr) {
 			return nil
 		}
@@ -759,6 +760,52 @@ func HealthBlockedLauncher(err error) string {
 
 // ResolveLaunch is the single unified server-side pipeline: draftFrom<entry> -> launch.Resolve -> ResolvedLaunchWire.
 func (c *Component) ResolveLaunch(ctx context.Context, req LaunchResolveReq) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
+	ctx = req.launchContext(ctx)
+	wire, pick, err := c.resolveLaunchCandidates(ctx, req)
+	if err != nil {
+		return wire, pick, err
+	}
+	// Direct starts often discard the pick. Enforce the guardrail on the actual resolved binding here,
+	// before any caller can start it or attribute a refusal to launcher health.
+	if !pick.GuardrailBlocked() {
+		if block := c.ResolvedGuardrailBlock(ctx, wire); block != nil {
+			if pick == nil {
+				pick = block
+			} else {
+				pick.absorbGuardrailBlock(block)
+			}
+		}
+	}
+	if pick.GuardrailBlocked() {
+		return assistantwire.ResolvedLaunchWire{}, pick, errors.New(pick.QuotaNote)
+	}
+	return wire, pick, nil
+}
+
+// ResolveTaskPlacement returns quota refusals on the pick so task placement can try another computer.
+// Keep the draft's workload in scope even when an explicit launcher produced no tier pick.
+func (c *Component) ResolveTaskPlacement(ctx context.Context, req LaunchResolveReq) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
+	ctx = req.launchContext(ctx)
+	wire, pick, err := c.resolveLaunchCandidates(ctx, req)
+	if err == nil {
+		pick = c.CheckResolvedTaskQuota(ctx, wire, pick)
+	}
+	return wire, pick, err
+}
+
+func (req LaunchResolveReq) launchContext(ctx context.Context) context.Context {
+	if ep := strings.TrimSpace(req.EntryPoint); ep != "" {
+		ctx = withEntryPoint(ctx, ep)
+	} else if req.DraftFn != nil {
+		if draft, fail := kitoutcome.Unpack(req.DraftFn(req.Draft)); fail == nil {
+			ctx = withDraftEntryPoint(ctx, launchadapt.EntryPointOf(draft))
+		}
+	}
+	return ctx
+}
+
+// Previews use only candidate resolution. Admission belongs to the eventual start.
+func (c *Component) resolveLaunchCandidates(ctx context.Context, req LaunchResolveReq) (assistantwire.ResolvedLaunchWire, *TierPick, error) {
 	noSelection := !hasLaunchSelection(req.Draft.Launcher, req.Draft.Runtime, req.Draft.Channel)
 	allowTierEffortFallback := req.TaskDispatch && noSelection &&
 		strings.TrimSpace(req.Draft.Model) == "" && strings.TrimSpace(req.Draft.Effort) == ""
@@ -1606,7 +1653,7 @@ func (c *Component) TaskStartCompatibilityModel(ctx context.Context, req LaunchR
 	if req.Caller.Ceiling == "" {
 		req.Caller.Ceiling, req.Caller.Outbound = "full", "allowed"
 	}
-	resolved, _, err := c.ResolveLaunch(ctx, req)
+	resolved, _, err := c.resolveLaunchCandidates(ctx, req)
 	if blocked := HealthBlockedLauncher(err); blocked != "" {
 		// the caller's launcher-health path decides whether this is only a transient failure; the resolve judged the
 		// draft's model, so the gate judges it too
@@ -1678,6 +1725,32 @@ func IsTerminalLauncherSource(source, agent string) bool {
 		return false // managed agy starts on its runtime (node/runtimes_start.go), not a pane
 	}
 	return source == "" || source == "zshrc" || source == "path" || source == "persona" || source == "builtin" && agent == "claude"
+}
+
+// ResolveTimeoutContinue checks the retained session even when the current launcher defaults are unavailable.
+// A missing default permits a node-side resume. A quota refusal must survive that fallback.
+func (c *Component) ResolveTimeoutContinue(ctx context.Context, machine, todo string, last proto.Session, prev *assistantwire.LaunchDefaultsInput) (assistantwire.ResolvedLaunchWire, error) {
+	launcher, model := last.Launcher, sessionObservedModel(&last)
+	if prev != nil {
+		launcher = cmp.Or(launcher, prev.Launcher, prev.Runtime)
+		model = cmp.Or(model, prev.Model)
+	}
+	if launcher != "" {
+		if block := c.TaskGuardrailBlock(withEntryPoint(ctx, "timeout_continue"), machine, launcher, model); block != nil {
+			return assistantwire.ResolvedLaunchWire{}, errors.New(block.QuotaNote)
+		}
+	}
+	wire, pick, err := c.ResolveLaunch(ctx, LaunchResolveReq{
+		Draft:              assistantwire.LaunchDraftInput{Machine: machine, Todo: todo, Launcher: launcher, Model: model},
+		DraftFn:            launchadapt.DraftFromTimeoutContinue,
+		SpaceDefaults:      prev,
+		KeepLegacyDefaults: true,
+		Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+	})
+	if err != nil && !pick.GuardrailBlocked() {
+		return assistantwire.ResolvedLaunchWire{Machine: wireids.MachineID(machine)}, nil
+	}
+	return wire, err
 }
 
 // ResolveTaskSuccessor chooses the next worker on the stopped session's computer.

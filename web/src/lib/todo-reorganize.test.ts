@@ -208,8 +208,8 @@ describe("todo-reorganize helpers (#14758)", () => {
   });
 
   describe("reorganizeTodos", () => {
-    it("POSTs to /todos/reorganize with json body and headers", async () => {
-      const updated = [makeTodo("t1", "Task 1", { part_of: "goal-1" })];
+    it("POSTs to the task-workspace module twin first with json body and headers", async () => {
+      const updated = [{ id: "t1", title: "Task 1", part_of: "goal-1", direction_id: "" }];
       api.mockResolvedValueOnce({ updated, transferred_ids: ["t1"] });
 
       const req = {
@@ -221,13 +221,37 @@ describe("todo-reorganize helpers (#14758)", () => {
       const res = await reorganizeTodos(req);
 
       expect(api).toHaveBeenCalledWith(
-        "/todos/reorganize",
+        "/modules/task-workspace/reorganize",
         expect.objectContaining({
           method: "POST",
           json: req,
         }),
       );
       expect(res).toEqual({ updated, transferred_ids: ["t1"] });
+    });
+
+    it("falls back to /todos/reorganize once on a strict pre-handler route 404", async () => {
+      const { ApiError } = await import("./api");
+      api
+        .mockRejectedValueOnce(new ApiError(404, "Not Found", { code: "not_found", error: "Not Found" }))
+        .mockResolvedValueOnce({ updated: [], transferred_ids: [] });
+
+      const req = { ids: ["t1"], part_of: "", include_children: false, transfer_supervision: false };
+      await reorganizeTodos(req);
+
+      expect(api).toHaveBeenNthCalledWith(1, "/modules/task-workspace/reorganize", expect.anything());
+      expect(api).toHaveBeenNthCalledWith(2, "/todos/reorganize", expect.objectContaining({ method: "POST" }));
+      expect(api).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not replay when the twin answers a handler-level business 404", async () => {
+      const { ApiError } = await import("./api");
+      api.mockRejectedValueOnce(new ApiError(404, "todo not found", { code: "todo_not_found", error: "todo not found" }));
+
+      const req = { ids: ["missing"], include_children: false, transfer_supervision: false };
+      await expect(reorganizeTodos(req)).rejects.toBeInstanceOf(ApiError);
+      expect(api).toHaveBeenCalledTimes(1);
+      expect(api).toHaveBeenCalledWith("/modules/task-workspace/reorganize", expect.anything());
     });
   });
 });

@@ -73,6 +73,7 @@ type GuardrailDecision struct {
 	blocked bool
 	soft    bool
 	warning bool
+	level   string
 }
 
 // Blocked reports whether the guardrail pauses the queried workload.
@@ -83,6 +84,10 @@ func (d GuardrailDecision) Soft() bool { return d.soft }
 
 // Warning reports whether the source asked for an advisory warning.
 func (d GuardrailDecision) Warning() bool { return d.warning }
+
+// Level is the source's normalized level for a decision that applied. It is empty when the guardrail failed open
+// (stale, unknown or invalid), so a view can distinguish "no reading" from a normal-level reading.
+func (d GuardrailDecision) Level() string { return d.level }
 
 // ID is the guardrail's document id, empty for a pool-level guardrail that did not repeat one.
 func (g Guardrail) ID() string { return g.id }
@@ -168,16 +173,18 @@ func EvaluateGuardrail(g Guardrail, workload string, stale bool) GuardrailDecisi
 	}
 	w := normalizeWorkload(workload)
 	paused := slices.Contains(g.paused, w)
+	out := GuardrailDecision{level: g.level, warning: g.warning}
 	if g.mode == GuardrailModeSoftTiered {
 		if w == WorkloadInteractiveMain {
-			return GuardrailDecision{warning: g.warning}
+			return out
 		}
-		return GuardrailDecision{blocked: paused, soft: paused, warning: g.warning}
+		out.blocked, out.soft = paused, paused
+		return out
 	}
 	if g.level == GuardrailLevelBlocked || paused {
-		return GuardrailDecision{blocked: true, warning: g.warning}
+		out.blocked = true
 	}
-	return GuardrailDecision{warning: g.warning}
+	return out
 }
 
 func normalizeWorkload(workload string) string {

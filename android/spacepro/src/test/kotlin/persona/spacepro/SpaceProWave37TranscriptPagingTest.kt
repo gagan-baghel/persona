@@ -882,7 +882,7 @@ class SpaceProWave37TranscriptPagingTest {
                                 put("id", "mute-ops-1")
                                 put("source", "github")
                                 put("tag", "repo")
-                                put("value", "nwverse/ops")
+                                put("value", "example/ops-repo")
                             })
                         })
                     }

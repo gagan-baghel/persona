@@ -441,10 +441,11 @@ func (e *edge) switchTo(r switchReq) error {
 	if e.ctx.Err() != nil {
 		return errors.Join(e.ctx.Err(), e.kill(green))
 	}
-	if m.Idle || m.Kind == KindDeploy {
+	// Older deploy clients set Idle. The operation kind owns the policy.
+	if m.Idle && m.Kind != KindDeploy {
 		if err := e.checkIdle(old); err != nil {
 			if errors.Is(err, ErrBusy) {
-				e.o.Logf("hub edge: slot %s is busy; dropping standby slot %s", old.name, green.name)
+				e.o.Logf("hub edge: slot %s is busy; dropping standby slot %s: %v", old.name, green.name, err)
 			}
 			return errors.Join(err, e.kill(green))
 		}
@@ -788,7 +789,7 @@ func (e *edge) switchExternal(r switchReq) error {
 		}
 		return errors.Join(fmt.Errorf("standby slot %s failed self-check: %s", target, reason), e.kill(green))
 	}
-	if old := e.current(); old != nil && (r.m.Idle || r.m.Kind == KindDeploy) {
+	if old := e.current(); old != nil && r.m.Idle && r.m.Kind != KindDeploy {
 		if err := e.checkIdle(old); err != nil {
 			return err
 		}
@@ -1246,8 +1247,14 @@ func (e *edge) checkIdle(p *proc) error {
 				if m.Seq != seq {
 					continue
 				}
-				if !m.OK || !m.NativeIdle {
+				if !m.OK {
+					if m.Reason != "" {
+						return fmt.Errorf("%w: %s", ErrBusy, m.Reason)
+					}
 					return ErrBusy
+				}
+				if !m.NativeIdle {
+					return fmt.Errorf("%w: slot %s does not support native idle checks", ErrBusy, p.name)
 				}
 				return nil
 			case MsgConfirmed:

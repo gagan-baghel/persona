@@ -4,6 +4,8 @@ Run with --base <commit> --head <commit> after npm ci --ignore-scripts in the tr
 The head can be a topic branch or a precomputed merge commit. Exit 1 means new entries,
 2 means the snapshots could not be verified. The incremental runner can call check(change, config).
 """
+from __future__ import annotations
+
 import argparse
 from collections import Counter
 from contextlib import contextmanager

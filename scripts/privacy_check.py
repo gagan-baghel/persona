@@ -469,6 +469,11 @@ IPV4 = re.compile(r"(?<!\d)(?<!\d\.)(\d{1,3}(?:\.\d{1,3}){3})(?!\d|\.\d)")
 # assignments block (RFC 6890): Python counts it private, but it is nobody's intranet (bundled SDKs list 192.0.0.192
 # as a cloud metadata address).
 DOC_NETS = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "192.0.0.0/24")]
+# The cloud instance metadata endpoint (AWS, GCE, Azure and the other major clouds all use 169.254.169.254):
+# a well-known service endpoint that SSRF/DoH refusal tests spell literally, not a host on anybody's intranet.
+# Python counts the whole 169.254.0.0/16 link-local block private, so exempt only this exact /32; every other
+# link-local address (e.g. 169.254.1.1) keeps flagging.
+METADATA_IPS = [ipaddress.ip_address("169.254.169.254")]
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})")
 # What every IPV4 and EMAIL match holds. Both patterns try every start position (EMAIL backtracks at each word start);
 # problems() runs them only on a line that has the hint, which a quick scan finds.
@@ -521,7 +526,10 @@ def only_in_camel_joins(text, w):
     return bool(hits) and all(CAMEL_JOIN.search(h) for h in hits)
 
 
-def problems(text, words, emails=True):
+def problems(text, words, emails=True, allow_metadata=False):
+    # allow_metadata is opted into by the repository scanner only. problems() is also shared by the release
+    # bundle scanner (scripts/release/check_bundle_privacy.py), which keeps its own context rules and must
+    # stay fail-closed for a bare metadata address; the exemption must not leak into that caller (#36550).
     found = []
     low = text.lower()
     for w in words:
@@ -545,7 +553,9 @@ def problems(text, words, emails=True):
             ip = ipaddress.ip_address(m.group(1))
         except ValueError:
             continue
-        if ip.is_private and not ip.is_loopback and not ip.is_unspecified and not any(ip in n for n in DOC_NETS):
+        metadata_ok = allow_metadata and ip in METADATA_IPS
+        if (ip.is_private and not ip.is_loopback and not ip.is_unspecified
+                and not any(ip in n for n in DOC_NETS) and not metadata_ok):
             found.append(m.group(1))
     dsns = [m.span() for m in DSN.finditer(text)] if "://" in text and "@" in text else []
     found += [text[a:b] for a, b in dsns]
@@ -1291,7 +1301,7 @@ def main():
         allowed = ([w for w in words if w not in public_words]
                    if public or f in PUBLIC_SITE_DOCS else words)
         lines, new_path = changed[f] if changed is not None else (None, True)
-        for w in problems(f, words) if new_path else ():
+        for w in problems(f, words, allow_metadata=True) if new_path else ():
             report(f, "path", w)
         if f in SKIP_FILES:
             continue
@@ -1330,7 +1340,8 @@ def main():
             (n, part) for n, line in enumerate(text.split("\n"), 1) if n in lines for part in line.splitlines())
         for n, line in numbered:
             line_words = governance_words(f, line, allowed, sources, published_lines)
-            for w in problems(line, line_words, emails=not public and not public_attribution):
+            for w in problems(line, line_words, emails=not public and not public_attribution,
+                              allow_metadata=True):
                 report(f, n, w)
     if span:
         try:
@@ -1339,7 +1350,7 @@ def main():
             sys.exit("privacy_check: cannot read commit messages; scan did not complete")
         for c, body in messages:
             for n, line in enumerate(body.splitlines(), 1):
-                for w in problems(line, words):
+                for w in problems(line, words, allow_metadata=True):
                     report("commit " + c[:9] + " message", n, w)
     lines = []
     for name, path in (("--message", message), ("--commit-msg", commit_msg)):
@@ -1350,7 +1361,7 @@ def main():
     if commit_msg is not None:
         lines.extend(commit_msg_lines(commit_msg))
     for n, line in lines:
-        for w in problems(line, words):
+        for w in problems(line, words, allow_metadata=True):
             report("commit message", n, w)
     for f, where, kind in bad:
         print("%s:%s: %s" % (f, where, kind))

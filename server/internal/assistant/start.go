@@ -1360,12 +1360,8 @@ func (s *Service) findSession(ctx context.Context, id, preferred string) (string
 	return "", proto.Session{}, false
 }
 
-// handoffFor is the text of a message to conversation sid: with what the old main conversation left before it when
-// sid is the new main one that was started empty and this is the first message to it.
-func (s *Service) handoffFor(ctx context.Context, sid, text string) string {
-	return s.handoffForAgent(ctx, sid, "", text)
-}
-
+// handoffForAgent is the text of a message to conversation sid: with what the old main conversation left before it
+// when sid is the new main one that was started empty and this is the first message to it.
 func (s *Service) handoffForAgent(ctx context.Context, sid, agent, text string) string {
 	if sid == "" {
 		return text
@@ -1829,7 +1825,7 @@ func (s *Service) sendParams(ctx context.Context, p SendParams) (map[string]any,
 
 // sendParamsOwn is sendParams, and whether the message's text holds only the sender's own words as it goes (own,
 // workspace_mention.go fillWorkspaces): no context block an app put in it, workspace mentions aside where they were
-// filled in, and not what the old main conversation left (handoffFor). A text that is not filled in (a guest's, a
+// filled in, and not what the old main conversation left (handoffForAgent). A text that is not filled in (a guest's, a
 // conversation the manager does not list) is the sender's only with no context block at all.
 func (s *Service) sendParamsOwn(ctx context.Context, p SendParams) (map[string]any, bool, error) {
 	params := p.Params

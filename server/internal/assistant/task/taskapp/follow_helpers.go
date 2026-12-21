@@ -377,6 +377,13 @@ func (st *SettleTimers[K]) Cancel(key K) {
 
 // Stop cancels all pending and running settlement timers and waits for in-flight callbacks to drain.
 func (st *SettleTimers[K]) Stop() {
+	st.Disarm()
+	st.Wait()
+}
+
+// Disarm stops the timers for good and ends the contexts of the callbacks under way, waiting for none: nothing is
+// armed after it, so a later Wait misses none.
+func (st *SettleTimers[K]) Disarm() {
 	st.mu.Lock()
 	st.stopped = true
 	cancel := st.cancel
@@ -390,5 +397,15 @@ func (st *SettleTimers[K]) Stop() {
 	if cancel != nil {
 		cancel()
 	}
-	st.wg.Wait()
+}
+
+// Wait waits for the callbacks under way once Disarm stopped the timers. Before Disarm it waits for none: a timer
+// may still be armed then.
+func (st *SettleTimers[K]) Wait() {
+	st.mu.Lock()
+	stopped := st.stopped
+	st.mu.Unlock()
+	if stopped {
+		st.wg.Wait()
+	}
 }

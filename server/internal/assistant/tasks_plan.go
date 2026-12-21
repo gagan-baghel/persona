@@ -125,8 +125,8 @@ func (s *Service) taskPlanFrom(ctx context.Context, machine, sessionID string, a
 			Supervisor     string          `json:"supervisor"`
 			PreviewParents bool            `json:"preview_parents"`
 		}
-		if err := json.Unmarshal(args, &in); err != nil {
-			return "", fmt.Errorf("tasks: %v", err)
+		if err := taskapp.DecodePlanTasks(args, &in); err != nil {
+			return "", err
 		}
 		previewParents = in.PreviewParents
 		var err error
